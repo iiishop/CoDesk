@@ -363,7 +363,7 @@ export function SystemView({ controller }: SystemViewProps) {
           </dl>
 
           <div className="cd-kv-item">
-            <dt className="cd-hint">可执行路径</dt>
+            <span className="cd-kv-label">可执行路径</span>
             <div className="cd-path-row">
               <span className="cd-mono cd-path-value" translate="no">
                 {node.path || "未检测到可用路径"}
@@ -388,7 +388,7 @@ export function SystemView({ controller }: SystemViewProps) {
             state={
               nodeInstall.phase === "downloading"
                 ? "active"
-                : nodeInstall.phase === "ready" && node.state === "ready"
+                : node.state === "ready"
                   ? "done"
                   : "idle"
             }
@@ -642,7 +642,9 @@ export function SystemView({ controller }: SystemViewProps) {
         <div className="cd-actions">
           <button
             type="button"
-            className="cd-btn cd-btn--primary cd-btn--has-icon"
+            className={`cd-btn cd-btn--has-icon ${
+              !update.release ? "cd-btn--primary" : ""
+            }`}
             disabled={updateBusy}
             onClick={() => {
               setConfirmingInstall(false);
@@ -669,10 +671,11 @@ export function SystemView({ controller }: SystemViewProps) {
           )}
         </div>
 
-        <p className="cd-muted" role="status" aria-live="polite">
-          当前阶段：{labelUpdatePhase(update.phase)}
-          {update.message ? ` — ${update.message}` : ""}
-        </p>
+        {update.message && (
+          <p className="cd-muted" role="status" aria-live="polite">
+            当前阶段：{labelUpdatePhase(update.phase)} — {update.message}
+          </p>
+        )}
 
         {update.release && (
           <div className="cd-release-box">

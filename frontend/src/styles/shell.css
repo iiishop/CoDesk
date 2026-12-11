@@ -264,6 +264,9 @@ button {
   justify-content: space-between;
   gap: 12px;
   min-height: 46px;
+  max-width: 920px;
+  width: 100%;
+  margin: 0 auto;
   padding: 2px 4px 10px;
   flex-shrink: 0;
 }
@@ -317,8 +320,13 @@ button {
 }
 
 .cd-status-pill--accent {
-  background: var(--cd-accent-soft);
+  background: rgba(238, 243, 255, 0.92);
   color: var(--cd-accent);
+}
+
+.cd-status-pill--warn {
+  background: rgba(255, 246, 234, 0.94);
+  color: var(--cd-warn-text);
 }
 
 .cd-dot {
@@ -367,7 +375,7 @@ button {
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 4px 6px 32px;
+  padding: 12px 10px 40px;
   scroll-padding-block-start: 16px;
 }
 
@@ -402,7 +410,7 @@ button {
 
 .cd-island--quiet {
   background: rgba(255, 255, 255, 0.62);
-  box-shadow: var(--cd-shadow-soft);
+  box-shadow: 0 6px 20px rgba(173, 187, 224, 0.20), 0 0 0 1px rgba(255, 255, 255, 0.78);
   padding: 18px 24px;
 }
 
@@ -452,9 +460,10 @@ button {
 
 .cd-hero-desc {
   margin: 0;
-  max-width: 62ch;
+  max-width: 680px;
   font-size: 13.5px;
   color: var(--cd-text-secondary);
+  text-wrap: pretty;
 }
 
 .cd-muted {
@@ -615,7 +624,8 @@ button {
   min-width: 0;
 }
 
-.cd-kv-item dt {
+.cd-kv-item dt,
+.cd-kv-label {
   font-size: 12px;
   color: var(--cd-text-muted);
 }
@@ -731,10 +741,21 @@ button {
   padding-left: 10px;
 }
 
+.cd-btn--primary:disabled {
+  background: rgba(40, 51, 84, 0.08);
+  color: rgba(40, 51, 84, 0.48);
+  box-shadow: none;
+  opacity: 1;
+}
+
 .cd-btn--done {
   background: var(--cd-ok-bg);
   color: var(--cd-ok-text);
   box-shadow: none;
+}
+
+.cd-btn--done:disabled {
+  opacity: 0.85;
 }
 
 /* ===== KitesMotion #25 In-Button Progress + Cancel ✕ ===== */
@@ -971,6 +992,7 @@ button {
 }
 
 .cd-expand-content {
+  padding: 4px 2px 6px;
   opacity: 0;
   transform: translateY(-4px);
   transition: opacity 240ms var(--cd-ease-out), transform 240ms var(--cd-spring);
@@ -998,8 +1020,8 @@ button {
   padding: 16px 18px;
   border-radius: var(--cd-radius-lg);
   background: var(--cd-surface-solid);
-  box-shadow: var(--cd-shadow-air);
-  border: 1px solid transparent;
+  box-shadow: var(--cd-shadow-soft);
+  border: 1px solid rgba(176, 91, 10, 0.16);
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -1165,14 +1187,14 @@ button {
 }
 
 .cd-verify-step--pending {
-  filter: blur(2.5px);
-  opacity: 0.45;
-  transform: translateY(3px);
+  filter: blur(0.6px);
+  opacity: 0.46;
+  transform: translateY(2px);
 }
 
 .cd-verify-step--active {
-  filter: blur(0.5px);
-  opacity: 0.88;
+  filter: blur(0);
+  opacity: 0.94;
   transform: translateY(0);
   font-weight: 550;
 }
@@ -1496,9 +1518,17 @@ button {
 
   .cd-nav-dot {
     position: absolute;
-    top: 7px;
-    right: 7px;
+    top: 5px;
+    right: 5px;
     margin: 0;
+  }
+
+  .cd-nav-dot--warn {
+    box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.95), 0 0 0 5px var(--cd-warn-halo);
+  }
+
+  .cd-nav-dot--error {
+    box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.95), 0 0 0 5px var(--cd-error-halo);
   }
 
   .cd-nav-tooltip {
@@ -1524,6 +1554,12 @@ button {
   .cd-nav-link:focus-visible .cd-nav-tooltip {
     opacity: 1;
     transform: translateY(-50%) scale(1);
+  }
+}
+
+@media (max-width: 879px) and (min-width: 520px) {
+  .cd-summary-tile:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
   }
 }
 

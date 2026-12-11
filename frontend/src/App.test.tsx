@@ -69,13 +69,17 @@ describe("CoDesk v0.1 Workspace First shell", () => {
     expect(screen.getAllByText(/v0\.1\.0/).length).toBeGreaterThanOrEqual(2);
     expect(screen.getAllByText(/macOS \/ arm64/).length).toBeGreaterThanOrEqual(2);
     expect(screen.getByText("SQLite · FTS5 正常")).toBeInTheDocument();
+    // No duplicate top banner on workspace route
     expect(
-      screen.getByText(/本地存储与工作台可继续离线使用/),
-    ).toBeInTheDocument();
+      screen.queryByText(/本地存储与工作台可继续离线使用/),
+    ).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("link", { name: /共享空间/ }));
     expect(
       screen.getByRole("heading", { name: "共享空间", level: 2 }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/本地存储与工作台可继续离线使用/),
     ).toBeInTheDocument();
 
     await user.click(screen.getByRole("link", { name: /组织与记忆/ }));
@@ -321,6 +325,9 @@ describe("CoDesk v0.1 Workspace First shell", () => {
 
     await user.click(screen.getByRole("button", { name: "检查更新" }));
     expect(await screen.findByText("v0.2.0")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "检查更新" }),
+    ).not.toHaveClass("cd-btn--primary");
     expect(screen.getByText(/新增工作台路由/)).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "下载更新" }));
@@ -452,6 +459,7 @@ describe("CoDesk v0.1 Workspace First shell", () => {
     ).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "检查更新" }));
-    expect(await screen.findByText(/当前阶段：已是最新版本/)).toBeInTheDocument();
+    expect(await screen.findByText("已是最新版本")).toBeInTheDocument();
+    expect(screen.queryByText(/当前阶段：/)).not.toBeInTheDocument();
   });
 });

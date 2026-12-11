@@ -221,7 +221,11 @@ export function ShellLayout({
             {updatePill && (
               <a
                 href="#/system"
-                className="cd-status-pill cd-status-pill--accent"
+                className={`cd-status-pill ${
+                  viewModel.updateTone === "warn"
+                    ? "cd-status-pill--warn"
+                    : "cd-status-pill--accent"
+                }`}
                 onClick={(event) =>
                   handleLinkClick(event, "system", "system-update")
                 }
@@ -238,7 +242,9 @@ export function ShellLayout({
 
         <main id="main-content" className="cd-scroll" tabIndex={-1}>
           <div className="cd-container">
-            {viewModel.isDegradedWithoutNode && route !== "system" && (
+            {viewModel.isDegradedWithoutNode &&
+              route !== "system" &&
+              route !== "workspace" && (
               <div className="cd-notice cd-notice--warn" role="status">
                 <span>
                   未检测到可用的
