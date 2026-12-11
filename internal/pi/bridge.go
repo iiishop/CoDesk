@@ -1,0 +1,236 @@
+package pi
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"sync"
+	"time"
+
+	"github.com/iiishop/CoDesk/internal/noderuntime"
+)
+
+var ErrStaleRevision = errors.New("stale revision")
+
+type reference struct {
+	Session  string `json:"session"`
+	Revision int64  `json:"revision"`
+	Epoch    string `json:"epoch"`
+}
+
+type fault struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+type frame struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      string          `json:"id"`
+	Method  string          `json:"method,omitempty"`
+	Params  *reference      `json:"params,omitempty"`
+	Result  json.RawMessage `json:"result,omitempty"`
+	Error   *fault          `json:"error,omitempty"`
+}
+
+type Bridge struct {
+	cmd     *exec.Cmd
+	input   io.WriteCloser
+	done    chan struct{}
+	writeMu sync.Mutex
+	opMu    sync.Mutex
+	mu      sync.Mutex
+	waiting map[string]chan frame
+	active  map[string]int64
+	epoch   string
+}
+
+func Start(ctx context.Context, node, script, workingDir string) (*Bridge, error) {
+	if err := os.MkdirAll(workingDir, 0700); err != nil {
+		return nil, err
+	}
+	cmd := exec.Command(node, script)
+	cmd.Dir = workingDir
+	cmd.Env = noderuntime.Environment()
+	for _, name := range []string{"HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA"} {
+		cmd.Env = append(cmd.Env, name+"="+workingDir)
+	}
+	cmd.Env = append(cmd.Env, "PI_CODING_AGENT_DIR="+workingDir)
+	cmd.Stderr = io.Discard
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		in.Close()
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		in.Close()
+		out.Close()
+		return nil, err
+	}
+	b := &Bridge{cmd: cmd, input: in, done: make(chan struct{}), waiting: make(map[string]chan frame),
+		active: make(map[string]int64), epoch: rand.Text()}
+	go b.read(out)
+	if err := b.Ping(ctx); err != nil {
+		b.Close()
+		return nil, err
+	}
+	return b, nil
+}
+
+func (b *Bridge) Alive() bool {
+	select {
+	case <-b.done:
+		return false
+	default:
+		return true
+	}
+}
+
+func (b *Bridge) Close() {
+	b.input.Close()
+	select {
+	case <-b.done:
+	case <-time.After(2 * time.Second):
+		b.cmd.Process.Kill()
+		<-b.done
+	}
+}
+
+func (b *Bridge) Ping(ctx context.Context) error {
+	var handshake struct {
+		Protocol int    `json:"protocol"`
+		SDK      string `json:"sdk"`
+	}
+	if err := b.call(ctx, "ping", nil, &handshake); err != nil {
+		return err
+	}
+	if handshake.Protocol != 1 || handshake.SDK != "pi" {
+		return errors.New("unsupported Pi sidecar handshake")
+	}
+	return nil
+}
+
+func (b *Bridge) Open(ctx context.Context, session string, revision int64) error {
+	if session == "" || len(session) > 128 || revision < 1 || revision > 1<<53-1 {
+		return errors.New("invalid session or revision")
+	}
+	b.opMu.Lock()
+	defer b.opMu.Unlock()
+	ref := b.reference(session, revision)
+	b.mu.Lock()
+	if previous := b.active[session]; previous > revision {
+		b.mu.Unlock()
+		return ErrStaleRevision
+	}
+	if _, exists := b.active[session]; !exists && len(b.active) >= 16 {
+		b.mu.Unlock()
+		return errors.New("session limit reached")
+	}
+	b.active[session] = revision
+	b.mu.Unlock()
+	return b.call(ctx, "session.open", &ref, nil)
+}
+
+func (b *Bridge) Abort(ctx context.Context, session string, revision int64) error {
+	b.opMu.Lock()
+	defer b.opMu.Unlock()
+	ref := b.reference(session, revision)
+	if !b.authorized(&ref) {
+		return ErrStaleRevision
+	}
+	return b.call(ctx, "session.abort", &ref, nil)
+}
+
+func (b *Bridge) reference(session string, revision int64) reference {
+	return reference{Session: session, Revision: revision, Epoch: b.epoch}
+}
+
+func (b *Bridge) authorized(ref *reference) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return ref != nil && ref.Epoch == b.epoch && ref.Revision > 0 && b.active[ref.Session] == ref.Revision
+}
+
+func (b *Bridge) send(message frame) error {
+	b.writeMu.Lock()
+	defer b.writeMu.Unlock()
+	message.JSONRPC = "2.0"
+	return json.NewEncoder(b.input).Encode(message)
+}
+
+func (b *Bridge) read(out io.Reader) {
+	defer close(b.done)
+	defer b.cmd.Wait()
+	defer b.cmd.Process.Kill()
+	scanner := bufio.NewScanner(out)
+	for scanner.Scan() {
+		var response frame
+		if json.Unmarshal(scanner.Bytes(), &response) != nil || response.JSONRPC != "2.0" {
+			return
+		}
+		switch response.Method {
+		case "":
+			b.mu.Lock()
+			waiter := b.waiting[response.ID]
+			delete(b.waiting, response.ID)
+			b.mu.Unlock()
+			if waiter != nil {
+				waiter <- response
+			}
+		case "revision.check":
+			result, _ := json.Marshal(b.authorized(response.Params))
+			if b.send(frame{ID: response.ID, Result: result}) != nil {
+				return
+			}
+		default:
+			if b.send(frame{ID: response.ID, Error: &fault{Code: -32601, Message: "unsupported capability"}}) != nil {
+				return
+			}
+		}
+	}
+}
+
+func (b *Bridge) call(ctx context.Context, method string, params *reference, result any) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	id := rand.Text()
+	waiter := make(chan frame, 1)
+	b.mu.Lock()
+	b.waiting[id] = waiter
+	b.mu.Unlock()
+	defer func() {
+		b.mu.Lock()
+		delete(b.waiting, id)
+		b.mu.Unlock()
+	}()
+	if err := b.send(frame{ID: id, Method: method, Params: params}); err != nil {
+		return err
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-b.done:
+		return errors.New("Pi sidecar disconnected")
+	case response := <-waiter:
+		if response.Error != nil {
+			if response.Error.Code == -32001 {
+				return ErrStaleRevision
+			}
+			return fmt.Errorf("Pi sidecar: %s", response.Error.Message)
+		}
+		if result != nil {
+			return json.Unmarshal(response.Result, result)
+		}
+		return nil
+	}
+}

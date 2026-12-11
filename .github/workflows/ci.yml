@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.12'
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24.24.0
+          cache: npm
+          cache-dependency-path: |
+            frontend/package-lock.json
+            sidecar/package-lock.json
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Desktop build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes libgtk-4-dev libwebkitgtk-6.0-dev xvfb xauth dbus-x11
+      - name: Verify bindings, frontend and Go
+        run: python scripts/build.py check
+      - name: Launch CoDesk without Node
+        run: |
+          go build -tags production -o bin/CoDesk .
+          dbus-run-session -- xvfb-run -a bin/CoDesk --smoke-ui
