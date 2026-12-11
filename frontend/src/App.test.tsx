@@ -56,40 +56,39 @@ beforeEach(() => {
 });
 
 describe("CoDesk v0.1 Workspace First shell", () => {
-  it("boots offline without Node.js, calls MarkReady once, and navigates shell placeholders", async () => {
+  it("boots offline without Node.js, calls MarkReady once, and navigates shell routes", async () => {
     const user = userEvent.setup();
     const { client } = createMockClient(createStatus());
 
     render(<App client={client} activePollMs={60_000} idlePollMs={60_000} />);
 
     expect(
-      await screen.findByRole("heading", { name: "Workspace First 主工作台" }),
+      await screen.findByRole("heading", { name: "本地工作空间已就绪" }),
     ).toBeInTheDocument();
     expect(client.markReady).toHaveBeenCalledTimes(1);
     expect(screen.getAllByText(/v0\.1\.0/).length).toBeGreaterThanOrEqual(2);
     expect(screen.getAllByText(/macOS \/ arm64/).length).toBeGreaterThanOrEqual(2);
-    expect(screen.getByText(/SQLite 正常 · FTS5 正常/)).toBeInTheDocument();
+    expect(screen.getByText("SQLite · FTS5 正常")).toBeInTheDocument();
     expect(
-      screen.getByText(/本地工作空间与 SQLite 存储仍可离线使用/),
+      screen.getByText(/本地存储与工作台可继续离线使用/),
     ).toBeInTheDocument();
 
     await user.click(screen.getByRole("link", { name: /共享空间/ }));
     expect(
-      screen.getByRole("heading", { name: /共享空间与无边画布/ }),
+      screen.getByRole("heading", { name: "共享空间", level: 2 }),
     ).toBeInTheDocument();
 
     await user.click(screen.getByRole("link", { name: /组织与记忆/ }));
     expect(
-      screen.getByRole("heading", { name: /组织认知与双时间线/ }),
+      screen.getByRole("heading", { name: "组织与记忆", level: 2 }),
     ).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /深度研究/ })).not.toBeInTheDocument();
   });
 
-  it("handles Node.js one-click install, progress, cancellation, and manual path entry", async () => {
+  it("handles Node.js one-click install, progress, cancellation, inline manual path, error state, and copy button", async () => {
     const user = userEvent.setup();
     window.location.hash = "#/system";
-    const base = createStatus();
-    const { client, setSnapshot } = createMockClient(base);
+    const { client, setSnapshot } = createMockClient(createStatus());
 
     vi.mocked(client.installNode).mockImplementation(async () => {
       setSnapshot(
@@ -132,29 +131,44 @@ describe("CoDesk v0.1 Workspace First shell", () => {
 
     render(<App client={client} activePollMs={60_000} idlePollMs={60_000} />);
 
-    await screen.findByRole("heading", { name: "Node.js 运行时探测与安装" });
+    await screen.findByRole("heading", { name: "Node.js 运行时" });
 
     await user.click(
-      screen.getByRole("button", { name: "一键下载安装 Node.js" }),
+      screen.getByRole("button", { name: "一键安装 Node.js" }),
     );
-    expect(await screen.findByLabelText("Node.js 下载进度")).toBeInTheDocument();
-    expect(screen.getByText("25%")).toBeInTheDocument();
+    expect(
+      await screen.findByRole("progressbar", { name: "Node.js 下载进度" }),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText("25%")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "取消下载" }));
     expect(await screen.findByText(/已取消 — 用户取消了下载/)).toBeInTheDocument();
+
+    const toggleBtn = screen.getByRole("button", { name: "手动指定路径" });
+    expect(toggleBtn).toHaveAttribute("aria-expanded", "false");
+    await user.click(toggleBtn);
+    expect(toggleBtn).toHaveAttribute("aria-expanded", "true");
 
     const input = screen.getByLabelText("手动指定 Node.js 可执行文件绝对路径");
     await user.type(input, "relative/node");
     await user.click(screen.getByRole("button", { name: "保存路径" }));
     expect(
-      await screen.findByText(/enter an absolute Node executable path/),
-    ).toBeInTheDocument();
+      await screen.findAllByText(/enter an absolute Node executable path/),
+    ).not.toHaveLength(0);
+    expect(input).toHaveClass("is-error");
 
     await user.clear(input);
+    expect(input).not.toHaveClass("is-error");
+
     await user.type(input, "/usr/local/bin/node");
     await user.click(screen.getByRole("button", { name: "保存路径" }));
     expect(await screen.findByText("手动指定")).toBeInTheDocument();
     expect(screen.getByText("/usr/local/bin/node")).toBeInTheDocument();
+
+    const copyBtn = screen.getByRole("button", { name: "复制 Node.js 路径" });
+    await user.click(copyBtn);
+    await user.click(copyBtn);
+    expect(screen.getByText("已复制")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "恢复自动探测" }));
     expect(client.setNodePath).toHaveBeenLastCalledWith("");
@@ -193,16 +207,16 @@ describe("CoDesk v0.1 Workspace First shell", () => {
 
     render(<App client={client} activePollMs={60_000} idlePollMs={60_000} />);
 
-    expect(await screen.findByText(/Pi Sidecar 异常：ping timeout/)).toBeInTheDocument();
-
-    await user.click(screen.getByRole("button", { name: "触发 Pi 心跳与重连" }));
-    expect(client.refreshNode).toHaveBeenCalledTimes(1);
     expect(
-      await screen.findByText("Pi：在线（心跳正常）"),
+      await screen.findByText(/Pi Sidecar 异常：ping timeout/),
     ).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "检测心跳并重连" }));
+    expect(client.refreshNode).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText("Pi：在线")).toBeInTheDocument();
   });
 
-  it("walks the full in-app update state machine and preview channel toggle", async () => {
+  it("walks the full in-app update state machine, inline confirm card (Escape & confirm), and preview toggle", async () => {
     const user = userEvent.setup();
     window.location.hash = "#/system";
     const release = {
@@ -293,11 +307,13 @@ describe("CoDesk v0.1 Workspace First shell", () => {
     render(<App client={client} activePollMs={60_000} idlePollMs={60_000} />);
 
     expect(
-      await screen.findByText(/上次更新安装失败并已触发回滚保护：previous update rolled back/),
+      await screen.findByText(
+        /上次更新失败并已自动回滚保护：previous update rolled back/,
+      ),
     ).toBeInTheDocument();
 
     const previewCheckbox = screen.getByRole("checkbox", {
-      name: /接收预发行版/,
+      name: /接收预发行版本/,
     });
     expect(previewCheckbox).not.toBeChecked();
     await user.click(previewCheckbox);
@@ -307,21 +323,30 @@ describe("CoDesk v0.1 Workspace First shell", () => {
     expect(await screen.findByText("v0.2.0")).toBeInTheDocument();
     expect(screen.getByText(/新增工作台路由/)).toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "确认并下载更新" }));
-    expect(await screen.findByLabelText("应用更新下载进度")).toBeInTheDocument();
-    expect(screen.getByText("50%")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "下载更新" }));
+    expect(
+      await screen.findByRole("progressbar", { name: "应用更新下载进度" }),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText("50%")).toBeInTheDocument();
 
-    // Advance mock to ready via cancel button hook, then confirm restart & install
     await user.click(screen.getByRole("button", { name: "取消更新" }));
+    const restartBtn = await screen.findByRole("button", {
+      name: "重启并安装",
+    });
+
+    await user.click(restartBtn);
     expect(
-      await screen.findByRole("button", { name: "重启并安装更新" }),
+      screen.getByRole("region", { name: "安全重启确认" }),
     ).toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "重启并安装更新" }));
+    // Escape closes inline confirm card cleanly
+    await user.keyboard("{Escape}");
     expect(
-      screen.getByText(/若新版本启动或自检失败，将自动回滚原版本/),
-    ).toBeInTheDocument();
+      screen.queryByRole("region", { name: "安全重启确认" }),
+    ).not.toBeInTheDocument();
 
+    // Re-open and confirm restart & install
+    await user.click(screen.getByRole("button", { name: "重启并安装" }));
     await user.click(screen.getByRole("button", { name: "确认重启并安装" }));
     await waitFor(() => {
       expect(client.installUpdate).toHaveBeenCalledTimes(1);
@@ -413,18 +438,20 @@ describe("CoDesk v0.1 Workspace First shell", () => {
     expect(
       await screen.findByText(/上一次应用更新已完成安装并顺利启动/),
     ).toBeInTheDocument();
-    expect(screen.getByText(/正在比对官方 SHA256SUMS/)).toBeInTheDocument();
-    expect(screen.getByText(/v0\.2\.0（预发行版）/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/比对官方 SHA256SUMS 摘要与包体大小/),
+    ).toBeInTheDocument();
+    expect(screen.getByText("预发行版")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "取消更新" }));
     expect(await screen.findByText(/已取消 — 校验已取消/)).toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "确认并下载更新" }));
+    await user.click(screen.getByRole("button", { name: "重新下载更新" }));
     expect(
       await screen.findByText(/更新失败 — SHA256SUMS mismatch/),
     ).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "检查更新" }));
-    expect(await screen.findByText(/当前更新阶段：已是最新版本/)).toBeInTheDocument();
+    expect(await screen.findByText(/当前阶段：已是最新版本/)).toBeInTheDocument();
   });
 });

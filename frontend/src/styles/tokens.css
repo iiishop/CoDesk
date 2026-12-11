@@ -1,59 +1,63 @@
-/* Design tokens decoupled from component structure.
- * Visual direction for CoDesk v0.1 is pending approval in DEA-713 v2;
- * these neutral defaults can be replaced cleanly once visual tokens are finalized.
- */
+/* CoDesk v0.1 visual design tokens (v2-b airy light glass language + KitesMotion curves) */
 :root {
   color-scheme: light;
 
-  --cd-bg: #f7f8fa;
-  --cd-surface: #ffffff;
-  --cd-surface-subtle: #f1f3f6;
-  --cd-border: #dde2ea;
-  --cd-border-strong: #c5cedb;
+  --cd-bg: #F6F8FF;
+  --cd-surface: rgba(255, 255, 255, 0.86);
+  --cd-surface-solid: #FFFFFF;
+  --cd-surface-tint: #F4F7FF;
+  --cd-border-soft: rgba(40, 51, 84, 0.08);
 
-  --cd-text: #141923;
-  --cd-text-secondary: #4a5568;
-  --cd-text-muted: #64748b;
+  --cd-text: #283354;
+  --cd-text-secondary: #59678E;
+  --cd-text-muted: #6E7DA6;
 
-  --cd-accent: #1d4ed8;
-  --cd-accent-hover: #1e40af;
-  --cd-accent-soft: #eff6ff;
-  --cd-accent-text: #ffffff;
+  --cd-accent: #3A63E6;
+  --cd-accent-hover: #2C52CE;
+  --cd-accent-soft: rgba(58, 99, 230, 0.10);
+  --cd-accent-text: #FFFFFF;
 
-  --cd-ok-bg: #ecfdf5;
-  --cd-ok-border: #a7f3d0;
-  --cd-ok-text: #065f46;
+  --cd-ok-text: #168251;
+  --cd-ok-bg: #E9F9F1;
+  --cd-ok-halo: rgba(22, 130, 81, 0.22);
 
-  --cd-warn-bg: #fffbeb;
-  --cd-warn-border: #fde68a;
-  --cd-warn-text: #92400e;
+  --cd-warn-text: #B05B0A;
+  --cd-warn-bg: #FFF4E4;
+  --cd-warn-halo: rgba(176, 91, 10, 0.20);
 
-  --cd-error-bg: #fef2f2;
-  --cd-error-border: #fecaca;
-  --cd-error-text: #991b1b;
+  --cd-error-text: #C43B5C;
+  --cd-error-bg: #FFF0F4;
+  --cd-error-halo: rgba(196, 59, 92, 0.22);
 
-  --cd-neutral-bg: #f1f5f9;
-  --cd-neutral-border: #cbd5e1;
-  --cd-neutral-text: #334155;
+  --cd-neutral-text: #59678E;
+  --cd-neutral-bg: rgba(40, 51, 84, 0.06);
 
-  --cd-focus-ring: 0 0 0 2px #ffffff, 0 0 0 4px #1d4ed8;
-
-  --cd-radius-sm: 6px;
-  --cd-radius-md: 10px;
+  --cd-radius-xl: 24px;
+  --cd-radius-lg: 18px;
+  --cd-radius-md: 12px;
   --cd-radius-pill: 999px;
 
-  --cd-space-1: 4px;
-  --cd-space-2: 8px;
-  --cd-space-3: 12px;
-  --cd-space-4: 16px;
-  --cd-space-5: 20px;
-  --cd-space-6: 24px;
+  --cd-shadow-air:
+    10px 12px 28px rgba(173, 187, 224, 0.30),
+    -8px -8px 22px rgba(255, 255, 255, 0.90),
+    0 0 0 1px rgba(255, 255, 255, 0.80);
+  --cd-shadow-hover:
+    12px 16px 34px rgba(154, 172, 218, 0.38),
+    -8px -8px 22px rgba(255, 255, 255, 0.94),
+    0 0 0 1px rgba(58, 99, 230, 0.20);
+  --cd-shadow-soft:
+    0 2px 10px rgba(40, 51, 84, 0.07),
+    0 0 0 1px rgba(40, 51, 84, 0.07);
+  --cd-shadow-inset:
+    inset 3px 3px 8px rgba(186, 198, 228, 0.42),
+    inset -3px -3px 8px rgba(255, 255, 255, 0.95);
+  --cd-focus-ring: 0 0 0 2px #FFFFFF, 0 0 0 4px #3A63E6;
 
-  --cd-sidebar-width: 224px;
-  --cd-topbar-height: 52px;
+  --cd-font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI",
+    "Microsoft YaHei UI", sans-serif;
+  --cd-font-mono: "SF Mono", "JetBrains Mono", ui-monospace, Consolas, monospace;
 
-  --cd-font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
-    "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
-  --cd-font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
-    monospace;
+  --cd-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --cd-spring-pop: cubic-bezier(0.34, 1.36, 0.64, 1);
+  --cd-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
 }

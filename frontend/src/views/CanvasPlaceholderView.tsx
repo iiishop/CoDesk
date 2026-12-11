@@ -1,3 +1,4 @@
+import { CanvasIcon } from "../components/Icons";
 import type { AppRoute } from "../state/router";
 
 interface CanvasPlaceholderViewProps {
@@ -9,27 +10,32 @@ export function CanvasPlaceholderView({
 }: CanvasPlaceholderViewProps) {
   return (
     <section
-      className="cd-card cd-placeholder"
-      aria-labelledby="canvas-placeholder-title"
+      className="cd-island cd-island--centered"
+      aria-labelledby="canvas-title"
     >
-      <div className="cd-card-header">
-        <h2 id="canvas-placeholder-title" className="cd-card-title">
-          共享空间与无边画布（v0.1 路由占位）
-        </h2>
-        <span className="cd-pill">待后续里程碑接入</span>
+      <div className="cd-island-header">
+        <div className="cd-island-title-group">
+          <span className="cd-icon-seal" aria-hidden="true">
+            <CanvasIcon size={20} />
+          </span>
+          <h2 id="canvas-title" className="cd-hero-title">
+            共享空间
+          </h2>
+        </div>
+        <span className="cd-badge cd-badge--neutral">后续版本开放</span>
       </div>
-      <p className="cd-muted">
-        该区域预留给人类与 Personal Agent
-        共同使用的可视化画布、跨模块内容组合与共享标注层。当前 v0.1
-        脚手架仅验证路由切换与壳层状态隔离。
+
+      <p className="cd-hero-desc">
+        无边视觉画布将在后续版本开放，支持将其他软件页面与截图引入同一空间，并用画笔完成共享标注。
       </p>
+
       <div className="cd-actions">
         <button
           type="button"
           className="cd-btn"
           onClick={() => onNavigate("workspace")}
         >
-          返回核心工作台
+          返回工作台
         </button>
       </div>
     </section>

@@ -18,16 +18,16 @@ export interface DesktopStatusController {
   pendingAction: string | null;
   clearActionError: () => void;
   refreshStatus: () => Promise<void>;
-  refreshNode: () => Promise<void>;
-  setNodePath: (path: string) => Promise<void>;
-  installNode: () => Promise<void>;
-  cancelNodeInstall: () => Promise<void>;
-  triggerPiHeartbeat: () => Promise<void>;
-  checkUpdate: () => Promise<void>;
-  downloadUpdate: () => Promise<void>;
-  cancelUpdate: () => Promise<void>;
-  installUpdate: () => Promise<void>;
-  setPreviewUpdates: (enabled: boolean) => Promise<void>;
+  refreshNode: () => Promise<string | null>;
+  setNodePath: (path: string) => Promise<string | null>;
+  installNode: () => Promise<string | null>;
+  cancelNodeInstall: () => Promise<string | null>;
+  triggerPiHeartbeat: () => Promise<string | null>;
+  checkUpdate: () => Promise<string | null>;
+  downloadUpdate: () => Promise<string | null>;
+  cancelUpdate: () => Promise<string | null>;
+  installUpdate: () => Promise<string | null>;
+  setPreviewUpdates: (enabled: boolean) => Promise<string | null>;
 }
 
 function toErrorMessage(err: unknown): string {
@@ -117,14 +117,16 @@ export function useDesktopStatus(
   }, [fetchSnapshot, activePollMs, idlePollMs]);
 
   const runAction = useCallback(
-    async (name: string, call: () => Promise<void>) => {
+    async (name: string, call: () => Promise<void>): Promise<string | null> => {
       setActionError("");
       setPendingAction(name);
+      let errorMessage: string | null = null;
       try {
         await call();
       } catch (err) {
+        errorMessage = toErrorMessage(err);
         if (mountedRef.current) {
-          setActionError(toErrorMessage(err));
+          setActionError(errorMessage);
         }
       } finally {
         await fetchSnapshot();
@@ -132,6 +134,7 @@ export function useDesktopStatus(
           setPendingAction((current) => (current === name ? null : current));
         }
       }
+      return errorMessage;
     },
     [fetchSnapshot],
   );

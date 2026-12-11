@@ -1,4 +1,5 @@
 import { formatBytes, formatProgressPercent } from "../state/formatters";
+import { RollingPercent } from "./RollingPercent";
 
 interface ProgressBarProps {
   label: string;
@@ -12,21 +13,33 @@ export function ProgressBar({
   totalBytes,
 }: ProgressBarProps) {
   const percent = formatProgressPercent(receivedBytes, totalBytes);
-  const determinate = totalBytes > 0;
+  const determinate = totalBytes > 0 && percent !== null;
 
   return (
-    <div className="cd-progress-wrap" aria-live="polite">
-      {determinate ? (
-        <progress aria-label={label} value={receivedBytes} max={totalBytes} />
-      ) : (
-        <progress aria-label={label} />
-      )}
+    <div className="cd-progress-block" aria-live="polite">
+      <div
+        className="cd-progress-track"
+        role="progressbar"
+        aria-label={label}
+        aria-valuemin={0}
+        aria-valuemax={determinate ? totalBytes : undefined}
+        aria-valuenow={determinate ? Math.min(receivedBytes, totalBytes) : undefined}
+      >
+        {determinate ? (
+          <div
+            className="cd-progress-fill"
+            style={{ transform: `scaleX(${percent / 100})` }}
+          />
+        ) : (
+          <div className="cd-progress-fill cd-progress-fill--indeterminate" />
+        )}
+      </div>
       <div className="cd-progress-meta">
-        <span>
+        <span className="cd-mono">
           {formatBytes(receivedBytes)}
           {determinate ? ` / ${formatBytes(totalBytes)}` : ""}
         </span>
-        <span>{percent !== null ? `${percent}%` : "计算中…"}</span>
+        <RollingPercent percent={percent} />
       </div>
     </div>
   );

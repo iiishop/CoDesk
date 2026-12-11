@@ -6,12 +6,12 @@ import {
   labelUpdatePhase,
   type RuntimeViewModel,
 } from "../state/formatters";
-import type { AppRoute } from "../state/router";
+import type { AppRoute, SystemSectionId } from "../state/router";
 
 interface WorkspaceViewProps {
   status: Status;
   viewModel: RuntimeViewModel;
-  onNavigate: (route: AppRoute) => void;
+  onNavigate: (route: AppRoute, sectionId?: SystemSectionId) => void;
 }
 
 export function WorkspaceView({
@@ -19,94 +19,148 @@ export function WorkspaceView({
   viewModel,
   onNavigate,
 }: WorkspaceViewProps) {
+  const headline = !viewModel.storageHealthy
+    ? "本地存储检查未通过"
+    : viewModel.isDegradedWithoutNode
+      ? "本地工作空间已就绪"
+      : "工作空间与运行时已就绪";
+
+  const hasUpdateAttention =
+    status.update.phase === "available" || status.update.phase === "ready";
+
+  const primaryCta =
+    !viewModel.storageHealthy || viewModel.isDegradedWithoutNode
+      ? {
+          label: "安装或配置 Node.js",
+          section: "system-node" as SystemSectionId,
+        }
+      : hasUpdateAttention
+        ? {
+            label: "查看可用更新",
+            section: "system-update" as SystemSectionId,
+          }
+        : {
+            label: "管理运行时与更新",
+            section: "system-storage" as SystemSectionId,
+          };
+
   return (
     <>
-      <section className="cd-card" aria-labelledby="workspace-overview-title">
-        <div className="cd-card-header">
-          <h2 id="workspace-overview-title" className="cd-card-title">
-            Workspace First 主工作台
-          </h2>
+      <section
+        className="cd-island cd-island--hero"
+        aria-labelledby="workspace-hero-title"
+      >
+        <div className="cd-island-header">
           <span
-            className={`cd-pill cd-pill--${viewModel.storageTone}`}
+            className={`cd-badge cd-badge--${viewModel.storageTone}`}
             role="status"
           >
-            本地工作区：{viewModel.storageHealthy ? "可离线使用" : "存储异常"}
+            {viewModel.storageHealthy ? "本地离线可用" : "存储异常"}
+          </span>
+          <span className="cd-hint cd-mono" translate="no">
+            v{status.version} · {labelPlatform(status.os, status.architecture)}
           </span>
         </div>
-        <p className="cd-muted">
-          CoDesk 以个人工作空间为主体，数据与索引由本地 Go + SQLite/FTS5
-          托管。即使在离线或未安装 Node.js
-          环境下，工作台核心能力仍可正常启动与浏览。
+
+        <h2 id="workspace-hero-title" className="cd-hero-title">
+          {headline}
+        </h2>
+
+        <p className="cd-hero-desc">
+          所有本地数据与全文索引由 SQLite/FTS5 托管，离线状态下即可直接打开与浏览。
+          {viewModel.isDegradedWithoutNode
+            ? "安装或指定 Node.js 后，即可连通本地 Pi Agent 运行时。"
+            : ""}
         </p>
-        <dl className="cd-kv-list">
-          <dt>应用版本</dt>
-          <dd className="cd-mono" translate="no">
-            v{status.version} · {labelPlatform(status.os, status.architecture)}
-          </dd>
-          <dt>本地存储</dt>
-          <dd>
-            SQLite {status.sqliteHealthy ? "正常" : "异常"} · FTS5{" "}
-            {status.fts5Healthy ? "正常" : "异常"}
-            {status.storageError ? `（${status.storageError}）` : ""}
-          </dd>
-          <dt>运行时状态</dt>
-          <dd>
-            Node.js {labelNodeState(status.node.state)} · Pi{" "}
-            {labelPiState(status.piState)} · 更新{" "}
-            {labelUpdatePhase(status.update.phase)}
-          </dd>
-        </dl>
+
+        <div className="cd-summary-grid">
+          <button
+            type="button"
+            className="cd-summary-tile"
+            onClick={() => onNavigate("system", "system-storage")}
+          >
+            <span className="cd-summary-label">本地存储</span>
+            <span className="cd-summary-value">
+              {viewModel.storageHealthy
+                ? "SQLite · FTS5 正常"
+                : "存储健康检查异常"}
+            </span>
+            {status.storageError && (
+              <span className="cd-summary-sub">{status.storageError}</span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            className="cd-summary-tile"
+            onClick={() => onNavigate("system", "system-node")}
+          >
+            <span className="cd-summary-label">Node.js 与 Pi</span>
+            <span className="cd-summary-value">
+              {labelNodeState(status.node.state)} · Pi{" "}
+              {labelPiState(status.piState)}
+            </span>
+            {status.node.version && (
+              <span className="cd-summary-sub cd-mono" translate="no">
+                {status.node.version}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            className="cd-summary-tile"
+            onClick={() => onNavigate("system", "system-update")}
+          >
+            <span className="cd-summary-label">应用更新</span>
+            <span className="cd-summary-value">
+              {labelUpdatePhase(status.update.phase)}
+            </span>
+            {status.update.release && (
+              <span className="cd-summary-sub cd-mono" translate="no">
+                v{status.update.release.version}
+              </span>
+            )}
+          </button>
+        </div>
+
         <div className="cd-actions">
           <button
             type="button"
             className="cd-btn cd-btn--primary"
-            onClick={() => onNavigate("system")}
+            onClick={() => onNavigate("system", primaryCta.section)}
           >
-            打开运行时与更新设置
+            {primaryCta.label}
           </button>
           <button
             type="button"
-            className="cd-btn"
+            className="cd-btn cd-btn--ghost"
             onClick={() => onNavigate("canvas")}
           >
-            进入共享空间占位
+            打开共享空间
           </button>
           <button
             type="button"
-            className="cd-btn"
+            className="cd-btn cd-btn--ghost"
             onClick={() => onNavigate("organization")}
           >
-            进入组织与记忆占位
+            查看组织与记忆
           </button>
         </div>
       </section>
 
-      <div className="cd-grid">
-        <section
-          className="cd-card cd-placeholder"
-          aria-labelledby="workspace-items-title"
-        >
-          <h2 id="workspace-items-title" className="cd-card-title">
-            工作事项与承诺（M1 接入位）
-          </h2>
+      <section
+        className="cd-island cd-island--quiet"
+        aria-label="后续工作空间能力说明"
+      >
+        <div className="cd-island-header">
           <p className="cd-muted">
-            后续在业务闭环阶段接入本地工作事项、承诺追踪与跨模块关联视图。当前版本仅保留壳层结构与状态解耦边界。
+            后续版本将在此直接接入个人工作事项、本地 Markdown
+            文档全文检索与页面上下文感知能力。
           </p>
-        </section>
-
-        <section
-          className="cd-card cd-placeholder"
-          aria-labelledby="workspace-docs-title"
-        >
-          <h2 id="workspace-docs-title" className="cd-card-title">
-            本地 Markdown 与检索（M1 接入位）
-          </h2>
-          <p className="cd-muted">
-            将复用已通过健康检查的 SQLite FTS5
-            本地索引，提供离线文档浏览、全文检索与 Personal Agent 页面感知入口。
-          </p>
-        </section>
-      </div>
+          <span className="cd-badge cd-badge--neutral">底座就绪</span>
+        </div>
+      </section>
     </>
   );
 }
