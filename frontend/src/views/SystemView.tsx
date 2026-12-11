@@ -631,10 +631,32 @@ export function SystemView({ controller }: SystemViewProps) {
           </div>
         )}
 
+        {lastInstall.kind === "installing" && (
+          <div className="cd-notice cd-notice--warn" role="status">
+            <span>{lastInstall.detail}</span>
+          </div>
+        )}
+
         {lastInstall.kind === "failed" && (
           <div className="cd-notice cd-notice--error" role="alert">
-            <span>
-              上次更新失败并已自动回滚保护：{lastInstall.detail}
+            <span style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+              上次更新失败：{lastInstall.detail}
+            </span>
+          </div>
+        )}
+
+        {lastInstall.kind === "rolled_back" && (
+          <div className="cd-notice cd-notice--warn" role="alert">
+            <span style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+              上次更新未完成，原应用与本地数据已恢复：{lastInstall.detail}
+            </span>
+          </div>
+        )}
+
+        {lastInstall.kind === "recovery_required" && (
+          <div className="cd-notice cd-notice--error" role="alert">
+            <span style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+              上次更新中断，需要人工检查恢复副本或残留文件：{lastInstall.detail}
             </span>
           </div>
         )}

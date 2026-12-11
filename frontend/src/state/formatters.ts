@@ -99,13 +99,27 @@ export function formatProgressPercent(received: number, total: number): number |
   return Math.round((clamped / total) * 100);
 }
 
+export type LastInstallKind =
+  | "none"
+  | "installing"
+  | "installed"
+  | "failed"
+  | "rolled_back"
+  | "recovery_required";
+
 export interface LastInstallInfo {
-  kind: "none" | "installed" | "failed";
+  kind: LastInstallKind;
   detail: string;
 }
 
 export function parseLastInstall(lastInstall: string): LastInstallInfo {
   if (!lastInstall) return { kind: "none", detail: "" };
+  if (lastInstall === "installing") {
+    return {
+      kind: "installing",
+      detail: "上次更新已开始安装，尚未记录终态。",
+    };
+  }
   if (lastInstall === "installed") {
     return { kind: "installed", detail: "上一次应用更新已完成安装并顺利启动。" };
   }
@@ -113,6 +127,18 @@ export function parseLastInstall(lastInstall: string): LastInstallInfo {
     return {
       kind: "failed",
       detail: lastInstall.slice("failed: ".length),
+    };
+  }
+  if (lastInstall.startsWith("rolled_back: ")) {
+    return {
+      kind: "rolled_back",
+      detail: lastInstall.slice("rolled_back: ".length),
+    };
+  }
+  if (lastInstall.startsWith("recovery_required: ")) {
+    return {
+      kind: "recovery_required",
+      detail: lastInstall.slice("recovery_required: ".length),
     };
   }
   return { kind: "failed", detail: lastInstall };

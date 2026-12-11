@@ -235,7 +235,7 @@ describe("CoDesk v0.1 Workspace First shell", () => {
 
     const { client, setSnapshot } = createMockClient(
       createStatus({
-        lastInstall: "failed: previous update rolled back",
+        lastInstall: "failed: checksum mismatch",
       }),
     );
 
@@ -243,7 +243,7 @@ describe("CoDesk v0.1 Workspace First shell", () => {
       setSnapshot(
         createStatus({
           previewUpdates: enabled,
-          lastInstall: "failed: previous update rolled back",
+          lastInstall: "failed: checksum mismatch",
         }),
       );
     });
@@ -263,14 +263,31 @@ describe("CoDesk v0.1 Workspace First shell", () => {
       );
     });
 
+    let downloadAttempt = 0;
     vi.mocked(client.downloadUpdate).mockImplementation(async () => {
+      downloadAttempt += 1;
+      if (downloadAttempt === 1) {
+        setSnapshot(
+          createStatus({
+            previewUpdates: true,
+            update: {
+              phase: "downloading",
+              release,
+              receivedBytes: 6 * 1024 * 1024,
+              totalBytes: release.bytes,
+              message: "",
+            },
+          }),
+        );
+        return;
+      }
       setSnapshot(
         createStatus({
           previewUpdates: true,
           update: {
-            phase: "downloading",
+            phase: "ready",
             release,
-            receivedBytes: 6 * 1024 * 1024,
+            receivedBytes: release.bytes,
             totalBytes: release.bytes,
             message: "",
           },
@@ -283,11 +300,11 @@ describe("CoDesk v0.1 Workspace First shell", () => {
         createStatus({
           previewUpdates: true,
           update: {
-            phase: "ready",
+            phase: "cancelled",
             release,
-            receivedBytes: release.bytes,
+            receivedBytes: 0,
             totalBytes: release.bytes,
-            message: "",
+            message: "下载已取消",
           },
         }),
       );
@@ -311,10 +328,9 @@ describe("CoDesk v0.1 Workspace First shell", () => {
     render(<App client={client} activePollMs={60_000} idlePollMs={60_000} />);
 
     expect(
-      await screen.findByText(
-        /上次更新失败并已自动回滚保护：previous update rolled back/,
-      ),
+      await screen.findByText(/上次更新失败：checksum mismatch/),
     ).toBeInTheDocument();
+    expect(screen.queryByText(/自动回滚/)).not.toBeInTheDocument();
 
     const previewCheckbox = screen.getByRole("checkbox", {
       name: /接收预发行版本/,
@@ -337,6 +353,12 @@ describe("CoDesk v0.1 Workspace First shell", () => {
     expect(screen.getByLabelText("50%")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "取消更新" }));
+    expect(await screen.findByText(/已取消 — 下载已取消/)).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "重启并安装" }),
+    ).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "重新下载更新" }));
     const restartBtn = await screen.findByRole("button", {
       name: "重启并安装",
     });
@@ -461,5 +483,50 @@ describe("CoDesk v0.1 Workspace First shell", () => {
     await user.click(screen.getByRole("button", { name: "检查更新" }));
     expect(await screen.findByText("已是最新版本")).toBeInTheDocument();
     expect(screen.queryByText(/当前阶段：/)).not.toBeInTheDocument();
+  });
+
+  it("renders installing, rolled_back, and recovery_required lastInstall contract states", async () => {
+    window.location.hash = "#/system";
+    const { client: installingClient } = createMockClient(
+      createStatus({ lastInstall: "installing" }),
+    );
+    const { unmount } = render(
+      <App client={installingClient} activePollMs={60_000} idlePollMs={60_000} />,
+    );
+    expect(
+      await screen.findByText(/上次更新已开始安装，尚未记录终态/),
+    ).toBeInTheDocument();
+    unmount();
+
+    const { client: rolledBackClient } = createMockClient(
+      createStatus({
+        lastInstall: "rolled_back: ready timeout: restored app",
+      }),
+    );
+    const { unmount: unmountRolledBack } = render(
+      <App client={rolledBackClient} activePollMs={60_000} idlePollMs={60_000} />,
+    );
+    expect(
+      await screen.findByText(
+        /上次更新未完成，原应用与本地数据已恢复：ready timeout: restored app/,
+      ),
+    ).toBeInTheDocument();
+    unmountRolledBack();
+
+    const { client: recoveryClient } = createMockClient(
+      createStatus({
+        lastInstall:
+          "recovery_required: keep /tmp/CoDesk.codesk-backup\nand /tmp/workspace.sqlite.pre-update",
+      }),
+    );
+    render(
+      <App client={recoveryClient} activePollMs={60_000} idlePollMs={60_000} />,
+    );
+    expect(
+      await screen.findByText(/上次更新中断，需要人工检查恢复副本或残留文件/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/\/tmp\/CoDesk\.codesk-backup/),
+    ).toBeInTheDocument();
   });
 });

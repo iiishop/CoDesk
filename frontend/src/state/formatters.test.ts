@@ -51,10 +51,32 @@ describe("formatters and runtime view model", () => {
     expect(labelNodeSource("")).toBe("未匹配");
 
     expect(parseLastInstall("")).toEqual({ kind: "none", detail: "" });
+    expect(parseLastInstall("installing")).toEqual({
+      kind: "installing",
+      detail: "上次更新已开始安装，尚未记录终态。",
+    });
     expect(parseLastInstall("installed").kind).toBe("installed");
-    expect(parseLastInstall("failed: checksum mismatch")).toEqual({
+    expect(parseLastInstall("failed: checksum mismatch: sha256\nline 2")).toEqual({
       kind: "failed",
-      detail: "checksum mismatch",
+      detail: "checksum mismatch: sha256\nline 2",
+    });
+    expect(
+      parseLastInstall("rolled_back: ready timeout: restored app\nbackup ok"),
+    ).toEqual({
+      kind: "rolled_back",
+      detail: "ready timeout: restored app\nbackup ok",
+    });
+    expect(
+      parseLastInstall(
+        "recovery_required: restore failed: C:\\Users\\me\\CoDesk.codesk-backup\nkeep backup",
+      ),
+    ).toEqual({
+      kind: "recovery_required",
+      detail: "restore failed: C:\\Users\\me\\CoDesk.codesk-backup\nkeep backup",
+    });
+    expect(parseLastInstall("unexpected raw status")).toEqual({
+      kind: "failed",
+      detail: "unexpected raw status",
     });
   });
 
