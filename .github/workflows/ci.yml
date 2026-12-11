@@ -37,4 +37,5 @@ jobs:
       - name: Launch CoDesk without Node
         run: |
           go build -tags production -o bin/CoDesk .
-          dbus-run-session -- xvfb-run -a bin/CoDesk --smoke-ui
+          # The hosted runner forbids bwrap user namespace mappings. This test loads only embedded resources.
+          dbus-run-session -- xvfb-run -a env GDK_BACKEND=x11 GTK_A11Y=none WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1 bin/CoDesk --smoke-ui
