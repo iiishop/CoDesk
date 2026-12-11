@@ -210,20 +210,25 @@ func finalizeHandoff(plan handoff, result error) error {
 		// Keep the handoff and payload available for recovery.
 		return result
 	}
+	// Keep the plan and stage directory while any payload still needs cleanup.
+	for _, name := range []string{"unpacked", "ready"} {
+		if err := removeUpdateArtifact(filepath.Join(plan.Stage, name)); err != nil {
+			return cleanupResult(result, err)
+		}
+	}
 	if result == nil {
 		if err := removeUpdateArtifact(filepath.Dir(plan.Archive)); err != nil {
 			return cleanupResult(result, err)
 		}
 	}
+
+	if err := removeUpdateArtifact(filepath.Join(plan.Stage, "plan.json")); err != nil {
+		return cleanupResult(result, err)
+	}
 	if plan.Platform != "windows-x64" {
 		return cleanupResult(result, removeUpdateArtifact(plan.Stage))
 	}
-	// Windows keeps the running helper executable locked. Remove its data and leave the executable.
-	for _, name := range []string{"unpacked", "ready", "plan.json"} {
-		if err := removeUpdateArtifact(filepath.Join(plan.Stage, name)); err != nil {
-			return cleanupResult(result, err)
-		}
-	}
+	// Windows keeps the running helper executable locked.
 	return result
 }
 

@@ -156,62 +156,88 @@ func assertLiveVersion(t *testing.T, live, expected string) {
 }
 
 func TestHandoffCleanupReportsRetainedPayload(t *testing.T) {
-	plan := handoff{Stage: t.TempDir(), Platform: "windows-x64"}
-	payload := filepath.Join(plan.Stage, "unpacked")
-	if err := os.Mkdir(payload, 0700); err != nil {
-		t.Fatal(err)
-	}
-	retained := filepath.Join(payload, "version")
-	if err := os.WriteFile(retained, []byte("candidate"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	planFile := filepath.Join(plan.Stage, "plan.json")
-	if err := os.WriteFile(planFile, []byte("{}"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	preventCleanup(t, retained)
+	for _, platform := range []string{"windows-x64", "macos-arm64"} {
+		t.Run(platform, func(t *testing.T) {
+			plan := handoff{Stage: t.TempDir(), Platform: platform}
+			payload := filepath.Join(plan.Stage, "unpacked")
+			if err := os.Mkdir(payload, 0700); err != nil {
+				t.Fatal(err)
+			}
+			files := map[string]string{
+				filepath.Join(payload, "version"):      "candidate",
+				filepath.Join(plan.Stage, "plan.json"): "{}",
+				filepath.Join(plan.Stage, "ready"):     "2.0.0",
+			}
+			for path, content := range files {
+				if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			retained := filepath.Join(payload, "version")
+			preventCleanup(t, retained)
 
-	startupErr := errors.New("candidate failed")
-	rollback := &installFailure{installationRolledBack, startupErr}
-	err := finalizeHandoff(plan, rollback)
-	assertCleanupResult(t, err, retained, true)
-	if !errors.Is(err, startupErr) {
-		t.Fatalf("cleanup result drops rollback diagnostic: %v", err)
-	}
-	if _, err := os.Stat(planFile); err != nil {
-		t.Fatalf("handoff plan must remain for manual recovery: %v", err)
+			startupErr := errors.New("candidate failed")
+			rollback := &installFailure{installationRolledBack, startupErr}
+			err := finalizeHandoff(plan, rollback)
+			assertCleanupResult(t, err, retained, true)
+			if !errors.Is(err, startupErr) {
+				t.Fatalf("cleanup result drops rollback diagnostic: %v", err)
+			}
+			var cleanupErr *os.PathError
+			if !errors.As(err, &cleanupErr) {
+				t.Fatalf("cleanup result drops filesystem error: %v", err)
+			}
+			for path, want := range files {
+				got, err := os.ReadFile(path)
+				if err != nil || string(got) != want {
+					t.Fatalf("handoff file %s must remain unchanged for manual recovery: got %q, %v", path, got, err)
+				}
+			}
+		})
 	}
 }
 
-func TestSuccessfulWindowsHandoffKeepsOnlyRunningHelper(t *testing.T) {
-	root := t.TempDir()
-	plan := handoff{
-		Stage: filepath.Join(root, ".codesk-update-test"), Platform: "windows-x64",
-		Archive: filepath.Join(root, "download", "CoDesk.zip"),
-	}
-	for _, file := range []string{
-		filepath.Join(plan.Stage, "codesk-updater.exe"),
-		filepath.Join(plan.Stage, "unpacked", "version"),
-		filepath.Join(plan.Stage, "ready"),
-		filepath.Join(plan.Stage, "plan.json"),
-		plan.Archive,
-	} {
-		if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(file, []byte("fixture"), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := finalizeHandoff(plan, nil); err != nil {
-		t.Fatal(err)
-	}
-	left, err := os.ReadDir(plan.Stage)
-	if err != nil || len(left) != 1 || left[0].Name() != "codesk-updater.exe" {
-		t.Fatalf("staged contents = %v, %v; want only the running helper", left, err)
-	}
-	if _, err := os.Stat(filepath.Dir(plan.Archive)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("download was not removed: %v", err)
+func TestSuccessfulHandoffCleansPlatformArtifacts(t *testing.T) {
+	for _, platform := range []string{"windows-x64", "macos-arm64"} {
+		t.Run(platform, func(t *testing.T) {
+			root := t.TempDir()
+			plan := handoff{
+				Stage: filepath.Join(root, ".codesk-update-test"), Platform: platform,
+				Archive: filepath.Join(root, "download", "CoDesk.zip"),
+			}
+			helper := "codesk-updater"
+			if platform == "windows-x64" {
+				helper += ".exe"
+			}
+			for _, file := range []string{
+				filepath.Join(plan.Stage, helper),
+				filepath.Join(plan.Stage, "unpacked", "version"),
+				filepath.Join(plan.Stage, "ready"),
+				filepath.Join(plan.Stage, "plan.json"),
+				plan.Archive,
+			} {
+				if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(file, []byte("fixture"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := installResult(finalizeHandoff(plan, nil)); got != "installed" {
+				t.Fatalf("successful cleanup reported %q", got)
+			}
+			if platform == "windows-x64" {
+				left, err := os.ReadDir(plan.Stage)
+				if err != nil || len(left) != 1 || left[0].Name() != helper {
+					t.Fatalf("staged contents = %v, %v; want only the running helper", left, err)
+				}
+			} else if _, err := os.Stat(plan.Stage); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("stage was not removed: %v", err)
+			}
+			if _, err := os.Stat(filepath.Dir(plan.Archive)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("download was not removed: %v", err)
+			}
+		})
 	}
 }
 
