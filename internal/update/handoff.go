@@ -180,33 +180,33 @@ func Apply(planFile string) error {
 	}
 	state := filepath.Dir(filepath.Dir(plan.Archive))
 	root := filepath.Dir(state)
-	logPath := filepath.Join(state, "last-install-result")
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	if err := waitForExit(ctx, plan.PID); err != nil {
-		os.WriteFile(logPath, []byte("failed: "+err.Error()), 0600)
-		return err
+		return errors.Join(err, writeInstallResult(state, installResult(err)))
 	}
 	guard, err := Guard(root, true)
 	if err != nil {
-		os.WriteFile(logPath, []byte("failed: "+err.Error()), 0600)
-		return err
+		return errors.Join(err, writeInstallResult(state, installResult(err)))
 	}
 	defer guard.Close()
-	if err := os.WriteFile(logPath, []byte("installing"), 0600); err != nil {
+	if err := writeInstallResult(state, installing); err != nil {
 		return err
 	}
 	err = apply(ctx, plan, spec, root)
-	if err != nil {
-		os.WriteFile(logPath, []byte("failed: "+err.Error()), 0600)
-		// If the original is still valid, reopen it to surface the failed update.
-		if validate(plan.Live, spec, plan.Platform, plan.Current) == nil {
-			_ = guard.Close()
-			_ = launch(filepath.Join(plan.Live, spec.executable))
-		}
-	} else {
-		_ = os.WriteFile(logPath, []byte("installed"), 0600)
+	if persistErr := writeInstallResult(state, installResult(err)); persistErr != nil {
+		return errors.Join(err, persistErr)
+	}
+	if installStatus(err) == recoveryRequired {
+		// Keep the handoff and payload for recovery. Opening either version may be unsafe.
+		return err
+	}
+	if err == nil {
 		_ = os.RemoveAll(filepath.Dir(plan.Archive))
+	} else if validate(plan.Live, spec, plan.Platform, plan.Current) == nil {
+		// The original remains usable after a pre-replacement failure or confirmed rollback.
+		_ = guard.Close()
+		err = errors.Join(err, launch(filepath.Join(plan.Live, spec.executable)))
 	}
 	// On Windows the running file remains until the next launch can clean its directory.
 	_ = os.Remove(planFile)
@@ -313,12 +313,4 @@ func Ready(version, target string) error {
 	}
 	_, err = io.WriteString(file, version)
 	return errors.Join(err, file.Close())
-}
-
-func LastResult(root string) string {
-	data, _ := os.ReadFile(filepath.Join(root, "last-install-result"))
-	if len(data) > 4096 {
-		return ""
-	}
-	return string(data)
 }

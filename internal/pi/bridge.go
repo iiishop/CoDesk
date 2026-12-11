@@ -110,7 +110,7 @@ func (b *Bridge) Ping(ctx context.Context) error {
 		Protocol int    `json:"protocol"`
 		SDK      string `json:"sdk"`
 	}
-	if err := b.call(ctx, "ping", nil, &handshake); err != nil {
+	if err := b.call(ctx, "ping", nil, &handshake, nil); err != nil {
 		return err
 	}
 	if handshake.Protocol != 1 || handshake.SDK != "pi" {
@@ -135,9 +135,14 @@ func (b *Bridge) Open(ctx context.Context, session string, revision int64) error
 		b.mu.Unlock()
 		return errors.New("session limit reached")
 	}
-	b.active[session] = revision
 	b.mu.Unlock()
-	return b.call(ctx, "session.open", &ref, nil)
+	return b.call(ctx, "session.open", &ref, nil, func() {
+		// Node can check the revision as soon as it receives the frame.
+		// Once sending begins, missing acknowledgement cannot restore old authority.
+		b.mu.Lock()
+		b.active[session] = revision
+		b.mu.Unlock()
+	})
 }
 
 func (b *Bridge) Abort(ctx context.Context, session string, revision int64) error {
@@ -147,7 +152,7 @@ func (b *Bridge) Abort(ctx context.Context, session string, revision int64) erro
 	if !b.authorized(&ref) {
 		return ErrStaleRevision
 	}
-	return b.call(ctx, "session.abort", &ref, nil)
+	return b.call(ctx, "session.abort", &ref, nil, nil)
 }
 
 func (b *Bridge) reference(session string, revision int64) reference {
@@ -160,9 +165,15 @@ func (b *Bridge) authorized(ref *reference) bool {
 	return ref != nil && ref.Epoch == b.epoch && ref.Revision > 0 && b.active[ref.Session] == ref.Revision
 }
 
-func (b *Bridge) send(message frame) error {
+func (b *Bridge) send(ctx context.Context, message frame, beforeWrite func()) error {
 	b.writeMu.Lock()
 	defer b.writeMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if beforeWrite != nil {
+		beforeWrite()
+	}
 	message.JSONRPC = "2.0"
 	return json.NewEncoder(b.input).Encode(message)
 }
@@ -188,18 +199,18 @@ func (b *Bridge) read(out io.Reader) {
 			}
 		case "revision.check":
 			result, _ := json.Marshal(b.authorized(response.Params))
-			if b.send(frame{ID: response.ID, Result: result}) != nil {
+			if b.send(context.Background(), frame{ID: response.ID, Result: result}, nil) != nil {
 				return
 			}
 		default:
-			if b.send(frame{ID: response.ID, Error: &fault{Code: -32601, Message: "unsupported capability"}}) != nil {
+			if b.send(context.Background(), frame{ID: response.ID, Error: &fault{Code: -32601, Message: "unsupported capability"}}, nil) != nil {
 				return
 			}
 		}
 	}
 }
 
-func (b *Bridge) call(ctx context.Context, method string, params *reference, result any) error {
+func (b *Bridge) call(ctx context.Context, method string, params *reference, result any, beforeWrite func()) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -213,7 +224,7 @@ func (b *Bridge) call(ctx context.Context, method string, params *reference, res
 		delete(b.waiting, id)
 		b.mu.Unlock()
 	}()
-	if err := b.send(frame{ID: id, Method: method, Params: params}); err != nil {
+	if err := b.send(ctx, frame{ID: id, Method: method, Params: params}, beforeWrite); err != nil {
 		return err
 	}
 	select {

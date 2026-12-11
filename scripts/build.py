@@ -57,7 +57,7 @@ def prepare(check):
         content = binding.read_bytes().replace(b"\r\n", b"\n")
         binding.write_bytes(content.rstrip() + b"\n")
     if check:
-        for script in ("lint", "typecheck"):
+        for script in ("lint", "typecheck", "test"):
             run(npm, "run", script, cwd=ROOT / "frontend")
     run(npm, "run", "build", cwd=ROOT / "frontend")
     placeholder.touch()
@@ -130,12 +130,9 @@ def package(platform):
                 if file.is_file():
                     bundle.write(file, file.relative_to(staging).as_posix())
         validate_zip(archive, platform)
-        with tempfile.TemporaryDirectory(prefix="codesk-extracted-") as extracted:
-            with zipfile.ZipFile(archive) as bundle:
-                bundle.extractall(extracted)
-                # Python extractall does not restore POSIX file modes.
-                for item in bundle.infolist():
-                    (Path(extracted) / item.filename).chmod((item.external_attr >> 16) & 0o777)
+        with tempfile.TemporaryDirectory(prefix="codesk-extracted-") as scratch:
+            extracted = Path(scratch) / "payload"
+            run("go", "run", "./scripts/extract-zip", archive, extracted)
             if platform == "macos-arm64":
                 run("codesign", "--verify", "--deep", "--strict", Path(extracted) / outer)
             smoke_exe = Path(extracted) / outer / executable

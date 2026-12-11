@@ -41,12 +41,12 @@ func replaceWorkspace(ctx context.Context, live, staged, data string, ready func
 		for _, journal := range journals {
 			if removeErr := os.Remove(journal); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
 				preserve = true
-				return errors.Join(err, fmt.Errorf("workspace recovery copy remains at %s: %w", backup, removeErr))
+				return &installFailure{recoveryRequired, errors.Join(err, fmt.Errorf("workspace recovery copy remains at %s: %w", backup, removeErr))}
 			}
 		}
 		if restoreErr := os.Rename(backup, db); restoreErr != nil {
 			preserve = true
-			return errors.Join(err, fmt.Errorf("workspace recovery copy remains at %s: %w", backup, restoreErr))
+			return &installFailure{recoveryRequired, errors.Join(err, fmt.Errorf("workspace recovery copy remains at %s: %w", backup, restoreErr))}
 		}
 		return err
 	})

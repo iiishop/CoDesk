@@ -10,27 +10,81 @@ import (
 	"testing"
 )
 
+func TestExtractZipAcceptsDotPrefixedEntries(t *testing.T) {
+	const root = "CoDesk/sidecar/node_modules/"
+	entries := []zipEntry{
+		{root + ".package-lock.json", 0600},
+		{root + ".bin/", os.ModeDir | 0755},
+		{root + ".bin/runner", 0755},
+	}
+	file := fixtureZip(t, entries)
+	dest := filepath.Join(t.TempDir(), "staging")
+	if err := ExtractZip(context.Background(), file, dest); err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range []string{root + ".package-lock.json", root + ".bin/runner"} {
+		body, err := os.ReadFile(filepath.Join(dest, filepath.FromSlash(entry)))
+		if err != nil || string(body) != "fixture" {
+			t.Fatalf("%s: extracted %q, %v", entry, body, err)
+		}
+	}
+}
+
 func TestExtractZipRejectsUnsafeEntries(t *testing.T) {
-	for _, entry := range []string{"../outside", "C:/escape", "dir/escape:stream", "dir/CON.txt", "dir/../escape"} {
-		t.Run(entry, func(t *testing.T) {
-			parent := t.TempDir()
-			file, err := os.Create(filepath.Join(parent, "file.zip"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			archive := zip.NewWriter(file)
-			f, err := archive.Create(entry)
-			if err != nil {
-				t.Fatal(err)
-			}
-			f.Write([]byte("fixture"))
-			archive.Close()
-			file.Close()
-			if err := ExtractZip(context.Background(), file.Name(), filepath.Join(parent, "staging")); err == nil {
+	entries := []zipEntry{
+		{"./", os.ModeDir | 0755},
+		{"../", os.ModeDir | 0755},
+		{"../outside", 0600},
+		{"/outside", 0600},
+		{"C:/escape", 0600},
+		{"dir/escape:stream", 0600},
+		{"dir/CON.txt", 0600},
+		{"dir/../escape", 0600},
+		{"dir/./escape", 0600},
+		{"dir/link", os.ModeSymlink | 0777},
+		{"dir/link/", os.ModeSymlink | 0777},
+	}
+	for _, entry := range entries {
+		t.Run(entry.name, func(t *testing.T) {
+			file := fixtureZip(t, []zipEntry{entry})
+			dest := filepath.Join(t.TempDir(), "staging")
+			if err := ExtractZip(context.Background(), file, dest); err == nil {
 				t.Fatal("unsafe entry was accepted")
 			}
 		})
 	}
+}
+
+type zipEntry struct {
+	name string
+	mode os.FileMode
+}
+
+func fixtureZip(t *testing.T, entries []zipEntry) string {
+	t.Helper()
+	file, err := os.Create(filepath.Join(t.TempDir(), "file.zip"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	archive := zip.NewWriter(file)
+	for _, entry := range entries {
+		header := &zip.FileHeader{Name: entry.name}
+		header.SetMode(entry.mode)
+		writer, err := archive.CreateHeader(header)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasSuffix(entry.name, "/") {
+			if _, err := writer.Write([]byte("fixture")); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := archive.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return file.Name()
 }
 
 func TestChecksumRequiresExactUniqueFile(t *testing.T) {

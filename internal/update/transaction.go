@@ -33,7 +33,7 @@ func replace(ctx context.Context, live, staged string, ready func(context.Contex
 		if err != nil {
 			return err
 		}
-		return fmt.Errorf("previous update backup needs recovery at %s", backup)
+		return &installFailure{recoveryRequired, fmt.Errorf("previous update backup needs recovery at %s", backup)}
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -42,13 +42,28 @@ func replace(ctx context.Context, live, staged string, ready func(context.Contex
 		return err
 	}
 	if err := os.Rename(staged, live); err != nil {
-		return errors.Join(err, os.Rename(backup, live))
+		return restoreApplication(backup, live, err)
 	}
 	if err := ready(ctx); err != nil {
 		if moveErr := os.Rename(live, staged); moveErr != nil {
-			return errors.Join(err, fmt.Errorf("could not move failed install; original remains at %s: %w", backup, moveErr))
+			return &installFailure{recoveryRequired, errors.Join(err,
+				fmt.Errorf("could not move failed install; original remains at %s: %w", backup, moveErr))}
 		}
-		return errors.Join(err, os.Rename(backup, live))
+		return restoreApplication(backup, live, err)
 	}
-	return os.RemoveAll(backup)
+	if err := os.RemoveAll(backup); err != nil {
+		return &installFailure{recoveryRequired, fmt.Errorf("replacement is ready; backup cleanup requires attention at %s: %w", backup, err)}
+	}
+	return nil
+}
+
+func restoreApplication(backup, live string, cause error) error {
+	if err := os.Rename(backup, live); err != nil {
+		return &installFailure{recoveryRequired, errors.Join(cause,
+			fmt.Errorf("could not restore original application; backup remains at %s: %w", backup, err))}
+	}
+	if installStatus(cause) == recoveryRequired {
+		return cause
+	}
+	return &installFailure{installationRolledBack, cause}
 }

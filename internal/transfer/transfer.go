@@ -170,7 +170,7 @@ func ExtractZip(ctx context.Context, file, dest string) error {
 			names[key] = p
 		}
 		target := filepath.Join(dest, filepath.FromSlash(name))
-		if item.FileInfo().IsDir() {
+		if item.Mode().Type() == os.ModeDir {
 			if err := os.MkdirAll(target, 0755); err != nil {
 				return err
 			}
@@ -218,7 +218,7 @@ func safePath(name string) bool {
 		}
 		base := strings.ToUpper(strings.SplitN(part, ".", 2)[0])
 		switch base {
-		case "", "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$":
+		case "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$":
 			return false
 		}
 		if len(base) > 3 && (strings.HasPrefix(base, "COM") || strings.HasPrefix(base, "LPT")) {
