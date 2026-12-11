@@ -46,7 +46,7 @@ func installResult(err error) string {
 	return status + ": " + err.Error()
 }
 
-func writeInstallResult(root, result string) error {
+func writeInstallResult(root, result string) (err error) {
 	result = strings.ToValidUTF8(result, "?")
 	if len(result) > resultLimit {
 		end := resultLimit - 3
@@ -59,7 +59,13 @@ func writeInstallResult(root, result string) error {
 	if err != nil {
 		return err
 	}
-	defer os.Remove(file.Name())
+	defer func() {
+		if err != nil {
+			if removeErr := os.Remove(file.Name()); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+				err = errors.Join(err, removeErr)
+			}
+		}
+	}()
 	_, writeErr := file.WriteString(result)
 	if err := errors.Join(writeErr, file.Sync(), file.Close()); err != nil {
 		return err

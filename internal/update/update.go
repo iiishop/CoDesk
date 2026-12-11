@@ -90,7 +90,9 @@ func (m *Manager) SetPreview(preview bool) error {
 		return errors.New("an update operation is in progress")
 	}
 	if m.preview != preview {
-		m.clearDownload()
+		if err := m.clearDownload(); err != nil {
+			return err
+		}
 		m.preview = preview
 		m.state = Snapshot{Phase: "idle"}
 	}
@@ -101,11 +103,15 @@ func (m *Manager) busy() bool {
 	return m.cancel != nil || m.state.Phase == "installing"
 }
 
-func (m *Manager) clearDownload() {
+func (m *Manager) clearDownload() error {
 	if m.file != "" {
-		os.RemoveAll(filepath.Dir(m.file))
+		if err := removeUpdateArtifact(filepath.Dir(m.file)); err != nil {
+			m.state.Phase, m.state.Message = "failed", err.Error()
+			return err
+		}
 	}
 	m.file, m.digest = "", ""
+	return nil
 }
 
 func (m *Manager) beginCheck(parent context.Context) (context.Context, bool, error) {
@@ -114,7 +120,9 @@ func (m *Manager) beginCheck(parent context.Context) (context.Context, bool, err
 	if m.busy() {
 		return nil, false, errors.New("an update operation is in progress")
 	}
-	m.clearDownload()
+	if err := m.clearDownload(); err != nil {
+		return nil, false, err
+	}
 	m.state = Snapshot{Phase: "checking"}
 	ctx, cancel := context.WithCancel(parent)
 	m.cancel = cancel
@@ -243,7 +251,9 @@ func (m *Manager) beginDownload(parent context.Context) (context.Context, Releas
 		return nil, Release{}, errors.New("no available update to download")
 	}
 	release := *m.state.Release
-	m.clearDownload()
+	if err := m.clearDownload(); err != nil {
+		return nil, Release{}, err
+	}
 	m.state = Snapshot{Phase: "downloading", Release: &release, TotalBytes: release.Bytes}
 	ctx, cancel := context.WithCancel(parent)
 	m.cancel = cancel
@@ -260,7 +270,11 @@ func (m *Manager) Download(parent context.Context) error {
 	defer m.mu.Unlock()
 	if err = m.finish(ctx, err); err != nil {
 		if stage != "" {
-			os.RemoveAll(stage)
+			if cleanupErr := removeUpdateArtifact(stage); cleanupErr != nil {
+				m.file = file
+				err = errors.Join(err, cleanupErr)
+				m.state.Message = err.Error()
+			}
 		}
 		return err
 	}

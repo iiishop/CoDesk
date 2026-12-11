@@ -120,7 +120,7 @@ func prepare(ctx context.Context, plan handoff) (err error) {
 	}
 	defer func() {
 		if err != nil {
-			os.RemoveAll(plan.Stage)
+			err = errors.Join(err, removeUpdateArtifact(plan.Stage))
 		}
 	}()
 	// The helper must live outside the directory it replaces and outside user data on a different volume.
@@ -193,27 +193,38 @@ func Apply(planFile string) error {
 	if err := writeInstallResult(state, installing); err != nil {
 		return err
 	}
-	err = apply(ctx, plan, spec, root)
+	err = finalizeHandoff(plan, apply(ctx, plan, spec, root))
 	if persistErr := writeInstallResult(state, installResult(err)); persistErr != nil {
 		return errors.Join(err, persistErr)
 	}
-	if installStatus(err) == recoveryRequired {
-		// Keep the handoff and payload for recovery. Opening either version may be unsafe.
-		return err
-	}
-	if err == nil {
-		_ = os.RemoveAll(filepath.Dir(plan.Archive))
-	} else if validate(plan.Live, spec, plan.Platform, plan.Current) == nil {
+	if err != nil && installStatus(err) != recoveryRequired && validate(plan.Live, spec, plan.Platform, plan.Current) == nil {
 		// The original remains usable after a pre-replacement failure or confirmed rollback.
 		_ = guard.Close()
 		err = errors.Join(err, launch(filepath.Join(plan.Live, spec.executable)))
 	}
-	// On Windows the running file remains until the next launch can clean its directory.
-	_ = os.Remove(planFile)
-	_ = os.RemoveAll(filepath.Join(plan.Stage, "unpacked"))
-	_ = os.Remove(filepath.Join(plan.Stage, "ready"))
-	_ = os.RemoveAll(plan.Stage)
 	return err
+}
+
+func finalizeHandoff(plan handoff, result error) error {
+	if installStatus(result) == recoveryRequired {
+		// Keep the handoff and payload available for recovery.
+		return result
+	}
+	if result == nil {
+		if err := removeUpdateArtifact(filepath.Dir(plan.Archive)); err != nil {
+			return cleanupResult(result, err)
+		}
+	}
+	if plan.Platform != "windows-x64" {
+		return cleanupResult(result, removeUpdateArtifact(plan.Stage))
+	}
+	// Windows keeps the running helper executable locked. Remove its data and leave the executable.
+	for _, name := range []string{"unpacked", "ready", "plan.json"} {
+		if err := removeUpdateArtifact(filepath.Join(plan.Stage, name)); err != nil {
+			return cleanupResult(result, err)
+		}
+	}
+	return result
 }
 
 func apply(ctx context.Context, plan handoff, spec layout, data string) error {

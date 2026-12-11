@@ -51,10 +51,7 @@ func replace(ctx context.Context, live, staged string, ready func(context.Contex
 		}
 		return restoreApplication(backup, live, err)
 	}
-	if err := os.RemoveAll(backup); err != nil {
-		return &installFailure{recoveryRequired, fmt.Errorf("replacement is ready; backup cleanup requires attention at %s: %w", backup, err)}
-	}
-	return nil
+	return cleanupResult(nil, removeUpdateArtifact(backup))
 }
 
 func restoreApplication(backup, live string, cause error) error {

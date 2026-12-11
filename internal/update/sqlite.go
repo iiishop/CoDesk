@@ -11,7 +11,7 @@ import (
 	"github.com/iiishop/CoDesk/internal/transfer"
 )
 
-func replaceWorkspace(ctx context.Context, live, staged, data string, ready func(context.Context) error) error {
+func replaceWorkspace(ctx context.Context, live, staged, data string, ready func(context.Context) error) (result error) {
 	db := filepath.Join(data, store.Filename)
 	journals := []string{db + "-journal", db + "-wal", db + "-shm"}
 	for _, journal := range journals {
@@ -26,7 +26,7 @@ func replaceWorkspace(ctx context.Context, live, staged, data string, ready func
 	preserve := false
 	defer func() {
 		if !preserve {
-			os.RemoveAll(backupDir)
+			result = cleanupResult(result, removeUpdateArtifact(backupDir))
 		}
 	}()
 	backup := filepath.Join(backupDir, store.Filename)

@@ -73,7 +73,9 @@ func TestDownloadCancelAndTamper(t *testing.T) {
 				if err != nil || m.Snapshot().Phase != "ready" {
 					t.Fatalf("%+v, %v", m.Snapshot(), err)
 				}
-				m.clearDownload()
+				if err := m.clearDownload(); err != nil {
+					t.Fatal(err)
+				}
 			}
 			files, err := os.ReadDir(m.root)
 			if err != nil || len(files) != 0 {
