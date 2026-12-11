@@ -1,0 +1,59 @@
+/* Design tokens decoupled from component structure.
+ * Visual direction for CoDesk v0.1 is pending approval in DEA-713 v2;
+ * these neutral defaults can be replaced cleanly once visual tokens are finalized.
+ */
+:root {
+  color-scheme: light;
+
+  --cd-bg: #f7f8fa;
+  --cd-surface: #ffffff;
+  --cd-surface-subtle: #f1f3f6;
+  --cd-border: #dde2ea;
+  --cd-border-strong: #c5cedb;
+
+  --cd-text: #141923;
+  --cd-text-secondary: #4a5568;
+  --cd-text-muted: #64748b;
+
+  --cd-accent: #1d4ed8;
+  --cd-accent-hover: #1e40af;
+  --cd-accent-soft: #eff6ff;
+  --cd-accent-text: #ffffff;
+
+  --cd-ok-bg: #ecfdf5;
+  --cd-ok-border: #a7f3d0;
+  --cd-ok-text: #065f46;
+
+  --cd-warn-bg: #fffbeb;
+  --cd-warn-border: #fde68a;
+  --cd-warn-text: #92400e;
+
+  --cd-error-bg: #fef2f2;
+  --cd-error-border: #fecaca;
+  --cd-error-text: #991b1b;
+
+  --cd-neutral-bg: #f1f5f9;
+  --cd-neutral-border: #cbd5e1;
+  --cd-neutral-text: #334155;
+
+  --cd-focus-ring: 0 0 0 2px #ffffff, 0 0 0 4px #1d4ed8;
+
+  --cd-radius-sm: 6px;
+  --cd-radius-md: 10px;
+  --cd-radius-pill: 999px;
+
+  --cd-space-1: 4px;
+  --cd-space-2: 8px;
+  --cd-space-3: 12px;
+  --cd-space-4: 16px;
+  --cd-space-5: 20px;
+  --cd-space-6: 24px;
+
+  --cd-sidebar-width: 224px;
+  --cd-topbar-height: 52px;
+
+  --cd-font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --cd-font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
+    monospace;
+}
