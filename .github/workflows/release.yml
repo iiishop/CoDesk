@@ -6,6 +6,11 @@ on:
     tags: ['v*']
   workflow_dispatch:
 
+# A new run replaces an older pending run for its PR. Active runs finish.
+concurrency:
+  group: ${{ format('portable-release-{0}-{1}', github.event_name, github.event.pull_request.number || github.run_id) }}
+  cancel-in-progress: false
+
 permissions:
   contents: read
 
@@ -46,7 +51,7 @@ jobs:
       matrix:
         include:
           - target: macos-arm64
-            runner: macos-15
+            runner: macos-26
           - target: windows-x64
             runner: windows-2025
     runs-on: ${{ matrix.runner }}
