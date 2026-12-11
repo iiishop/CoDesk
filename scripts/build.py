@@ -61,7 +61,7 @@ def prepare(check):
             run(npm, "run", script, cwd=ROOT / "frontend")
     run(npm, "run", "build", cwd=ROOT / "frontend")
     placeholder.touch()
-    run("go", "test", "-count=1", "-v", "./...")
+    run("go", "test", "-count=1", "-v", ".", "./internal/...")
     return wails
 
 def check():
@@ -166,7 +166,7 @@ def validate_zip(file, platform):
             raise ValueError("empty required ZIP member")
         if any(Path(name).name.lower() in {"node", "node.exe"} for name in archive.namelist()):
             raise ValueError("portable archive contains a Node binary")
-    print(f"size gate PASS {file.name} ({size} bytes, allowed 1048576–{MAX_ZIP})")
+    print(f"size gate PASS {file.name} ({size} bytes, allowed 1048576 to {MAX_ZIP})")
 
 def checksums(directory, verify):
     expected = {asset_name(platform) for platform in PLATFORMS} | ({"SHA256SUMS"} if verify else set())

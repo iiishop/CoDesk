@@ -70,7 +70,7 @@ func New(ctx context.Context, root, sidecar, version string, quit func(), ready 
 	if err := os.MkdirAll(root, 0700); err != nil {
 		s.status.StorageError = err.Error()
 	} else {
-		db, err := store.Open(ctx, filepath.Join(root, "workspace.sqlite"))
+		db, err := store.Open(ctx, filepath.Join(root, store.Filename))
 		if err != nil {
 			s.status.StorageError = err.Error()
 		} else {
@@ -325,9 +325,9 @@ func (s *Service) SetPreviewUpdates(enabled bool) error {
 
 func (s *Service) InstallUpdate() error {
 	s.mu.Lock()
-	if s.nodeBusy {
+	if s.nodeBusy || !s.status.SQLiteHealthy || !s.status.FTS5Healthy {
 		s.mu.Unlock()
-		return errors.New("wait for the current Node operation to finish")
+		return errors.New("updates require healthy storage and no Node operation in progress")
 	}
 	if err := s.begin(); err != nil {
 		s.mu.Unlock()

@@ -178,21 +178,30 @@ func Apply(planFile string) error {
 		!samePath(filepath.Dir(plan.Stage), filepath.Dir(plan.Live)) {
 		return errors.New("invalid update handoff")
 	}
-	logPath := filepath.Join(filepath.Dir(filepath.Dir(plan.Archive)), "last-install-result")
-	if err := os.WriteFile(logPath, []byte("installing"), 0600); err != nil {
-		return err
-	}
+	state := filepath.Dir(filepath.Dir(plan.Archive))
+	root := filepath.Dir(state)
+	logPath := filepath.Join(state, "last-install-result")
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	if err := waitForExit(ctx, plan.PID); err != nil {
 		os.WriteFile(logPath, []byte("failed: "+err.Error()), 0600)
 		return err
 	}
-	err = apply(ctx, plan, spec)
+	guard, err := Guard(root, true)
+	if err != nil {
+		os.WriteFile(logPath, []byte("failed: "+err.Error()), 0600)
+		return err
+	}
+	defer guard.Close()
+	if err := os.WriteFile(logPath, []byte("installing"), 0600); err != nil {
+		return err
+	}
+	err = apply(ctx, plan, spec, root)
 	if err != nil {
 		os.WriteFile(logPath, []byte("failed: "+err.Error()), 0600)
 		// If the original is still valid, reopen it to surface the failed update.
 		if validate(plan.Live, spec, plan.Platform, plan.Current) == nil {
+			_ = guard.Close()
 			_ = launch(filepath.Join(plan.Live, spec.executable))
 		}
 	} else {
@@ -207,7 +216,7 @@ func Apply(planFile string) error {
 	return err
 }
 
-func apply(ctx context.Context, plan handoff, spec layout) error {
+func apply(ctx context.Context, plan handoff, spec layout, data string) error {
 	if err := validate(plan.Live, spec, plan.Platform, plan.Current); err != nil {
 		return err
 	}
@@ -223,7 +232,7 @@ func apply(ctx context.Context, plan handoff, spec layout) error {
 		return err
 	}
 	exe := filepath.Join(plan.Live, spec.executable)
-	return replace(ctx, plan.Live, staged, func(ctx context.Context) error {
+	return replaceWorkspace(ctx, plan.Live, staged, data, func(ctx context.Context) error {
 		return launchReady(ctx, exe, filepath.Join(plan.Stage, "ready"), plan.Next)
 	})
 }
@@ -263,6 +272,32 @@ func launchReady(ctx context.Context, exe, marker, version string) error {
 			}
 		}
 	}
+}
+
+// ValidateRestart checks that the helper staged this application and version.
+func ValidateRestart(target, root, exe, version string) error {
+	if !filepath.IsAbs(target) || filepath.Base(target) != "ready" {
+		return errors.New("invalid update readiness marker")
+	}
+	stage := filepath.Dir(target)
+	content, err := os.ReadFile(filepath.Join(stage, "plan.json"))
+	if err != nil {
+		return err
+	}
+	var plan handoff
+	if err := json.Unmarshal(content, &plan); err != nil {
+		return err
+	}
+	spec, err := portableLayout(Platform())
+	if err != nil {
+		return err
+	}
+	if !samePath(plan.Stage, stage) || plan.Next != version ||
+		!samePath(filepath.Join(plan.Live, spec.executable), exe) ||
+		!samePath(filepath.Dir(filepath.Dir(plan.Archive)), filepath.Join(root, "updates")) {
+		return errors.New("invalid update restart plan")
+	}
+	return nil
 }
 
 func Ready(version, target string) error {

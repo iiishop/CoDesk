@@ -243,6 +243,7 @@ func (m *Manager) beginDownload(parent context.Context) (context.Context, Releas
 		return nil, Release{}, errors.New("no available update to download")
 	}
 	release := *m.state.Release
+	m.clearDownload()
 	m.state = Snapshot{Phase: "downloading", Release: &release, TotalBytes: release.Bytes}
 	ctx, cancel := context.WithCancel(parent)
 	m.cancel = cancel

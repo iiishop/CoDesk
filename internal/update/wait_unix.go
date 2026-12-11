@@ -5,6 +5,8 @@ package update
 import (
 	"context"
 	"errors"
+	"golang.org/x/sys/unix"
+	"os"
 	"syscall"
 	"time"
 )
@@ -29,4 +31,16 @@ func waitForExit(ctx context.Context, pid int) error {
 		case <-ticker.C:
 		}
 	}
+}
+
+func lock(file *os.File, exclusive bool) error {
+	mode := unix.LOCK_SH
+	if exclusive {
+		mode = unix.LOCK_EX
+	}
+	err := unix.Flock(int(file.Fd()), mode|unix.LOCK_NB)
+	if errors.Is(err, unix.EWOULDBLOCK) {
+		return ErrWorkspaceBusy
+	}
+	return err
 }

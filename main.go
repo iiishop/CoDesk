@@ -59,6 +59,24 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	exe, err = filepath.EvalSymlinks(exe)
+	if err != nil {
+		return err
+	}
+	var guard *os.File
+	defer func() {
+		if guard != nil {
+			guard.Close()
+		}
+	}()
+	if updateReady == "" {
+		guard, err = update.Guard(root, false)
+	} else {
+		err = update.ValidateRestart(updateReady, root, exe, version)
+	}
+	if err != nil {
+		return err
+	}
 	sidecar := filepath.Join(filepath.Dir(exe), "sidecar", "host.mjs")
 	if runtime.GOOS == "darwin" {
 		sidecar = filepath.Join(filepath.Dir(exe), "..", "Resources", "sidecar", "host.mjs")
@@ -72,7 +90,23 @@ func run() error {
 	}
 	var app *application.App
 	smokeReady := make(chan struct{})
-	ready := func() error { return update.Ready(version, updateReady) }
+	ready := func() error {
+		if updateReady == "" {
+			return nil
+		}
+		if err := update.Ready(version, updateReady); err != nil {
+			return err
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			nextGuard, err := update.Guard(root, false)
+			if !errors.Is(err, update.ErrWorkspaceBusy) || time.Now().After(deadline) {
+				guard = nextGuard
+				return err
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
 	if smoke {
 		ready = func() error { close(smokeReady); return nil }
 	}

@@ -3,6 +3,7 @@ package update
 import (
 	"context"
 	"errors"
+	"os"
 
 	"golang.org/x/sys/windows"
 )
@@ -29,4 +30,16 @@ func waitForExit(ctx context.Context, pid int) error {
 		}
 	}
 	return ctx.Err()
+}
+
+func lock(file *os.File, exclusive bool) error {
+	flags := uint32(windows.LOCKFILE_FAIL_IMMEDIATELY)
+	if exclusive {
+		flags |= windows.LOCKFILE_EXCLUSIVE_LOCK
+	}
+	err := windows.LockFileEx(windows.Handle(file.Fd()), flags, 0, 1, 0, new(windows.Overlapped))
+	if errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
+		return ErrWorkspaceBusy
+	}
+	return err
 }

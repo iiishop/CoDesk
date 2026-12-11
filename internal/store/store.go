@@ -15,6 +15,8 @@ var initial string
 
 var migrations = []string{initial}
 
+const Filename = "workspace.sqlite"
+
 type DB struct{ *sql.DB }
 
 func Open(ctx context.Context, path string) (*DB, error) {
