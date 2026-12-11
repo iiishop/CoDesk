@@ -1,0 +1,141 @@
+name: Portable Release
+
+on:
+  pull_request:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+# A new run replaces an older pending run for its PR. Active runs finish.
+concurrency:
+  group: ${{ format('portable-release-{0}-{1}', github.event_name, github.event.pull_request.number || github.run_id) }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  metadata:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - id: meta
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            version=$(python scripts/build.py meta --tag "$GITHUB_REF_NAME")
+          else
+            version=$(python scripts/build.py meta)
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  test-tag:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: metadata
+    uses: ./.github/workflows/ci.yml
+
+  package:
+    if: |
+      always() && needs.metadata.result == 'success' &&
+      (needs.test-tag.result == 'success' ||
+        (needs.test-tag.result == 'skipped' && github.event_name != 'push'))
+    needs: [metadata, test-tag]
+    name: Package ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: macos-arm64
+            runner: macos-26
+          - target: windows-x64
+            runner: windows-2025
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.12'
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24.24.0
+          cache: npm
+          cache-dependency-path: |
+            frontend/package-lock.json
+            sidecar/package-lock.json
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - run: python scripts/build.py package ${{ matrix.target }}
+        env:
+          CODESK_TEST_OFFICIAL_NODE: '1'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CoDesk-${{ matrix.target }}
+          path: dist/CoDesk-${{ needs.metadata.outputs.version }}-${{ matrix.target }}.zip
+          compression-level: 0
+          if-no-files-found: error
+
+  checksums:
+    if: always() && needs.package.result == 'success'
+    needs: package
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: CoDesk-*
+          path: release-assets
+          merge-multiple: true
+      - name: Validate portable assets and record SHA-256
+        run: |
+          python scripts/build.py checksums release-assets
+          echo '### Portable ZIP checksums' >> "$GITHUB_STEP_SUMMARY"
+          echo '~~~text' >> "$GITHUB_STEP_SUMMARY"
+          cat release-assets/SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
+          echo '~~~' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-assets
+          path: release-assets/*
+          compression-level: 0
+          if-no-files-found: error
+
+  publish:
+    if: |
+      always() && github.event_name == 'push' && github.ref_type == 'tag' &&
+      needs.metadata.result == 'success' && needs.checksums.result == 'success'
+    needs: [metadata, checksums]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.metadata.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: release-assets
+      - name: Publish tag and re-download for verification
+        shell: bash
+        run: |
+          python scripts/build.py meta --tag "$GITHUB_REF_NAME"
+          python scripts/build.py checksums release-assets --verify
+          flags=()
+          if [[ "$VERSION" == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" release-assets/* --verify-tag --title "CoDesk $VERSION" --generate-notes "${flags[@]}"
+          gh release download "$GITHUB_REF_NAME" --dir downloaded
+          python scripts/build.py checksums downloaded --verify

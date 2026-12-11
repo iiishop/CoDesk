@@ -1,0 +1,101 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	_ "embed"
+	"errors"
+	"fmt"
+
+	_ "modernc.org/sqlite"
+)
+
+//go:embed migrations/001-initial.sql
+var initial string
+
+var migrations = []string{initial}
+
+const Filename = "workspace.sqlite"
+
+type DB struct{ *sql.DB }
+
+func Open(ctx context.Context, path string) (*DB, error) {
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	out := &DB{db}
+	if err := out.migrate(ctx); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return out, nil
+}
+
+func (db *DB) migrate(ctx context.Context) error {
+	if _, err := db.ExecContext(ctx, "PRAGMA busy_timeout = 5000"); err != nil {
+		return err
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var current int
+	if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&current); err != nil {
+		return err
+	}
+	if current < 0 || current > len(migrations) {
+		return fmt.Errorf("unsupported workspace schema %d", current)
+	}
+	for i := current; i < len(migrations); i++ {
+		if _, err := tx.ExecContext(ctx, migrations[i]); err != nil {
+			return fmt.Errorf("apply migration %d: %w", i+1, err)
+		}
+		if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", i+1)); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (db *DB) Check(ctx context.Context) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, "INSERT INTO workspace_fts(body) VALUES (?)", "Agent 世界机器人定位")
+	if err != nil {
+		return err
+	}
+	id, err := result.LastInsertId()
+	if err != nil {
+		return err
+	}
+	for _, word := range []string{"agent", "机器人"} {
+		var count int
+		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM workspace_fts WHERE rowid = ? AND workspace_fts MATCH ?", id, word).Scan(&count); err != nil {
+			return err
+		}
+		if count != 1 {
+			return fmt.Errorf("FTS5 query %q returned %d rows", word, count)
+		}
+	}
+	return nil
+}
+
+func (db *DB) Get(ctx context.Context, key string) (string, error) {
+	var value string
+	err := db.QueryRowContext(ctx, "SELECT value FROM settings WHERE key = ?", key).Scan(&value)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	return value, err
+}
+
+func (db *DB) Set(ctx context.Context, key, value string) error {
+	_, err := db.ExecContext(ctx, "INSERT INTO settings VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", key, value)
+	return err
+}

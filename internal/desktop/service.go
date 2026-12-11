@@ -1,0 +1,348 @@
+package desktop
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/iiishop/CoDesk/internal/noderuntime"
+	"github.com/iiishop/CoDesk/internal/pi"
+	"github.com/iiishop/CoDesk/internal/store"
+	"github.com/iiishop/CoDesk/internal/update"
+)
+
+type Status struct {
+	Version        string             `json:"version"`
+	OS             string             `json:"os"`
+	Architecture   string             `json:"architecture"`
+	SQLiteHealthy  bool               `json:"sqliteHealthy"`
+	FTS5Healthy    bool               `json:"fts5Healthy"`
+	StorageError   string             `json:"storageError"`
+	Node           noderuntime.Status `json:"node"`
+	NodeInstall    NodeInstallation   `json:"nodeInstall"`
+	PiState        string             `json:"piState"`
+	PiError        string             `json:"piError"`
+	PreviewUpdates bool               `json:"previewUpdates"`
+	Update         update.Snapshot    `json:"update"`
+	LastInstall    string             `json:"lastInstall"`
+}
+
+type NodeInstallation struct {
+	Phase         string `json:"phase"`
+	ReceivedBytes int64  `json:"receivedBytes"`
+	TotalBytes    int64  `json:"totalBytes"`
+	Message       string `json:"message"`
+}
+
+type Service struct {
+	ctx     context.Context
+	root    string
+	sidecar string
+	db      *store.DB
+	updater *update.Manager
+	http    *http.Client
+	quit    func()
+	ready   func() error
+
+	mu         sync.Mutex
+	status     Status
+	bridge     *pi.Bridge
+	nodeBusy   bool
+	nodeCancel context.CancelFunc
+	installing bool
+	closed     bool
+	readySent  bool
+	jobs       sync.WaitGroup
+}
+
+func New(ctx context.Context, root, sidecar, version string, quit func(), ready func() error) (*Service, func(bool), func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	client := &http.Client{Timeout: 2 * time.Minute}
+	s := &Service{ctx: ctx, root: root, sidecar: sidecar, http: client, quit: quit, ready: ready,
+		status: Status{Version: version, OS: runtime.GOOS, Architecture: runtime.GOARCH,
+			Node: noderuntime.Status{State: "missing"}, PiState: "offline", NodeInstall: NodeInstallation{Phase: "idle"}}}
+	if err := os.MkdirAll(root, 0700); err != nil {
+		s.status.StorageError = err.Error()
+	} else {
+		db, err := store.Open(ctx, filepath.Join(root, store.Filename))
+		if err != nil {
+			s.status.StorageError = err.Error()
+		} else {
+			s.db = db
+			s.status.SQLiteHealthy = true
+			if err := db.Check(ctx); err != nil {
+				s.status.StorageError = err.Error()
+			} else {
+				s.status.FTS5Healthy = true
+			}
+			preview, _ := db.Get(ctx, "updates.preview")
+			s.status.PreviewUpdates = preview == "true"
+		}
+	}
+	s.updater = update.New(filepath.Join(root, "updates"), version, s.status.PreviewUpdates, client)
+	start := func(offline bool) {
+		if offline {
+			return
+		}
+		s.jobs.Add(2)
+		go func() {
+			defer s.jobs.Done()
+			_ = s.RefreshNode()
+		}()
+		go func() {
+			defer s.jobs.Done()
+			_ = s.CheckUpdate()
+		}()
+	}
+	closeService := func() {
+		s.mu.Lock()
+		s.closed = true
+		s.mu.Unlock()
+		cancel()
+		s.jobs.Wait()
+		if s.bridge != nil {
+			s.bridge.Close()
+		}
+		if s.db != nil {
+			s.db.Close()
+		}
+	}
+	return s, start, closeService
+}
+
+func (s *Service) GetStatus() Status {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	view := s.status
+	if s.bridge != nil && !s.bridge.Alive() && view.PiState == "ready" {
+		view.PiState = "offline"
+	}
+	view.Update = s.updater.Snapshot()
+	view.LastInstall = update.LastResult(filepath.Join(s.root, "updates"))
+	return view
+}
+
+// MarkReady is called after the web frontend has loaded and read the backend status.
+func (s *Service) MarkReady() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.readySent || s.ready == nil {
+		return nil
+	}
+	if !s.status.SQLiteHealthy || !s.status.FTS5Healthy {
+		return errors.New("storage health check failed")
+	}
+	if err := s.ready(); err != nil {
+		return err
+	}
+	s.readySent = true
+	return nil
+}
+
+func (s *Service) begin() error {
+	if s.closed || s.installing {
+		return errors.New("CoDesk is closing for update")
+	}
+	s.jobs.Add(1)
+	return nil
+}
+
+func (s *Service) beginNode(install bool) (context.Context, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.nodeBusy {
+		return nil, errors.New("a Node operation is in progress")
+	}
+	if err := s.begin(); err != nil {
+		return nil, err
+	}
+	s.nodeBusy = true
+	if !install {
+		return s.ctx, nil
+	}
+	ctx, cancel := context.WithCancel(s.ctx)
+	s.nodeCancel = cancel
+	s.status.NodeInstall = NodeInstallation{Phase: "downloading"}
+	return ctx, nil
+}
+
+func (s *Service) endNode() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.nodeBusy = false
+	if s.nodeCancel != nil {
+		s.nodeCancel()
+		s.nodeCancel = nil
+	}
+	s.jobs.Done()
+}
+
+func (s *Service) RefreshNode() error {
+	ctx, err := s.beginNode(false)
+	if err != nil {
+		return err
+	}
+	defer s.endNode()
+	return s.refreshNode(ctx)
+}
+
+func (s *Service) SetNodePath(path string) error {
+	path = strings.TrimSpace(path)
+	if path != "" && !filepath.IsAbs(path) {
+		return errors.New("enter an absolute Node executable path")
+	}
+	ctx, err := s.beginNode(false)
+	if err != nil {
+		return err
+	}
+	defer s.endNode()
+	if s.db == nil {
+		return errors.New("workspace settings are unavailable")
+	}
+	if err := s.db.Set(ctx, "node.path", path); err != nil {
+		return err
+	}
+	return s.refreshNode(ctx)
+}
+
+func (s *Service) refreshNode(ctx context.Context) error {
+	var manual string
+	if s.db != nil {
+		var err error
+		manual, err = s.db.Get(ctx, "node.path")
+		if err != nil {
+			return err
+		}
+	}
+	node := noderuntime.Probe(ctx, manual, filepath.Join(s.root, "node"))
+	s.mu.Lock()
+	previous := s.bridge
+	s.bridge = nil
+	s.status.Node = node
+	s.status.PiState, s.status.PiError = "offline", ""
+	if node.State == "ready" {
+		s.status.PiState = "starting"
+	}
+	s.mu.Unlock()
+	if previous != nil {
+		previous.Close()
+	}
+	if node.State != "ready" {
+		return ctx.Err()
+	}
+	bounded, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	bridge, err := pi.Start(bounded, node.Path, s.sidecar, filepath.Join(s.root, "pi"))
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err != nil {
+		s.status.PiState, s.status.PiError = "failed", err.Error()
+		return err
+	}
+	s.bridge, s.status.PiState = bridge, "ready"
+	return nil
+}
+
+func (s *Service) InstallNode() error {
+	ctx, err := s.beginNode(true)
+	if err != nil {
+		return err
+	}
+	defer s.endNode()
+	err = noderuntime.Install(ctx, s.http, filepath.Join(s.root, "node"), func(received, total int64) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.status.NodeInstall.ReceivedBytes, s.status.NodeInstall.TotalBytes = received, total
+	})
+	if err == nil {
+		s.mu.Lock()
+		s.status.NodeInstall.Phase = "connecting"
+		s.mu.Unlock()
+		// Publication completed. Refresh independently of cancellation of the transfer.
+		err = s.refreshNode(s.ctx)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.status.NodeInstall.Phase = "ready"
+	if err != nil {
+		s.status.NodeInstall.Phase, s.status.NodeInstall.Message = "failed", err.Error()
+		if errors.Is(err, context.Canceled) {
+			s.status.NodeInstall.Phase = "cancelled"
+		}
+	}
+	return err
+}
+
+func (s *Service) CancelNodeInstall() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.nodeCancel != nil {
+		s.nodeCancel()
+	}
+}
+
+func (s *Service) runUpdate(f func(context.Context) error) error {
+	s.mu.Lock()
+	err := s.begin()
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	defer s.jobs.Done()
+	return f(s.ctx)
+}
+
+func (s *Service) CheckUpdate() error    { return s.runUpdate(s.updater.Check) }
+func (s *Service) DownloadUpdate() error { return s.runUpdate(s.updater.Download) }
+func (s *Service) CancelUpdate()         { s.updater.Cancel() }
+
+func (s *Service) SetPreviewUpdates(enabled bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.installing || s.db == nil {
+		return errors.New("update settings are unavailable")
+	}
+	previous := s.status.PreviewUpdates
+	if err := s.updater.SetPreview(enabled); err != nil {
+		return err
+	}
+	value := "false"
+	if enabled {
+		value = "true"
+	}
+	if err := s.db.Set(s.ctx, "updates.preview", value); err != nil {
+		return errors.Join(err, s.updater.SetPreview(previous))
+	}
+	s.status.PreviewUpdates = enabled
+	return nil
+}
+
+func (s *Service) InstallUpdate() error {
+	s.mu.Lock()
+	if s.nodeBusy || !s.status.SQLiteHealthy || !s.status.FTS5Healthy {
+		s.mu.Unlock()
+		return errors.New("updates require healthy storage and no Node operation in progress")
+	}
+	if err := s.begin(); err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	s.installing = true
+	s.mu.Unlock()
+	err := s.updater.Install(s.ctx)
+	s.jobs.Done()
+	if err != nil {
+		s.mu.Lock()
+		s.installing = false
+		s.mu.Unlock()
+		return err
+	}
+	s.quit()
+	return nil
+}
