@@ -861,9 +861,13 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
           throw new Error(
             "revision_conflict: cannot delete work item in submission_unknown phase",
           );
+        const now = new Date().toISOString();
         for (const w of workItems) {
-          if (w.blockedBy)
+          if (w.blockedBy && w.blockedBy.some((b) => b.id === ref.id)) {
             w.blockedBy = w.blockedBy.filter((b) => b.id !== ref.id);
+            w.ref = { ...w.ref, revision: w.ref.revision + 1 };
+            w.updatedAt = now;
+          }
         }
         delete externalExecutions[ref.id];
       }

@@ -1228,7 +1228,7 @@
   display: inline-block;
   height: 30px;
   line-height: 30px;
-  max-width: 176px;
+  max-width: 220px;
   padding: 0 10px;
   border-radius: var(--cd-radius-pill);
   background: var(--cd-accent-soft);

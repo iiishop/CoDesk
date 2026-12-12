@@ -1220,6 +1220,8 @@ describe("CoDesk M3 Work Items & Multica UI", () => {
     expect(
       screen.queryByRole("button", { name: "已关联外部" }),
     ).not.toBeInTheDocument();
+    // Context pill must never expose raw internal work item ID
+    expect(screen.queryByText(/wi_zero/)).not.toBeInTheDocument();
     unmount2();
 
     // 3. Multi-connector cards (2 connectors, including null capabilities)
@@ -1387,5 +1389,287 @@ describe("CoDesk M3 Work Items & Multica UI", () => {
     ).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "打开这项工作" }));
     expect(await screen.findByDisplayValue("季度预算评审准备")).toBeInTheDocument();
+  });
+
+  it("retains mixed local and external events when opening full work-item timeline while excluding other work items", async () => {
+    const user = userEvent.setup();
+    window.location.hash = "#/workitems";
+    const wi = makeWorkItem({
+      ref: { kind: "work_item", id: "wi_mix", revision: 5 },
+      providerId: "multica",
+      externalPhase: "linked",
+    });
+    const { client } = createMockWorkspaceClient({ workItems: [wi] });
+    const events = [
+      ...Array.from({ length: 6 }, (_, i) => ({
+        id: `ev_mix_${i}`,
+        workItemId: "wi_mix",
+        title: "混合来源工作项进展",
+        sourceKey: `sk_mix_${i}`,
+        schemaVersion: 1,
+        providerId: i === 0 ? "multica" : "local",
+        sourceType: i === 0 ? "execution" : "work_item",
+        kind: "change",
+        subjectType: i === 0 ? "external" : "work_item",
+        subjectId: i === 0 ? "ext_1" : "wi_mix",
+        revision: i || 2,
+        snapshot: "{}",
+        occurredAt: 1765512000 + i,
+        receivedAt: 1765512000 + i,
+        outcome: "triggered",
+      })),
+      {
+        id: "ev_other_wi",
+        workItemId: "wi_other",
+        title: "其他工作项事件不应混入",
+        sourceKey: "sk_other",
+        schemaVersion: 1,
+        providerId: "local",
+        sourceType: "work_item",
+        kind: "change",
+        subjectType: "work_item",
+        subjectId: "wi_other",
+        revision: 1,
+        snapshot: "{}",
+        occurredAt: 1765512999,
+        receivedAt: 1765512999,
+        outcome: "triggered",
+      },
+    ];
+    const mock = createMockEventClient({ events });
+
+    render(
+      <App
+        client={createDesktopClient()}
+        workspaceClient={client}
+        eventClient={mock.client}
+        activePollMs={60_000}
+        idlePollMs={60_000}
+      />,
+    );
+
+    await user.click(await screen.findByRole("button", { name: /事件脉络 · 6/ }));
+    await user.click(await screen.findByText("在事件脉络中查看全部 6 条"));
+    await waitFor(() => expect(window.location.hash).toContain("timeline"));
+    await waitFor(() => {
+      expect(screen.getAllByText("混合来源工作项进展")).toHaveLength(6);
+    });
+    expect(
+      screen.queryByText("其他工作项事件不应混入"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("guards connector save and remove against stale refreshes started mid-write and preserves config on single-card read error", async () => {
+    const user = userEvent.setup();
+    window.location.hash = "#/system#system-connectors";
+    const { client } = createMockWorkspaceClient();
+    const realSave = client.saveConnectorConfig;
+    const realGet = client.getConnectorConfig;
+
+    const pendingSaves: Array<() => void> = [];
+    const pendingReads: Array<() => void> = [];
+    let writeInFlight = false;
+    let failNextRead = false;
+
+    client.saveConnectorConfig = vi.fn(async (providerId, config) => {
+      writeInFlight = true;
+      await new Promise<void>((r) => {
+        pendingSaves.push(r);
+      });
+      await realSave(providerId, config);
+      writeInFlight = false;
+    });
+    client.getConnectorConfig = vi.fn(async (id: string) => {
+      if (failNextRead) {
+        failNextRead = false;
+        throw new Error("transient_read_error");
+      }
+      const val = await realGet(id);
+      if (writeInFlight) {
+        await new Promise<void>((r) => {
+          pendingReads.push(r);
+        });
+      }
+      return val;
+    });
+
+    render(
+      <App
+        client={createDesktopClient()}
+        workspaceClient={client}
+        eventClient={createMockEventClient().client}
+        activePollMs={60_000}
+        idlePollMs={60_000}
+      />,
+    );
+
+    await screen.findByRole("heading", { name: "外部连接" });
+    const section = within(document.getElementById("system-connectors")!);
+
+    // Save with concurrent refresh reading old empty config
+    await user.click(await section.findByRole("button", { name: "配置连接" }));
+    await user.type(section.getByLabelText("工作区标识"), WS_UUID);
+    await user.type(section.getByLabelText("默认项目标识"), PROJ_UUID);
+    await user.click(section.getByRole("button", { name: "保存配置" }));
+    await user.click(section.getByRole("button", { name: "刷新" }));
+    await waitFor(() => expect(pendingReads.length).toBeGreaterThan(0));
+
+    pendingSaves.splice(0).forEach((fn) => fn());
+    await screen.findByText(/「Multica」配置已保存/);
+    expect((await realGet("multica")).project).toBe(PROJ_UUID);
+
+    pendingReads.splice(0).forEach((fn) => fn());
+    await waitFor(() =>
+      expect(section.getByRole("button", { name: "刷新" })).toBeEnabled(),
+    );
+    expect(section.getByText("已配置 · 待检测")).toBeInTheDocument();
+
+    // Transient single-card read failure must NOT reset card to 未启用
+    failNextRead = true;
+    await user.click(section.getByRole("button", { name: "刷新" }));
+    expect(
+      await section.findByText(/部分连接器配置读取失败/),
+    ).toBeInTheDocument();
+    expect(section.getByText("已配置 · 待检测")).toBeInTheDocument();
+
+    // Remove path with concurrent refresh reading old saved config must NOT undo removal
+    await user.click(section.getByRole("button", { name: "移除配置" }));
+    await user.click(section.getByRole("button", { name: "确认移除" }));
+    await user.click(section.getByRole("button", { name: "刷新" }));
+    await waitFor(() => expect(pendingReads.length).toBeGreaterThan(0));
+
+    pendingSaves.splice(0).forEach((fn) => fn());
+    await screen.findByText(/已移除「Multica」连接配置/);
+    pendingReads.splice(0).forEach((fn) => fn());
+    await waitFor(() =>
+      expect(section.getByRole("button", { name: "刷新" })).toBeEnabled(),
+    );
+    expect(section.getByText("未启用")).toBeInTheDocument();
+  });
+
+  it("increments dependent work item revision when deleting a blocker in mock so stale dispatch fails and re-prepare succeeds", async () => {
+    const blocker = makeWorkItem({
+      ref: { kind: "work_item", id: "wi_blocker", revision: 1 },
+      title: "前置阻塞项",
+    });
+    const dep = makeWorkItem({
+      ref: { kind: "work_item", id: "wi_dep", revision: 1 },
+      title: "受阻依赖项",
+      blockedBy: [blocker.ref],
+    });
+    const unrelated = makeWorkItem({
+      ref: { kind: "work_item", id: "wi_unrelated", revision: 1 },
+      title: "无关事项",
+    });
+    const { client } = createMockWorkspaceClient({
+      workItems: [dep, blocker, unrelated],
+      connectorConfigs: {
+        multica: { workspace: WS_UUID, project: PROJ_UUID, path: "" },
+      },
+    });
+
+    const preview = await client.prepareExternalDispatch("multica", {
+      ref: dep.ref,
+      title: "Review",
+      project: PROJ_UUID,
+      description: "",
+      assignee: "",
+    });
+    await client.deleteObject(blocker.ref);
+
+    const currentDep = await client.getWorkItem(dep.ref.id);
+    expect(currentDep.blockedBy).toHaveLength(0);
+    expect(currentDep.ref.revision).toBe(2);
+
+    const currentUnrelated = await client.getWorkItem(unrelated.ref.id);
+    expect(currentUnrelated.ref.revision).toBe(1);
+
+    await expect(
+      client.confirmExternalDispatch("multica", preview.operationId, true),
+    ).rejects.toThrow(/revision_conflict/);
+
+    // Re-prepare with updated revision 2 succeeds
+    const refreshedPreview = await client.prepareExternalDispatch("multica", {
+      ref: currentDep.ref,
+      title: "Review v2",
+      project: PROJ_UUID,
+      description: "",
+      assignee: "",
+    });
+    const confirmed = await client.confirmExternalDispatch(
+      "multica",
+      refreshedPreview.operationId,
+      true,
+    );
+    expect(confirmed.phase).toBe("linked");
+  });
+
+  it("discards stale cross-item loadItemEvents responses when switching work items", async () => {
+    const user = userEvent.setup();
+    const a = makeWorkItem({
+      ref: { kind: "work_item", id: "wi_a_late", revision: 1 },
+      title: "事项甲",
+    });
+    const b = makeWorkItem({
+      ref: { kind: "work_item", id: "wi_b_active", revision: 1 },
+      title: "事项乙",
+    });
+    window.location.hash = "#/workitems?item=wi_a_late";
+    const { client } = createMockWorkspaceClient({ workItems: [a, b] });
+    const mock = createMockEventClient({
+      events: [a, b].map((w, i) => ({
+        id: `ev_cross_${i}`,
+        workItemId: w.ref.id,
+        title: `事件-${w.title}`,
+        sourceKey: `sk_cross_${i}`,
+        schemaVersion: 1,
+        providerId: "local",
+        sourceType: "work_item",
+        kind: "change",
+        subjectType: "work_item",
+        subjectId: w.ref.id,
+        revision: 1,
+        snapshot: "{}",
+        occurredAt: 1765512000 + i,
+        receivedAt: 1765512000 + i,
+        outcome: "triggered",
+      })),
+    });
+    const realRead = mock.client.workItemEvents;
+    const releases: Array<() => void> = [];
+    mock.client.workItemEvents = vi.fn(async (id: string) => {
+      const val = await realRead(id);
+      if (id === a.ref.id) {
+        await new Promise<void>((r) => {
+          releases.push(r);
+        });
+      }
+      return val;
+    });
+
+    render(
+      <App
+        client={createDesktopClient()}
+        workspaceClient={client}
+        eventClient={mock.client}
+        activePollMs={60_000}
+        idlePollMs={60_000}
+      />,
+    );
+
+    await waitFor(() => expect(releases.length).toBeGreaterThan(0));
+    await user.click(screen.getByText("事项乙"));
+    await screen.findByDisplayValue("事项乙");
+    await user.click(await screen.findByRole("button", { name: /事件脉络 · 1/ }));
+    await waitFor(() =>
+      expect(mock.client.trace).toHaveBeenCalledWith("ev_cross_1"),
+    );
+
+    // Release delayed response for A; B must stay intact and Trace(ev_cross_0) must never fire
+    for (const r of releases) r();
+    await waitFor(() => {
+      expect(screen.getByDisplayValue("事项乙")).toBeInTheDocument();
+    });
+    expect(mock.client.trace).not.toHaveBeenCalledWith("ev_cross_0");
   });
 });

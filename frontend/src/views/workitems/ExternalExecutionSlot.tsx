@@ -9,6 +9,7 @@ import type { Item as WorkItem } from "../../../bindings/github.com/iiishop/CoDe
 import { CopyButton } from "../../components/CopyButton";
 import {
   BranchPrIcon,
+  ChevronDownIcon,
   CloseIcon,
   DispatchIcon,
   ExternalLinkIcon,
@@ -1372,7 +1373,13 @@ export function ExternalExecutionSlot({
           aria-controls={techDrawerId}
           onClick={() => setTechOpen((prev) => !prev)}
         >
-          {techOpen ? "收起技术明细" : "查看技术明细"}
+          <span>{techOpen ? "收起技术明细" : "查看技术明细"}</span>
+          <ChevronDownIcon
+            size={12}
+            style={{
+              transform: techOpen ? "rotate(180deg)" : undefined,
+            }}
+          />
         </button>
         <div
           id={techDrawerId}

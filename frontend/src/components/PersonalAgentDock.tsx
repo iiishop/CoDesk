@@ -394,8 +394,8 @@ export function PersonalAgentDock({
         onToast?.({
           title:
             kind === "meeting_brief"
-              ? "请先在「组织与记忆」打开一位人物档案"
-              : "请先打开一条交流记录或一篇 Markdown 文档",
+              ? "请先在「组织与人」打开一位人物档案"
+              : "请先打开一条交流记录或一篇本地文档",
           tone: "warn",
         });
         return;
@@ -565,7 +565,7 @@ export function PersonalAgentDock({
         onToast?.({
           title:
             updated.kind === "document"
-              ? "会前简报已存为本地 Markdown 文档"
+              ? "会前简报已存为本地文档"
               : "已接受并写入本地数据库",
           tone: "ok",
         });
@@ -656,8 +656,25 @@ export function PersonalAgentDock({
     activeRun?.kind === "meeting_brief" ||
     (proposals.length === 1 && proposals[0].kind === "document");
 
+  const fallbackContextLabel = (kind: string): string => {
+    switch (kind) {
+      case "work_item":
+        return "当前工作事项";
+      case "entity":
+        return "当前档案";
+      case "document":
+        return "当前文档";
+      case "exchange":
+        return "当前交流";
+      default:
+        return "当前对象";
+    }
+  };
+
   const contextPillText = contextSnapshot?.ref.kind
-    ? `当前：${contextSnapshot.label || contextSnapshot.ref.id}`
+    ? contextSnapshot.label
+      ? `当前：${contextSnapshot.label}`
+      : fallbackContextLabel(contextSnapshot.ref.kind)
     : "全局工作空间";
 
   const quickChip =
@@ -1452,8 +1469,8 @@ export function PersonalAgentDock({
               }}
               placeholder={
                 isAgentReady
-                  ? "描述刚结束的交流，或向 Agent 提问…"
-                  : "离线模式 · 按 ⌘K 搜索本地记录，或点击配置 Agent"
+                  ? "描述刚结束的交流，或向智能助理提问…"
+                  : "离线模式 · 按 ⌘K 搜索本地记录，或点击配置智能助理"
               }
             />
 

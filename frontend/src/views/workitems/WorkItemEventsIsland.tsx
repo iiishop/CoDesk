@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Metadata as ConnectorMetadata } from "../../../bindings/github.com/iiishop/CoDesk/internal/connector/models";
 import { CopyButton } from "../../components/CopyButton";
-import { HistoryIcon } from "../../components/Icons";
+import { ChevronDownIcon, HistoryIcon } from "../../components/Icons";
 import {
   eventOutcomeBadgeClass,
   formatNaturalTime,
@@ -194,6 +194,15 @@ export function WorkItemEventsIsland({
     return `外部同步 · ${name}`;
   };
 
+  const openWorkItemTimeline = () => {
+    onNavigate("inbox", {
+      params: {
+        tab: "timeline",
+        workItemId,
+      },
+    });
+  };
+
   const drawerId = `wi-events-drawer-${workItemId}`;
 
   return (
@@ -227,15 +236,7 @@ export function WorkItemEventsIsland({
           <button
             type="button"
             className="cd-btn cd-btn--ghost cd-btn--sm"
-            onClick={() =>
-              onNavigate("inbox", {
-                params: {
-                  tab: "timeline",
-                  subjectType: "work_item",
-                  subjectId: workItemId,
-                },
-              })
-            }
+            onClick={openWorkItemTimeline}
           >
             去事件脉络查看
           </button>
@@ -339,7 +340,17 @@ export function WorkItemEventsIsland({
                               }))
                             }
                           >
-                            {techOpen ? "收起技术明细" : "查看技术明细"}
+                            <span>
+                              {techOpen ? "收起技术明细" : "查看技术明细"}
+                            </span>
+                            <ChevronDownIcon
+                              size={12}
+                              style={{
+                                transform: techOpen
+                                  ? "rotate(180deg)"
+                                  : undefined,
+                              }}
+                            />
                           </button>
                         </div>
 
@@ -433,15 +444,7 @@ export function WorkItemEventsIsland({
                       <button
                         type="button"
                         className="cd-btn cd-btn--ghost cd-btn--sm"
-                        onClick={() =>
-                          onNavigate("inbox", {
-                            params: {
-                              tab: "timeline",
-                              subjectType: "work_item",
-                              subjectId: workItemId,
-                            },
-                          })
-                        }
+                        onClick={openWorkItemTimeline}
                       >
                         在事件脉络中查看全部 {events.length} 条
                       </button>

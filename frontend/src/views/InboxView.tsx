@@ -142,6 +142,7 @@ export function InboxView({
   const kindParam = parsedParams.get("kind") ?? "";
   const subjectTypeParam = parsedParams.get("subjectType") ?? "";
   const subjectIdParam = parsedParams.get("subjectId") ?? "";
+  const workItemIdParam = parsedParams.get("workItemId") ?? "";
   const targetTypeParam = parsedParams.get("targetType") ?? "";
   const targetIdParam = parsedParams.get("targetId") ?? "";
   const focusEventId = parsedParams.get("event") ?? "";
@@ -230,23 +231,35 @@ export function InboxView({
     void loadInboxData();
   }, [loadInboxData, eventsTick]);
 
-  // Load filtered timeline
+  // Load filtered timeline (uses WorkItemEvents when scoped to a workItemId so mixed local+external events are preserved)
   const loadTimelineData = useCallback(async () => {
     setLoadingTimeline(true);
     setTimelineError("");
     try {
-      const filter = {
-        ...emptyEventFilter(),
-        providerId: providerParam,
-        sourceType: sourceTypeParam,
-        kind: kindParam,
-        subjectType: subjectTypeParam,
-        subjectId: subjectIdParam,
-        outcome: outcomeParam,
-        targetType: targetTypeParam && targetIdParam ? targetTypeParam : "",
-        targetId: targetTypeParam && targetIdParam ? targetIdParam : "",
-      };
-      const rows = await eventClient.timeline(filter);
+      let rows: Event[];
+      if (workItemIdParam) {
+        const allForWorkItem = await eventClient.workItemEvents(workItemIdParam);
+        rows = allForWorkItem.filter((ev) => {
+          if (providerParam && ev.providerId !== providerParam) return false;
+          if (sourceTypeParam && ev.sourceType !== sourceTypeParam) return false;
+          if (kindParam && ev.kind !== kindParam) return false;
+          if (outcomeParam && ev.outcome !== outcomeParam) return false;
+          return true;
+        });
+      } else {
+        const filter = {
+          ...emptyEventFilter(),
+          providerId: providerParam,
+          sourceType: sourceTypeParam,
+          kind: kindParam,
+          subjectType: subjectTypeParam,
+          subjectId: subjectIdParam,
+          outcome: outcomeParam,
+          targetType: targetTypeParam && targetIdParam ? targetTypeParam : "",
+          targetId: targetTypeParam && targetIdParam ? targetIdParam : "",
+        };
+        rows = await eventClient.timeline(filter);
+      }
       setTimelineEvents(rows);
       setVisibleCount((prev) => {
         if (focusEventId) {
@@ -262,6 +275,7 @@ export function InboxView({
     }
   }, [
     eventClient,
+    workItemIdParam,
     providerParam,
     sourceTypeParam,
     kindParam,
@@ -579,6 +593,7 @@ export function InboxView({
       providerParam ||
       sourceTypeParam ||
       kindParam ||
+      workItemIdParam ||
       subjectTypeParam ||
       subjectIdParam ||
       targetTypeParam ||
@@ -952,6 +967,26 @@ export function InboxView({
               <option value="notification">通知通道</option>
               {hasExternalEvents && <option value="change">外部进展变化</option>}
             </select>
+
+            {workItemIdParam && (
+              <span className="cd-filter-chip">
+                <span>关联对象：工作事项（含外部同步）</span>
+                <button
+                  type="button"
+                  className="cd-filter-chip-close"
+                  aria-label="清除工作事项筛选"
+                  onClick={() =>
+                    updateRouteParams({
+                      tab: "timeline",
+                      workItemId: undefined,
+                      event: undefined,
+                    })
+                  }
+                >
+                  <CloseIcon size={12} />
+                </button>
+              </span>
+            )}
 
             {subjectTypeParam && subjectIdParam && (
               <span className="cd-filter-chip">

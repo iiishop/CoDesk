@@ -1040,10 +1040,10 @@
 }
 
 .cd-conn-desc {
-  margin: 0;
+  margin: 8px 0 0;
   font-size: 12.5px;
   color: var(--cd-text-secondary);
-  line-height: 1.45;
+  line-height: 1.5;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
@@ -1206,4 +1206,36 @@
     grid-template-columns: minmax(0, 1fr);
     gap: 2px;
   }
+
+  .cd-tech-row {
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .cd-tech-key {
+    flex: none;
+  }
+}
+
+.cd-tech-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  font-family: var(--cd-font-mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.cd-tech-key {
+  flex: 0 0 112px;
+  color: var(--cd-text-muted);
+}
+
+.cd-tech-val {
+  flex: 1;
+  min-width: 0;
+  color: var(--cd-text);
+  word-break: break-all;
+  overflow-wrap: anywhere;
 }

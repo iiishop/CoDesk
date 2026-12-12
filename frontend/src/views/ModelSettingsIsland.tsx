@@ -322,7 +322,7 @@ export function ModelSettingsIsland({
       },
       {
         id: "pi",
-        label: "连接本地 Pi Sidecar 运行时",
+        label: "连接本地智能助理服务",
         status:
           testPhase === "validating"
             ? "pending"

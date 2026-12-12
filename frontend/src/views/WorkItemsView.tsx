@@ -17,6 +17,7 @@ import type {
 import { CopyButton } from "../components/CopyButton";
 import {
   BlockedIcon,
+  ChevronDownIcon,
   CloseIcon,
   DocumentIcon,
   HistoryIcon,
@@ -180,6 +181,17 @@ export function WorkItemsView({
 
   const commitmentsSectionRef = useRef<HTMLDivElement | null>(null);
   const eventsSectionRef = useRef<HTMLElement | null>(null);
+  const itemEventsSeqRef = useRef(0);
+  const activeItemIdRef = useRef("");
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      itemEventsSeqRef.current += 1;
+    };
+  }, []);
 
   // Sync URL params into local selection/filter
   const paramItem = params.get("item");
@@ -440,6 +452,10 @@ export function WorkItemsView({
 
   const selectedItem = creating ? null : (itemMap.get(selectedId) ?? null);
 
+  // Keep activeItemIdRef aligned synchronously with selectedItem
+  const currentSelectedId = selectedItem?.ref.id ?? "";
+  activeItemIdRef.current = currentSelectedId;
+
   // Reset transient notices only when switching to a different work item
   useEffect(() => {
     setDoneCommitmentNoticeCount(0);
@@ -450,35 +466,53 @@ export function WorkItemsView({
     setAddingLink(false);
     setEventsExpanded(false);
     setItemTechOpen(false);
-  }, [selectedItem?.ref.id]);
+  }, [currentSelectedId]);
 
-  // Load work-item reverse events (local & authorized external sync events)
-  const loadItemEvents = useCallback(async (workItemId: string) => {
-    if (!workItemId) {
+  // Load work-item reverse events (local & authorized external sync events) with strict item + sequence guards
+  const loadItemEvents = useCallback(
+    async (workItemId: string) => {
+      const seq = ++itemEventsSeqRef.current;
+      if (!workItemId) {
+        setItemEvents([]);
+        setItemEventsError("");
+        setItemEventsLoading(false);
+        return;
+      }
+      const isCurrent = () =>
+        mountedRef.current &&
+        itemEventsSeqRef.current === seq &&
+        activeItemIdRef.current === workItemId;
+
+      setItemEventsLoading(true);
+      setItemEventsError("");
+      try {
+        const rows = await eventClient.workItemEvents(workItemId);
+        if (!isCurrent()) return;
+        setItemEvents(rows);
+      } catch (err) {
+        if (!isCurrent()) return;
+        setItemEventsError(errorMessage(err));
+      } finally {
+        if (isCurrent()) {
+          setItemEventsLoading(false);
+        }
+      }
+    },
+    [eventClient],
+  );
+
+  useEffect(() => {
+    if (!currentSelectedId) {
+      itemEventsSeqRef.current += 1;
       setItemEvents([]);
       setItemEventsError("");
       setItemEventsLoading(false);
       return;
     }
-    setItemEventsLoading(true);
+    setItemEvents([]);
     setItemEventsError("");
-    try {
-      const rows = await eventClient.workItemEvents(workItemId);
-      setItemEvents(rows);
-    } catch (err) {
-      setItemEventsError(errorMessage(err));
-    } finally {
-      setItemEventsLoading(false);
-    }
-  }, [eventClient]);
-
-  useEffect(() => {
-    if (!selectedItem?.ref.id) {
-      setItemEvents([]);
-      return;
-    }
-    void loadItemEvents(selectedItem.ref.id);
-  }, [selectedItem?.ref.id, eventsTick, refreshTick, loadItemEvents]);
+    void loadItemEvents(currentSelectedId);
+  }, [currentSelectedId, eventsTick, refreshTick, loadItemEvents]);
 
   // Sync detail draft & load links/execution for selectedItem
   useEffect(() => {
@@ -1401,7 +1435,15 @@ export function WorkItemsView({
                     aria-expanded={itemTechOpen}
                     onClick={() => setItemTechOpen((prev) => !prev)}
                   >
-                    {itemTechOpen ? "收起技术明细" : "查看技术明细"}
+                    <span>
+                      {itemTechOpen ? "收起技术明细" : "查看技术明细"}
+                    </span>
+                    <ChevronDownIcon
+                      size={12}
+                      style={{
+                        transform: itemTechOpen ? "rotate(180deg)" : undefined,
+                      }}
+                    />
                   </button>
                 </div>
 

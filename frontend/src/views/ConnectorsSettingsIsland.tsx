@@ -5,7 +5,7 @@ import type {
 } from "../../bindings/github.com/iiishop/CoDesk/internal/connector/models";
 import type { Status } from "../../bindings/github.com/iiishop/CoDesk/internal/desktop/models";
 import { CopyButton } from "../components/CopyButton";
-import { LinkIcon, RefreshIcon } from "../components/Icons";
+import { ChevronDownIcon, LinkIcon, RefreshIcon } from "../components/Icons";
 import { ProgressActionButton } from "../components/ProgressActionButton";
 import {
   VerificationFlow,
@@ -345,7 +345,6 @@ function ConnectorCard({
                 {statusBadge.text}
               </span>
             </div>
-            <p className="cd-conn-desc">{describeConnector(meta)}</p>
           </div>
         </div>
 
@@ -383,6 +382,8 @@ function ConnectorCard({
           )}
         </div>
       </div>
+
+      <p className="cd-conn-desc">{describeConnector(meta)}</p>
 
       {caps.length > 0 && (
         <div className="cd-conn-caps" aria-label="支持能力">
@@ -724,7 +725,13 @@ function ConnectorCard({
                     aria-controls={techId}
                     onClick={() => setTechOpen((prev) => !prev)}
                   >
-                    {techOpen ? "收起技术明细" : "查看技术明细"}
+                    <span>{techOpen ? "收起技术明细" : "查看技术明细"}</span>
+                    <ChevronDownIcon
+                      size={12}
+                      style={{
+                        transform: techOpen ? "rotate(180deg)" : undefined,
+                      }}
+                    />
                   </button>
                   <div
                     id={techId}
@@ -799,9 +806,10 @@ export function ConnectorsSettingsIsland({
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const [loadError, setLoadError] = useState("");
 
-  // Concurrency guard: writeEpoch + pendingWrites prevent stale background refreshes from overwriting saves
+  // Concurrency guard: writeEpoch (bumped on write enqueue AND settle) + pendingWrites + refreshSeq
   const writeEpochRef = useRef(0);
   const pendingWritesRef = useRef(0);
+  const refreshSeqRef = useRef(0);
   const mountedRef = useRef(true);
   const doneTimersRef = useRef<Map<string, number>>(new Map());
 
@@ -819,39 +827,59 @@ export function ConnectorsSettingsIsland({
 
   const refreshConnectors = useCallback(async () => {
     const startEpoch = writeEpochRef.current;
+    const seq = ++refreshSeqRef.current;
     setLoading(true);
     setLoadError("");
+    const isFreshRead = () =>
+      mountedRef.current &&
+      refreshSeqRef.current === seq &&
+      pendingWritesRef.current === 0 &&
+      writeEpochRef.current === startEpoch;
     try {
       const list = await workspace.listConnectors();
       const entries = await Promise.all(
         list.map(async (meta) => {
           try {
             const cfg = await workspace.getConnectorConfig(meta.providerId);
-            return [meta.providerId, cfg] as const;
-          } catch {
-            return [meta.providerId, emptyConfig()] as const;
+            return { ok: true as const, providerId: meta.providerId, cfg };
+          } catch (err) {
+            return {
+              ok: false as const,
+              providerId: meta.providerId,
+              displayName: meta.displayName,
+              error: errorMessage(err),
+            };
           }
         }),
       );
-      if (
-        !mountedRef.current ||
-        pendingWritesRef.current > 0 ||
-        writeEpochRef.current !== startEpoch
-      ) {
+      if (!isFreshRead()) {
         return;
       }
       setConnectors(list);
-      const nextConfigs: Record<string, ConnectorConfig> = {};
-      for (const [pid, cfg] of entries) {
-        nextConfigs[pid] = cfg;
+      const readFailures = entries
+        .filter((entry) => !entry.ok)
+        .map((entry) => `${entry.displayName}（${entry.error}）`);
+      setConfigs((prev) => {
+        const nextConfigs: Record<string, ConnectorConfig> = {};
+        for (const entry of entries) {
+          if (entry.ok) {
+            nextConfigs[entry.providerId] = entry.cfg;
+          } else if (prev[entry.providerId]) {
+            // Preserve previously known config on transient read failure instead of showing "未启用"
+            nextConfigs[entry.providerId] = prev[entry.providerId];
+          }
+        }
+        return nextConfigs;
+      });
+      if (readFailures.length > 0) {
+        setLoadError(`部分连接器配置读取失败：${readFailures.join("；")}`);
       }
-      setConfigs(nextConfigs);
     } catch (err) {
-      if (mountedRef.current) {
+      if (isFreshRead()) {
         setLoadError(errorMessage(err));
       }
     } finally {
-      if (mountedRef.current) {
+      if (mountedRef.current && refreshSeqRef.current === seq) {
         setLoading(false);
       }
     }
@@ -921,6 +949,8 @@ export function ConnectorsSettingsIsland({
           tone: "error",
         });
       } finally {
+        // Advance writeEpoch again on settle so any refresh started while the write was in flight is discarded
+        writeEpochRef.current += 1;
         pendingWritesRef.current = Math.max(0, pendingWritesRef.current - 1);
       }
     },
