@@ -1,3 +1,4 @@
+import { saveProfile, mergeProfile, profileMatches } from "./profileFixture";
 import { enums } from "./workspaceContract.json";
 import { vi } from "vitest";
 import type {
@@ -10,7 +11,7 @@ import type { Item as WorkItem } from "../../bindings/github.com/iiishop/CoDesk/
 import type {
   AgentEvidence,
   AgentRun,
-  Alias,
+  EntityDraft,
   Batch,
   BatchEdit,
   BatchItem,
@@ -130,6 +131,7 @@ function emptySnapshot(): ConnectorSnapshot {
 }
 
 export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
+  const inheritedAliases = new Map<string, NonNullable<Entity["aliases"]>>();
   const entities: Entity[] = [...(seed.entities ?? [])];
   const redirects: Record<string, string> = { ...(seed.redirects ?? {}) };
   const exchanges: ExchangeDraft[] = [...(seed.exchanges ?? [])];
@@ -562,32 +564,9 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
       if (!found) throw new Error(`entity not found: ${id}`);
       return found;
     }),
-    saveEntity: vi.fn(async (draft) => {
-      if (
-        !enums.entity.includes(draft.kind) ||
-        !draft.name?.trim() ||
-        draft.aliases?.some((a: Alias) => !a.text?.trim())
-      )
-        throw new Error("invalid entity");
+    saveEntity: vi.fn(async (draft: EntityDraft) => {
       checkRef(draft.ref, "entity", true);
-      const isNew = !draft.ref.id;
-      const id = isNew ? `ent_${++nextSeq}` : draft.ref.id;
-      const rev = isNew ? 1 : draft.ref.revision + 1;
-      const existing = entities.find((e) => e.ref.id === id);
-      if (existing && existing.kind !== draft.kind)
-        throw new Error("entity kind changed");
-      const saved: Entity = {
-        ref: { kind: "entity", id, revision: rev },
-        kind: draft.kind,
-        name: draft.name,
-        aliases:
-          draft.aliases !== null ? draft.aliases : (existing?.aliases ?? []),
-        redirectTo: "",
-      };
-      const idx = entities.findIndex((e) => e.ref.id === id);
-      if (idx >= 0) entities[idx] = saved;
-      else entities.push(saved);
-      return saved;
+      return saveProfile(entities, draft, () => `ent_${++nextSeq}`, inheritedAliases.get(draft.ref.id));
     }),
     mergeEntities: vi.fn(async (source: Ref, target: Ref) => {
       checkRef(source, "entity");
@@ -596,15 +575,14 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
         throw new Error("merge would create redirect cycle");
       }
       const targetEnt = entities.find((e) => e.ref.id === target.id);
-      if (
-        !targetEnt ||
-        entities.find((e) => e.ref.id === source.id)?.kind !== targetEnt.kind
-      )
+      const origin = entities.find((e) => e.ref.id === source.id);
+      if (!targetEnt || !origin || origin.kind !== targetEnt.kind)
         throw new Error("invalid entity merge");
-      const merged = {
-        ...targetEnt,
-        ref: { ...target, revision: target.revision + 1 },
-      };
+      const merged = mergeProfile(entities, origin, targetEnt);
+      inheritedAliases.set(target.id, [
+        ...(inheritedAliases.get(target.id) ?? []),
+        ...(origin.aliases ?? []),
+      ]);
       entities[entities.indexOf(targetEnt)] = merged;
       redirects[source.id] = target.id;
       const idx = entities.findIndex((e) => e.ref.id === source.id);
@@ -924,10 +902,7 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
       if (!q) return [];
       const hits: SearchHit[] = [];
       for (const e of entities) {
-        if (
-          e.name.toLowerCase().includes(q) ||
-          e.aliases?.some((a) => a.text.toLowerCase().includes(q))
-        ) {
+        if (profileMatches(e, q)) {
           hits.push({
             ref: e.ref,
             title: e.name,
@@ -977,6 +952,8 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
     }),
     deleteObject: vi.fn(async (ref: Ref) => {
       checkRef(ref);
+      if (ref.kind === "entity" && entities.some(e=>e.organizationId===ref.id||e.affiliations?.some(a=>a.departmentId===ref.id||a.organizationId===ref.id)))
+        throw new Error("entity is referenced by workspace records");
       if (ref.kind === "entity" && workItems.some((w) => w.ownerId === ref.id))
         throw new Error(
           "revision_conflict: entity is still referenced as work item owner",

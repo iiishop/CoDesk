@@ -83,7 +83,13 @@ describe("DEA-732 Personal Agent hotfix regressions", () => {
 
     const navLabels = ["收件箱", "工作事项", "组织与人", "文档", "画布", "设置", "工作台"];
     for (const label of navLabels) {
-      await user.click(screen.getByRole("link", { name: label }));
+      if (label === "组织与人") {
+        await user.click(screen.getByRole("button", { name: label }));
+        await user.click(screen.getByRole("button", { name: "人物" }));
+        await screen.findByRole("heading", { name: "人物目录" });
+      } else {
+        await user.click(screen.getByRole("link", { name: label }));
+      }
       const sameInput = screen.getByLabelText("Personal Agent 指令输入") as HTMLInputElement;
       expect(sameInput).toBe(input);
       expect(sameInput.value).toBe("未发送的草稿内容");

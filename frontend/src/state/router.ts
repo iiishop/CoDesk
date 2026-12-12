@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useRef } from "react";
 
 export type AppRoute =
   | "workspace"
@@ -87,7 +87,11 @@ export function buildHashUrl(
   return `#/${next}${qs ? `?${qs}` : ""}${anchor}`;
 }
 
+export type NavigationGuard = React.MutableRefObject<
+  ((proceed: () => void) => void) | null
+>;
 export function useHashRoute(): {
+  guard: NavigationGuard;
   route: AppRoute;
   params: URLSearchParams;
   sectionId?: SystemSectionId;
@@ -96,13 +100,30 @@ export function useHashRoute(): {
     options?: NavigateOptions | SystemSectionId,
   ) => void;
 } {
+  const guard: NavigationGuard = useRef(null);
+  const accepted = useRef(window.location.hash);
   const [loc, setLoc] = useState<ParsedHashLocation>(() =>
     parseHashLocation(window.location.hash),
   );
 
   useEffect(() => {
     const onHashChange = () => {
-      const parsed = parseHashLocation(window.location.hash);
+      const hash = window.location.hash;
+      // navigate() already applied this location synchronously.
+      if (hash === accepted.current) return;
+      if (guard.current) {
+        window.history.replaceState(
+          null,
+          "",
+          accepted.current || window.location.pathname + window.location.search,
+        );
+        guard.current(() => {
+          window.location.hash = hash;
+        });
+        return;
+      }
+      accepted.current = hash;
+      const parsed = parseHashLocation(hash);
       setLoc(parsed);
       if (parsed.sectionId) {
         window.requestAnimationFrame(() => {
@@ -123,24 +144,30 @@ export function useHashRoute(): {
       const targetHash = buildHashUrl(next, options);
       const sectionId =
         typeof options === "string" ? options : options?.sectionId;
-      if (window.location.hash !== targetHash) {
-        window.location.hash = targetHash;
-      }
-      setLoc(parseHashLocation(targetHash));
-      if (sectionId) {
-        window.requestAnimationFrame(() => {
-          const target = document.getElementById(sectionId);
-          if (target) {
-            target.scrollIntoView?.({ behavior: "smooth", block: "start" });
-            target.focus?.({ preventScroll: true });
-          }
-        });
-      }
+      const proceed = () => {
+        accepted.current = targetHash;
+        if (window.location.hash !== targetHash) {
+          window.location.hash = targetHash;
+        }
+        setLoc(parseHashLocation(targetHash));
+        if (sectionId) {
+          window.requestAnimationFrame(() => {
+            const target = document.getElementById(sectionId);
+            if (target) {
+              target.scrollIntoView?.({ behavior: "smooth", block: "start" });
+              target.focus?.({ preventScroll: true });
+            }
+          });
+        }
+      };
+      if (guard.current) guard.current(proceed);
+      else proceed();
     },
     [],
   );
 
   return {
+    guard,
     route: loc.route,
     params: loc.params,
     sectionId: loc.sectionId,

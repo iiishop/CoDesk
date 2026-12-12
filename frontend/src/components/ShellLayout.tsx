@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { DirectoryNavigation } from "./DirectoryNavigation";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import type { Status } from "../../bindings/github.com/iiishop/CoDesk/internal/desktop/models";
 import type { ModelStatus } from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
 import { labelPlatform, type RuntimeViewModel } from "../state/formatters";
@@ -27,6 +34,7 @@ import {
 } from "./Icons";
 
 interface ShellLayoutProps {
+  category?: string;
   route: AppRoute;
   onNavigate: (
     next: AppRoute,
@@ -143,11 +151,14 @@ function isEditableTarget(target: EventTarget | null): boolean {
     return true;
   }
   return Boolean(
-    target.closest?.('[contenteditable="true"], [contenteditable=""], .cm-content'),
+    target.closest?.(
+      '[contenteditable="true"], [contenteditable=""], .cm-content',
+    ),
   );
 }
 
 export function ShellLayout({
+  category,
   route,
   onNavigate,
   status,
@@ -202,6 +213,11 @@ export function ShellLayout({
     0,
     APP_ROUTES.findIndex((item) => item.id === route),
   );
+  const directoryProps = {
+    category: route === "organization" ? category : undefined,
+    choose: (kind: string) =>
+      onNavigate("organization", { params: { category: kind } }),
+  };
   const currentMeta = APP_ROUTES[activeIndex] ?? APP_ROUTES[0];
   const updatePill = pillUpdateLabel(status.update.phase);
   const assistantPill = pillAssistantMeta(modelStatus, status);
@@ -240,7 +256,7 @@ export function ShellLayout({
   const shortcutHint = status.os === "darwin" ? "⌘B" : "Ctrl+B";
 
   return (
-    <div className="cd-shell">
+    <div className={"cd-shell" + (route === "organization" ? " pf-shell" : "")}>
       <a href="#main-content" className="cd-skip-link">
         跳至主内容
       </a>
@@ -274,7 +290,9 @@ export function ShellLayout({
                 ? `展开导航栏 (${shortcutHint})`
                 : `收起导航栏 (${shortcutHint})`
             }
-            title={sidebarCollapsed ? undefined : `收起导航栏 (${shortcutHint})`}
+            title={
+              sidebarCollapsed ? undefined : `收起导航栏 (${shortcutHint})`
+            }
             onClick={toggleSidebar}
           >
             <SidebarToggleIcon size={15} />
@@ -285,42 +303,52 @@ export function ShellLayout({
         </div>
 
         <nav id="cd-sidebar-nav" className="cd-nav" aria-label="主导航">
-          <span
-            className="cd-nav-indicator"
-            aria-hidden="true"
-            style={{ transform: `translateY(${activeIndex * 44}px)` }}
-          />
-          {APP_ROUTES.map((item) => (
-            <a
-              key={item.id}
-              href={item.hash}
-              className="cd-nav-link"
-              aria-current={route === item.id ? "page" : undefined}
-              onClick={(event) => handleLinkClick(event, item.id)}
-            >
-              <span className="cd-nav-icon" aria-hidden="true">
-                {renderRouteIcon(item.id)}
-              </span>
-              <span className="cd-nav-label">{item.label}</span>
-              {item.id === "inbox" && inboxUnread > 0 && (
-                <span
-                  className="cd-nav-badge cd-tabular"
-                  aria-label={`${inboxUnread} 条未读提醒`}
-                >
-                  {inboxUnread > 99 ? "99+" : inboxUnread}
+          {route !== "organization" && (
+            <span
+              className="cd-nav-indicator"
+              aria-hidden="true"
+              style={{ transform: `translateY(${activeIndex * 44}px)` }}
+            />
+          )}
+          {APP_ROUTES.map((item) =>
+            item.id === "organization" ? (
+              <DirectoryNavigation
+                key={item.id}
+                collapsed={sidebarCollapsed}
+                {...directoryProps}
+              />
+            ) : (
+              <a
+                key={item.id}
+                href={item.hash}
+                className="cd-nav-link"
+                aria-current={route === item.id ? "page" : undefined}
+                onClick={(event) => handleLinkClick(event, item.id)}
+              >
+                <span className="cd-nav-icon" aria-hidden="true">
+                  {renderRouteIcon(item.id)}
                 </span>
-              )}
-              {item.id === "system" && systemDotTone && (
-                <span
-                  className={`cd-nav-dot cd-nav-dot--${systemDotTone}`}
-                  aria-hidden="true"
-                />
-              )}
-              <span className="cd-nav-tooltip" aria-hidden="true">
-                {item.label}
-              </span>
-            </a>
-          ))}
+                <span className="cd-nav-label">{item.label}</span>
+                {item.id === "inbox" && inboxUnread > 0 && (
+                  <span
+                    className="cd-nav-badge cd-tabular"
+                    aria-label={`${inboxUnread} 条未读提醒`}
+                  >
+                    {inboxUnread > 99 ? "99+" : inboxUnread}
+                  </span>
+                )}
+                {item.id === "system" && systemDotTone && (
+                  <span
+                    className={`cd-nav-dot cd-nav-dot--${systemDotTone}`}
+                    aria-hidden="true"
+                  />
+                )}
+                <span className="cd-nav-tooltip" aria-hidden="true">
+                  {item.label}
+                </span>
+              </a>
+            ),
+          )}
         </nav>
 
         <div
@@ -340,7 +368,13 @@ export function ShellLayout({
             isCanvasRoute ? "cd-topbar--canvas" : ""
           }`}
         >
-          <h1 className="cd-topbar-title">{currentMeta.label}</h1>
+          <h1 className="cd-topbar-title">
+            {route === "organization" ? (
+              <DirectoryNavigation crumb {...directoryProps} />
+            ) : (
+              currentMeta.label
+            )}
+          </h1>
 
           <div className="cd-status-strip" aria-label="系统状态摘要">
             <a
@@ -354,7 +388,9 @@ export function ShellLayout({
                 className={`cd-dot cd-dot--${viewModel.storageTone}`}
                 aria-hidden="true"
               />
-              <span>本地数据：{viewModel.storageHealthy ? "正常" : "异常"}</span>
+              <span>
+                本地数据：{viewModel.storageHealthy ? "正常" : "异常"}
+              </span>
             </a>
 
             <a

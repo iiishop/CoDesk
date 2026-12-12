@@ -1,0 +1,557 @@
+import {
+  fireEvent,
+  render,
+  screen,
+  within,
+  waitFor,
+} from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { it, expect, vi } from "vitest";
+import { App } from "../App";
+import { createMockWorkspaceClient } from "./mockWorkspaceClient";
+import {
+  createDefaultDesktopStatus,
+  createStrictMockDesktopClient,
+} from "./mockDesktopClient";
+import { emptyProfile } from "./profileFixture";
+import { emptyRef } from "../services/workspaceClient";
+import {
+  directoryRows,
+  membersOf,
+  noFilters,
+} from "../views/organization/directoryModel";
+import type { EntityDraft } from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
+
+const base: EntityDraft = {
+  ...emptyProfile(),
+  ref: emptyRef(),
+  kind: "person",
+  name: "林知夏",
+  aliases: [],
+};
+const job = {
+  organizationName: "迦智",
+  departmentName: "研发部",
+  organizationId: "",
+  departmentId: "",
+  title: "CTO",
+  note: "",
+  validFrom: "",
+  validTo: "",
+  isCurrent: true,
+};
+const date = "2025-03-01T00:00:00Z";
+const setup = async () => {
+  const ws = createMockWorkspaceClient();
+  const one = await ws.client.saveEntity({
+    ...base,
+    tags: ["技术合作"],
+    affiliations: [
+      job,
+      { ...job, organizationName: "云栈", departmentName: "导航组" },
+    ],
+  });
+  const two = await ws.client.saveEntity({
+    ...base,
+    name: "周南",
+    affiliations: [
+      { ...job, organizationName: "山岚" },
+      { ...job, isCurrent: false },
+    ],
+  });
+  const unassigned = await ws.client.saveEntity({
+    ...base,
+    kind: "team",
+    name: "筹备组",
+  });
+  const first = one.affiliations![0],
+    second = two.affiliations![0];
+  return { ...ws, first, second, one, two, unassigned };
+};
+it("uses a single current affiliation and stable IDs for members and combined filters", async () => {
+  const { entities, first, second, one, two, unassigned } = await setup();
+  const team = (id: string) => entities.find((e) => e.ref.id === id)!;
+  expect(membersOf(entities, team(first.departmentId))).toEqual([one]);
+  expect(membersOf(entities, team(second.departmentId))).toEqual([two]);
+  expect(membersOf(entities, team(first.organizationId))).toEqual([one]);
+  expect(membersOf(entities, unassigned)).toEqual([]);
+  const filters = {
+    ...noFilters,
+    organizationId: first.organizationId,
+    departmentId: first.departmentId,
+    tag: "技术合作",
+  };
+  expect(directoryRows(entities, "person", filters)).toEqual([one]);
+  expect(
+    directoryRows(entities, "person", {
+      ...filters,
+      departmentId: one.affiliations![1].departmentId,
+    }),
+  ).toEqual([]);
+});
+it("rejects invalid links, contacts, dates and partial rows without creating linked records", async () => {
+  const { client, entities, first, second } = await setup();
+  const original = structuredClone(entities);
+  for (const bad of [
+    { affiliations: [{ ...job, validFrom: date, validTo: date }] },
+    { affiliations: [{ ...job, validFrom: "2025-03-01" }] },
+    { affiliations: [{ ...job, departmentId: second.departmentId }] },
+    { affiliations: [{ ...job, organizationId: first.departmentId }] },
+    { affiliations: [{ ...job, organizationId: second.organizationId }] },
+    { kind: "project", affiliations: [job] },
+    { organizationId: first.organizationId },
+    { tags: [" "] },
+    { attributes: [{ key: "key", value: "", note: "" }] },
+    { contacts: [{ kind: "fax", value: "888", label: "", isPrimary: false }] },
+    {
+      affiliations: [{ ...job, organizationName: "新公司" }],
+      contacts: [{ kind: "email", value: " ", label: "", isPrimary: false }],
+    },
+  ])
+    await expect(client.saveEntity({ ...base, ...bad })).rejects.toThrow();
+  expect(entities).toEqual(original);
+});
+it("retains distinct merged rows, invalidates dependents and supports explicit clears", async () => {
+  const { client, first, one, two } = await setup();
+  const org = await client.resolveEntity(first.organizationId);
+  await client.saveEntity({ ...org, name: "迦智科技" });
+  await expect(client.saveEntity(one)).rejects.toThrow("revision_conflict");
+  const fresh = await client.resolveEntity(one.ref.id);
+  expect(fresh.affiliations![0].organizationName).toBe("迦智科技");
+  const merged = await client.mergeEntities(
+    (await client.resolveEntity(two.ref.id)).ref,
+    fresh.ref,
+  );
+  expect(merged.affiliations).toHaveLength(4);
+  expect(merged.aliases).toContainEqual(
+    expect.objectContaining({ text: "周南", scope: "former_name" }),
+  );
+  const next = await client.saveEntity({
+    ...merged,
+    tags: [],
+    affiliations: null,
+  });
+  expect(next.tags).toEqual([]);
+  expect(next.affiliations).toEqual(merged.affiliations);
+});
+
+function openApp(ws = createMockWorkspaceClient()) {
+  window.history.replaceState(null, "", "#/organization");
+  const user = userEvent.setup();
+  const desktop = createStrictMockDesktopClient(createDefaultDesktopStatus());
+  render(<App client={desktop.client} workspaceClient={ws.client} />);
+  return { user, ...ws };
+}
+const button = (name: string) => screen.getByRole("button", { name });
+const field = (name: string, index = 0) =>
+  screen.getAllByLabelText(name)[index];
+function fill(name: string, value: string, index = 0) {
+  fireEvent.change(field(name, index), { target: { value } });
+}
+it("rejects equal dates before submit and round trips multiple rows, tags, notes and clipboard feedback", async () => {
+  const { user, client } = openApp();
+  await user.click(await screen.findByText("+ 新建人物"));
+  fill("名称", "林知夏");
+  fill("简介 / 备注", "测试\n简介");
+  await user.type(field("标签"), "机器人{Enter}机器人{Enter}技术合作");
+  for (let i = 0; i < 2; i++) {
+    await user.click(button("+ 添加任职"));
+    fill("组织", i ? "云栈" : "迦智", i);
+    fill("部门", "研发部", i);
+    fill("职位", i ? "顾问" : "CTO", i);
+    await user.click(button("+ 添加联系方式"));
+    fill("联系类型", i ? "email" : "phone", i);
+    fill("联系方式", i ? "lin@example.com" : "123", i);
+    await user.click(button("+ 添加属性"));
+    fill("属性名", "常驻城市", i);
+    fill("属性值", i ? "苏州" : "杭州", i);
+  }
+  await user.click(button("+ 添加别名"));
+  fill("别名", "林工");
+  fill("来源备注", "项目组");
+  fill("开始日期", "2025-03-01");
+  fill("结束日期", "2025-03-01");
+  await user.click(button("创建"));
+  expect(screen.getByRole("alert")).toHaveTextContent(
+    "结束日期必须晚于开始日期",
+  );
+  expect(client.saveEntity).not.toHaveBeenCalled();
+  fill("结束日期", "2025-03-02");
+  await user.click(button("创建"));
+  await screen.findByRole("heading", { name: "林知夏" });
+  expect(client.saveEntity).toHaveBeenCalledWith(
+    expect.objectContaining({
+      tags: ["机器人", "技术合作"],
+      bio: "测试\n简介",
+      affiliations: [
+        expect.objectContaining({ validFrom: date }),
+        expect.objectContaining({ title: "顾问" }),
+      ],
+      contacts: [
+        expect.objectContaining({ kind: "phone" }),
+        expect.objectContaining({ kind: "email" }),
+      ],
+      attributes: [
+        expect.objectContaining({ value: "杭州" }),
+        expect.objectContaining({ value: "苏州" }),
+      ],
+    }),
+  );
+  await user.click(button("复制邮箱 lin@example.com"));
+  expect(await navigator.clipboard.readText()).toBe("lin@example.com");
+  expect(screen.getByText("已复制")).toBeVisible();
+  const write = vi
+    .spyOn(navigator.clipboard, "writeText")
+    .mockRejectedValueOnce(Error("denied"));
+  await user.click(button("复制邮箱 lin@example.com"));
+  expect(await screen.findByText("请手动复制")).toBeVisible();
+  expect(window.getSelection()?.toString()).toBe("lin@example.com");
+  write.mockRestore();
+  await user.click(button("编辑联系方式"));
+  await user.click(button("移除联系方式 1"));
+  fill("联系方式", "new@example.com");
+  await user.click(button("保存"));
+  expect(await screen.findByText("new@example.com")).toBeVisible();
+  expect(screen.queryByText("123")).toBeNull();
+  expect(screen.getByText("项目组")).toBeVisible();
+  await user.click(button("编辑简介和标签"));
+  fill("简介 / 备注", "未保存");
+  await user.keyboard("{Escape}");
+  expect(button("继续编辑")).toHaveFocus();
+  await user.click(button("继续编辑"));
+  expect(field("简介 / 备注")).toHaveValue("未保存");
+  await user.click(button("取消"));
+  await waitFor(() => expect(button("编辑简介和标签")).toHaveFocus());
+});
+
+it("resolves departments by keyboard, invalidates the old link and keeps drafts on service errors", async () => {
+  const ws = await setup();
+  const { first } = ws;
+  const { user, client } = openApp(ws);
+  await screen.findByRole("heading", { name: "林知夏" });
+  await user.click(button("+ 新建人物"));
+  fill("名称", "小夏");
+  await user.click(button("+ 添加任职"));
+  await user.click(field("部门"));
+  await user.keyboard("{ArrowDown}{Enter}");
+  expect(field("组织")).toHaveValue("迦智");
+  fill("组织", "山岚");
+  vi.mocked(client.saveEntity).mockRejectedValueOnce(Error("busy"));
+  await user.click(button("创建"));
+  expect(await screen.findByText("busy")).toBeVisible();
+  expect(field("名称")).toHaveValue("小夏");
+  await user.click(button("创建"));
+  await screen.findByRole("heading", { name: "小夏" });
+  const saved = (await client.listEntities("person")).find(
+    (e) => e.name === "小夏",
+  )!;
+  expect(saved.affiliations![0].departmentId).not.toEqual(first.departmentId);
+  expect(saved.affiliations![0].organizationName).toEqual("山岚");
+  await user.click(button("修改展示名"));
+  fill("名称", "夏夏");
+  await user.click(
+    within(screen.getByRole("navigation", { name: "主导航" })).getByRole(
+      "link",
+      { name: "文档" },
+    ),
+  );
+  await user.click(button("继续编辑"));
+  expect(field("名称")).toHaveValue("夏夏");
+  await user.click(button("保存"));
+  await screen.findByRole("heading", { name: "夏夏" });
+  expect((await client.resolveEntity(saved.ref.id)).aliases).toContainEqual(
+    expect.objectContaining({ scope: "former_name", text: "小夏" }),
+  );
+});
+
+it("keeps untouched aliases and dates, requires explicit removal and rechecks conflicting revisions", async () => {
+  const ws = await setup();
+  const saved = await ws.client.saveEntity({
+    ...ws.one,
+    aliases: [
+      {
+        text: "林工",
+        scope: "称谓",
+        source: "研发部",
+        validFrom: date,
+        validTo: "",
+      },
+    ],
+  });
+  const { user, client } = openApp(ws);
+  await screen.findByRole("heading", { name: saved.name });
+  await user.click(button("编辑别名与称谓"));
+  fill("别名", "");
+  await user.click(button("保存"));
+  expect(screen.getByRole("alert")).toHaveTextContent("请填写别名");
+  fill("别名", "小林");
+  await user.click(button("保存"));
+  await waitFor(() => expect(button("编辑别名与称谓")).toHaveFocus());
+  const updated = await client.resolveEntity(saved.ref.id);
+  expect(updated.aliases).toEqual([
+    {
+      text: "小林",
+      scope: "称谓",
+      source: "研发部",
+      validFrom: date,
+      validTo: "",
+    },
+  ]);
+  await user.click(button("编辑任职与从属"));
+  fill("任职状态", "曾任", 1);
+  await user.click(button("保存"));
+  expect(await screen.findByText("历史履历 · 曾任 (1)")).toBeVisible();
+  await user.click(button("编辑任职与从属"));
+  await user.click(button("移除任职 2"));
+  await user.click(button("保存"));
+  await waitFor(() => expect(screen.queryByText(/历史履历/)).toBeNull());
+  await user.click(button("编辑简介和标签"));
+  await user.click(button("移除标签技术合作"));
+  fill("简介 / 备注", "本地草稿");
+  const before = await client.resolveEntity(saved.ref.id);
+  await client.saveEntity({ ...before, bio: "另一个窗口的修改" });
+  await user.click(button("保存"));
+  expect(await screen.findByText(/档案已更新/)).toBeVisible();
+  expect(field("简介 / 备注")).toHaveValue("本地草稿");
+  expect(button("保存")).toBeDisabled();
+  await user.click(button("取消"));
+  expect(await screen.findByText("另一个窗口的修改")).toBeVisible();
+  await user.click(button("编辑简介和标签"));
+  await user.click(button("移除标签技术合作"));
+  fill("简介 / 备注", "");
+  await user.click(button("保存"));
+  await waitFor(() => expect(button("编辑简介和标签")).toHaveFocus());
+  expect(await client.resolveEntity(saved.ref.id)).toMatchObject({
+    tags: [],
+    bio: "",
+    affiliations: [before.affiliations![0]],
+    aliases: updated.aliases,
+  });
+});
+it("rejects ambiguous name-only links and protects referenced departments", async () => {
+  const { client, first } = await setup();
+  await client.saveEntity({ ...base, kind: "organization", name: "迦智" });
+  await expect(
+    client.saveEntity({ ...base, affiliations: [job] }),
+  ).rejects.toThrow("ambiguous");
+  await expect(
+    client.saveEntity({ ...base, affiliations: [first] }),
+  ).resolves.toMatchObject({ affiliations: [first] });
+  const team = await client.resolveEntity(first.departmentId);
+  await expect(client.deleteObject(team.ref)).rejects.toThrow("referenced");
+});
+
+it("navigates independent directories and creates each type from its own menu without resetting the dock", async () => {
+  const ws = await setup();
+  for (const kind of ["project", "topic"]) {
+    const item = await ws.client.saveEntity({
+      ...base,
+      name: kind,
+      kind,
+      tags: ["技术合作"],
+    });
+    await ws.client.linkObjects({
+      source: item.ref,
+      target: ws.one.ref,
+      role: "related",
+    });
+  }
+  const { user } = openApp(ws);
+  await screen.findByRole("heading", { name: "林知夏" });
+  const dock = field("Personal Agent 指令输入");
+  await user.type(dock, "待办草稿");
+  await user.click(button("组织与人"));
+  expect(screen.queryByRole("group", { name: "组织与人分类" })).toBeNull();
+  await user.click(button("组织与人"));
+  for (const [kind, label] of [
+    ["project", "项目"],
+    ["topic", "主题"],
+    ["organization", "组织"],
+    ["person", "人物"],
+  ]) {
+    await user.click(button(label));
+    await screen.findByRole("heading", { name: label + "目录" });
+    const rail = within(
+      screen.getByRole("complementary", { name: "实体目录" }),
+    );
+    if (kind === "project" || kind === "topic") {
+      expect(await screen.findByText("关联人员 (1)")).toBeVisible();
+      expect(button("查看关联文档")).toBeVisible();
+      expect(rail.queryByText("林知夏")).toBeNull();
+    }
+    expect(button(label)).toHaveAttribute("aria-current", "page");
+    await user.click(rail.getByRole("button", { name: "+ 新建" + label }));
+    expect(field("类型")).toHaveValue(kind);
+    expect(field("名称")).toHaveFocus();
+    await user.type(field("名称"), "新" + label + "{Enter}");
+    await screen.findByRole("heading", { name: "新" + label });
+    expect(dock).toHaveValue("待办草稿");
+    expect(field("Personal Agent 指令输入")).toBe(dock);
+  }
+});
+it("locates people from distinct same-name branches, returns to source and reparents a loose team", async () => {
+  const { user, first, second, unassigned, client } = openAppWithData(
+    await setup(),
+  );
+  await screen.findByRole("heading", { name: "林知夏" });
+  await user.click(button("组织"));
+  await screen.findByRole("heading", { name: "迦智" });
+  await user.click(button("收起迦智"));
+  expect(screen.getAllByText("研发部")).toHaveLength(1);
+  await user.click(button("展开迦智"));
+  for (const [index, person, org] of [
+    [0, "林知夏", first.organizationName],
+    [1, "周南", second.organizationName],
+  ] as const) {
+    await user.click(screen.getAllByText("研发部")[index]);
+    await screen.findByRole("heading", { name: "研发部" });
+    expect(await screen.findByText("现任人员 (1)")).toBeVisible();
+    await user.click(screen.getByText(person));
+    await screen.findByRole("heading", { name: person });
+    await user.click(button("← 返回" + org + " / 研发部"));
+    await screen.findByRole("heading", { name: "研发部" });
+  }
+  await user.click(screen.getByText(unassigned.name));
+  await screen.findByRole("heading", { name: unassigned.name });
+  expect(screen.getByText("暂无现任人员")).toBeVisible();
+  await user.click(button("编辑常用资料"));
+  fill("所属组织", "迦智");
+  await user.click(button("保存"));
+  expect(await screen.findByText("所属组织 · 迦智")).toBeVisible();
+  expect((await client.resolveEntity(unassigned.ref.id)).organizationId).toBe(
+    first.organizationId,
+  );
+  await user.click(button("在迦智新建部门"));
+  expect(field("所属组织")).toHaveValue("迦智");
+  expect(field("类型")).toHaveValue("team");
+});
+function openAppWithData(ws: Awaited<ReturnType<typeof setup>>) {
+  return { ...ws, ...openApp(ws) };
+}
+it("suspends and restores filters, scopes department options and reveals a cross-category hit", async () => {
+  const { user, first, second } = openAppWithData(await setup());
+  await screen.findByRole("heading", { name: "林知夏" });
+  const directory = () =>
+    within(screen.getByRole("complementary", { name: "实体目录" }));
+  expect(screen.getByText("研发部 · 山岚")).toBeVisible();
+  await user.selectOptions(field("按组织筛选"), first.organizationId);
+  expect(screen.queryByText("研发部 · 山岚")).toBeNull();
+  await user.selectOptions(field("按部门筛选"), first.departmentId);
+  await user.selectOptions(field("按标签筛选"), "技术合作");
+  expect(directory().getByText("1 份档案")).toBeVisible();
+  fill("跨分类搜索", "山岚");
+  await user.click(button("清空搜索"));
+  expect(field("按部门筛选")).toHaveValue(first.departmentId);
+  expect(field("按标签筛选")).toHaveValue("技术合作");
+  await user.selectOptions(field("按组织筛选"), second.organizationId);
+  expect(field("按部门筛选")).toHaveValue("");
+  fill("跨分类搜索", "研发部");
+  await user.click(directory().getByText("部门团队 · 山岚"));
+  await screen.findByRole("heading", { name: "研发部" });
+  expect(screen.getByText("所属组织 · 山岚")).toBeVisible();
+  expect(field("跨分类搜索")).toHaveValue("");
+  expect(screen.getByRole("heading", { name: "组织目录" })).toBeVisible();
+  expect(field("按标签筛选")).toHaveValue("");
+});
+
+it("keeps compact and collapsed category navigation reachable and restores keyboard focus", async () => {
+  const width = window.innerWidth;
+  const preference = localStorage.getItem("codesk.sidebar.collapsed");
+  try {
+    window.innerWidth = 390;
+    localStorage.setItem("codesk.sidebar.collapsed", "1");
+    const { user } = openApp(await setup());
+    await screen.findByRole("heading", { name: "林知夏" });
+    const dock = field("Personal Agent 指令输入");
+    await user.type(dock, "草稿");
+    await user.click(button("组织与人"));
+    await user.keyboard("{Escape}");
+    expect(button("组织与人")).toHaveFocus();
+    let current = "人物";
+    for (const name of ["组织", "主题", "项目", "人物"]) {
+      await user.click(button("切换分类，当前" + current));
+      await user.click(button(name));
+      const rail = screen.getByRole("complementary", { name: "实体目录" });
+      await waitFor(() => expect(rail).toHaveClass("is-drawer-open"));
+      expect(within(rail).getByText("+ 新建" + name)).toBeVisible();
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(button(name + "目录")).toHaveFocus());
+      await user.click(button("新建" + name));
+      expect(field("名称")).toHaveFocus();
+      await user.click(button("取消"));
+      expect(dock).toHaveValue("草稿");
+      current = name;
+    }
+  } finally {
+    window.innerWidth = width;
+    if (preference === null)
+      localStorage.removeItem("codesk.sidebar.collapsed");
+    else localStorage.setItem("codesk.sidebar.collapsed", preference);
+  }
+});
+it("requires explicit removal before changing a person with jobs to another kind", async () => {
+  const { user } = openApp();
+  await user.click(await screen.findByText("+ 新建人物"));
+  await user.click(button("+ 添加任职"));
+  fill("职位", "顾问");
+  await user.selectOptions(field("类型"), "project");
+  expect(field("类型")).toHaveValue("person");
+  expect(field("职位")).toHaveValue("顾问");
+  await user.click(button("移除任职 1"));
+  await user.selectOptions(field("类型"), "project");
+  expect(field("类型")).toHaveValue("project");
+});
+
+it("ignores a late search response after changing queries and clearing search", async () => {
+  const ws = await setup();
+  let resolve!: (hits: Awaited<ReturnType<typeof ws.client.search>>) => void;
+  const promise = new Promise<Awaited<ReturnType<typeof ws.client.search>>>(
+    (done) => {
+      resolve = done;
+    },
+  );
+  vi.mocked(ws.client.search).mockReturnValueOnce(promise);
+  openApp(ws);
+  await screen.findByRole("heading", { name: "林知夏" });
+  const rail = within(screen.getByRole("complementary", { name: "实体目录" }));
+  fill("跨分类搜索", "旧搜索");
+  await waitFor(() => expect(ws.client.search).toHaveBeenCalledWith("旧搜索"));
+  fill("跨分类搜索", "山岚");
+  await waitFor(() => expect(ws.client.search).toHaveBeenCalledWith("山岚"));
+  resolve([{ ref: ws.one.ref, title: "林知夏", snippet: "旧搜索" }]);
+  await rail.findByText("周南");
+  expect(rail.queryByText("林知夏")).toBeNull();
+  fill("跨分类搜索", "");
+  expect(rail.getByText("林知夏")).toBeVisible();
+});
+
+it("allows a queued history resize callback after navigation removes the section", async () => {
+  const ws = await setup();
+  await ws.client.saveEntity({
+    ...ws.one,
+    affiliations: [{ ...job, isCurrent: false }],
+  });
+  const callbacks: (() => void)[] = [];
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(private callback: ResizeObserverCallback) {}
+      observe(node: Element) {
+        if (node.matches(".cd-org-stage, .pf-grid details"))
+          callbacks.push(() => this.callback([], this));
+      }
+      disconnect() {}
+      unobserve() {}
+    },
+  );
+  try {
+    const { user } = openApp(ws);
+    await screen.findByText("历史履历 · 曾任 (1)");
+    expect(callbacks.length).toBeGreaterThan(0);
+    await user.click(button("主题"));
+    await screen.findByRole("heading", { name: "主题目录" });
+    expect(() => callbacks.forEach((cb) => cb())).not.toThrow();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
