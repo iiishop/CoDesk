@@ -121,10 +121,13 @@ export function MulticaExecutionIsland({
   const [timelineExpanded, setTimelineExpanded] = useState(false);
 
   const triggerBtnRef = useRef<HTMLButtonElement | null>(null);
+  const prepareSeqRef = useRef(0);
   const configReady = Boolean(multicaConfig && isValidMulticaConfig(multicaConfig));
 
   // Reset local dispatch form when switching work items
   useEffect(() => {
+    prepareSeqRef.current += 1;
+    setPreparing(false);
     setDispatchOpen(false);
     setProjectDraft(
       execution?.phase === "pending"
@@ -148,15 +151,30 @@ export function MulticaExecutionIsland({
     setTimelineExpanded(false);
   }, [item.ref.id]);
 
+  // Invalidate any stale prepared preview if the work item's local revision changes
+  useEffect(() => {
+    if (
+      preparedExec &&
+      preparedExec.request.ref.revision !== item.ref.revision
+    ) {
+      prepareSeqRef.current += 1;
+      setPreparedExec(null);
+      setConfirmedCheck(false);
+    }
+  }, [item.ref.revision, preparedExec]);
+
   // Sync preparedExec when execution prop updates externally
   useEffect(() => {
     if (execution?.phase === "pending") {
-      setPreparedExec(execution);
+      if (execution.request.ref.revision === item.ref.revision) {
+        setPreparedExec(execution);
+      }
     } else if (execution && execution.phase !== "pending") {
+      prepareSeqRef.current += 1;
       setPreparedExec(null);
       setDispatchOpen(false);
     }
-  }, [execution]);
+  }, [execution, item.ref.revision]);
 
   useEffect(() => {
     if (!projectDraft && multicaConfig?.project) {
@@ -190,6 +208,10 @@ export function MulticaExecutionIsland({
   };
 
   const invalidatePrepared = () => {
+    prepareSeqRef.current += 1;
+    if (preparing) {
+      setPreparing(false);
+    }
     if (preparedExec) {
       setPreparedExec(null);
     }
@@ -197,6 +219,21 @@ export function MulticaExecutionIsland({
       setConfirmedCheck(false);
     }
   };
+
+  const matchesPrepared = (exec: MulticaExecution | null): boolean => {
+    if (!exec || exec.phase !== "pending") return false;
+    return (
+      exec.request.ref.id === item.ref.id &&
+      exec.request.ref.revision === item.ref.revision &&
+      exec.request.title === titleDraft.trim() &&
+      exec.request.description === descDraft.trim() &&
+      exec.request.project === projectDraft.trim() &&
+      exec.request.assignee === assigneeDraft.trim() &&
+      exec.target.workspace === (multicaConfig?.workspace ?? "")
+    );
+  };
+
+  const isPreparedValid = matchesPrepared(preparedExec);
 
   const handleOpenDispatch = () => {
     if (!dispatchOpen) {
@@ -239,6 +276,7 @@ export function MulticaExecutionIsland({
       return;
     }
 
+    const seq = ++prepareSeqRef.current;
     setPreparing(true);
     try {
       const exec = await workspace.prepareMultica({
@@ -248,18 +286,32 @@ export function MulticaExecutionIsland({
         project: projectTrimmed,
         assignee: assigneeTrimmed,
       });
+      if (seq !== prepareSeqRef.current) {
+        return;
+      }
       setPreparedExec(exec);
       setConfirmedCheck(false);
       onExecutionChange(exec);
     } catch (err) {
-      setFieldError(mapMulticaError(errorMessage(err)));
+      if (seq === prepareSeqRef.current) {
+        setFieldError(mapMulticaError(errorMessage(err)));
+      }
     } finally {
-      setPreparing(false);
+      if (seq === prepareSeqRef.current) {
+        setPreparing(false);
+      }
     }
   };
 
   const handleConfirmDispatch = async () => {
-    if (!preparedExec || !confirmedCheck || submitting) return;
+    if (!preparedExec || !confirmedCheck || submitting || preparing) return;
+    if (!matchesPrepared(preparedExec)) {
+      invalidatePrepared();
+      setFieldError(
+        "外发内容或工作事项版本已变化，请重新生成外发预览并再次勾选确认。",
+      );
+      return;
+    }
     setSubmitting(true);
     setFieldError("");
     try {
@@ -321,9 +373,26 @@ export function MulticaExecutionIsland({
     }
   };
 
-  const runs = execution?.snapshot?.runs ?? [];
-  const comments = execution?.snapshot?.comments ?? [];
-  const prs = execution?.snapshot?.prs ?? [];
+  const runs = useMemo(
+    () => execution?.snapshot?.runs ?? [],
+    [execution?.snapshot?.runs],
+  );
+  const orderedRuns = useMemo(() => {
+    return [...runs].sort((a, b) => {
+      const tA = a.created_at || a.completed_at || "";
+      const tB = b.created_at || b.completed_at || "";
+      if (tA !== tB) return tA.localeCompare(tB);
+      return a.id.localeCompare(b.id);
+    });
+  }, [runs]);
+  const comments = useMemo(
+    () => execution?.snapshot?.comments ?? [],
+    [execution?.snapshot?.comments],
+  );
+  const prs = useMemo(
+    () => execution?.snapshot?.prs ?? [],
+    [execution?.snapshot?.prs],
+  );
 
   const allAttachments = useMemo<Attachment[]>(() => {
     const map = new Map<string, Attachment>();
@@ -340,7 +409,7 @@ export function MulticaExecutionIsland({
 
   const timelineEntries = useMemo<TimelineEntry[]>(() => {
     const list: TimelineEntry[] = [];
-    runs.forEach((r, idx) => {
+    orderedRuns.forEach((r, idx) => {
       const isAct = isActiveRunStatus(r.status);
       list.push({
         id: `run_${r.id}`,
@@ -580,7 +649,7 @@ export function MulticaExecutionIsland({
                     />
                   </div>
 
-                  {preparedExec && preparedExec.phase === "pending" && (
+                  {isPreparedValid && preparedExec && (
                     <div className="cd-exec-preview-box" role="status">
                       <div className="cd-island-header">
                         <strong style={{ fontSize: 12.5 }}>
@@ -595,9 +664,21 @@ export function MulticaExecutionIsland({
                         </span>
                       </div>
                       <div className="cd-exec-preview-row">
+                        <span className="cd-hint">目标工作区：</span>
+                        <span className="cd-mono cd-exec-preview-val" translate="no">
+                          {preparedExec.target.workspace}
+                        </span>
+                      </div>
+                      <div className="cd-exec-preview-row">
                         <span className="cd-hint">目标 Project：</span>
                         <span className="cd-mono cd-exec-preview-val" translate="no">
                           {preparedExec.request.project}
+                        </span>
+                      </div>
+                      <div className="cd-exec-preview-row">
+                        <span className="cd-hint">指派对象：</span>
+                        <span className="cd-mono cd-exec-preview-val" translate="no">
+                          {preparedExec.request.assignee || "未指定"}
                         </span>
                       </div>
                       <div className="cd-exec-preview-row">
@@ -605,6 +686,12 @@ export function MulticaExecutionIsland({
                         <span className="cd-exec-preview-val">
                           {preparedExec.request.title}
                         </span>
+                      </div>
+                      <div className="cd-exec-preview-row">
+                        <span className="cd-hint">外发正文：</span>
+                        <div className="cd-exec-preview-desc">
+                          {preparedExec.request.description || "（无正文）"}
+                        </div>
                       </div>
                     </div>
                   )}
@@ -615,12 +702,12 @@ export function MulticaExecutionIsland({
                     </p>
                   )}
 
-                  {preparedExec && preparedExec.phase === "pending" && (
+                  {isPreparedValid && preparedExec && (
                     <label className="cd-wi-checkbox-row">
                       <input
                         type="checkbox"
                         checked={confirmedCheck}
-                        disabled={submitting}
+                        disabled={submitting || preparing}
                         onChange={(e) => setConfirmedCheck(e.target.checked)}
                       />
                       <span>
@@ -630,7 +717,7 @@ export function MulticaExecutionIsland({
                   )}
 
                   <div className="cd-actions">
-                    {!preparedExec || preparedExec.phase !== "pending" ? (
+                    {!isPreparedValid ? (
                       <button
                         type="button"
                         className="cd-btn cd-btn--primary cd-btn--sm"
@@ -643,7 +730,7 @@ export function MulticaExecutionIsland({
                       <button
                         type="button"
                         className="cd-btn cd-btn--primary cd-btn--sm"
-                        disabled={!confirmedCheck || submitting}
+                        disabled={!confirmedCheck || submitting || preparing}
                         onClick={() => void handleConfirmDispatch()}
                       >
                         {submitting
@@ -675,9 +762,18 @@ export function MulticaExecutionIsland({
 
   // Linked or submission_unknown state
   const remoteStatus = execution?.snapshot?.status ?? "";
-  const activeRunIdx = runs.findIndex((r) => isActiveRunStatus(r.status));
-  const activeRun = activeRunIdx >= 0 ? runs[activeRunIdx] : null;
-  const latestRun = runs.length > 0 ? runs[runs.length - 1] : null;
+  let activeRunIdx = -1;
+  for (let i = orderedRuns.length - 1; i >= 0; i -= 1) {
+    if (isActiveRunStatus(orderedRuns[i].status)) {
+      activeRunIdx = i;
+      break;
+    }
+  }
+  const activeRun = activeRunIdx >= 0 ? orderedRuns[activeRunIdx] : null;
+  const latestRunIdx = orderedRuns.length - 1;
+  const latestRun = latestRunIdx >= 0 ? orderedRuns[latestRunIdx] : null;
+  const matrixRunIdx = activeRunIdx >= 0 ? activeRunIdx : latestRunIdx;
+  const matrixRun = matrixRunIdx >= 0 ? orderedRuns[matrixRunIdx] : null;
   const hasActiveRun = activeRun !== null;
   const hasTerminalRun =
     !hasActiveRun &&
@@ -793,16 +889,16 @@ export function MulticaExecutionIsland({
           <div className="cd-exec-cell">
             <span className="cd-exec-cell-label">远端执行 Run</span>
             <div className="cd-exec-cell-value cd-tabular">
-              {latestRun ? (
+              {matrixRun ? (
                 <>
-                  {isActiveRunStatus(latestRun.status) && (
+                  {isActiveRunStatus(matrixRun.status) && (
                     <span
                       className="cd-wi-micro-dot cd-wi-micro-dot--active"
                       aria-hidden="true"
                     />
                   )}
                   <span>
-                    {labelRunStatus(latestRun.status)} · Run #{runs.length}
+                    {labelRunStatus(matrixRun.status)} · Run #{matrixRunIdx + 1}
                   </span>
                 </>
               ) : (
@@ -864,10 +960,10 @@ export function MulticaExecutionIsland({
         >
           <span>
             {latestRun.status === "failed"
-              ? `${syncPrefix}远端执行（Run #${runs.length}）执行失败，本地工作事项仍为「${labelWorkItemStatus(item.status)}」。请核对错误详情与日志后手动决定后续处理。`
+              ? `${syncPrefix}远端执行（Run #${latestRunIdx + 1}）执行失败，本地工作事项仍为「${labelWorkItemStatus(item.status)}」。请核对错误详情与日志后手动决定后续处理。`
               : latestRun.status === "cancelled"
-                ? `${syncPrefix}远端执行（Run #${runs.length}）已取消，本地工作事项仍为「${labelWorkItemStatus(item.status)}」。请核对当前状态后手动决定后续处理。`
-                : `${syncPrefix}远端执行（Run #${runs.length}）已结束，本地工作事项仍为「${labelWorkItemStatus(item.status)}」。请核对评论、附件与 PR 后手动判定验收。`}
+                ? `${syncPrefix}远端执行（Run #${latestRunIdx + 1}）已取消，本地工作事项仍为「${labelWorkItemStatus(item.status)}」。请核对当前状态后手动决定后续处理。`
+                : `${syncPrefix}远端执行（Run #${latestRunIdx + 1}）已结束，本地工作事项仍为「${labelWorkItemStatus(item.status)}」。请核对评论、附件与 PR 后手动判定验收。`}
           </span>
           {(latestRun.status === "completed" ||
             latestRun.status === "succeeded") && (

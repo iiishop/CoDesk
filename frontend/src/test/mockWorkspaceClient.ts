@@ -831,13 +831,10 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
       ) {
         throw new Error("revision_conflict: work item changed before confirm");
       }
-      if (mockControls.multicaConfirmMode === "error") {
-        exec.phase = "submission_unknown";
-        exec.syncError = mockControls.multicaConfirmError || "multica_unavailable";
-        wi.externalPhase = "submission_unknown";
-        return { ...exec };
-      }
-      if (mockControls.multicaConfirmMode === "submission_unknown") {
+      if (
+        mockControls.multicaConfirmMode === "error" ||
+        mockControls.multicaConfirmMode === "submission_unknown"
+      ) {
         exec.phase = "submission_unknown";
         exec.syncError =
           mockControls.multicaConfirmError || "multica_unavailable";
@@ -898,6 +895,13 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
       }
       const nextSnap = mockControls.multicaNextSnapshots[workItemId];
       if (nextSnap) {
+        if (
+          !nextSnap.status ||
+          nextSnap.revision < exec.snapshot.revision
+        ) {
+          exec.syncError = "invalid_multica_response";
+          return { ...exec };
+        }
         exec.snapshot = { ...nextSnap };
       }
       exec.lastSync = new Date().toISOString();

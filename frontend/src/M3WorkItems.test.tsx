@@ -777,4 +777,307 @@ describe("CoDesk M3 Work Items & Multica UI", () => {
       multicaSection.getByText("定位并校验 multica CLI 可执行文件与版本"),
     ).toBeInTheDocument();
   });
+
+  it("discards stale in-flight PrepareMultica responses when edited mid-flight and previews all outbound fields", async () => {
+    const user = userEvent.setup();
+    const wi = makeWorkItem({
+      ref: { kind: "work_item", id: "wi_race", revision: 1 },
+      title: "防竞态外发任务",
+      goal: "original secret body",
+      acceptance: "",
+      status: "in_progress",
+    });
+
+    const { client: wsClient } = createMockWorkspaceClient({
+      workItems: [wi],
+      multicaConfig: { path: "", workspace: WS_UUID, project: PROJ_UUID },
+    });
+
+    let resolveFirstPrepare!: (exec: MulticaExecution) => void;
+    let staleOpId = "";
+    const realPrepare = wsClient.prepareMultica;
+    let callCount = 0;
+    wsClient.prepareMultica = vi.fn(async (dispatch) => {
+      callCount += 1;
+      if (callCount === 1) {
+        const res = await realPrepare(dispatch);
+        staleOpId = res.operationId;
+        return new Promise<MulticaExecution>((resolve) => {
+          resolveFirstPrepare = () => resolve(res);
+        });
+      }
+      return realPrepare(dispatch);
+    });
+
+    render(
+      <App
+        client={createDesktopClient()}
+        workspaceClient={wsClient}
+        activePollMs={60_000}
+        idlePollMs={60_000}
+      />,
+    );
+
+    expect(
+      await screen.findByDisplayValue("防竞态外发任务"),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /派发到 Multica/ }));
+    await user.click(screen.getByRole("button", { name: "生成外发预览" }));
+
+    // Edit description and assignee while first PrepareMultica is still in-flight
+    const descInput = screen.getByLabelText("外发目标与验收摘要");
+    await user.clear(descInput);
+    await user.type(descInput, "redacted safe body");
+    await user.type(
+      screen.getByLabelText("指派对象（可选，填写完整小写 UUID）"),
+      AGENT_UUID,
+    );
+
+    // Resolve the stale first PrepareMultica response
+    resolveFirstPrepare({} as MulticaExecution);
+    await waitFor(() => {
+      expect(screen.queryByText(/已锁定外发预览/)).not.toBeInTheDocument();
+    });
+    expect(
+      screen.queryByRole("button", { name: "确认派发到 Multica" }),
+    ).not.toBeInTheDocument();
+
+    // Re-prepare with redacted content -> locked preview must display assignee & redacted body
+    await user.click(screen.getByRole("button", { name: "生成外发预览" }));
+    expect(await screen.findByText(/已锁定外发预览/)).toBeInTheDocument();
+    const previewBox = within(
+      document.querySelector(".cd-exec-preview-box") as HTMLElement,
+    );
+    expect(previewBox.getByText("redacted safe body")).toBeInTheDocument();
+    expect(previewBox.getByText(AGENT_UUID)).toBeInTheDocument();
+
+    await user.click(
+      screen.getByLabelText("我已核对目标项目与外发内容，确认向 Multica 创建工单"),
+    );
+    await user.click(screen.getByRole("button", { name: "确认派发到 Multica" }));
+
+    await waitFor(() => {
+      expect(wsClient.confirmMultica).toHaveBeenCalledTimes(1);
+    });
+    const confirmedOpId = vi.mocked(wsClient.confirmMultica).mock.calls[0][0];
+    expect(confirmedOpId).toBeTruthy();
+    expect(confirmedOpId).not.toBe(staleOpId);
+  });
+
+  it("unifies newest-first multi-Run ordering and numbering across matrix, redline banners, and timeline", async () => {
+    const user = userEvent.setup();
+    const mkExec = (
+      wi: WorkItem,
+      remoteStatus: string,
+      runs: MulticaExecution["snapshot"]["runs"],
+    ): MulticaExecution => ({
+      operationId: `op_${wi.ref.id}`,
+      request: {
+        ref: wi.ref,
+        title: wi.title,
+        description: "正文",
+        project: PROJ_UUID,
+        assignee: "",
+      },
+      target: { path: "", workspace: WS_UUID, project: PROJ_UUID },
+      phase: "linked",
+      issueId: "01900000-0000-7000-8000-000000000099",
+      identifier: `DEA-${wi.ref.id}`,
+      snapshot: {
+        status: remoteStatus,
+        revision: 4,
+        comments: [],
+        attachments: [],
+        runs,
+        prs: [],
+      },
+      lastSync: "2026-12-12T02:20:00Z",
+      syncError: "",
+    });
+
+    const wiNewRunning = makeWorkItem({
+      ref: { kind: "work_item", id: "wi_m1", revision: 1 },
+      title: "多Run反例1：新running旧failed",
+      status: "in_progress",
+      externalPhase: "linked",
+      updatedAt: "2026-12-12T02:10:00Z",
+    });
+    const wiNewCompleted = makeWorkItem({
+      ref: { kind: "work_item", id: "wi_m2", revision: 1 },
+      title: "多Run反例2：新completed旧failed",
+      status: "in_progress",
+      externalPhase: "linked",
+      updatedAt: "2026-12-12T02:09:00Z",
+    });
+    const wiNewFailed = makeWorkItem({
+      ref: { kind: "work_item", id: "wi_m3", revision: 1 },
+      title: "多Run反例3：新failed旧completed",
+      status: "in_progress",
+      externalPhase: "linked",
+      updatedAt: "2026-12-12T02:08:00Z",
+    });
+
+    const { client: wsClient } = createMockWorkspaceClient({
+      workItems: [wiNewRunning, wiNewCompleted, wiNewFailed],
+      multicaConfig: { path: "", workspace: WS_UUID, project: PROJ_UUID },
+      multicaExecutions: {
+        // Real CLI returns newest-first: index 0 is newest, index 1 is oldest
+        wi_m1: mkExec(wiNewRunning, "done", [
+          {
+            id: "run_new",
+            issue_id: "i",
+            status: "running",
+            created_at: "2026-12-12T02:10:00Z",
+            completed_at: "",
+          },
+          {
+            id: "run_old",
+            issue_id: "i",
+            status: "failed",
+            created_at: "2026-12-12T02:00:00Z",
+            completed_at: "2026-12-12T02:05:00Z",
+          },
+        ]),
+        wi_m2: mkExec(wiNewCompleted, "done", [
+          {
+            id: "run_new2",
+            issue_id: "i",
+            status: "completed",
+            created_at: "2026-12-12T02:20:00Z",
+            completed_at: "2026-12-12T02:22:00Z",
+          },
+          {
+            id: "run_old2",
+            issue_id: "i",
+            status: "failed",
+            created_at: "2026-12-12T02:00:00Z",
+            completed_at: "2026-12-12T02:05:00Z",
+          },
+        ]),
+        wi_m3: mkExec(wiNewFailed, "done", [
+          {
+            id: "run_new3",
+            issue_id: "i",
+            status: "failed",
+            created_at: "2026-12-12T02:25:00Z",
+            completed_at: "2026-12-12T02:26:00Z",
+          },
+          {
+            id: "run_old3",
+            issue_id: "i",
+            status: "completed",
+            created_at: "2026-12-12T02:00:00Z",
+            completed_at: "2026-12-12T02:05:00Z",
+          },
+        ]),
+      },
+    });
+
+    render(
+      <App
+        client={createDesktopClient()}
+        workspaceClient={wsClient}
+        activePollMs={60_000}
+        idlePollMs={60_000}
+      />,
+    );
+
+    // Case 1: newest running (#2) + oldest failed (#1) -> matrix & banner both report Run #2 运行中
+    expect(
+      await screen.findByText(
+        "远端工单已关闭。Run #2 运行中。关闭工单不会自动取消 Run。",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText("运行中 · Run #2")).toBeInTheDocument();
+    expect(screen.queryByText("执行失败 · Run #2")).not.toBeInTheDocument();
+
+    // Case 2: newest completed (#2) + oldest failed (#1) -> matrix & banner report Run #2 已结束
+    await user.click(screen.getByRole("button", { name: /多Run反例2/ }));
+    expect(
+      await screen.findByText(/远端执行（Run #2）已结束，本地工作事项仍为「进行中」/),
+    ).toBeInTheDocument();
+    expect(screen.getByText("已结束 · Run #2")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "手动标记已完成" }),
+    ).toBeInTheDocument();
+
+    // Case 3: newest failed (#2) + oldest completed (#1) -> matrix & banner report Run #2 执行失败
+    await user.click(screen.getByRole("button", { name: /多Run反例3/ }));
+    expect(
+      await screen.findByText(/远端执行（Run #2）执行失败，本地工作事项仍为「进行中」/),
+    ).toBeInTheDocument();
+    expect(screen.getByText("执行失败 · Run #2")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "手动标记已完成" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("rejects snapshot revision rollback in mock SyncMultica while preserving last snapshot/lastSync and allowing same revision", async () => {
+    const wi = makeWorkItem({
+      ref: { kind: "work_item", id: "wi_rev", revision: 1 },
+      externalPhase: "linked",
+    });
+
+    const initialLastSync = "2026-12-12T02:15:00Z";
+    const { client, mockControls } = createMockWorkspaceClient({
+      workItems: [wi],
+      multicaConfig: { path: "", workspace: WS_UUID, project: PROJ_UUID },
+      multicaExecutions: {
+        wi_rev: {
+          operationId: "op_rev",
+          request: {
+            ref: wi.ref,
+            title: wi.title,
+            description: "正文",
+            project: PROJ_UUID,
+            assignee: "",
+          },
+          target: { path: "", workspace: WS_UUID, project: PROJ_UUID },
+          phase: "linked",
+          issueId: "01900000-0000-7000-8000-000000000088",
+          identifier: "DEA-88",
+          snapshot: {
+            status: "in_progress",
+            revision: 4,
+            comments: [],
+            attachments: [],
+            runs: [],
+            prs: [],
+          },
+          lastSync: initialLastSync,
+          syncError: "",
+        },
+      },
+    });
+
+    // Lower revision 3 must be rejected, preserving revision 4 and initialLastSync
+    mockControls.multicaNextSnapshots.wi_rev = {
+      status: "todo",
+      revision: 3,
+      comments: [],
+      attachments: [],
+      runs: [],
+      prs: [],
+    };
+    const rejected = await client.syncMultica("wi_rev");
+    expect(rejected.syncError).toBe("invalid_multica_response");
+    expect(rejected.snapshot.revision).toBe(4);
+    expect(rejected.snapshot.status).toBe("in_progress");
+    expect(rejected.lastSync).toBe(initialLastSync);
+
+    // Same revision 4 must be allowed and clear syncError
+    mockControls.multicaNextSnapshots.wi_rev = {
+      status: "in_review",
+      revision: 4,
+      comments: [],
+      attachments: [],
+      runs: [],
+      prs: [],
+    };
+    const accepted = await client.syncMultica("wi_rev");
+    expect(accepted.syncError).toBe("");
+    expect(accepted.snapshot.revision).toBe(4);
+    expect(accepted.snapshot.status).toBe("in_review");
+  });
 });
