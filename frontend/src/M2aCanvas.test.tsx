@@ -382,61 +382,92 @@ describe("CoDesk M2a Canvas geometry, strict Go-parity mock, and cache", () => {
     expect(detachedEdge.edge!.from.y).toBe(rightPt.y);
   });
 
-  it("binds single-frame strokes to parentId with local points and local bounds, and keeps cross-frame strokes in world space", () => {
-    const frameA: CanvasElement = {
-      id: "frame_a",
-      kind: "image",
-      bounds: { x: 700.125, y: 200, w: 300, h: 200 },
-      z: 1,
-    };
-    const frameB: CanvasElement = {
-      id: "frame_b",
-      kind: "frame",
-      bounds: { x: 1060, y: 200, w: 300, h: 200 },
-      z: 2,
-    };
+  it.each(["frame", "image"] as const)(
+    "binds single-%s strokes to parentId with local points/bounds, moves bound stroke alone without drift, and keeps cross-frame strokes in world space",
+    (parentKind) => {
+      const parentA: CanvasElement = {
+        id: "parent_a",
+        kind: parentKind,
+        bounds: { x: 830, y: 420, w: 300, h: 200 },
+        z: 1,
+      };
+      const parentB: CanvasElement = {
+        id: "parent_b",
+        kind: "frame",
+        bounds: { x: 1200, y: 420, w: 300, h: 200 },
+        z: 2,
+      };
 
-    const single = bindStrokeToFrameOrWorld(
-      [frameA, frameB],
-      [
-        { x: 710, y: 230 },
-        { x: 850, y: 260 },
-      ],
-    );
-    expect(single.parentId).toBe("frame_a");
-    expect(single.points[0].x).toBeCloseTo(9.875, 6);
-    expect(single.bounds.x).toBeCloseTo(9.875, 6);
-    expect(single.bounds.y).toBeCloseTo(30, 6);
+      const single = bindStrokeToFrameOrWorld(
+        [parentA, parentB],
+        [
+          { x: 850, y: 475 },
+          { x: 890, y: 475 },
+        ],
+      );
+      expect(single.parentId).toBe("parent_a");
+      expect(single.points[0]).toEqual({ x: 20, y: 55 });
+      expect(single.points[1]).toEqual({ x: 60, y: 55 });
+      expect(single.bounds.x).toBe(20);
+      expect(single.bounds.y).toBe(55);
 
-    // Moving parent frame by +32.25 must NOT double-translate bound stroke's local bounds
-    const boundStrokeEl: CanvasElement = {
-      id: "s_bound",
-      kind: "highlighter",
-      parentId: "frame_a",
-      bounds: single.bounds,
-      z: 3,
-      stroke: { width: 22, algorithm: CANVAS_STROKE_ALGORITHM, points: single.points },
-    };
-    const movePatch = buildMoveSubtreePatch([frameA, boundStrokeEl], ["frame_a"], 32.25, 0);
-    expect(movePatch.find((e) => e.id === "s_bound")).toBeUndefined();
-    const movedParent = movePatch.find((e) => e.id === "frame_a")!;
-    const afterMap = new Map<string, CanvasElement>([
-      [movedParent.id, movedParent],
-      [boundStrokeEl.id, boundStrokeEl],
-    ]);
-    expect(getElementWorldBounds(boundStrokeEl, afterMap).x).toBeCloseTo(742.25, 6);
+      // Moving parent by (+32.25, +10) keeps bound stroke local [bounds, points] unchanged
+      const boundStrokeEl: CanvasElement = {
+        id: "s_bound",
+        kind: "pen",
+        parentId: "parent_a",
+        bounds: single.bounds,
+        z: 3,
+        stroke: { width: 4, algorithm: CANVAS_STROKE_ALGORITHM, points: single.points },
+      };
+      const parentMove = buildMoveSubtreePatch(
+        [parentA, boundStrokeEl],
+        ["parent_a"],
+        32.25,
+        10,
+      );
+      expect(parentMove.find((e) => e.id === "s_bound")).toBeUndefined();
+      const movedParent = parentMove.find((e) => e.id === "parent_a")!;
+      const afterParentMap = new Map<string, CanvasElement>([
+        [movedParent.id, movedParent],
+        [boundStrokeEl.id, boundStrokeEl],
+      ]);
+      expect(getElementWorldBounds(boundStrokeEl, afterParentMap).x).toBeCloseTo(
+        882.25,
+        6,
+      );
+      expect(getElementWorldBounds(boundStrokeEl, afterParentMap).y).toBeCloseTo(
+        485,
+        6,
+      );
 
-    const cross = bindStrokeToFrameOrWorld(
-      [frameA, frameB],
-      [
-        { x: 710, y: 230 },
-        { x: 1120, y: 260 },
-      ],
-    );
-    expect(cross.parentId).toBe("");
-    expect(cross.points[0]).toEqual({ x: 710, y: 230 });
-    expect(cross.bounds.x).toBe(710);
-  });
+      // Moving the bound stroke ALONE by (+20, 0) translates BOTH local bounds.x and local points[0].x to [40, 40]
+      const soloMove = buildMoveSubtreePatch(
+        [parentA, boundStrokeEl],
+        ["s_bound"],
+        20,
+        0,
+      );
+      const movedSolo = soloMove.find((e) => e.id === "s_bound")!;
+      expect(movedSolo.bounds.x).toBe(40);
+      expect(movedSolo.stroke!.points![0].x).toBe(40);
+      expect(movedSolo.stroke!.points![1].x).toBe(80);
+
+      // Cross-frame stroke stays in world coordinates with both endpoints preserved
+      const cross = bindStrokeToFrameOrWorld(
+        [parentA, parentB],
+        [
+          { x: 850, y: 475 },
+          { x: 1260, y: 505 },
+        ],
+      );
+      expect(cross.parentId).toBe("");
+      expect(cross.points[0]).toEqual({ x: 850, y: 475 });
+      expect(cross.points[1]).toEqual({ x: 1260, y: 505 });
+      expect(cross.bounds.x).toBe(850);
+      expect(cross.bounds.y).toBe(475);
+    },
+  );
 
   it("keeps cursor world coordinate stationary on zoom and evicts decoded images under byte budget", async () => {
     const cam0 = { panX: 120, panY: -40, zoom: 1 };
@@ -1117,5 +1148,219 @@ describe("CoDesk M2a UI flows: 4 internal captures, #26 highlighter, office shap
       cache.request(slowClient, "b", "e4", "h4", false),
     ]);
     expect(peakInFlight).toBeLessThanOrEqual(2);
+  });
+
+  it("handles Round 2 QA vectors: A->B->A revision monotonicity, create failure recovery, bad-IDAT PNG, note ports:[] replay, 16MiB HTML-escaped limit, and Image decode concurrency", async () => {
+    const user = userEvent.setup();
+
+    // (1) Mock Go-parity: 1x1 PNG with valid chunk/CRC but invalid zlib IDAT ("bad") MUST be rejected
+    const { client: cv } = createMockCanvasClient();
+    const crcTable = new Uint32Array(256);
+    for (let n = 0; n < 256; n += 1) {
+      let c = n;
+      for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+      crcTable[n] = c >>> 0;
+    }
+    const makeChunk = (type: string, data: Uint8Array) => {
+      const out = new Uint8Array(12 + data.length);
+      const dv = new DataView(out.buffer);
+      dv.setUint32(0, data.length, false);
+      for (let i = 0; i < 4; i += 1) out[4 + i] = type.charCodeAt(i);
+      out.set(data, 8);
+      let crc = 0xffffffff;
+      for (let i = 4; i < 8 + data.length; i += 1) {
+        crc = crcTable[(crc ^ out[i]) & 0xff] ^ (crc >>> 8);
+      }
+      dv.setUint32(8 + data.length, (crc ^ 0xffffffff) >>> 0, false);
+      return out;
+    };
+    const ihdr1x1 = new Uint8Array([0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0]);
+    const badIdatPng = new Uint8Array([
+      137, 80, 78, 71, 13, 10, 26, 10,
+      ...makeChunk("IHDR", ihdr1x1),
+      ...makeChunk("IDAT", new TextEncoder().encode("bad")),
+      ...makeChunk("IEND", new Uint8Array(0)),
+    ]);
+    await expect(uploadImageBytes(cv, badIdatPng)).rejects.toThrow(/PNG or JPEG/);
+
+    // (2) Note replay with ports: [] returns original revision 2 (matching Go omitempty)
+    const rev1 = await cv.apply({
+      opId: "op_r2_c",
+      canvasId: "board_r2",
+      baseRevision: 0,
+      action: "create",
+      title: "R2",
+    });
+    const noteBase: CanvasElement = {
+      id: "n1",
+      kind: "note",
+      bounds: { x: 10, y: 10, w: 100, h: 80 },
+      z: 1,
+      label: "hi",
+    };
+    const rev2 = await cv.apply({
+      opId: "op_r2_note",
+      canvasId: "board_r2",
+      baseRevision: rev1,
+      action: "edit",
+      put: [noteBase],
+    });
+    expect(rev2).toBe(2);
+    expect(
+      await cv.apply({
+        opId: "op_r2_note",
+        canvasId: "board_r2",
+        baseRevision: rev1,
+        action: "edit",
+        put: [{ ...noteBase, ports: [] }],
+      }),
+    ).toBe(2);
+
+    // (3) 44 notes × 65536 '<' chars exceeds 16 MiB after Go HTML escaping (\u003c) -> rejected, state unchanged
+    const bigLabel = "<".repeat(65536);
+    const bigNotes: CanvasElement[] = Array.from({ length: 44 }, (_, i) => ({
+      id: `big_${i}`,
+      kind: "note",
+      bounds: { x: i * 10, y: 10, w: 100, h: 80 },
+      z: i + 2,
+      label: bigLabel,
+    }));
+    await expect(
+      cv.apply({
+        opId: "op_r2_too_big",
+        canvasId: "board_r2",
+        baseRevision: rev2,
+        action: "edit",
+        put: bigNotes,
+      }),
+    ).rejects.toThrow("invalid_canvas_input");
+    expect((await cv.get("board_r2")).canvas.revision).toBe(2);
+
+    // (4) A -> B -> A stale Get(rev2) must NOT downgrade rev3, and failed create must NOT break editing
+    const { client: wsA } = createMockWorkspaceClient();
+    const { client: cvA } = createMockCanvasClient();
+    const origGetA = vi.mocked(cvA.get).getMockImplementation()!;
+    const origApplyA = vi.mocked(cvA.apply).getMockImplementation()!;
+    let holdFirstEditGet = false;
+    let releaseStaleGet!: () => void;
+
+    vi.mocked(cvA.get).mockImplementation(async (id: string) => {
+      const b = await origGetA(id);
+      if (holdFirstEditGet && b.canvas.revision === 2) {
+        holdFirstEditGet = false;
+        await new Promise<void>((r) => {
+          releaseStaleGet = r;
+        });
+      }
+      return b;
+    });
+
+    const { unmount } = render(
+      <CanvasView
+        canvasClient={cvA}
+        workspaceClient={wsA}
+        params={new URLSearchParams()}
+        platformOs="darwin"
+        onNavigate={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    );
+    await screen.findByText("默认画布");
+    const boardAId = (await cvA.list())[0].id;
+
+    // Draw stroke 1 on A (commits rev 2, sync Get held)
+    holdFirstEditGet = true;
+    const stage = screen.getByLabelText("无边画布工作区");
+    await user.click(screen.getByRole("button", { name: "画笔 (P)" }));
+    fireEvent.pointerDown(stage, { button: 0, pointerId: 10, clientX: 100, clientY: 100 });
+    fireEvent.pointerMove(stage, { button: 0, pointerId: 10, clientX: 180, clientY: 100 });
+    fireEvent.pointerUp(stage, { button: 0, pointerId: 10, clientX: 180, clientY: 100 });
+    await waitFor(async () => {
+      expect((await origGetA(boardAId)).canvas.revision).toBe(2);
+    });
+
+    // Create B, then switch back to A, then draw stroke 2 (rev 3)
+    await user.click(screen.getByRole("button", { name: "新建画布" }));
+    await screen.findByText("未命名画布 2");
+    await user.click(screen.getByRole("button", { name: "切换画布" }));
+    await user.click(screen.getByText("默认画布"));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "切换画布" })).toHaveTextContent("默认画布");
+    });
+    await user.click(screen.getByRole("button", { name: "画笔 (P)" }));
+    fireEvent.pointerDown(stage, { button: 0, pointerId: 11, clientX: 120, clientY: 140 });
+    fireEvent.pointerMove(stage, { button: 0, pointerId: 11, clientX: 200, clientY: 140 });
+    fireEvent.pointerUp(stage, { button: 0, pointerId: 11, clientX: 200, clientY: 140 });
+    await waitFor(async () => {
+      expect((await origGetA(boardAId)).canvas.revision).toBe(3);
+    });
+
+    // Release stale rev 2 Get -> UI MUST stay on rev 3, and first Undo click MUST succeed (rev 4)!
+    releaseStaleGet();
+    await new Promise((r) => setTimeout(r, 25));
+    await user.click(screen.getByRole("button", { name: "撤销" }));
+    await waitFor(async () => {
+      expect((await origGetA(boardAId)).canvas.revision).toBe(4);
+    });
+
+    // Inject create failure -> subsequent pen stroke on A MUST still commit & update UI (rev 5)!
+    vi.mocked(cvA.apply).mockImplementationOnce(async (cmd) => {
+      if (cmd.action === "create") throw new Error("storage_write_failed");
+      return origApplyA(cmd);
+    });
+    await user.click(screen.getByRole("button", { name: "新建画布" }));
+    await user.click(screen.getByRole("button", { name: "画笔 (P)" }));
+    fireEvent.pointerDown(stage, { button: 0, pointerId: 12, clientX: 150, clientY: 200 });
+    fireEvent.pointerMove(stage, { button: 0, pointerId: 12, clientX: 240, clientY: 200 });
+    fireEvent.pointerUp(stage, { button: 0, pointerId: 12, clientX: 240, clientY: 200 });
+    await waitFor(async () => {
+      expect((await origGetA(boardAId)).canvas.revision).toBe(5);
+    });
+    unmount();
+
+    // (5) CanvasImageCache: concurrency cap <= 2 holds through full Image.onload/onerror decode
+    let pendingImgDecodes = 0;
+    let peakImgDecodes = 0;
+    const OrigImage = globalThis.Image;
+    class ControlledImage {
+      decoding = "async";
+      naturalWidth = 64;
+      naturalHeight = 64;
+      complete = false;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      set src(val: string) {
+        pendingImgDecodes += 1;
+        peakImgDecodes = Math.max(peakImgDecodes, pendingImgDecodes);
+        setTimeout(() => {
+          pendingImgDecodes -= 1;
+          if (val.includes("fail")) {
+            this.onerror?.();
+          } else {
+            this.complete = true;
+            this.onload?.();
+          }
+        }, 10);
+      }
+    }
+    vi.stubGlobal("Image", ControlledImage);
+    try {
+      const decodeClient = {
+        ...cv,
+        readImage: vi.fn(async (_c: string, elId: string) =>
+          elId === "img_err" ? "data:image/png;base64,fail" : "data:image/png;base64,ok",
+        ),
+      };
+      const imgCache = new CanvasImageCache(64 * 1024 * 1024, undefined, 2, 60_000, true);
+      const ids = ["img_0", "img_err", "img_1", "img_2", "img_3", "img_4", "img_5", "img_6"];
+      const entries = await Promise.all(
+        ids.map((id) => imgCache.request(decodeClient, "b", id, `h_${id}`, false)),
+      );
+      expect(peakImgDecodes).toBeLessThanOrEqual(2);
+      expect(entries[1].status).toBe("error");
+      expect(entries[7].status).toBe("ready");
+    } finally {
+      vi.stubGlobal("Image", OrigImage);
+    }
   });
 });

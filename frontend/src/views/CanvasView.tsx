@@ -388,7 +388,8 @@ export function CanvasView({
   const draftCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const activeBoardIdRef = useRef<string>("");
-  const boardLoadSeqRef = useRef<number>(0);
+  const boardSessionEpochRef = useRef<number>(0);
+  const boardRef = useRef<Board | null>(null);
   const imageCacheRef = useRef<CanvasImageCache | null>(null);
   if (!imageCacheRef.current) {
     imageCacheRef.current = new CanvasImageCache(64 * 1024 * 1024, () =>
@@ -464,26 +465,100 @@ export function CanvasView({
   const paramBoardId = params.get("id") || "";
   const paramFocusId = params.get("focus") || "";
 
-  const loadBoardById = useCallback(
-    async (id: string) => {
-      activeBoardIdRef.current = id;
-      const seq = ++boardLoadSeqRef.current;
-      const b = await canvasClient.get(id);
-      if (seq !== boardLoadSeqRef.current || activeBoardIdRef.current !== id) {
-        return b;
+  /**
+   * Centralized board-list summary merge: never downgrades a board's revision.
+   */
+  const mergeSummaryMonotonic = useCallback((summary: Summary) => {
+    setBoards((prev) =>
+      prev.map((s) =>
+        s.id === summary.id && summary.revision >= s.revision ? summary : s,
+      ),
+    );
+  }, []);
+
+  /**
+   * Centralized active-board write guard:
+   * - Requires exact (canvasId, sessionEpoch) match (prevents A->B->A stale overwrite)
+   * - Requires monotonic revision for the same active board (prevents rev15 overwriting rev16)
+   */
+  const applyBoardIfCurrent = useCallback(
+    (
+      nextBoard: Board,
+      expectedEpoch: number,
+      opts?: { resetSelection?: boolean; filterSelection?: boolean },
+    ): boolean => {
+      if (
+        activeBoardIdRef.current !== nextBoard.canvas.id ||
+        boardSessionEpochRef.current !== expectedEpoch
+      ) {
+        return false;
       }
-      setBoard(b);
+      const cur = boardRef.current;
+      if (
+        cur &&
+        cur.canvas.id === nextBoard.canvas.id &&
+        nextBoard.canvas.revision < cur.canvas.revision
+      ) {
+        return false;
+      }
+      boardRef.current = nextBoard;
+      setBoard(nextBoard);
       setPreviewElements(null);
-      setSelectedIds([]);
-      setEditingTextId(null);
-      return b;
+      mergeSummaryMonotonic(nextBoard.canvas);
+      if (opts?.resetSelection) {
+        setSelectedIds([]);
+        setEditingTextId(null);
+      } else if (opts?.filterSelection) {
+        setSelectedIds((prev) =>
+          prev.filter((id) =>
+            (nextBoard.elements ?? []).some((e) => e.id === id),
+          ),
+        );
+      }
+      return true;
     },
-    [canvasClient],
+    [mergeSummaryMonotonic],
+  );
+
+  const loadBoardById = useCallback(
+    async (id: string): Promise<Board | null> => {
+      const prevId = activeBoardIdRef.current;
+      const nextEpoch = ++boardSessionEpochRef.current;
+      activeBoardIdRef.current = id;
+      try {
+        const b = await canvasClient.get(id);
+        if (
+          boardSessionEpochRef.current !== nextEpoch ||
+          activeBoardIdRef.current !== id
+        ) {
+          return null;
+        }
+        boardRef.current = b;
+        setBoard(b);
+        setPreviewElements(null);
+        setSelectedIds([]);
+        setEditingTextId(null);
+        mergeSummaryMonotonic(b.canvas);
+        return b;
+      } catch (err) {
+        if (boardSessionEpochRef.current === nextEpoch) {
+          // Restore previous active board ownership if switch Get failed
+          activeBoardIdRef.current = prevId;
+          onToast({
+            title: "切换画布失败",
+            detail: err instanceof Error ? err.message : String(err),
+            tone: "error",
+          });
+        }
+        return null;
+      }
+    },
+    [canvasClient, mergeSummaryMonotonic, onToast],
   );
 
   useEffect(() => {
     let active = true;
-    const seq = ++boardLoadSeqRef.current;
+    const epoch = ++boardSessionEpochRef.current;
     setLoading(true);
     (async () => {
       try {
@@ -499,7 +574,7 @@ export function CanvasView({
           });
           list = await canvasClient.list();
         }
-        if (!active || seq !== boardLoadSeqRef.current) return;
+        if (!active || epoch !== boardSessionEpochRef.current) return;
         setBoards(list);
         const targetId =
           paramBoardId && list.some((b) => b.id === paramBoardId)
@@ -509,11 +584,12 @@ export function CanvasView({
         const loaded = await canvasClient.get(targetId);
         if (
           !active ||
-          seq !== boardLoadSeqRef.current ||
+          epoch !== boardSessionEpochRef.current ||
           activeBoardIdRef.current !== targetId
         ) {
           return;
         }
+        boardRef.current = loaded;
         setBoard(loaded);
         if (paramFocusId) {
           const focusEl = (loaded.elements ?? []).find(
@@ -585,28 +661,27 @@ export function CanvasView({
       remove: string[] = [],
       action: "edit" | "refresh" | "freeze" = "edit",
     ): Promise<"applied" | "replayed" | "conflict" | "error"> => {
-      if (!board) return "error";
-      const targetCanvasId = board.canvas.id;
+      const curBoard = boardRef.current ?? board;
+      if (!curBoard) return "error";
+      const targetCanvasId = curBoard.canvas.id;
+      const targetEpoch = boardSessionEpochRef.current;
       try {
         const result = await applyAndSyncBoard(canvasClient, {
           opId: createCanvasKey("op"),
           canvasId: targetCanvasId,
-          baseRevision: board.canvas.revision,
+          baseRevision: curBoard.canvas.revision,
           action,
           put: put.map(sanitizeElementForApply),
           ...(remove.length > 0 ? { remove } : {}),
         });
-        setBoards((prev) =>
-          prev.map((s) =>
-            s.id === result.board.canvas.id ? result.board.canvas : s,
-          ),
-        );
-        // Guard against stale async completion overwriting a newly active board
-        if (activeBoardIdRef.current === targetCanvasId) {
-          setBoard(result.board);
-          setPreviewElements(null);
-        }
-        if (result.status === "conflict") {
+        mergeSummaryMonotonic(result.board.canvas);
+        // Guard against A->B->A stale epochs AND older revisions downgrading newer board state
+        applyBoardIfCurrent(result.board, targetEpoch);
+        if (
+          result.status === "conflict" &&
+          activeBoardIdRef.current === targetCanvasId &&
+          boardSessionEpochRef.current === targetEpoch
+        ) {
           onToast({
             title: "画布内容已变更，未能提交此次修改",
             detail: "已同步最新状态，请重试。",
@@ -615,7 +690,10 @@ export function CanvasView({
         }
         return result.status;
       } catch (err) {
-        if (activeBoardIdRef.current === targetCanvasId) {
+        if (
+          activeBoardIdRef.current === targetCanvasId &&
+          boardSessionEpochRef.current === targetEpoch
+        ) {
           setPreviewElements(null);
         }
         onToast({
@@ -626,38 +704,34 @@ export function CanvasView({
         return "error";
       }
     },
-    [board, canvasClient, onToast],
+    [board, canvasClient, onToast, mergeSummaryMonotonic, applyBoardIfCurrent],
   );
 
   const handleUndoRedo = useCallback(
     async (action: "undo" | "redo") => {
-      if (!board) return;
-      if (action === "undo" && !board.canUndo) return;
-      if (action === "redo" && !board.canRedo) return;
-      const targetCanvasId = board.canvas.id;
+      const curBoard = boardRef.current ?? board;
+      if (!curBoard) return;
+      if (action === "undo" && !curBoard.canUndo) return;
+      if (action === "redo" && !curBoard.canRedo) return;
+      const targetCanvasId = curBoard.canvas.id;
+      const targetEpoch = boardSessionEpochRef.current;
       try {
         const result = await applyAndSyncBoard(canvasClient, {
           opId: createCanvasKey("op"),
           canvasId: targetCanvasId,
-          baseRevision: board.canvas.revision,
+          baseRevision: curBoard.canvas.revision,
           action,
         });
-        setBoards((prev) =>
-          prev.map((s) =>
-            s.id === result.board.canvas.id ? result.board.canvas : s,
-          ),
-        );
-        if (activeBoardIdRef.current !== targetCanvasId) return;
-        setBoard(result.board);
-        setPreviewElements(null);
-        setSelectedIds((prev) =>
-          prev.filter((id) =>
-            (result.board.elements ?? []).some((e) => e.id === id),
-          ),
-        );
-        if (result.status === "conflict") {
+        mergeSummaryMonotonic(result.board.canvas);
+        const applied = applyBoardIfCurrent(result.board, targetEpoch, {
+          filterSelection: true,
+        });
+        if (applied && result.status === "conflict") {
           onToast({
-            title: action === "undo" ? "撤销冲突，已同步最新画布" : "重做冲突，已同步最新画布",
+            title:
+              action === "undo"
+                ? "撤销冲突，已同步最新画布"
+                : "重做冲突，已同步最新画布",
             tone: "warn",
           });
         }
@@ -669,16 +743,16 @@ export function CanvasView({
         });
       }
     },
-    [board, canvasClient, onToast],
+    [board, canvasClient, onToast, mergeSummaryMonotonic, applyBoardIfCurrent],
   );
 
   // Canvas management actions
   const handleCreateBoard = async () => {
     const newId = createCanvasKey("board");
     const title = `未命名画布 ${boards.length + 1}`;
-    activeBoardIdRef.current = newId;
-    const seq = ++boardLoadSeqRef.current;
+    const startEpoch = boardSessionEpochRef.current;
     try {
+      // Do NOT mutate activeBoardIdRef before create succeeds; failure must preserve current board!
       await canvasClient.apply({
         opId: createCanvasKey("op"),
         canvasId: newId,
@@ -688,13 +762,19 @@ export function CanvasView({
       });
       const list = await canvasClient.list();
       setBoards(list);
-      if (seq !== boardLoadSeqRef.current || activeBoardIdRef.current !== newId) {
+      if (boardSessionEpochRef.current !== startEpoch) {
         return;
       }
+      const nextEpoch = ++boardSessionEpochRef.current;
+      activeBoardIdRef.current = newId;
       const created = await canvasClient.get(newId);
-      if (seq !== boardLoadSeqRef.current || activeBoardIdRef.current !== newId) {
+      if (
+        boardSessionEpochRef.current !== nextEpoch ||
+        activeBoardIdRef.current !== newId
+      ) {
         return;
       }
+      boardRef.current = created;
       setBoard(created);
       setPreviewElements(null);
       setSelectedIds([]);
@@ -715,6 +795,7 @@ export function CanvasView({
       setRenamingBoardId(null);
       return;
     }
+    const targetEpoch = boardSessionEpochRef.current;
     try {
       const latest = await canvasClient.get(summary.id);
       const result = await applyAndSyncBoard(canvasClient, {
@@ -726,9 +807,7 @@ export function CanvasView({
       });
       const list = await canvasClient.list();
       setBoards(list);
-      if (activeBoardIdRef.current === summary.id) {
-        setBoard(result.board);
-      }
+      applyBoardIfCurrent(result.board, targetEpoch);
       if (result.status === "conflict") {
         onToast({
           title: "重命名冲突，已同步最新画布名称",
@@ -770,7 +849,7 @@ export function CanvasView({
         list = await canvasClient.list();
       }
       setBoards(list);
-      if (board?.canvas.id === target.id) {
+      if (activeBoardIdRef.current === target.id) {
         await loadBoardById(list[0].id);
       }
       setBoardMenuOpen(false);
@@ -809,10 +888,16 @@ export function CanvasView({
 
       try {
         const targetCanvasId = board.canvas.id;
+        const targetEpoch = boardSessionEpochRef.current;
         const buf = await file.arrayBuffer();
         const bytes = new Uint8Array(buf);
         const asset = await uploadImageBytes(canvasClient, bytes);
-        if (activeBoardIdRef.current !== targetCanvasId) return;
+        if (
+          activeBoardIdRef.current !== targetCanvasId ||
+          boardSessionEpochRef.current !== targetEpoch
+        ) {
+          return;
+        }
 
         if (replaceElementId) {
           const existing = elements.find((e) => e.id === replaceElementId);
@@ -854,7 +939,8 @@ export function CanvasView({
         const status = await commitEdit([imgEl]);
         if (
           (status === "applied" || status === "replayed") &&
-          activeBoardIdRef.current === targetCanvasId
+          activeBoardIdRef.current === targetCanvasId &&
+          boardSessionEpochRef.current === targetEpoch
         ) {
           setSelectedIds([imgEl.id]);
         }

@@ -645,24 +645,23 @@ export function buildMoveSubtreePatch(
     if (el.kind === "edge") continue;
 
     // Parent-bound strokes (stroke + parentId) store BOTH points and bounds in
-    // parent-local coordinates (contract rev 9). When moving their parent frame/image,
-    // local coordinates stay unchanged — do not translate them twice!
+    // parent-local coordinates (contract rev 9).
+    // - When moving the parent frame/image, local coordinates stay unchanged (skip).
+    // - When moving the bound stroke alone, translate BOTH local bounds and local points!
     if (el.stroke && el.parentId && movedIds.has(el.parentId)) {
       continue;
     }
 
-    // World-coordinate strokes (no parentId) translate points + bounds.
-    const nextStroke =
-      el.stroke && !el.parentId
-        ? {
-            ...el.stroke,
-            points: (el.stroke.points ?? []).map((pt) => ({
-              ...pt,
-              x: pt.x + dx,
-              y: pt.y + dy,
-            })),
-          }
-        : el.stroke;
+    const nextStroke = el.stroke
+      ? {
+          ...el.stroke,
+          points: (el.stroke.points ?? []).map((pt) => ({
+            ...pt,
+            x: pt.x + dx,
+            y: pt.y + dy,
+          })),
+        }
+      : undefined;
 
     updatedById.set(el.id, {
       ...el,

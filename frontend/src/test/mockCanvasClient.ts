@@ -160,8 +160,118 @@ function sha256Hex(bytes: Uint8Array): string {
     .join("");
 }
 
+function goJsonEscapeHtml(json: string): string {
+  // Go's encoding/json.Marshal escapes <, >, & as \u003c, \u003e, \u0026.
+  return json
+    .replace(/</g, "\\u003c")
+    .replace(/>/g, "\\u003e")
+    .replace(/&/g, "\\u0026");
+}
+
+function canonicalPoint(p: { x: number; y: number; pressure?: number }) {
+  const out: Record<string, unknown> = { x: p.x, y: p.y };
+  if (p.pressure) out.pressure = p.pressure;
+  return out;
+}
+
+function canonicalEnd(e: { nodeId?: string; portId?: string; x: number; y: number }) {
+  const out: Record<string, unknown> = {};
+  if (e.nodeId) out.nodeId = e.nodeId;
+  if (e.portId) out.portId = e.portId;
+  out.x = e.x;
+  out.y = e.y;
+  return out;
+}
+
+function canonicalElement(e: CanvasElement): Record<string, unknown> {
+  // Matches Go's internal/canvas/types.go Element JSON field order & omitempty tags.
+  const out: Record<string, unknown> = {
+    id: e.id,
+    kind: e.kind,
+    bounds: { x: e.bounds.x, y: e.bounds.y, w: e.bounds.w, h: e.bounds.h },
+    z: e.z,
+  };
+  if (e.parentId) out.parentId = e.parentId;
+  if (e.label) out.label = e.label;
+  if (e.token) out.token = e.token;
+  if (e.stencilId) out.stencilId = e.stencilId;
+  if (e.version) out.version = e.version;
+  if (e.ports && e.ports.length > 0) {
+    out.ports = e.ports.map((p) => ({
+      id: p.id,
+      x: p.x,
+      y: p.y,
+      direction: p.direction,
+    }));
+  }
+  if (e.edge) {
+    out.edge = {
+      from: canonicalEnd(e.edge.from),
+      to: canonicalEnd(e.edge.to),
+      bends: e.edge.bends ? e.edge.bends.map(canonicalPoint) : null,
+    };
+  }
+  if (e.stroke) {
+    out.stroke = {
+      width: e.stroke.width,
+      algorithm: e.stroke.algorithm,
+      points: e.stroke.points ? e.stroke.points.map(canonicalPoint) : null,
+    };
+  }
+  if (e.hash) out.hash = e.hash;
+  if (e.frame) {
+    out.frame = {
+      mode: e.frame.mode,
+      source: {
+        kind: e.frame.source.kind,
+        id: e.frame.source.id,
+        revision: e.frame.source.revision,
+      },
+      viewport: {
+        x: e.frame.viewport.x,
+        y: e.frame.viewport.y,
+        w: e.frame.viewport.w,
+        h: e.frame.viewport.h,
+      },
+      scroll: e.frame.scroll,
+      layoutRev: e.frame.layoutRev,
+      themeRev: e.frame.themeRev,
+      pixelRatio: e.frame.pixelRatio,
+      hits: e.frame.hits
+        ? e.frame.hits.map((h) => {
+            const hitOut: Record<string, unknown> = {
+              elementKey: h.elementKey,
+              entityRef: {
+                kind: h.entityRef.kind,
+                id: h.entityRef.id,
+                revision: h.entityRef.revision,
+              },
+              role: h.role,
+              localBounds: { ...h.localBounds },
+              rects: h.rects ? h.rects.map((r) => ({ ...r })) : null,
+              z: h.z,
+              clip: { ...h.clip },
+              excerpt: h.excerpt,
+            };
+            if (h.textRange) {
+              hitOut.textRange = {
+                start: h.textRange.start,
+                end: h.textRange.end,
+              };
+            }
+            return hitOut;
+          })
+        : null,
+    };
+  }
+  if (e.missing) out.missing = true;
+  if (e.hidden) out.hidden = true;
+  if (e.stale) out.stale = true;
+  return out;
+}
+
 function canonicalCommandPayload(c: Command): string {
-  // Matches Go's json.Marshal(Command) with omitempty on title, put, remove.
+  // Matches Go's json.Marshal(Command) with omitempty on nested fields + HTML escaping.
   const out: Record<string, unknown> = {
     opId: c.opId,
     canvasId: c.canvasId,
@@ -169,17 +279,76 @@ function canonicalCommandPayload(c: Command): string {
     action: c.action,
   };
   if (c.title) out.title = c.title;
-  if (c.put && c.put.length > 0) out.put = c.put;
+  if (c.put && c.put.length > 0) out.put = c.put.map(canonicalElement);
   if (c.remove && c.remove.length > 0) out.remove = c.remove;
-  return JSON.stringify(out);
+  return goJsonEscapeHtml(JSON.stringify(out));
 }
 
-function decodeImageFull(bytes: Uint8Array): {
+async function inflateZlib(bytes: Uint8Array): Promise<Uint8Array> {
+  if (bytes.length < 6) {
+    throw new Error("zlib invalid header");
+  }
+  // Check zlib header CMF/FLG checksum ((CMF*256 + FLG) % 31 === 0) and CM === 8 (DEFLATE)
+  const cmf = bytes[0];
+  const flg = bytes[1];
+  if ((cmf & 0x0f) !== 8 || (cmf >>> 4) > 7 || ((cmf << 8) | flg) % 31 !== 0) {
+    throw new Error("zlib invalid header");
+  }
+  if (
+    typeof DecompressionStream !== "undefined" &&
+    typeof ReadableStream !== "undefined"
+  ) {
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(bytes);
+        controller.close();
+      },
+    }).pipeThrough(new DecompressionStream("deflate") as unknown as ReadableWritablePair<Uint8Array, Uint8Array>);
+    const reader = stream.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value) {
+        chunks.push(value);
+        total += value.byteLength;
+      }
+    }
+    const out = new Uint8Array(total);
+    let pos = 0;
+    for (const c of chunks) {
+      out.set(c, pos);
+      pos += c.byteLength;
+    }
+    return out;
+  }
+  throw new Error("zlib decoder unavailable");
+}
+
+function pngChannelsForColorType(colorType: number): number {
+  switch (colorType) {
+    case 0:
+      return 1; // Grayscale
+    case 2:
+      return 3; // RGB
+    case 3:
+      return 1; // Indexed
+    case 4:
+      return 2; // Grayscale + Alpha
+    case 6:
+      return 4; // RGBA
+    default:
+      return 0;
+  }
+}
+
+async function decodeImageFull(bytes: Uint8Array): Promise<{
   mime: "image/png" | "image/jpeg";
   w: number;
   h: number;
-} {
-  // PNG: signature + full chunk walk with CRC32, IHDR, IDAT, and IEND
+}> {
+  // PNG: signature + full chunk walk with CRC32, IHDR, real zlib IDAT decode, and IEND
   if (
     bytes.length >= 33 &&
     bytes[0] === 0x89 &&
@@ -195,9 +364,13 @@ function decodeImageFull(bytes: Uint8Array): {
     let offset = 8;
     let w = 0;
     let h = 0;
+    let bitDepth = 0;
+    let colorType = 0;
+    let interlace = 0;
     let sawIhdr = false;
-    let sawIdat = false;
     let sawIend = false;
+    const idatChunks: Uint8Array[] = [];
+    let idatTotal = 0;
 
     while (offset + 12 <= bytes.length) {
       const chunkLen = view.getUint32(offset, false);
@@ -222,12 +395,17 @@ function decodeImageFull(bytes: Uint8Array): {
         }
         w = view.getUint32(offset + 8, false);
         h = view.getUint32(offset + 12, false);
+        bitDepth = bytes[offset + 16];
+        colorType = bytes[offset + 17];
+        interlace = bytes[offset + 20];
         sawIhdr = true;
       } else if (type === "IDAT") {
         if (!sawIhdr || chunkLen === 0) {
           throw new Error("expected PNG or JPEG within canvas image budget");
         }
-        sawIdat = true;
+        const chunkData = bytes.subarray(offset + 8, offset + 8 + chunkLen);
+        idatChunks.push(chunkData);
+        idatTotal += chunkLen;
       } else if (type === "IEND") {
         if (chunkLen !== 0) {
           throw new Error("expected PNG or JPEG within canvas image budget");
@@ -239,10 +417,13 @@ function decodeImageFull(bytes: Uint8Array): {
       offset = chunkEnd;
     }
 
+    const channels = pngChannelsForColorType(colorType);
     if (
       !sawIhdr ||
-      !sawIdat ||
+      idatChunks.length === 0 ||
       !sawIend ||
+      channels === 0 ||
+      bitDepth < 1 ||
       w < 1 ||
       h < 1 ||
       w > CANVAS_MAX_IMAGE_DIM ||
@@ -251,16 +432,42 @@ function decodeImageFull(bytes: Uint8Array): {
     ) {
       throw new Error("expected PNG or JPEG within canvas image budget");
     }
+
+    // Actually decompress IDAT zlib stream & verify scanline byte count
+    const combinedIdat = new Uint8Array(idatTotal);
+    let pos = 0;
+    for (const c of idatChunks) {
+      combinedIdat.set(c, pos);
+      pos += c.length;
+    }
+    let decoded: Uint8Array;
+    try {
+      decoded = await inflateZlib(combinedIdat);
+    } catch {
+      throw new Error("expected PNG or JPEG within canvas image budget");
+    }
+    if (interlace === 0) {
+      const expectedRowBytes = 1 + Math.ceil((w * channels * bitDepth) / 8);
+      if (decoded.length !== h * expectedRowBytes) {
+        throw new Error("expected PNG or JPEG within canvas image budget");
+      }
+      for (let row = 0; row < h; row += 1) {
+        if (decoded[row * expectedRowBytes] > 4) {
+          throw new Error("expected PNG or JPEG within canvas image budget");
+        }
+      }
+    }
     return { mime: "image/png", w, h };
   }
 
-  // JPEG: SOI (FF D8) + SOF0..3 + SOS (FF DA) + EOI (FF D9)
+  // JPEG: SOI (FF D8) + SOF0..3 + SOS (FF DA) + valid entropy scan + EOI (FF D9)
   if (bytes.length >= 16 && bytes[0] === 0xff && bytes[1] === 0xd8) {
     let offset = 2;
     let w = 0;
     let h = 0;
     let sawSof = false;
     let sawSos = false;
+    let scanStart = -1;
     while (offset + 4 <= bytes.length) {
       if (bytes[offset] !== 0xff) {
         offset += 1;
@@ -268,14 +475,15 @@ function decodeImageFull(bytes: Uint8Array): {
       }
       const marker = bytes[offset + 1];
       if (marker === 0xd9) break;
-      if (marker === 0xda) {
-        sawSos = true;
-        break;
-      }
       if (offset + 4 > bytes.length) break;
       const segLen = (bytes[offset + 2] << 8) | bytes[offset + 3];
       if (segLen < 2 || offset + 2 + segLen > bytes.length) {
         throw new Error("expected PNG or JPEG within canvas image budget");
+      }
+      if (marker === 0xda) {
+        sawSos = true;
+        scanStart = offset + 2 + segLen;
+        break;
       }
       if (
         (marker === 0xc0 || marker === 0xc1 || marker === 0xc2 || marker === 0xc3) &&
@@ -293,6 +501,8 @@ function decodeImageFull(bytes: Uint8Array): {
       !sawSof ||
       !sawSos ||
       !hasEoi ||
+      scanStart < 0 ||
+      scanStart >= bytes.length - 2 ||
       w < 1 ||
       h < 1 ||
       w > CANVAS_MAX_IMAGE_DIM ||
@@ -951,7 +1161,7 @@ export function createMockCanvasClient(
         uploadBuf = [];
         uploadReceived = 0;
 
-        const { mime, w, h } = decodeImageFull(raw);
+        const { mime, w, h } = await decodeImageFull(raw);
         const hash = sha256Hex(raw);
         const stored: StoredAsset = {
           hash,

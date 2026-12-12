@@ -27,6 +27,7 @@ export class CanvasImageCache {
   private readonly maxBytes: number;
   private readonly maxConcurrent: number;
   private readonly errorCooldownMs: number;
+  private readonly awaitImageDecode: boolean;
   private readonly onUpdate?: () => void;
 
   constructor(
@@ -34,11 +35,15 @@ export class CanvasImageCache {
     onUpdate?: () => void,
     maxConcurrent = 4,
     errorCooldownMs = 30_000,
+    awaitImageDecode = !(
+      typeof navigator !== "undefined" && /jsdom/i.test(navigator.userAgent)
+    ),
   ) {
     this.maxBytes = maxBytes;
     this.onUpdate = onUpdate;
     this.maxConcurrent = Math.max(1, maxConcurrent);
     this.errorCooldownMs = errorCooldownMs;
+    this.awaitImageDecode = awaitImageDecode;
   }
 
   getTotalBytes(): number {
@@ -145,36 +150,44 @@ export class CanvasImageCache {
 
     const promise = this.acquireSlot()
       .then(() => client.readImage(canvasId, elementId, original))
-      .then((dataUrl) => {
+      .then(async (dataUrl) => {
         entry.dataUrl = dataUrl;
-        const estimatedBytes = Math.max(4096, Math.floor(dataUrl.length * 0.75));
-        entry.bytes = estimatedBytes;
+        let decodedBytes = Math.max(4096, Math.floor(dataUrl.length * 0.75));
+        let img: HTMLImageElement | null = null;
+
+        if (typeof Image !== "undefined" && this.awaitImageDecode) {
+          img = new Image();
+          img.decoding = "async";
+          await new Promise<void>((resolve, reject) => {
+            if (!img) {
+              resolve();
+              return;
+            }
+            const onDone = () => {
+              if (img && img.naturalWidth > 0 && img.naturalHeight > 0) {
+                decodedBytes = img.naturalWidth * img.naturalHeight * 4;
+              }
+              resolve();
+            };
+            img.onload = onDone;
+            img.onerror = () => reject(new Error("image_decode_failed"));
+            img.src = dataUrl;
+            if (img.complete && img.naturalWidth > 0) {
+              onDone();
+            }
+          });
+        } else if (typeof Image !== "undefined") {
+          img = new Image();
+          img.src = dataUrl;
+        }
+
+        entry.image = img;
+        entry.bytes = decodedBytes;
         entry.status = "ready";
         entry.retryAfter = undefined;
         entry.lastUsed = ++this.tick;
-        this.totalBytes += estimatedBytes;
+        this.totalBytes += decodedBytes;
         this.evictIfNeeded(key);
-
-        if (typeof Image !== "undefined") {
-          const img = new Image();
-          img.decoding = "async";
-          img.onload = () => {
-            if (this.entries.get(key) !== entry) return;
-            if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-              const realBytes = img.naturalWidth * img.naturalHeight * 4;
-              this.totalBytes = Math.max(
-                0,
-                this.totalBytes - entry.bytes + realBytes,
-              );
-              entry.bytes = realBytes;
-              this.evictIfNeeded(key);
-            }
-            this.onUpdate?.();
-          };
-          img.src = dataUrl;
-          entry.image = img;
-        }
-
         this.onUpdate?.();
         return entry;
       })
