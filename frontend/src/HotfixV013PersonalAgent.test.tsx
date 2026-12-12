@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
@@ -953,5 +953,161 @@ describe("DEA-732 Personal Agent hotfix regressions", () => {
     expect(screen.queryByRole("button", { name: "核查批次状态" })).not.toBeInTheDocument();
     const afterClear = await client.getChatHistory();
     expect(afterClear.messages ?? []).toHaveLength(0);
+  });
+
+  describe.each([
+    { switched: true, offline: false },
+    { switched: false, offline: false },
+    { switched: true, offline: true },
+    { switched: false, offline: true },
+  ])("clear receipt lost (switched=$switched, reread fails=$offline)", ({ switched, offline }) => {
+    it.each([false, true])("keeps failed writes with their session (late cancel=%s)", async (cancel) => {
+      const user = userEvent.setup();
+      const { client } = createMockWorkspaceClient({
+        modelStatus: READY_MODEL,
+        onChat: async (req) => ({
+          text: `答：${req.question}`,
+          evidence: { mode: "hybrid", citations: [], objects: [] },
+          batch: null,
+          truncated: false,
+        }),
+      });
+      const clear = vi.mocked(client.clearChatHistory).getMockImplementation()!;
+      const append = vi.mocked(client.appendChatMessage);
+      const read = vi.mocked(client.getChatHistory);
+      const original = (await read()).sessionId;
+      append.mockRejectedValueOnce(new Error("busy"));
+      vi.mocked(client.clearChatHistory).mockImplementationOnce(async (sid) => {
+        if (switched) await clear(sid);
+        if (offline) read.mockRejectedValueOnce(new Error("offline"));
+        throw new Error("unknown");
+      });
+      let finishCancel!: (confirmed: boolean) => void;
+      if (cancel) {
+        vi.mocked(client.chat).mockImplementationOnce(() => new Promise(() => {}));
+        vi.mocked(client.cancelChat).mockImplementationOnce(
+          () => new Promise((resolve) => { finishCancel = resolve; }),
+        );
+      }
+
+      render(
+        <PersonalAgentDock
+          workspace={client}
+          status={READY_STATUS}
+          modelStatus={READY_MODEL}
+          contextSnapshot={null}
+          entities={[]}
+          onNavigate={vi.fn()}
+          onLocateSource={vi.fn()}
+          onMutated={vi.fn()}
+          onToast={vi.fn()}
+        />,
+      );
+      const input = screen.getByLabelText("Personal Agent 指令输入");
+      const click = (name: string) => user.click(screen.getByRole("button", { name }));
+      const visible = () => Array.from(
+        document.querySelectorAll(".cd-dock-chat-user, .cd-dock-chat-card"),
+        (node) => node.textContent,
+      );
+      await user.type(input, "原问题{Enter}");
+      await click("确认授权并发送");
+      if (cancel) await click("停止本次回答");
+      else await screen.findByText("答：原问题");
+      await click("清空对话");
+      if (cancel) await act(async () => finishCancel(false));
+
+      if (offline) {
+        expect(visible()).toHaveLength(2);
+        read.mockRejectedValueOnce(new Error("still offline"));
+        await click("重试同步");
+        expect(append).toHaveBeenCalledTimes(1);
+        const reads = read.mock.calls.length;
+        await click("重试同步");
+        expect(read).toHaveBeenCalledTimes(reads + 1);
+      } else if (!switched) {
+        await click("重试同步");
+      }
+
+      const history = await read();
+      expect(history.sessionId !== original).toBe(switched);
+      expect(append.mock.calls.map(([sid]) => sid)).toEqual(
+        switched ? [original] : [original, original, original],
+      );
+      if (switched) {
+        expect(history.messages).toEqual([]);
+        expect(visible()).toEqual([]);
+        expect(screen.queryByText("核查批次状态")).toBeNull();
+        expect(screen.queryByText("重试同步")).toBeNull();
+        await user.type(input, "新问题{Enter}");
+        await screen.findByText("答：新问题");
+        expect(visible()).toEqual(["新问题", "答：新问题"]);
+        expect(append.mock.calls.slice(1).map(([sid]) => sid)).toEqual([history.sessionId, history.sessionId]);
+        expect((await read()).messages?.map((m) => m.text)).toEqual(visible());
+      } else {
+        const expected = ["原问题", cancel ? expect.stringContaining("取消未确认") : "答：原问题"];
+        expect(visible()).toEqual(expected);
+        expect(history.messages?.map((m) => m.text || m.statusNote)).toEqual(expected);
+        expect(screen.queryAllByText("核查批次状态")).toHaveLength(cancel ? 1 : 0);
+      }
+    });
+  });
+
+  it("deduplicates a committed write after receipt loss and appends new turns behind the retry", async () => {
+    const user = userEvent.setup();
+    const { client } = createMockWorkspaceClient({
+      modelStatus: READY_MODEL,
+      onChat: async ({ question }) => ({
+        text: `答：${question}`,
+        evidence: { mode: "hybrid", citations: [], objects: [] },
+        batch: null,
+        truncated: false,
+      }),
+    });
+    const append = vi.mocked(client.appendChatMessage);
+    const write = append.getMockImplementation()!;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    append.mockImplementationOnce(async (sid, msg) => {
+      await write(sid, msg);
+      throw new Error("receipt lost");
+    }).mockImplementationOnce(async (sid, msg) => {
+      await gate;
+      await write(sid, msg);
+    });
+    vi.mocked(client.clearChatHistory).mockRejectedValueOnce(new Error("rollback"));
+
+    render(
+      <PersonalAgentDock
+        workspace={client}
+        status={READY_STATUS}
+        modelStatus={READY_MODEL}
+        contextSnapshot={null}
+        entities={[]}
+        onNavigate={vi.fn()}
+        onLocateSource={vi.fn()}
+        onMutated={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    );
+    const input = screen.getByLabelText("Personal Agent 指令输入");
+    await user.type(input, "甲{Enter}");
+    await user.click(screen.getByRole("button", { name: "确认授权并发送" }));
+    await screen.findByText("答：甲");
+    await user.click(screen.getByRole("button", { name: "清空对话" }));
+    await user.click(screen.getByRole("button", { name: "重试同步" }));
+    await user.type(input, "乙{Enter}");
+    await screen.findByText("答：乙");
+    expect(append).toHaveBeenCalledTimes(2);
+    await act(async () => release());
+    const history = await client.getChatHistory();
+    const expected = ["甲", "答：甲", "乙", "答：乙"];
+    expect(append.mock.calls.map(([sid, msg]) => [sid, msg.text])).toEqual(
+      expected.map((text) => [history.sessionId, text]),
+    );
+    expect(history.messages?.map((m) => m.text)).toEqual(expected);
+    expect(Array.from(
+      document.querySelectorAll(".cd-dock-chat-user, .cd-dock-chat-card"),
+      (node) => node.textContent,
+    )).toEqual(expected);
   });
 });

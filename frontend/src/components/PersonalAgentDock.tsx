@@ -86,6 +86,18 @@ export interface CanvasDockBridge {
   }>;
 }
 
+// Object identity is the session generation. Never reuse its queue for a new ID.
+interface ChatSession {
+  id: string;
+  pending: PersistedChatMessage[];
+  paused: boolean;
+  draining: boolean;
+}
+
+function createChatSession(id = ""): ChatSession {
+  return { id, pending: [], paused: false, draining: false };
+}
+
 interface QueuedCommand {
   id: string;
   text: string;
@@ -497,208 +509,175 @@ export function PersonalAgentDock({
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const abortFlagRef = useRef(false);
-  const activeTaskRef = useRef<string | null>(null);
-  const activeTaskEpochRef = useRef<number | null>(null);
+  const activeTaskRef = useRef<{ taskId: string; owner: ChatSession } | null>(null);
+  const pendingCanvasRef = useRef<ChatSession | null>(null);
   const lastTriggerNonceRef = useRef<number>(0);
   const lastSelectionNonceRef = useRef<number>(0);
   const lastCanvasOutcomeNonceRef = useRef<number>(0);
-  const chatSessionIdRef = useRef<string>("");
-  const chatSessionEpochRef = useRef<number>(0);
-  const historyLoadPromiseRef = useRef<Promise<string> | null>(null);
-  const persistQueueRef = useRef<Array<{ epoch: number; msg: PersistedChatMessage }>>([]);
-  const persistBlockedRef = useRef<boolean>(false);
-  const persistDrainingRef = useRef<boolean>(false);
+  const sessionRef = useRef(createChatSession());
+  const historyLoadPromiseRef = useRef<Promise<void> | null>(null);
   const pendingOpRef = useRef<
     Record<string, { fingerprint: string; operationId: string }>
   >({});
 
-  const loadChatHistory = useCallback(
-    (mergeExisting: boolean): Promise<string> => {
-      const loadEpoch = chatSessionEpochRef.current;
-      const promise = workspace
-        .getChatHistory()
-        .then((history) => {
-          if (chatSessionEpochRef.current !== loadEpoch) {
-            return chatSessionIdRef.current;
-          }
-          const sid = history?.sessionId ?? "";
-          chatSessionIdRef.current = sid;
-          if (!persistBlockedRef.current) {
-            setHistorySyncError("");
-          }
-          const restored = mapPersistedMessages(history?.messages);
-          if (restored.length > 0 || !mergeExisting) {
-            setChatMessages((prev) => {
-              if (!mergeExisting) return restored;
-              const restoredIds = new Set(restored.map((m) => m.id));
-              const localOnly = prev.filter((m) => !restoredIds.has(m.id));
-              return [...restored, ...localOnly];
-            });
-          }
-          return sid;
-        })
-        .catch((err) => {
-          if (chatSessionEpochRef.current === loadEpoch) {
-            setHistorySyncError(
-              `无法读取本地对话历史，可点击重试同步。（${errorMessage(err)}）`,
-            );
-          }
-          return chatSessionIdRef.current;
-        });
-      historyLoadPromiseRef.current = promise;
-      return promise;
-    },
-    [workspace],
-  );
-
-  // Restore persisted display-only chat history from SQLite on mount
-  useEffect(() => {
-    void loadChatHistory(true);
-  }, [loadChatHistory]);
-
-  const drainPersistQueue = useCallback(
-    async (allowUnblock = false): Promise<boolean> => {
-      if (persistDrainingRef.current) return false;
-      if (persistBlockedRef.current && !allowUnblock) return false;
-      persistDrainingRef.current = true;
-      if (allowUnblock) {
-        persistBlockedRef.current = false;
-      }
-      try {
-        while (persistQueueRef.current.length > 0) {
-          const head = persistQueueRef.current[0];
-          if (head.epoch !== chatSessionEpochRef.current) {
-            persistQueueRef.current.shift();
-            continue;
-          }
-          let sid = chatSessionIdRef.current;
-          if (!sid && historyLoadPromiseRef.current) {
-            sid = await historyLoadPromiseRef.current;
-          }
-          if (head.epoch !== chatSessionEpochRef.current) {
-            if (persistQueueRef.current[0] === head) {
-              persistQueueRef.current.shift();
-            }
-            continue;
-          }
-          if (!sid) {
-            persistBlockedRef.current = true;
-            setHistorySyncError(
-              "对话历史尚未连接本地存储，当前记录未保存，请点击重试同步。",
-            );
-            return false;
-          }
-          try {
-            await workspace.appendChatMessage(sid, head.msg);
-            if (persistQueueRef.current[0] === head) {
-              persistQueueRef.current.shift();
-            }
-          } catch (err) {
-            if (head.epoch !== chatSessionEpochRef.current) {
-              if (persistQueueRef.current[0] === head) {
-                persistQueueRef.current.shift();
-              }
-              continue;
-            }
-            persistBlockedRef.current = true;
-            setHistorySyncError(
-              `部分对话未能保存到本地存储，后续记录已暂停写入以保持顺序，请点击重试同步。（${errorMessage(err)}）`,
-            );
-            return false;
-          }
+  const drainPersistQueue = useCallback(async (owner: ChatSession) => {
+    if (owner.draining || owner.paused || !owner.id || owner !== sessionRef.current) return;
+    owner.draining = true;
+    try {
+      while (owner === sessionRef.current && !owner.paused && owner.pending.length) {
+        const head = owner.pending[0];
+        try {
+          await workspace.appendChatMessage(owner.id, head);
+        } catch (err) {
+          if (owner !== sessionRef.current || owner.paused) return;
+          if (owner.pending[0] !== head) continue;
+          owner.paused = true;
+          setHistorySyncError(
+            `部分对话未能保存到本地存储，后续记录已暂停写入以保持顺序，请点击重试同步。（${errorMessage(err)}）`,
+          );
+          return;
         }
-        setHistorySyncError("");
-        return true;
-      } finally {
-        persistDrainingRef.current = false;
+        if (owner !== sessionRef.current) return;
+        if (owner.pending[0] === head) owner.pending.shift();
       }
-    },
-    [workspace],
-  );
+      if (!owner.paused && owner === sessionRef.current) setHistorySyncError("");
+    } finally {
+      owner.draining = false;
+    }
+  }, [workspace]);
 
   const persistDisplayMessage = useCallback(
-    (targetEpoch: number, msg: PersistedChatMessage) => {
-      if (chatSessionEpochRef.current !== targetEpoch) return;
-      const payload: PersistedChatMessage = {
-        id: msg.id,
-        sender: msg.sender,
-        text: msg.text,
-        ...(msg.task ? { task: msg.task } : {}),
-        ...(msg.scopeLabel ? { scopeLabel: msg.scopeLabel } : {}),
-        ...(msg.statusNote ? { statusNote: msg.statusNote } : {}),
-      };
-      persistQueueRef.current.push({ epoch: targetEpoch, msg: payload });
-      if (!persistBlockedRef.current) {
-        void drainPersistQueue(false);
-      }
+    (owner: ChatSession, msg: PersistedChatMessage) => {
+      if (owner !== sessionRef.current) return;
+      owner.pending.push(msg);
+      void drainPersistQueue(owner);
     },
     [drainPersistQueue],
   );
 
-  const handleRetryHistorySync = useCallback(async () => {
-    if (retryingHistorySync) return;
-    setRetryingHistorySync(true);
-    try {
-      if (!chatSessionIdRef.current) {
-        const sid = await loadChatHistory(true);
-        if (!sid) return;
+  const reconcileHistory = useCallback(
+    (owner: ChatSession, id: string, messages: PersistedChatMessage[] | null | undefined) => {
+      if (owner !== sessionRef.current) return;
+      if (!id) throw new Error("本地会话标识为空");
+      const restored = mapPersistedMessages(messages);
+      if (owner.id && owner.id !== id) {
+        sessionRef.current = createChatSession(id);
+        pendingCanvasRef.current = null;
+        owner.pending = [];
+        if (activeTaskRef.current) {
+          activeTaskRef.current = null;
+          setThinking(false);
+        }
+        setQueue((prev) => prev.filter((item) => item.kind !== "chat"));
+        setPendingConsentQuestion("");
+        setReconcilingMsgId(null);
+        setHistorySyncError("");
+        setChatMessages(restored);
+        setChatSheetOpen(restored.length > 0);
+        return;
       }
-      await drainPersistQueue(true);
+
+      // Startup can enqueue messages before the first ID is known. Bind only once.
+      if (!owner.id) owner.id = id;
+      const storedIds = new Set(restored.map((m) => m.id));
+      owner.pending = owner.pending.filter((m) => !storedIds.has(m.id));
+      setChatMessages((prev) => {
+        // Keep live-only actions (cancel reconciliation, citations) on matching rows.
+        const local = new Map(prev.map((m) => [m.id, m]));
+        return [
+          ...restored.map((m) => local.get(m.id) ?? m),
+          ...prev.filter((m) => !storedIds.has(m.id)),
+        ];
+      });
+      if (!owner.pending.length) {
+        owner.paused = false;
+        setHistorySyncError("");
+      }
+    },
+    [],
+  );
+
+  const readHistory = useCallback(async (owner: ChatSession) => {
+    const history = await workspace.getChatHistory();
+    reconcileHistory(owner, history.sessionId, history.messages);
+  }, [workspace, reconcileHistory]);
+
+  useEffect(() => {
+    const owner = sessionRef.current;
+    let disposed = false;
+    const load = workspace.getChatHistory().then((history) => {
+      if (disposed) return;
+      reconcileHistory(owner, history.sessionId, history.messages);
+      void drainPersistQueue(owner);
+    }).catch((err) => {
+      if (!disposed && owner === sessionRef.current) {
+        setHistorySyncError(`无法读取本地对话历史，可点击重试同步。（${errorMessage(err)}）`);
+      }
+    });
+    historyLoadPromiseRef.current = load;
+    return () => { disposed = true; };
+  }, [workspace, reconcileHistory, drainPersistQueue]);
+
+  const handleRetryHistorySync = useCallback(async () => {
+    if (retryingHistorySync || clearingChat) return;
+    const owner = sessionRef.current;
+    setRetryingHistorySync(true);
+    owner.paused = true;
+    try {
+      // A failed clear may have committed even when we still have a cached ID.
+      await readHistory(owner);
+      if (owner !== sessionRef.current) return;
+      owner.paused = false;
+      await drainPersistQueue(owner);
+    } catch (err) {
+      if (owner === sessionRef.current) {
+        setHistorySyncError(`无法读取本地对话历史，可点击重试同步。（${errorMessage(err)}）`);
+      }
     } finally {
       setRetryingHistorySync(false);
     }
-  }, [drainPersistQueue, loadChatHistory, retryingHistorySync]);
+  }, [clearingChat, drainPersistQueue, readHistory, retryingHistorySync]);
 
   const handleClearChatHistory = useCallback(async () => {
-    if (clearingChat) return;
+    if (clearingChat || retryingHistorySync) return;
     setClearingChat(true);
+    const owner = sessionRef.current;
+    const wasPaused = owner.paused;
+    owner.paused = true;
     try {
-      if (historyLoadPromiseRef.current) {
-        await historyLoadPromiseRef.current;
-      }
-      if (!persistBlockedRef.current && persistQueueRef.current.length > 0) {
-        await drainPersistQueue(false);
-      }
-      if (!chatSessionIdRef.current) {
-        const latest = await workspace.getChatHistory();
-        chatSessionIdRef.current = latest?.sessionId ?? "";
-      }
-      const nextSession = await workspace.clearChatHistory(chatSessionIdRef.current);
-      chatSessionEpochRef.current += 1;
-      chatSessionIdRef.current = nextSession;
-      persistQueueRef.current = [];
-      persistBlockedRef.current = false;
-      setHistorySyncError("");
-      setChatMessages([]);
-      setChatSheetOpen(false);
+      await historyLoadPromiseRef.current;
+      if (!owner.id) await readHistory(owner);
+      if (owner !== sessionRef.current) return;
+      owner.paused = true;
+      const next = await workspace.clearChatHistory(owner.id);
+      reconcileHistory(owner, next, []);
     } catch (err) {
-      let reconciledOk = false;
       try {
-        const reconciled = await workspace.getChatHistory();
-        chatSessionIdRef.current = reconciled?.sessionId ?? "";
-        const restored = mapPersistedMessages(reconciled?.messages);
-        setChatMessages(restored);
-        if (restored.length === 0) setChatSheetOpen(false);
-        reconciledOk = true;
-        if (!persistBlockedRef.current) {
-          setHistorySyncError("");
+        await readHistory(owner);
+        if (owner !== sessionRef.current) return;
+        if (!wasPaused) {
+          owner.paused = false;
+          void drainPersistQueue(owner);
         }
+        onToast?.({
+          title: "清空对话未完成，已重新同步本地记录",
+          detail: errorMessage(err),
+          tone: "warn",
+        });
       } catch (reconcileErr) {
         setHistorySyncError(
           `清空对话失败且未能重新同步本地记录，请点击重试同步。（${errorMessage(reconcileErr)}）`,
         );
+        onToast?.({
+          title: "清空对话失败，且未能重新同步本地记录",
+          detail: errorMessage(err),
+          tone: "error",
+        });
       }
-      onToast?.({
-        title: reconciledOk
-          ? "清空对话未完成，已重新同步本地记录"
-          : "清空对话失败，且未能重新同步本地记录",
-        detail: errorMessage(err),
-        tone: reconciledOk ? "warn" : "error",
-      });
     } finally {
       setClearingChat(false);
     }
-  }, [clearingChat, drainPersistQueue, workspace, onToast]);
+  }, [clearingChat, retryingHistorySync, readHistory, workspace, reconcileHistory, drainPersistQueue, onToast]);
 
   // Reset manual context detach when user navigates to a different page object or canvas
   const contextRefKey = `${contextSnapshot?.ref.kind ?? ""}:${contextSnapshot?.ref.id ?? ""}:${canvasBridge?.canvasId ?? ""}`;
@@ -724,7 +703,9 @@ export function PersonalAgentDock({
     const outcome = canvasBridge?.lastOutcome;
     if (!outcome || outcome.nonce === lastCanvasOutcomeNonceRef.current) return;
     lastCanvasOutcomeNonceRef.current = outcome.nonce;
-    const targetEpoch = chatSessionEpochRef.current;
+    const owner = pendingCanvasRef.current;
+    pendingCanvasRef.current = null;
+    if (owner !== sessionRef.current) return;
     const msgId = createOperationId("a");
     if (outcome.status === "ok" && outcome.summary) {
       const nextMsg: ChatMessage = {
@@ -734,7 +715,7 @@ export function PersonalAgentDock({
         scopeLabel: outcome.scopeLabel ?? "参考：画布选区",
       };
       setChatMessages((prev) => [...prev, nextMsg]);
-      persistDisplayMessage(targetEpoch, {
+      persistDisplayMessage(owner, {
         id: msgId,
         sender: "assistant",
         text: nextMsg.text,
@@ -757,7 +738,7 @@ export function PersonalAgentDock({
         showSettings: classified.showSettings,
       };
       setChatMessages((prev) => [...prev, nextMsg]);
-      persistDisplayMessage(targetEpoch, {
+      persistDisplayMessage(owner, {
         id: msgId,
         sender: "assistant",
         text: "",
@@ -849,9 +830,11 @@ export function PersonalAgentDock({
 
   const handleReconcileTask = useCallback(
     async (msgId: string, taskId: string): Promise<{ ok: boolean; count: number }> => {
+      const owner = sessionRef.current;
       setReconcilingMsgId(msgId);
       try {
         const list = await workspace.batchesByTask(taskId);
+        if (owner !== sessionRef.current) return { ok: false, count: -1 };
         setChatMessages((prev) =>
           prev.map((m) =>
             m.id === msgId
@@ -868,6 +851,7 @@ export function PersonalAgentDock({
         );
         return { ok: true, count: list.length };
       } catch (err) {
+        if (owner !== sessionRef.current) return { ok: false, count: -1 };
         setChatMessages((prev) =>
           prev.map((m) =>
             m.id === msgId
@@ -880,16 +864,15 @@ export function PersonalAgentDock({
         );
         return { ok: false, count: -1 };
       } finally {
-        setReconcilingMsgId(null);
+        if (owner === sessionRef.current) setReconcilingMsgId(null);
       }
     },
     [workspace],
   );
 
   const handleCancelActive = useCallback(async () => {
-    const taskId = activeTaskRef.current;
-    const taskEpoch = activeTaskEpochRef.current ?? chatSessionEpochRef.current;
-    if (!taskId) {
+    const task = activeTaskRef.current;
+    if (!task) {
       abortFlagRef.current = true;
       setThinking(false);
       setQueue([]);
@@ -897,21 +880,18 @@ export function PersonalAgentDock({
     }
     abortFlagRef.current = true;
     setQueue([]);
+    const { taskId, owner } = task;
     let confirmedCancelled = false;
     try {
       confirmedCancelled = await workspace.cancelChat(taskId);
     } catch {
       confirmedCancelled = false;
     }
-    // Only update active state if user has not already started a newer task B
-    if (activeTaskRef.current === taskId) {
+    if (sessionRef.current !== owner) return;
+    // A newer task in this session must keep its own busy state.
+    if (activeTaskRef.current === task) {
       activeTaskRef.current = null;
-      activeTaskEpochRef.current = null;
       setThinking(false);
-    }
-    // Strict session-epoch isolation: drop late CancelChat result if session was cleared/switched
-    if (chatSessionEpochRef.current !== taskEpoch) {
-      return;
     }
     const cancelMsgId = createOperationId("msg");
     const cancelNote = confirmedCancelled
@@ -934,7 +914,7 @@ export function PersonalAgentDock({
         ...(confirmedCancelled ? {} : { reconcileTaskId: taskId }),
       },
     ]);
-    persistDisplayMessage(taskEpoch, {
+    persistDisplayMessage(owner, {
       id: cancelMsgId,
       sender: "assistant",
       text: "",
@@ -961,15 +941,15 @@ export function PersonalAgentDock({
       }
 
       const taskId = createOperationId("chat");
-      const targetEpoch = chatSessionEpochRef.current;
+      const owner = sessionRef.current;
       const scopeLabel = attachPageContext
         ? `参考：${contextSnapshot?.label || contextSnapshot?.ref.kind || "当前对象"}`
         : "全局对话";
       const userMsgId = createOperationId("u");
 
       abortFlagRef.current = false;
-      activeTaskRef.current = taskId;
-      activeTaskEpochRef.current = targetEpoch;
+      const task = { taskId, owner };
+      activeTaskRef.current = task;
       setPendingConsentQuestion("");
       setOfflineGuideOpen(false);
       setNetworkError("");
@@ -978,7 +958,7 @@ export function PersonalAgentDock({
         ...prev,
         { id: userMsgId, sender: "user", text: trimmed, task: taskId, scopeLabel },
       ]);
-      persistDisplayMessage(targetEpoch, {
+      persistDisplayMessage(owner, {
         id: userMsgId,
         sender: "user",
         text: trimmed,
@@ -1001,7 +981,7 @@ export function PersonalAgentDock({
           model: modelStatus?.model ?? "",
         });
         // Strict taskId & clear-epoch isolation: drop stale responses after cancel, clear, or newer request B
-        if (activeTaskRef.current !== taskId || chatSessionEpochRef.current !== targetEpoch) {
+        if (activeTaskRef.current !== task || sessionRef.current !== owner) {
           return;
         }
         const assistantMsgId = createOperationId("a");
@@ -1023,7 +1003,7 @@ export function PersonalAgentDock({
             retryMode: "global",
           },
         ]);
-        persistDisplayMessage(targetEpoch, {
+        persistDisplayMessage(owner, {
           id: assistantMsgId,
           sender: "assistant",
           text: answer.text,
@@ -1036,7 +1016,7 @@ export function PersonalAgentDock({
         }
       } catch (err) {
         // Strict taskId & clear-epoch isolation: never leak late rejection from task A into task B or post-clear session
-        if (activeTaskRef.current !== taskId || chatSessionEpochRef.current !== targetEpoch) {
+        if (activeTaskRef.current !== task || sessionRef.current !== owner) {
           return;
         }
         const classified = classifyAgentError(err);
@@ -1057,7 +1037,7 @@ export function PersonalAgentDock({
             ...(classified.needsReconcile ? { reconcileTaskId: taskId } : {}),
           },
         ]);
-        persistDisplayMessage(targetEpoch, {
+        persistDisplayMessage(owner, {
           id: assistantMsgId,
           sender: "assistant",
           text: "",
@@ -1066,9 +1046,8 @@ export function PersonalAgentDock({
           statusNote: classified.message,
         });
       } finally {
-        if (activeTaskRef.current === taskId) {
+        if (activeTaskRef.current === task) {
           activeTaskRef.current = null;
-          activeTaskEpochRef.current = null;
           setThinking(false);
         }
       }
@@ -1185,7 +1164,7 @@ export function PersonalAgentDock({
       const trimmed = question.trim();
       if (!trimmed) return;
       const intent = explicitIntent ?? detectCanvasIntent(trimmed);
-      const targetEpoch = chatSessionEpochRef.current;
+      const owner = sessionRef.current;
       const targetCanvasId = canvasBridge.canvasId;
       const selectionFingerprint = computeCanvasSelectionFingerprint(canvasBridge);
       const scopeLabel = selectionFingerprint
@@ -1198,7 +1177,7 @@ export function PersonalAgentDock({
         ...prev,
         { id: userMsgId, sender: "user", text: trimmed, scopeLabel },
       ]);
-      persistDisplayMessage(targetEpoch, {
+      persistDisplayMessage(owner, {
         id: userMsgId,
         sender: "user",
         text: trimmed,
@@ -1206,13 +1185,12 @@ export function PersonalAgentDock({
       });
 
       const res = await canvasBridge.onSubmitPrompt(trimmed, intent);
-      if (
-        res.status === "pending_confirm" ||
-        res.status === "cancelled" ||
-        chatSessionEpochRef.current !== targetEpoch
-      ) {
+      if (owner !== sessionRef.current) return;
+      if (res.status === "pending_confirm") {
+        pendingCanvasRef.current = owner;
         return;
       }
+      if (res.status === "cancelled") return;
       const assistantMsgId = createOperationId("a");
       if (res.status === "ok" && res.summary) {
         setChatMessages((prev) => [
@@ -1224,7 +1202,7 @@ export function PersonalAgentDock({
             scopeLabel,
           },
         ]);
-        persistDisplayMessage(targetEpoch, {
+        persistDisplayMessage(owner, {
           id: assistantMsgId,
           sender: "assistant",
           text: res.summary,
@@ -1250,7 +1228,7 @@ export function PersonalAgentDock({
           },
         ]);
         setChatSheetOpen(true);
-        persistDisplayMessage(targetEpoch, {
+        persistDisplayMessage(owner, {
           id: assistantMsgId,
           sender: "assistant",
           text: "",
@@ -2373,7 +2351,7 @@ export function PersonalAgentDock({
                 <button
                   type="button"
                   className="cd-btn cd-btn--ghost cd-btn--sm"
-                  disabled={clearingChat}
+                  disabled={clearingChat || retryingHistorySync}
                   onClick={() => void handleClearChatHistory()}
                 >
                   {clearingChat ? "清空中…" : "清空对话"}
@@ -2399,7 +2377,7 @@ export function PersonalAgentDock({
                 <button
                   type="button"
                   className="cd-btn cd-btn--ghost cd-btn--sm"
-                  disabled={retryingHistorySync}
+                  disabled={retryingHistorySync || clearingChat}
                   onClick={() => void handleRetryHistorySync()}
                 >
                   {retryingHistorySync ? "同步中…" : "重试同步"}
@@ -2771,7 +2749,7 @@ export function PersonalAgentDock({
           <button
             type="button"
             className="cd-btn cd-btn--ghost cd-btn--sm"
-            disabled={retryingHistorySync}
+            disabled={retryingHistorySync || clearingChat}
             onClick={() => void handleRetryHistorySync()}
           >
             {retryingHistorySync ? "同步中…" : "重试同步"}
