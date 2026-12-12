@@ -1,9 +1,10 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Status } from "../bindings/github.com/iiishop/CoDesk/internal/desktop/models";
-import type { DesktopClient } from "./services/desktopClient";
+import { isValidDownloadLanes, type DesktopClient } from "./services/desktopClient";
 import { createMockCanvasClient } from "./test/mockCanvasClient";
+import { createStrictMockDesktopClient } from "./test/mockDesktopClient";
 import { createMockWorkspaceClient } from "./test/mockWorkspaceClient";
 import { App } from "./App";
 
@@ -19,6 +20,7 @@ function createStatus(overrides: Partial<Status> = {}): Status {
     nodeInstall: { phase: "idle", receivedBytes: 0, totalBytes: 0, message: "" },
     piState: "offline",
     piError: "",
+    downloadLanes: 8,
     previewUpdates: false,
     update: {
       phase: "idle",
@@ -48,6 +50,12 @@ function createMockClient(initial: Status) {
     downloadUpdate: vi.fn(async () => undefined),
     cancelUpdate: vi.fn(async () => undefined),
     installUpdate: vi.fn(async () => undefined),
+    setDownloadLanes: vi.fn(async (lanes: number) => {
+      if (!isValidDownloadLanes(lanes)) {
+        throw new Error("invalid download lanes");
+      }
+      current = { ...current, downloadLanes: lanes };
+    }),
     setPreviewUpdates: vi.fn(async () => undefined),
   };
   return { client, setSnapshot };
@@ -543,5 +551,583 @@ describe("CoDesk v0.1 Workspace First shell", () => {
     expect(
       screen.getByText(/\/tmp\/CoDesk\.codesk-backup/),
     ).toBeInTheDocument();
+  });
+
+  it("renders download concurrency lanes segmented control and persists valid selections", async () => {
+    const user = userEvent.setup();
+    window.location.hash = "#/system";
+    const { client } = createStrictMockDesktopClient(createStatus());
+
+    render(<App client={client} activePollMs={60_000} idlePollMs={60_000} />);
+
+    const group = await screen.findByRole("group", { name: "下载并发线程" });
+    const btn1 = within(group).getByRole("button", { name: "1" });
+    const btn2 = within(group).getByRole("button", { name: "2" });
+    const btn4 = within(group).getByRole("button", { name: "4" });
+    const btn8 = within(group).getByRole("button", { name: "8（默认）" });
+    const btn16 = within(group).getByRole("button", { name: "16" });
+
+    expect(btn8).toHaveAttribute("aria-pressed", "true");
+    expect(btn16).toHaveAttribute("aria-pressed", "false");
+    expect(btn1).toHaveAttribute("aria-pressed", "false");
+
+    await user.click(btn16);
+    await waitFor(() => {
+      expect(client.setDownloadLanes).toHaveBeenCalledWith(16);
+      expect(btn16).toHaveAttribute("aria-pressed", "true");
+    });
+    expect(btn8).toHaveAttribute("aria-pressed", "false");
+
+    await user.click(btn2);
+    await waitFor(() => {
+      expect(client.setDownloadLanes).toHaveBeenCalledWith(2);
+      expect(btn2).toHaveAttribute("aria-pressed", "true");
+    });
+    expect(btn4).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("rejects invalid download lanes in strict mock matching Go service contract", async () => {
+    const { client, getSnapshot } = createStrictMockDesktopClient(
+      createStatus({ downloadLanes: 8 }),
+    );
+
+    for (const invalid of [0, 3, 32, -1, 1.5, Number.NaN]) {
+      await expect(client.setDownloadLanes(invalid)).rejects.toThrow(
+        "invalid download lanes",
+      );
+      expect(getSnapshot().downloadLanes).toBe(8);
+    }
+
+    for (const valid of [1, 2, 4, 8, 16]) {
+      await expect(client.setDownloadLanes(valid)).resolves.toBeUndefined();
+      expect(getSnapshot().downloadLanes).toBe(valid);
+    }
+  });
+
+  it("prevents stale poll snapshot from reverting a newly saved downloadLanes value", async () => {
+    const user = userEvent.setup();
+    window.location.hash = "#/system";
+    const { client, getSnapshot } = createStrictMockDesktopClient(
+      createStatus({ downloadLanes: 8 }),
+    );
+
+    render(<App client={client} activePollMs={60_000} idlePollMs={60_000} />);
+
+    const group = await screen.findByRole("group", { name: "下载并发线程" });
+    expect(
+      within(group).getByRole("button", { name: "8（默认）" }),
+    ).toHaveAttribute("aria-pressed", "true");
+
+    // Start a slow refresh snapshot carrying stale downloadLanes=8
+    let releaseStalePoll!: (value: Status) => void;
+    const stalePollPromise = new Promise<Status>((resolve) => {
+      releaseStalePoll = resolve;
+    });
+    vi.mocked(client.getStatus).mockImplementationOnce(() => stalePollPromise);
+
+    // Trigger manual refresh (starts slow getStatus)
+    await user.click(screen.getByRole("button", { name: "刷新状态" }));
+
+    // While slow poll is in flight, switch download lanes to 16
+    const btn16 = within(group).getByRole("button", { name: "16" });
+    await user.click(btn16);
+
+    await waitFor(() => {
+      expect(getSnapshot().downloadLanes).toBe(16);
+      expect(btn16).toHaveAttribute("aria-pressed", "true");
+    });
+
+    // Now resolve the stale poll with downloadLanes=8 -> must be discarded
+    await act(async () => {
+      releaseStalePoll(createStatus({ downloadLanes: 8 }));
+      await stalePollPromise;
+    });
+
+    expect(btn16).toHaveAttribute("aria-pressed", "true");
+    expect(
+      within(group).getByRole("button", { name: "8（默认）" }),
+    ).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("serializes rapid downloadLanes switches and ignores superseded failure", async () => {
+    const user = userEvent.setup();
+    window.location.hash = "#/system";
+    const { client, setSnapshot, getSnapshot } = createStrictMockDesktopClient(
+      createStatus({ downloadLanes: 8 }),
+    );
+
+    let rejectFirst!: (reason?: unknown) => void;
+    vi.mocked(client.setDownloadLanes)
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((_resolve, reject) => {
+            rejectFirst = reject;
+          }),
+      )
+      .mockImplementationOnce(async (lanes: number) => {
+        setSnapshot({ ...getSnapshot(), downloadLanes: lanes });
+      });
+
+    render(<App client={client} activePollMs={60_000} idlePollMs={60_000} />);
+
+    const group = await screen.findByRole("group", { name: "下载并发线程" });
+    const btn16 = within(group).getByRole("button", { name: "16" });
+    const btn4 = within(group).getByRole("button", { name: "4" });
+
+    // Rapidly click 16 then 4 while 16 is still pending
+    await user.click(btn16);
+    await user.click(btn4);
+
+    // Only the first write is dispatched until it finishes
+    expect(client.setDownloadLanes).toHaveBeenCalledTimes(1);
+    expect(client.setDownloadLanes).toHaveBeenNthCalledWith(1, 16);
+
+    // First write fails; queued second write (4) should run and win cleanly
+    await act(async () => {
+      rejectFirst(new Error("transient sqlite busy"));
+    });
+
+    await waitFor(() => {
+      expect(client.setDownloadLanes).toHaveBeenCalledTimes(2);
+      expect(client.setDownloadLanes).toHaveBeenNthCalledWith(2, 4);
+      expect(btn4).toHaveAttribute("aria-pressed", "true");
+    });
+
+    expect(screen.queryByText(/transient sqlite busy/)).not.toBeInTheDocument();
+  });
+
+  it("reverts selection and shows inline error when SetDownloadLanes fails", async () => {
+    const user = userEvent.setup();
+    window.location.hash = "#/system";
+    const { client } = createStrictMockDesktopClient(
+      createStatus({ downloadLanes: 8 }),
+    );
+    vi.mocked(client.setDownloadLanes).mockRejectedValueOnce(
+      new Error("update settings are unavailable"),
+    );
+
+    render(<App client={client} activePollMs={60_000} idlePollMs={60_000} />);
+
+    const group = await screen.findByRole("group", { name: "下载并发线程" });
+    const btn8 = within(group).getByRole("button", { name: "8（默认）" });
+    const btn16 = within(group).getByRole("button", { name: "16" });
+
+    await user.click(btn16);
+
+    expect(
+      await screen.findByText(/下载并发线程保存失败：update settings are unavailable/),
+    ).toBeInTheDocument();
+    expect(btn8).toHaveAttribute("aria-pressed", "true");
+    expect(btn16).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("keeps Node install progress and cancel button visible while InstallNode is in flight", async () => {
+    const user = userEvent.setup();
+    window.location.hash = "#/system";
+    const { client, setSnapshot, getSnapshot } = createStrictMockDesktopClient(
+      createStatus({
+        node: { state: "missing", path: "", version: "", source: "" },
+      }),
+    );
+
+    let finishInstall!: () => void;
+    vi.mocked(client.installNode).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishInstall = resolve;
+          setSnapshot({
+            ...getSnapshot(),
+            nodeInstall: {
+              phase: "downloading",
+              receivedBytes: 3 * 1024 * 1024,
+              totalBytes: 12 * 1024 * 1024,
+              message: "downloading node",
+            },
+          });
+        }),
+    );
+
+    render(<App client={client} activePollMs={25} idlePollMs={25} />);
+
+    const installBtn = await screen.findByRole("button", {
+      name: "一键安装 Node.js",
+    });
+    await user.click(installBtn);
+
+    // Wait across multiple live GetStatus polls while InstallNode remains in flight
+    expect(
+      await screen.findByRole("progressbar", { name: "Node.js 下载进度" }),
+    ).toBeInTheDocument();
+    const cancelBtn = screen.getByRole("button", { name: "取消下载" });
+    expect(cancelBtn).toBeInTheDocument();
+    await user.click(cancelBtn);
+    expect(client.cancelNodeInstall).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      setSnapshot({
+        ...getSnapshot(),
+        nodeInstall: {
+          phase: "cancelled",
+          receivedBytes: 0,
+          totalBytes: 12 * 1024 * 1024,
+          message: "cancelled",
+        },
+      });
+      finishInstall();
+    });
+  });
+
+  it("keeps update download progress and cancel button visible while DownloadUpdate is in flight", async () => {
+    const user = userEvent.setup();
+    window.location.hash = "#/system";
+    const release = {
+      version: "0.1.2",
+      tag: "v0.1.2",
+      notes: "multithread download",
+      page: "https://github.com/iiishop/CoDesk/releases/tag/v0.1.2",
+      prerelease: false,
+      asset: "CoDesk-0.1.2-macos-arm64.zip",
+      bytes: 12 * 1024 * 1024,
+    };
+    const { client, setSnapshot, getSnapshot } = createStrictMockDesktopClient(
+      createStatus({
+        update: {
+          phase: "available",
+          release,
+          receivedBytes: 0,
+          totalBytes: release.bytes,
+          message: "",
+        },
+      }),
+    );
+
+    let finishDownload!: () => void;
+    vi.mocked(client.downloadUpdate).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishDownload = resolve;
+          setSnapshot({
+            ...getSnapshot(),
+            update: {
+              phase: "downloading",
+              release,
+              receivedBytes: 3 * 1024 * 1024,
+              totalBytes: release.bytes,
+              message: "downloading update",
+            },
+          });
+        }),
+    );
+
+    render(<App client={client} activePollMs={25} idlePollMs={25} />);
+
+    const downloadBtn = await screen.findByRole("button", { name: "下载更新" });
+    await user.click(downloadBtn);
+
+    expect(
+      await screen.findByRole("progressbar", { name: "应用更新下载进度" }),
+    ).toBeInTheDocument();
+    const cancelBtn = screen.getByRole("button", { name: "取消更新" });
+    expect(cancelBtn).toBeInTheDocument();
+    await user.click(cancelBtn);
+    expect(client.cancelUpdate).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      setSnapshot({
+        ...getSnapshot(),
+        update: {
+          phase: "cancelled",
+          release,
+          receivedBytes: 0,
+          totalBytes: release.bytes,
+          message: "cancelled",
+        },
+      });
+      finishDownload();
+    });
+  });
+
+  it("retains saved lanes during in-flight Node install across subsequent status polls", async () => {
+    const user = userEvent.setup();
+    window.location.hash = "#/system";
+    const { client, setSnapshot, getSnapshot } = createStrictMockDesktopClient(
+      createStatus({
+        downloadLanes: 8,
+        node: { state: "missing", path: "", version: "", source: "" },
+      }),
+    );
+
+    let finishInstall!: () => void;
+    vi.mocked(client.installNode).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishInstall = resolve;
+          setSnapshot({
+            ...getSnapshot(),
+            nodeInstall: {
+              phase: "downloading",
+              receivedBytes: 3 * 1024 * 1024,
+              totalBytes: 12 * 1024 * 1024,
+              message: "downloading node",
+            },
+          });
+        }),
+    );
+
+    render(<App client={client} activePollMs={25} idlePollMs={25} />);
+
+    await user.click(
+      await screen.findByRole("button", { name: "一键安装 Node.js" }),
+    );
+    expect(
+      await screen.findByRole("progressbar", { name: "Node.js 下载进度" }),
+    ).toBeInTheDocument();
+
+    // Switch download lanes to 16 while InstallNode is still in flight
+    const group = screen.getByRole("group", { name: "下载并发线程" });
+    const btn16 = within(group).getByRole("button", { name: "16" });
+    const btn8 = within(group).getByRole("button", { name: "8（默认）" });
+    await user.click(btn16);
+
+    await waitFor(() => {
+      expect(getSnapshot().downloadLanes).toBe(16);
+      expect(btn16).toHaveAttribute("aria-pressed", "true");
+    });
+
+    // Wait for at least two more GetStatus polls while InstallNode is still running
+    const callsAfterSave = vi.mocked(client.getStatus).mock.calls.length;
+    await waitFor(() => {
+      expect(vi.mocked(client.getStatus).mock.calls.length).toBeGreaterThanOrEqual(
+        callsAfterSave + 2,
+      );
+    });
+
+    expect(btn16).toHaveAttribute("aria-pressed", "true");
+    expect(btn8).toHaveAttribute("aria-pressed", "false");
+
+    await act(async () => {
+      finishInstall();
+    });
+  });
+
+  it("keeps live update during Node reconnect when checking updates while SetNodePath is in flight", async () => {
+    const user = userEvent.setup();
+    window.location.hash = "#/system";
+    const { client, setSnapshot, getSnapshot } = createStrictMockDesktopClient(
+      createStatus({
+        node: { state: "missing", path: "", version: "", source: "" },
+        piState: "offline",
+      }),
+    );
+
+    let finishSetNodePath!: () => void;
+    vi.mocked(client.setNodePath).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishSetNodePath = resolve;
+          setSnapshot({
+            ...getSnapshot(),
+            node: {
+              state: "ready",
+              path: "/usr/local/bin/node",
+              version: "v24.24.0",
+              source: "manual",
+            },
+            piState: "starting",
+          });
+        }),
+    );
+
+    let finishCheck!: () => void;
+    vi.mocked(client.checkUpdate).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishCheck = resolve;
+          setSnapshot({
+            ...getSnapshot(),
+            update: {
+              phase: "checking",
+              release: null,
+              receivedBytes: 0,
+              totalBytes: 0,
+              message: "checking releases",
+            },
+          });
+        }),
+    );
+
+    render(<App client={client} activePollMs={25} idlePollMs={25} />);
+
+    // Open manual node path form and save a valid absolute path (stays in flight during Pi handshake)
+    await user.click(await screen.findByRole("button", { name: "手动指定路径" }));
+    await user.type(
+      screen.getByLabelText("手动指定 Node.js 可执行文件绝对路径"),
+      "/usr/local/bin/node",
+    );
+    await user.click(screen.getByRole("button", { name: "保存路径" }));
+    expect(client.setNodePath).toHaveBeenCalledWith("/usr/local/bin/node");
+
+    // While SetNodePath Pi handshake is still in flight, click 检查更新
+    await user.click(screen.getByRole("button", { name: "检查更新" }));
+    expect(client.checkUpdate).toHaveBeenCalledTimes(1);
+
+    // Live polling must surface checking state and 取消更新 button
+    const cancelBtn = await screen.findByRole("button", { name: "取消更新" });
+    expect(cancelBtn).toBeInTheDocument();
+
+    await act(async () => {
+      finishCheck();
+      finishSetNodePath();
+    });
+  });
+
+  it("keeps live update during Node reconnect when downloading update while SetNodePath is in flight", async () => {
+    const user = userEvent.setup();
+    window.location.hash = "#/system";
+    const release = {
+      version: "0.1.2",
+      tag: "v0.1.2",
+      notes: "multithread download",
+      page: "https://github.com/iiishop/CoDesk/releases/tag/v0.1.2",
+      prerelease: false,
+      asset: "CoDesk-0.1.2-macos-arm64.zip",
+      bytes: 12 * 1024 * 1024,
+    };
+    const { client, setSnapshot, getSnapshot } = createStrictMockDesktopClient(
+      createStatus({
+        node: { state: "missing", path: "", version: "", source: "" },
+        piState: "offline",
+        update: {
+          phase: "available",
+          release,
+          receivedBytes: 0,
+          totalBytes: release.bytes,
+          message: "",
+        },
+      }),
+    );
+
+    let finishSetNodePath!: () => void;
+    vi.mocked(client.setNodePath).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishSetNodePath = resolve;
+          setSnapshot({
+            ...getSnapshot(),
+            node: {
+              state: "ready",
+              path: "/usr/local/bin/node",
+              version: "v24.24.0",
+              source: "manual",
+            },
+            piState: "starting",
+          });
+        }),
+    );
+
+    let finishDownload!: () => void;
+    vi.mocked(client.downloadUpdate).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishDownload = resolve;
+          setSnapshot({
+            ...getSnapshot(),
+            update: {
+              phase: "downloading",
+              release,
+              receivedBytes: 3 * 1024 * 1024,
+              totalBytes: release.bytes,
+              message: "downloading update",
+            },
+          });
+        }),
+    );
+
+    render(<App client={client} activePollMs={25} idlePollMs={25} />);
+
+    await user.click(await screen.findByRole("button", { name: "手动指定路径" }));
+    await user.type(
+      screen.getByLabelText("手动指定 Node.js 可执行文件绝对路径"),
+      "/usr/local/bin/node",
+    );
+    await user.click(screen.getByRole("button", { name: "保存路径" }));
+
+    await user.click(screen.getByRole("button", { name: "下载更新" }));
+    expect(client.downloadUpdate).toHaveBeenCalledTimes(1);
+
+    expect(
+      await screen.findByRole("progressbar", { name: "应用更新下载进度" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "取消更新" })).toBeInTheDocument();
+
+    await act(async () => {
+      finishDownload();
+      finishSetNodePath();
+    });
+  });
+
+  it("retains saved lanes during manual Node reconnect across subsequent status polls", async () => {
+    const user = userEvent.setup();
+    window.location.hash = "#/system";
+    const { client, setSnapshot, getSnapshot } = createStrictMockDesktopClient(
+      createStatus({
+        downloadLanes: 8,
+        node: { state: "missing", path: "", version: "", source: "" },
+        piState: "offline",
+      }),
+    );
+
+    let finishSetNodePath!: () => void;
+    vi.mocked(client.setNodePath).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishSetNodePath = resolve;
+          setSnapshot({
+            ...getSnapshot(),
+            node: {
+              state: "ready",
+              path: "/usr/local/bin/node",
+              version: "v24.24.0",
+              source: "manual",
+            },
+            piState: "starting",
+          });
+        }),
+    );
+
+    render(<App client={client} activePollMs={25} idlePollMs={25} />);
+
+    await user.click(await screen.findByRole("button", { name: "手动指定路径" }));
+    await user.type(
+      screen.getByLabelText("手动指定 Node.js 可执行文件绝对路径"),
+      "/usr/local/bin/node",
+    );
+    await user.click(screen.getByRole("button", { name: "保存路径" }));
+    expect(client.setNodePath).toHaveBeenCalledWith("/usr/local/bin/node");
+
+    // While SetNodePath Pi handshake is still in flight, switch download lanes to 16
+    const group = screen.getByRole("group", { name: "下载并发线程" });
+    const btn16 = within(group).getByRole("button", { name: "16" });
+    const btn8 = within(group).getByRole("button", { name: "8（默认）" });
+    await user.click(btn16);
+
+    await waitFor(() => {
+      expect(getSnapshot().downloadLanes).toBe(16);
+      expect(btn16).toHaveAttribute("aria-pressed", "true");
+    });
+
+    const callsAfterSave = vi.mocked(client.getStatus).mock.calls.length;
+    await waitFor(() => {
+      expect(vi.mocked(client.getStatus).mock.calls.length).toBeGreaterThanOrEqual(
+        callsAfterSave + 2,
+      );
+    });
+
+    expect(btn16).toHaveAttribute("aria-pressed", "true");
+    expect(btn8).toHaveAttribute("aria-pressed", "false");
+
+    await act(async () => {
+      finishSetNodePath();
+    });
   });
 });

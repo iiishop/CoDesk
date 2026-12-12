@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -37,6 +38,7 @@ type Status struct {
 	NodeInstall    NodeInstallation   `json:"nodeInstall"`
 	PiState        string             `json:"piState"`
 	PiError        string             `json:"piError"`
+	DownloadLanes  int                `json:"downloadLanes"`
 	PreviewUpdates bool               `json:"previewUpdates"`
 	Update         update.Snapshot    `json:"update"`
 	LastInstall    string             `json:"lastInstall"`
@@ -59,7 +61,7 @@ type Service struct {
 	connectors *connector.Registry
 	engine     *events.Engine
 	updater    *update.Manager
-	install    func(context.Context, *http.Client, string, transfer.Progress) error
+	install    func(context.Context, *http.Client, string, int, transfer.Progress) error
 	http       *http.Client
 	quit       func()
 	ready      func() error
@@ -78,8 +80,8 @@ type Service struct {
 func New(ctx context.Context, root, sidecar, version string, quit func(), ready func() error) (*Service, *workspace.Service, *workspace.Agent, *canvas.Service, func(bool), func()) {
 	ctx, cancel := context.WithCancel(ctx)
 	updateClient := &http.Client{Timeout: 2 * time.Minute}
-	s := &Service{ctx: ctx, root: root, sidecar: sidecar, install: noderuntime.Install, http: noderuntime.DownloadClient(), quit: quit, ready: ready,
-		status: Status{Version: version, OS: runtime.GOOS, Architecture: runtime.GOARCH,
+	s := &Service{ctx: ctx, root: root, sidecar: sidecar, install: noderuntime.InstallWithLanes, http: noderuntime.DownloadClient(), quit: quit, ready: ready,
+		status: Status{DownloadLanes: transfer.DefaultLanes, Version: version, OS: runtime.GOOS, Architecture: runtime.GOARCH,
 			Node: noderuntime.Status{State: "missing"}, PiState: "offline", NodeInstall: NodeInstallation{Phase: "idle"}}}
 	if err := os.MkdirAll(root, 0700); err != nil {
 		s.status.StorageError = err.Error()
@@ -102,6 +104,12 @@ func New(ctx context.Context, root, sidecar, version string, quit func(), ready 
 				s.status.StorageError = err.Error()
 			}
 			s.status.PreviewUpdates = preview == "true"
+			raw, err := db.Get(ctx, "download.lanes")
+			if err != nil {
+				s.status.StorageError = err.Error()
+			} else if n, e := strconv.Atoi(raw); e == nil && strconv.Itoa(n) == raw && transfer.ValidLanes(n) {
+				s.status.DownloadLanes = n
+			}
 		}
 	}
 	s.engine = events.New(s.db)
@@ -329,7 +337,7 @@ func (s *Service) InstallNode() error {
 		return err
 	}
 	defer s.endNode()
-	err = s.install(ctx, s.http, filepath.Join(s.root, "node"), func(received, total int64) {
+	err = s.install(ctx, s.http, filepath.Join(s.root, "node"), s.downloadLanes(), func(received, total int64) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		s.status.NodeInstall.ReceivedBytes, s.status.NodeInstall.TotalBytes = received, total
@@ -384,9 +392,33 @@ func (s *Service) runUpdate(f func(context.Context) error) error {
 	return f(s.ctx)
 }
 
-func (s *Service) CheckUpdate() error    { return s.runUpdate(s.updater.Check) }
-func (s *Service) DownloadUpdate() error { return s.runUpdate(s.updater.Download) }
-func (s *Service) CancelUpdate()         { s.updater.Cancel() }
+func (s *Service) CheckUpdate() error { return s.runUpdate(s.updater.Check) }
+func (s *Service) DownloadUpdate() error {
+	return s.runUpdate(func(ctx context.Context) error { return s.updater.DownloadWithLanes(ctx, s.downloadLanes()) })
+}
+func (s *Service) CancelUpdate() { s.updater.Cancel() }
+
+func (s *Service) downloadLanes() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.status.DownloadLanes
+}
+
+func (s *Service) SetDownloadLanes(lanes int) error {
+	if !transfer.ValidLanes(lanes) {
+		return errors.New("invalid download lanes")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.installing || s.db == nil {
+		return errors.New("update settings are unavailable")
+	}
+	if err := s.db.Set(s.ctx, "download.lanes", strconv.Itoa(lanes)); err != nil {
+		return err
+	}
+	s.status.DownloadLanes = lanes
+	return nil
+}
 
 func (s *Service) SetPreviewUpdates(enabled bool) error {
 	s.mu.Lock()

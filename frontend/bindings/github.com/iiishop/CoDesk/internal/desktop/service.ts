@@ -95,6 +95,10 @@ export function SaveWorkItem(d: workitem$0.Draft): $CancellablePromise<workitem$
     return $Call.ByID(2380052328, d);
 }
 
+export function SetDownloadLanes(lanes: number): $CancellablePromise<void> {
+    return $Call.ByID(1150090024, lanes);
+}
+
 export function SetNodePath(path: string): $CancellablePromise<void> {
     return $Call.ByID(3222663438, path);
 }

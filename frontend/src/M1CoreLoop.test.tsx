@@ -24,6 +24,7 @@ function createReadyStatus(overrides: Partial<Status> = {}): Status {
     nodeInstall: { phase: "idle", receivedBytes: 0, totalBytes: 0, message: "" },
     piState: "ready",
     piError: "",
+    downloadLanes: 8,
     previewUpdates: false,
     update: {
       phase: "idle",
@@ -49,6 +50,7 @@ function createDesktopMock(status: Status): DesktopClient {
     downloadUpdate: vi.fn(async () => undefined),
     cancelUpdate: vi.fn(async () => undefined),
     installUpdate: vi.fn(async () => undefined),
+    setDownloadLanes: vi.fn(async () => undefined),
     setPreviewUpdates: vi.fn(async () => undefined),
   };
 }

@@ -21,6 +21,7 @@ function makeStatus(overrides: Partial<Status> = {}): Status {
     nodeInstall: { phase: "idle", receivedBytes: 0, totalBytes: 0, message: "" },
     piState: "offline",
     piError: "",
+    downloadLanes: 8,
     previewUpdates: false,
     update: {
       phase: "idle",

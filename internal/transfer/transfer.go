@@ -49,56 +49,6 @@ func Fetch(ctx context.Context, client *http.Client, url string) (*http.Response
 	return resp, nil
 }
 
-func Download(ctx context.Context, client *http.Client, url, dest string, progress Progress) error {
-	resp, err := Fetch(ctx, client, url)
-	if err != nil {
-		return err
-	}
-	if resp.ContentLength > MaxPackageBytes {
-		return errors.Join(errors.New("download exceeds size limit"), resp.Body.Close())
-	}
-	out, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	if err != nil {
-		return errors.Join(err, resp.Body.Close())
-	}
-	var received int64
-	buf := make([]byte, 64*1024)
-	if progress != nil {
-		progress(0, max(resp.ContentLength, 0))
-	}
-	for {
-		n, readErr := resp.Body.Read(buf)
-		if n != 0 {
-			received += int64(n)
-			if received > MaxPackageBytes {
-				err = errors.New("download exceeds size limit")
-				break
-			}
-			if _, err = out.Write(buf[:n]); err != nil {
-				break
-			}
-			if progress != nil {
-				progress(received, max(resp.ContentLength, 0))
-			}
-		}
-		if readErr == io.EOF {
-			break
-		}
-		if readErr != nil {
-			err = readErr
-			break
-		}
-	}
-	if err == nil {
-		err = ctx.Err()
-	}
-	err = errors.Join(err, out.Close(), resp.Body.Close())
-	if err != nil {
-		err = errors.Join(err, os.Remove(dest))
-	}
-	return err
-}
-
 func FindChecksum(r io.Reader, name string) (string, error) {
 	scanner := bufio.NewScanner(io.LimitReader(r, 1<<20))
 	var digest string

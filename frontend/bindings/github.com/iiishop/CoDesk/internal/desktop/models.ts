@@ -32,6 +32,7 @@ export interface Status {
     "nodeInstall": NodeInstallation;
     "piState": string;
     "piError": string;
+    "downloadLanes": number;
     "previewUpdates": boolean;
     "update": update$0.Snapshot;
     "lastInstall": string;

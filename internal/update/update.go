@@ -197,7 +197,11 @@ func (m *Manager) check(parent context.Context, background bool) error {
 
 func (m *Manager) finish(ctx context.Context, err error) error {
 	if ctx.Err() != nil {
-		err = ctx.Err()
+		if err == nil {
+			err = ctx.Err()
+		} else if !errors.Is(err, ctx.Err()) {
+			err = errors.Join(ctx.Err(), err)
+		}
 	}
 	m.cancel()
 	m.cancel = nil
@@ -278,11 +282,15 @@ func (m *Manager) beginDownload(parent context.Context) (context.Context, Releas
 }
 
 func (m *Manager) Download(parent context.Context) error {
+	return m.DownloadWithLanes(parent, transfer.DefaultLanes)
+}
+
+func (m *Manager) DownloadWithLanes(parent context.Context, lanes int) error {
 	ctx, release, err := m.beginDownload(parent)
 	if err != nil {
 		return err
 	}
-	stage, file, digest, err := m.download(ctx, release)
+	stage, file, digest, err := m.download(ctx, release, lanes)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err = m.finish(ctx, err); err != nil {
@@ -300,7 +308,7 @@ func (m *Manager) Download(parent context.Context) error {
 	return nil
 }
 
-func (m *Manager) download(ctx context.Context, release Release) (stage, file, digest string, err error) {
+func (m *Manager) download(ctx context.Context, release Release, lanes int) (stage, file, digest string, err error) {
 	if err = os.MkdirAll(m.root, 0700); err != nil {
 		return
 	}
@@ -310,7 +318,7 @@ func (m *Manager) download(ctx context.Context, release Release) (stage, file, d
 	}
 	base := m.downloads + "/" + release.Tag
 	file = filepath.Join(stage, release.Asset)
-	err = transfer.Download(ctx, m.client, base+"/"+release.Asset, file, func(received, _ int64) {
+	_, err = transfer.DownloadPackage(ctx, m.client, base+"/"+release.Asset, file, release.Bytes, lanes, func(received, _ int64) {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		m.state.ReceivedBytes = received
