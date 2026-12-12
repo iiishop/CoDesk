@@ -1,0 +1,733 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import {
+  buildFreezeFrameElement,
+  createInternalFrameElement,
+  encodeSolidPng,
+} from "./canvas/frameCapture";
+import {
+  bindStrokeToFrameOrWorld,
+  buildMoveSubtreePatch,
+  buildRemovePortPatch,
+  defaultFourPorts,
+  encodeEdgeToken,
+  resolvePortWorld,
+  routeOrthogonalEdge,
+  worldToScreen,
+  zoomAtScreenPoint,
+} from "./canvas/geometry";
+import { CanvasImageCache } from "./canvas/imageCache";
+import {
+  applyAndSyncBoard,
+  CANVAS_STROKE_ALGORITHM,
+  createCanvasKey,
+  sanitizeElementForApply,
+  uploadImageBytes,
+  type CanvasElement,
+} from "./services/canvasClient";
+import { createMockCanvasClient } from "./test/mockCanvasClient";
+import { createMockWorkspaceClient } from "./test/mockWorkspaceClient";
+import { CanvasView } from "./views/CanvasView";
+import { DocumentsView } from "./views/DocumentsView";
+import { OrganizationView } from "./views/OrganizationView";
+import { WorkItemsView } from "./views/WorkItemsView";
+
+describe("CoDesk M2a Canvas geometry, strict Go-parity mock, and cache", () => {
+  it("handles 100 nodes + 150 magnetic orthogonal edges + nested swimlanes + mixed images with <= 1 CSS px error and undo bend restore", async () => {
+    const { client } = createMockCanvasClient();
+    const canvasId = "stress_board";
+    const rev = await client.apply({
+      opId: createCanvasKey("op"),
+      canvasId,
+      baseRevision: 0,
+      action: "create",
+      title: "压测画布",
+    });
+
+    // Upload 5 mixed PNG images
+    const imageHashes: string[] = [];
+    for (let i = 0; i < 5; i += 1) {
+      const png = encodeSolidPng(64 + i * 8, 48 + i * 4, [220 - i * 15, 235, 255]);
+      const asset = await uploadImageBytes(client, png);
+      imageHashes.push(asset.hash);
+    }
+
+    const elements: CanvasElement[] = [];
+
+    // Nested swimlanes: outerLane -> innerLane
+    const outerLane: CanvasElement = {
+      id: "lane_outer",
+      kind: "shape",
+      stencilId: "lane",
+      version: 1,
+      bounds: { x: 0, y: 0, w: 2800, h: 1800 },
+      z: 0,
+      label: "主业务泳道",
+      token: "lane",
+      ports: defaultFourPorts(),
+    };
+    const innerLane: CanvasElement = {
+      id: "lane_inner",
+      kind: "shape",
+      stencilId: "lane",
+      version: 1,
+      parentId: "lane_outer",
+      bounds: { x: 40, y: 60, w: 1400, h: 900 },
+      z: 1,
+      label: "子审批泳道",
+      token: "lane",
+      ports: defaultFourPorts(),
+    };
+    elements.push(outerLane, innerLane);
+
+    // 100 nodes (mix of office shapes and uploaded images, nested inside innerLane / outerLane / root)
+    const nodes: CanvasElement[] = [];
+    const stencils = [
+      "rect",
+      "rounded",
+      "diamond",
+      "step",
+      "role",
+      "team",
+      "document",
+    ];
+    for (let i = 0; i < 100; i += 1) {
+      const col = i % 10;
+      const row = Math.floor(i / 10);
+      const isImage = i % 10 === 9;
+      const parentId =
+        i < 40 ? "lane_inner" : i < 75 ? "lane_outer" : undefined;
+      const node: CanvasElement = isImage
+        ? {
+            id: `node_${i}`,
+            kind: "image",
+            bounds: { x: 80 + col * 240, y: 120 + row * 150, w: 160, h: 90 },
+            z: 10 + i,
+            ...(parentId ? { parentId } : {}),
+            label: `截图 ${i}`,
+            hash: imageHashes[i % imageHashes.length],
+            ports: defaultFourPorts(),
+          }
+        : {
+            id: `node_${i}`,
+            kind: "shape",
+            stencilId: stencils[i % stencils.length],
+            version: 1,
+            bounds: { x: 80 + col * 240, y: 120 + row * 150, w: 168, h: 72 },
+            z: 10 + i,
+            ...(parentId ? { parentId } : {}),
+            label: `节点 ${i}`,
+            token: i % 2 === 0 ? "white" : "blue",
+            ports: defaultFourPorts(),
+          };
+      nodes.push(node);
+      elements.push(node);
+    }
+
+    // 150 magnetic orthogonal edges (including manual bends on every 3rd edge)
+    const edges: CanvasElement[] = [];
+    for (let eIdx = 0; eIdx < 150; eIdx += 1) {
+      const fromNode = nodes[eIdx % 100];
+      const toNode = nodes[(eIdx * 7 + 13) % 100];
+      const fromPort = fromNode.ports![1]; // right
+      const toPort = toNode.ports![3]; // left
+      const fromPt = resolvePortWorld(fromNode, fromPort);
+      const toPt = resolvePortWorld(toNode, toPort);
+      const bends =
+        eIdx % 3 === 0
+          ? [
+              {
+                x: Math.round((fromPt.x + toPt.x) / 2),
+                y: Math.round(fromPt.y + 30),
+              },
+            ]
+          : [];
+      const edgeEl: CanvasElement = {
+        id: `edge_${eIdx}`,
+        kind: "edge",
+        bounds: { x: 0, y: 0, w: 0, h: 0 },
+        z: 200 + eIdx,
+        token: encodeEdgeToken({ color: "slate", arrow: "arrow", line: "solid" }),
+        edge: {
+          from: {
+            nodeId: fromNode.id,
+            portId: fromPort.id,
+            x: fromPt.x,
+            y: fromPt.y,
+          },
+          to: {
+            nodeId: toNode.id,
+            portId: toPort.id,
+            x: toPt.x,
+            y: toPt.y,
+          },
+          bends,
+        },
+      };
+      edges.push(edgeEl);
+      elements.push(edgeEl);
+    }
+
+    await client.apply({
+      opId: createCanvasKey("op"),
+      canvasId,
+      baseRevision: rev,
+      action: "edit",
+      put: elements,
+    });
+
+    const beforeMove = await client.get(canvasId);
+    expect(beforeMove.elements).toHaveLength(252);
+
+    // Move outer nested swimlane by (+145, +85) atomically with subtree & edges
+    const movePatch = buildMoveSubtreePatch(
+      beforeMove.elements ?? [],
+      ["lane_outer"],
+      145,
+      85,
+    );
+    const { board: afterMove } = await applyAndSyncBoard(client, {
+      opId: createCanvasKey("op"),
+      canvasId,
+      baseRevision: beforeMove.canvas.revision,
+      action: "edit",
+      put: movePatch.map(sanitizeElementForApply),
+    });
+
+    const movedById = new Map((afterMove.elements ?? []).map((e) => [e.id, e]));
+    expect(movedById.get("lane_inner")!.bounds.x).toBe(40 + 145);
+    expect(movedById.get("node_0")!.bounds.y).toBe(120 + 85);
+    expect(movedById.get("node_99")!.bounds.x).toBe(80 + 9 * 240); // root node untouched
+
+    // Verify all 150 routed edges have <= 1 CSS px endpoint error across multiple zooms
+    for (const zoom of [0.25, 1, 2.5]) {
+      const cam = { panX: 40, panY: -20, zoom };
+      for (let eIdx = 0; eIdx < 150; eIdx += 1) {
+        const edgeEl = movedById.get(`edge_${eIdx}`)!;
+        const routed = routeOrthogonalEdge(edgeEl, movedById);
+        const fromNode = movedById.get(edgeEl.edge!.from.nodeId!)!;
+        const toNode = movedById.get(edgeEl.edge!.to.nodeId!)!;
+        const expectedFrom = worldToScreen(
+          cam,
+          resolvePortWorld(fromNode, fromNode.ports![1]),
+        );
+        const expectedTo = worldToScreen(
+          cam,
+          resolvePortWorld(toNode, toNode.ports![3]),
+        );
+        const actualFrom = worldToScreen(cam, routed.startPoint);
+        const actualTo = worldToScreen(cam, routed.endPoint);
+
+        expect(
+          Math.hypot(actualFrom.x - expectedFrom.x, actualFrom.y - expectedFrom.y),
+        ).toBeLessThanOrEqual(1);
+        expect(
+          Math.hypot(actualTo.x - expectedTo.x, actualTo.y - expectedTo.y),
+        ).toBeLessThanOrEqual(1);
+      }
+    }
+
+    // Undo restores exact pre-move node positions AND manual bends
+    const { board: afterUndo } = await applyAndSyncBoard(client, {
+      opId: createCanvasKey("op"),
+      canvasId,
+      baseRevision: afterMove.canvas.revision,
+      action: "undo",
+    });
+    const undoById = new Map((afterUndo.elements ?? []).map((e) => [e.id, e]));
+    expect(undoById.get("lane_inner")!.bounds.x).toBe(40);
+    expect(undoById.get("node_0")!.bounds.y).toBe(120);
+    expect(undoById.get("edge_0")!.edge!.bends).toEqual(edges[0].edge!.bends);
+    expect(afterUndo.canRedo).toBe(true);
+  });
+
+  it("enforces Go-parity contract checks on Mock: replay, conflict, port detach, parentId, and image budgets", async () => {
+    const { client } = createMockCanvasClient();
+    const canvasId = "contract_board";
+    const createOp = {
+      opId: "op_create_1",
+      canvasId,
+      baseRevision: 0,
+      action: "create",
+      title: "契约校验画布",
+    };
+    expect(await client.apply(createOp)).toBe(1);
+    // Exact opId replay returns original revision
+    expect(await client.apply(createOp)).toBe(1);
+    // Reused opId with different payload fails
+    await expect(
+      client.apply({ ...createOp, title: "篡改标题" }),
+    ).rejects.toThrow("operation_id_reused");
+
+    // Stale baseRevision fails with revision_conflict
+    await expect(
+      client.apply({
+        opId: "op_stale",
+        canvasId,
+        baseRevision: 0,
+        action: "rename",
+        title: "新名",
+      }),
+    ).rejects.toThrow("revision_conflict");
+
+    // Rejects invalid HTML bytes on Upload
+    await expect(
+      uploadImageBytes(client, new TextEncoder().encode("<html>bad</html>")),
+    ).rejects.toThrow(/PNG or JPEG/);
+
+    // Valid node + edge, then port deletion MUST detach edge in same Apply
+    const nodeA: CanvasElement = {
+      id: "node_a",
+      kind: "shape",
+      stencilId: "rect",
+      version: 1,
+      bounds: { x: 100, y: 100, w: 160, h: 80 },
+      z: 1,
+      ports: defaultFourPorts(),
+    };
+    const rightPt = resolvePortWorld(nodeA, nodeA.ports![1]);
+    const edge1: CanvasElement = {
+      id: "edge_1",
+      kind: "edge",
+      bounds: { x: 0, y: 0, w: 0, h: 0 },
+      z: 2,
+      edge: {
+        from: { nodeId: "node_a", portId: "right", x: rightPt.x, y: rightPt.y },
+        to: { x: 400, y: 140 },
+        bends: [],
+      },
+    };
+
+    // Rejects server output flag (stale: true)
+    await expect(
+      client.apply({
+        opId: "op_bad_flag",
+        canvasId,
+        baseRevision: 1,
+        action: "edit",
+        put: [{ ...nodeA, stale: true }],
+      }),
+    ).rejects.toThrow("invalid_canvas_input");
+
+    // Rejects invalid stroke algorithm
+    await expect(
+      client.apply({
+        opId: "op_bad_algo",
+        canvasId,
+        baseRevision: 1,
+        action: "edit",
+        put: [
+          {
+            id: "s1",
+            kind: "pen",
+            bounds: { x: 0, y: 0, w: 10, h: 10 },
+            z: 1,
+            stroke: {
+              width: 4,
+              algorithm: "wrong-algo",
+              points: [{ x: 1, y: 1 }],
+            },
+          },
+        ],
+      }),
+    ).rejects.toThrow("invalid_canvas_input");
+
+    const rev2 = await client.apply({
+      opId: "op_add_graph",
+      canvasId,
+      baseRevision: 1,
+      action: "edit",
+      put: [nodeA, edge1],
+    });
+
+    // Deleting port WITHOUT detaching edge fails
+    await expect(
+      client.apply({
+        opId: "op_port_fail",
+        canvasId,
+        baseRevision: rev2,
+        action: "edit",
+        put: [
+          {
+            ...nodeA,
+            ports: nodeA.ports!.filter((p) => p.id !== "right"),
+          },
+        ],
+      }),
+    ).rejects.toThrow("invalid_canvas_input");
+
+    // Deleting port WITH buildRemovePortPatch succeeds and keeps endpoint world coords
+    const boardBefore = await client.get(canvasId);
+    const detachPatch = buildRemovePortPatch(
+      boardBefore.elements ?? [],
+      "node_a",
+      "right",
+    );
+    await client.apply({
+      opId: "op_port_ok",
+      canvasId,
+      baseRevision: rev2,
+      action: "edit",
+      put: detachPatch.map(sanitizeElementForApply),
+    });
+    const boardAfter = await client.get(canvasId);
+    const detachedEdge = (boardAfter.elements ?? []).find(
+      (e) => e.id === "edge_1",
+    )!;
+    expect(detachedEdge.edge!.from.nodeId).toBeUndefined();
+    expect(detachedEdge.edge!.from.x).toBe(rightPt.x);
+    expect(detachedEdge.edge!.from.y).toBe(rightPt.y);
+  });
+
+  it("binds single-frame strokes to parentId with local points and keeps cross-frame strokes in world space", () => {
+    const frameA: CanvasElement = {
+      id: "frame_a",
+      kind: "frame",
+      bounds: { x: 100, y: 200, w: 300, h: 200 },
+      z: 1,
+    };
+    const frameB: CanvasElement = {
+      id: "frame_b",
+      kind: "frame",
+      bounds: { x: 460, y: 200, w: 300, h: 200 },
+      z: 2,
+    };
+
+    const single = bindStrokeToFrameOrWorld(
+      [frameA, frameB],
+      [
+        { x: 120, y: 230 },
+        { x: 250, y: 260 },
+      ],
+    );
+    expect(single.parentId).toBe("frame_a");
+    expect(single.points[0]).toEqual({ x: 20, y: 30 });
+
+    const cross = bindStrokeToFrameOrWorld(
+      [frameA, frameB],
+      [
+        { x: 120, y: 230 },
+        { x: 520, y: 260 },
+      ],
+    );
+    expect(cross.parentId).toBe("");
+    expect(cross.points[0]).toEqual({ x: 120, y: 230 });
+    expect(cross.points[1]).toEqual({ x: 520, y: 260 });
+  });
+
+  it("keeps cursor world coordinate stationary on zoom and evicts decoded images under byte budget", async () => {
+    const cam0 = { panX: 120, panY: -40, zoom: 1 };
+    const anchor = { x: 520, y: 310 };
+    const beforeWorld = {
+      x: (anchor.x - cam0.panX) / cam0.zoom,
+      y: (anchor.y - cam0.panY) / cam0.zoom,
+    };
+    const cam1 = zoomAtScreenPoint(cam0, anchor, 2.25);
+    const afterWorld = {
+      x: (anchor.x - cam1.panX) / cam1.zoom,
+      y: (anchor.y - cam1.panY) / cam1.zoom,
+    };
+    expect(Math.hypot(afterWorld.x - beforeWorld.x, afterWorld.y - beforeWorld.y)).toBeLessThan(
+      1e-9,
+    );
+
+    const { client } = createMockCanvasClient();
+    const canvasId = "cache_board";
+    const rev = await client.apply({
+      opId: createCanvasKey("op"),
+      canvasId,
+      baseRevision: 0,
+      action: "create",
+      title: "缓存测试",
+    });
+    const a1 = await uploadImageBytes(client, encodeSolidPng(40, 40, [255, 0, 0]));
+    const a2 = await uploadImageBytes(client, encodeSolidPng(40, 40, [0, 255, 0]));
+    await client.apply({
+      opId: createCanvasKey("op"),
+      canvasId,
+      baseRevision: rev,
+      action: "edit",
+      put: [
+        { id: "i1", kind: "image", bounds: { x: 0, y: 0, w: 40, h: 40 }, z: 1, hash: a1.hash },
+        { id: "i2", kind: "image", bounds: { x: 60, y: 0, w: 40, h: 40 }, z: 2, hash: a2.hash },
+      ],
+    });
+
+    // Small byte budget forces eviction of earlier original
+    const cache = new CanvasImageCache(6000);
+    await cache.request(client, canvasId, "i1", a1.hash, false);
+    await cache.request(client, canvasId, "i1", a1.hash, true);
+    await cache.request(client, canvasId, "i2", a2.hash, true);
+    expect(cache.getTotalBytes()).toBeLessThanOrEqual(8192);
+    expect(cache.peek(canvasId, "i2", a2.hash, true)?.status).toBe("ready");
+  });
+});
+
+describe("CoDesk M2a UI flows: 4 internal captures, #26 highlighter, office shapes, paste, and reopen recovery", () => {
+  it("supports multi-canvas CRUD, office-first shapes, #26 highlighter tray + HSL, paste rejection, and reopen recovery offline", async () => {
+    const user = userEvent.setup();
+    const { client: wsClient } = createMockWorkspaceClient();
+    const { client: cvClient } = createMockCanvasClient();
+    const onToast = vi.fn();
+
+    const { unmount } = render(
+      <CanvasView
+        canvasClient={cvClient}
+        workspaceClient={wsClient}
+        params={new URLSearchParams()}
+        platformOs="darwin"
+        onNavigate={vi.fn()}
+        onToast={onToast}
+      />,
+    );
+
+    // Empty guide card shown offline with zero errors
+    expect(
+      await screen.findByRole("heading", { name: "把资料摆到同一张桌面上" }),
+    ).toBeInTheDocument();
+
+    // Open Shape Palette -> office-first default ("常用办公"), add "决策菱形"
+    await user.click(screen.getByRole("button", { name: "图形与泳道 (S)" }));
+    expect(screen.getByRole("tab", { name: "常用办公" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await user.click(screen.getByRole("button", { name: "决策菱形" }));
+
+    // Empty guide disappears once element exists
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("heading", { name: "把资料摆到同一张桌面上" }),
+      ).not.toBeInTheDocument();
+    });
+
+    // Open KitesMotion #26 Highlighter Tray, select pink pen, open HSL slider & reset
+    await user.click(screen.getByRole("button", { name: "荧光笔 (M)" }));
+    const pinkPen = screen.getByRole("button", { name: "浅桃粉荧光笔" });
+    await user.click(pinkPen);
+    expect(pinkPen).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByRole("button", { name: "自定义荧光笔颜色" }));
+    expect(screen.getByLabelText("荧光笔色相")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "恢复默认色" }));
+
+    // Paste non-image clipboard -> calm toast with local import fallback
+    const pasteEvt = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(pasteEvt, "clipboardData", {
+      value: {
+        items: [{ kind: "string", type: "text/html", getAsFile: () => null }],
+      },
+    });
+    fireEvent(window, pasteEvt);
+    expect(onToast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "未能从剪贴板读取图片",
+        tone: "warn",
+      }),
+    );
+
+    // Multi-canvas: create second canvas, then delete with named confirmation
+    await user.click(screen.getByRole("button", { name: "新建画布" }));
+    await waitFor(() => {
+      expect(screen.getByText("未命名画布 2")).toBeInTheDocument();
+    });
+    await user.click(screen.getByRole("button", { name: "切换画布" }));
+    await user.click(screen.getByRole("button", { name: "删除画布 未命名画布 2" }));
+    expect(
+      screen.getByRole("heading", { name: "删除画布「未命名画布 2」？" }),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "删除画布" }));
+
+    // Close & reopen restores the first canvas with its persisted shape & undo history
+    unmount();
+    render(
+      <CanvasView
+        canvasClient={cvClient}
+        workspaceClient={wsClient}
+        params={new URLSearchParams()}
+        platformOs="darwin"
+        onNavigate={vi.fn()}
+        onToast={onToast}
+      />,
+    );
+    await waitFor(() => {
+      expect(screen.getByText("默认画布")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "撤销" })).not.toBeDisabled();
+    });
+  });
+
+  it("captures all 4 internal pages via SendToCanvasPopover and supports stale refresh + freeze", async () => {
+    const user = userEvent.setup();
+    const person = {
+      ref: { kind: "entity", id: "ent_ada", revision: 1 },
+      kind: "person",
+      name: "林清",
+      aliases: null,
+      redirectTo: "",
+    };
+    const other = {
+      ref: { kind: "entity", id: "ent_bob", revision: 1 },
+      kind: "person",
+      name: "周远",
+      aliases: null,
+      redirectTo: "",
+    };
+    const doc = {
+      ref: { kind: "document", id: "doc_plan", revision: 1 },
+      title: "季度产品复盘",
+      markdown: "核心结论：画布支持四类内部页面一键截入与荧光笔透底高亮。",
+      recordedAt: "2026-12-12T00:00:00Z",
+    };
+    const commitment = {
+      ref: { kind: "commitment", id: "comm_1", revision: 1 },
+      promisorId: person.ref.id,
+      promiseeId: other.ref.id,
+      exchangeId: "",
+      body: "周五前交付 M2a 设计走查清单",
+      status: "agreed",
+      evidenceId: "",
+      evidence: null,
+      completion: null,
+      completionEvidenceId: "",
+      dueAt: "2026-12-18T00:00:00Z",
+    };
+    const workItem = {
+      ref: { kind: "work_item", id: "wi_m2a", revision: 1 },
+      title: "完成无边画布 M2a 交付",
+      goal: "打通内部截入与轻 Visio 磁吸折线",
+      acceptance: "100节点150边误差不超过1px",
+      status: "in_progress",
+      priority: "high",
+      ownerId: person.ref.id,
+      blockedBy: null,
+      blocks: null,
+      createdAt: "2026-12-12T00:00:00Z",
+      updatedAt: "2026-12-12T00:00:00Z",
+      externalPhase: "",
+    };
+
+    const ws = createMockWorkspaceClient({
+      entities: [person, other],
+      documents: [doc],
+      commitments: [commitment],
+      workItems: [workItem],
+    });
+    const cv = createMockCanvasClient({
+      entities: ws.entities,
+      documents: ws.documents,
+      commitments: ws.commitments,
+      workItems: ws.workItems,
+    });
+    const onToast = vi.fn();
+
+    // 1. Capture from OrganizationView
+    const org = render(
+      <OrganizationView
+        workspace={ws.client}
+        canvasClient={cv.client}
+        params={new URLSearchParams({ entity: person.ref.id })}
+        refreshTick={0}
+        canRunAgent={false}
+        onContextChange={vi.fn()}
+        onTriggerBriefing={vi.fn()}
+        onTriggerExtract={vi.fn()}
+        onNavigate={vi.fn()}
+        onMutated={vi.fn()}
+        onToast={onToast}
+      />,
+    );
+    await screen.findByRole("heading", { name: "林清" });
+    await user.click(screen.getByRole("button", { name: "放入画布" }));
+    await user.click(screen.getByRole("button", { name: "+ 新建画布并放入" }));
+    await waitFor(() => {
+      expect(onToast).toHaveBeenCalledWith(
+        expect.objectContaining({ title: expect.stringContaining("已放入画布") }),
+      );
+    });
+    org.unmount();
+
+    // 2. Capture from DocumentsView
+    const docs = render(
+      <DocumentsView
+        workspace={ws.client}
+        canvasClient={cv.client}
+        params={new URLSearchParams({ doc: doc.ref.id })}
+        refreshTick={0}
+        canRunAgent={false}
+        onContextChange={vi.fn()}
+        onTriggerExtract={vi.fn()}
+        onNavigate={vi.fn()}
+        onMutated={vi.fn()}
+        onToast={onToast}
+      />,
+    );
+    await screen.findByDisplayValue("季度产品复盘");
+    await user.click(screen.getByRole("button", { name: "放入画布" }));
+    await user.click(screen.getByText("未命名画布 1"));
+    await waitFor(() => {
+      expect(cv.client.apply).toHaveBeenCalled();
+    });
+    docs.unmount();
+
+    // 3. Capture from WorkItemsView
+    const wi = render(
+      <WorkItemsView
+        workspace={ws.client}
+        canvasClient={cv.client}
+        params={new URLSearchParams({ item: workItem.ref.id })}
+        refreshTick={0}
+        onContextChange={vi.fn()}
+        onNavigate={vi.fn()}
+        onMutated={vi.fn()}
+        onToast={onToast}
+      />,
+    );
+    await screen.findByDisplayValue("完成无边画布 M2a 交付");
+    await user.click(screen.getByRole("button", { name: "放入画布" }));
+    await user.click(screen.getByText("未命名画布 1"));
+    wi.unmount();
+
+    // 4. Verify Commitment capture + Freeze snapshot + Stale refresh contract
+    const boards = await cv.client.list();
+    const board = await cv.client.get(boards[0].id);
+    const commFrame = await createInternalFrameElement(
+      cv.client,
+      { kind: "commitment", primary: commitment, all: [commitment] },
+      "projection",
+      { x: 500, y: 120 },
+      20,
+    );
+    await cv.client.apply({
+      opId: createCanvasKey("op"),
+      canvasId: board.canvas.id,
+      baseRevision: board.canvas.revision,
+      action: "edit",
+      put: [sanitizeElementForApply(commFrame)],
+    });
+
+    // Freeze projection frame into immutable snapshot
+    const afterComm = await cv.client.get(board.canvas.id);
+    expect(afterComm.elements?.filter((e) => e.kind === "frame")).toHaveLength(4);
+    const frozen = await buildFreezeFrameElement(cv.client, commFrame, 1);
+    await cv.client.apply({
+      opId: createCanvasKey("op"),
+      canvasId: board.canvas.id,
+      baseRevision: afterComm.canvas.revision,
+      action: "freeze",
+      put: [sanitizeElementForApply(frozen)],
+    });
+
+    // Mutate document -> document frame becomes stale in Get()
+    await ws.client.saveDocument({
+      ...doc,
+      markdown: "更新后的文档正文内容。",
+    });
+    const staleBoard = await cv.client.get(board.canvas.id);
+    const docFrame = staleBoard.elements!.find(
+      (e) => e.frame?.source.kind === "document",
+    )!;
+    expect(docFrame.stale).toBe(true);
+    expect(docFrame.frame!.hits!.length).toBeGreaterThan(0);
+    expect(CANVAS_STROKE_ALGORITHM).toBe("perfect-freehand@1.2.2");
+  });
+});

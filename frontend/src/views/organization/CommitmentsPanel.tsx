@@ -6,6 +6,13 @@ import type {
   ExchangeDraft,
 } from "../../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
 import { PlusIcon } from "../../components/Icons";
+import { SendToCanvasPopover } from "../../components/SendToCanvasPopover";
+import { wailsCanvasClient, type CanvasClient } from "../../services/canvasClient";
+import type {
+  AppRoute,
+  NavigateOptions,
+  SystemSectionId,
+} from "../../state/router";
 import {
   daysOverdue,
   emptyRef,
@@ -22,8 +29,13 @@ interface CommitmentsPanelProps {
   entities: Entity[];
   exchanges: ExchangeDraft[];
   workspace: WorkspaceClient;
+  canvasClient?: CanvasClient;
   refreshTick: number;
   onLocateEvidence: (ev: Evidence) => void;
+  onNavigate?: (
+    next: AppRoute,
+    options?: NavigateOptions | SystemSectionId,
+  ) => void;
   onMutated: () => void;
   onToast?: (toast: {
     title: string;
@@ -40,8 +52,10 @@ export function CommitmentsPanel({
   entities,
   exchanges,
   workspace,
+  canvasClient = wailsCanvasClient,
   refreshTick,
   onLocateEvidence,
+  onNavigate,
   onMutated,
   onToast,
 }: CommitmentsPanelProps) {
@@ -293,6 +307,20 @@ export function CommitmentsPanel({
             <option value="cancelled">已取消 cancelled</option>
           </select>
 
+          {filtered.length > 0 && (
+            <SendToCanvasPopover
+              canvasClient={canvasClient}
+              getPayload={() => ({
+                kind: "commitment",
+                primary: filtered[0],
+                all: filtered,
+                title: `${entity.name} · 双向承诺`,
+              })}
+              onNavigate={onNavigate}
+              onToast={onToast}
+            />
+          )}
+
           <button
             type="button"
             className="cd-btn cd-btn--sm cd-btn--has-icon"
@@ -508,6 +536,18 @@ export function CommitmentsPanel({
                 )}
 
                 <div className="cd-actions" style={{ marginLeft: "auto", gap: 6 }}>
+                  <SendToCanvasPopover
+                    canvasClient={canvasClient}
+                    compactIconOnly
+                    ariaLabel="将此承诺放入画布"
+                    getPayload={() => ({
+                      kind: "commitment",
+                      primary: c,
+                      all: [c],
+                    })}
+                    onNavigate={onNavigate}
+                    onToast={onToast}
+                  />
                   {isTentative && (
                     <>
                       <button

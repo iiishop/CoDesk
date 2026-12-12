@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Status } from "../bindings/github.com/iiishop/CoDesk/internal/desktop/models";
 import type { DesktopClient } from "./services/desktopClient";
+import { createMockCanvasClient } from "./test/mockCanvasClient";
 import { createMockWorkspaceClient } from "./test/mockWorkspaceClient";
 import { App } from "./App";
 
@@ -61,11 +62,13 @@ describe("CoDesk v0.1 Workspace First shell", () => {
     const user = userEvent.setup();
     const { client } = createMockClient(createStatus());
     const { client: wsClient } = createMockWorkspaceClient();
+    const { client: cvClient } = createMockCanvasClient();
 
     render(
       <App
         client={client}
         workspaceClient={wsClient}
+        canvasClient={cvClient}
         activePollMs={60_000}
         idlePollMs={60_000}
       />,
@@ -79,9 +82,9 @@ describe("CoDesk v0.1 Workspace First shell", () => {
     expect(screen.getByText(/macOS \/ arm64/)).toBeInTheDocument();
     expect(screen.getByText("SQLite/FTS5：正常")).toBeInTheDocument();
 
-    await user.click(screen.getByRole("link", { name: /共享空间/ }));
+    await user.click(screen.getByRole("link", { name: /^画布/ }));
     expect(
-      screen.getByRole("heading", { name: "共享空间", level: 2 }),
+      await screen.findByRole("heading", { name: "把资料摆到同一张桌面上", level: 2 }),
     ).toBeInTheDocument();
 
     await user.click(screen.getByRole("link", { name: /组织与记忆/ }));

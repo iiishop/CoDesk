@@ -19,6 +19,8 @@ import {
   WorkItemsIcon,
 } from "../components/Icons";
 import { MarkdownCodeMirror } from "../components/MarkdownCodeMirror";
+import { SendToCanvasPopover } from "../components/SendToCanvasPopover";
+import { wailsCanvasClient, type CanvasClient } from "../services/canvasClient";
 import {
   labelWorkItemStatus,
   workItemStatusBadgeClass,
@@ -38,6 +40,7 @@ import type {
 
 interface DocumentsViewProps {
   workspace: WorkspaceClient;
+  canvasClient?: CanvasClient;
   params: URLSearchParams;
   refreshTick: number;
   canRunAgent: boolean;
@@ -75,6 +78,7 @@ function highlightQuerySnippet(snippet: string, query: string) {
 
 export function DocumentsView({
   workspace,
+  canvasClient = wailsCanvasClient,
   params,
   refreshTick,
   canRunAgent,
@@ -796,6 +800,32 @@ export function DocumentsView({
                   <HistoryIcon size={14} />
                   <span>版本历史</span>
                 </button>
+
+                <SendToCanvasPopover
+                  canvasClient={canvasClient}
+                  defaultMode={previewDoc ? "snapshot" : "projection"}
+                  snapshotNotice={
+                    previewDoc
+                      ? `将定格历史版本 v${previewDoc.ref.revision}，不随后续编辑变化`
+                      : undefined
+                  }
+                  getPayload={async () => {
+                    if (previewDoc) {
+                      return { kind: "document", document: previewDoc };
+                    }
+                    if (saveState === "dirty") {
+                      await handleSaveNow();
+                      const fresh = await workspace.getDocument(
+                        currentDoc.ref.id,
+                        0,
+                      );
+                      return { kind: "document", document: fresh };
+                    }
+                    return { kind: "document", document: currentDoc };
+                  }}
+                  onNavigate={onNavigate}
+                  onToast={onToast}
+                />
 
                 <button
                   type="button"
