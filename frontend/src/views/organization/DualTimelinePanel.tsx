@@ -51,6 +51,26 @@ function nextDateString(shortDate: string): string {
   return d.toISOString().slice(0, 10);
 }
 
+/** Traverse supersedes.id chain with cycle guard to find the terminal editable head node. */
+function resolveSuccessorHead(
+  claims: Claim[],
+  predecessorId: string,
+): Claim | undefined {
+  const visited = new Set<string>([predecessorId]);
+  let currentId = predecessorId;
+  let head: Claim | undefined;
+  while (true) {
+    const next = claims.find(
+      (c) => c.supersedes?.id === currentId && !visited.has(c.ref.id),
+    );
+    if (!next) break;
+    visited.add(next.ref.id);
+    head = next;
+    currentId = next.ref.id;
+  }
+  return head;
+}
+
 export function DualTimelinePanel({
   entity,
   entities,
@@ -213,11 +233,11 @@ export function DualTimelinePanel({
     setComposerOpen(true);
   };
 
-  // Scroll and flash successor claim when navigated from a predecessor with changedAt
+  // Scroll and flash terminal successor head claim when navigated from a predecessor with changedAt
   useEffect(() => {
     if (!jumpSuccessorFor) return;
     const all = [...formalClaims, ...collabClaims];
-    const successor = all.find((c) => c.supersedes?.id === jumpSuccessorFor);
+    const successor = resolveSuccessorHead(all, jumpSuccessorFor);
     if (!successor) return;
     setJumpSuccessorFor(null);
     setFlashingClaimId(successor.ref.id);

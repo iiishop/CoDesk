@@ -1081,4 +1081,133 @@ describe("CoDesk M1 Core Loop", () => {
       );
     });
   });
+
+  it("follows multi-hop supersedes chains (transition->correction and transition->transition) to highlight and scroll to terminal head C", async () => {
+    for (const secondMode of ["correction", "transition"] as const) {
+      const user = userEvent.setup();
+      window.location.hash = "#/organization?entity=ent_zhang&tab=timeline";
+      const refA = { kind: "claim", id: "clm_a", revision: 1 };
+      const refB = { kind: "claim", id: "clm_b", revision: 1 };
+      const refC = { kind: "claim", id: "clm_c", revision: 1 };
+
+      const { client: ws } = createMockWorkspaceClient({
+        entities: [
+          {
+            ref: { kind: "entity", id: "ent_zhang", revision: 1 },
+            kind: "person",
+            name: "张伟",
+            aliases: [],
+            redirectTo: "",
+          },
+          {
+            ref: { kind: "entity", id: "ent_lin", revision: 1 },
+            kind: "person",
+            name: "林总",
+            aliases: [],
+            redirectTo: "",
+          },
+          {
+            ref: { kind: "entity", id: "ent_proj", revision: 1 },
+            kind: "project",
+            name: "工业定位预研",
+            aliases: [],
+            redirectTo: "",
+          },
+        ],
+        claims: [
+          {
+            ref: refA,
+            subjectId: "ent_zhang",
+            predicate: "collaborates_with",
+            objectId: "ent_lin",
+            value: "",
+            projectId: "ent_proj",
+            layer: "observation",
+            status: "confirmed",
+            validFrom: "2026-03-01T00:00:00Z",
+            validTo: "2027-06-01T00:00:00Z",
+            supersedes: emptyRef(),
+            replaceMode: "",
+            evidence: null,
+            recordedAt: "2026-03-04T00:00:00Z",
+            changedAt: "2026-03-05T00:00:00Z",
+            evidenceRefs: [{ id: "ev_a", stance: "support" }],
+          },
+          {
+            ref: refB,
+            subjectId: "ent_zhang",
+            predicate: "collaborates_with",
+            objectId: "ent_lin",
+            value: "",
+            projectId: "ent_proj",
+            layer: "observation",
+            status: secondMode === "correction" ? "superseded" : "confirmed",
+            validFrom: "2027-06-01T00:00:00Z",
+            validTo:
+              secondMode === "correction"
+                ? "2027-12-01T00:00:00Z"
+                : "2027-09-01T00:00:00Z",
+            supersedes: refA,
+            replaceMode: "transition",
+            evidence: null,
+            recordedAt: "2026-03-05T00:00:00Z",
+            changedAt: "2026-03-06T00:00:00Z",
+            evidenceRefs: [{ id: "ev_b", stance: "support" }],
+          },
+          {
+            ref: refC,
+            subjectId: "ent_zhang",
+            predicate: "collaborates_with",
+            objectId: "ent_lin",
+            value: "",
+            projectId: "ent_proj",
+            layer: "fact",
+            status: "confirmed",
+            validFrom:
+              secondMode === "correction"
+                ? "2027-06-01T00:00:00Z"
+                : "2027-09-01T00:00:00Z",
+            validTo: "2027-12-01T00:00:00Z",
+            supersedes: refB,
+            replaceMode: secondMode,
+            evidence: null,
+            recordedAt: "2026-03-06T00:00:00Z",
+            evidenceRefs: [{ id: "ev_c", stance: "support" }],
+          },
+        ],
+      });
+
+      const scrollSpy = vi.fn();
+      const origScrollIntoView = HTMLElement.prototype.scrollIntoView;
+      HTMLElement.prototype.scrollIntoView = scrollSpy;
+
+      try {
+        const { unmount } = render(
+          <App
+            client={createDesktopMock(createReadyStatus())}
+            workspaceClient={ws}
+            activePollMs={60_000}
+            idlePollMs={60_000}
+          />,
+        );
+
+        await screen.findByText("已安排后续变更");
+        await user.click(screen.getByRole("button", { name: "查看后继记录" }));
+
+        await waitFor(() => {
+          const cardC = document.querySelector('[data-claim-id="clm_c"]');
+          const cardB = document.querySelector('[data-claim-id="clm_b"]');
+          expect(cardC).not.toBeNull();
+          expect(cardC).toHaveClass("is-flashing");
+          expect(cardB).not.toHaveClass("is-flashing");
+          expect(scrollSpy).toHaveBeenCalled();
+          expect(scrollSpy.mock.instances[0]).toBe(cardC);
+        });
+
+        unmount();
+      } finally {
+        HTMLElement.prototype.scrollIntoView = origScrollIntoView;
+      }
+    }
+  });
 });
