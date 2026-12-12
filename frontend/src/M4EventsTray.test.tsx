@@ -80,6 +80,7 @@ function sampleEvents(): {
 } {
   const events: Event[] = [
     {
+      workItemId: "",
       id: "evt-due-1",
       title: "一项承诺将在 24 小时内到期",
       sourceKey: "src-commitment-due-1",
@@ -96,6 +97,7 @@ function sampleEvents(): {
       outcome: "triggered",
     },
     {
+      workItemId: "",
       id: "evt-overdue-2",
       title: "一项承诺已过期，仍待履行",
       sourceKey: "src-commitment-overdue-2",
@@ -112,6 +114,7 @@ function sampleEvents(): {
       outcome: "merged",
     },
     {
+      workItemId: "",
       id: "evt-daily-3",
       title: "有一条交流待整理",
       sourceKey: "src-exchange-daily-3",
@@ -128,6 +131,7 @@ function sampleEvents(): {
       outcome: "merged",
     },
     {
+      workItemId: "",
       id: "evt-quiet-skip-4",
       title: "一项承诺将在 24 小时内到期",
       sourceKey: "src-commitment-quiet-4",
@@ -705,6 +709,7 @@ describe("Wave 3-Fix B permanent regressions (Sentinel QA #2-#6 + Iris P1)", () 
       const id = `evt-many-${i}`;
       const itemId = `eff-many-${i}`;
       events.push({
+        workItemId: "",
         id,
         title: `第 ${i + 1} 条承诺提醒`,
         sourceKey: `sk-${i}`,
@@ -842,6 +847,7 @@ describe("Wave 3-Fix B permanent regressions (Sentinel QA #2-#6 + Iris P1)", () 
       events: [
         ...sample.events,
         {
+          workItemId: "",
           id: "evt-ext-1",
           title: "关联事项有了新进展",
           sourceKey: "sk-ext-1",

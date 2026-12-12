@@ -35,6 +35,7 @@ export interface Dispatch {
 }
 
 export interface Execution {
+    "providerId": string;
     "operationId": string;
     "request": Dispatch;
     "target": Config;
@@ -44,6 +45,14 @@ export interface Execution {
     "snapshot": Snapshot;
     "lastSync": string;
     "syncError": string;
+}
+
+export interface Metadata {
+    "providerId": string;
+    "displayName": string;
+    "capabilities": string[] | null;
+    "development": boolean;
+    "idFormat": string;
 }
 
 export interface PR {

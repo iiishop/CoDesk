@@ -392,7 +392,7 @@ describe("CoDesk M1 Core Loop", () => {
     expect(screen.getByRole("button", { name: "@张伟" })).toBeInTheDocument();
 
     await user.click(
-      screen.getByRole("button", { name: "一键保存为 Markdown 文档" }),
+      screen.getByRole("button", { name: "保存为本地文档" }),
     );
 
     const openBtn = await screen.findByRole("button", { name: "打开文档" });
@@ -449,12 +449,12 @@ describe("CoDesk M1 Core Loop", () => {
     // Clicking Agent input while offline shows graceful guide (0 errors)
     await user.click(screen.getByLabelText("Personal Agent 指令输入"));
     expect(
-      await screen.findByText("启用 Personal Agent 需要 Node.js 运行时"),
+      await screen.findByText("启用智能助理需要先安装本地组件"),
     ).toBeInTheDocument();
 
     // Switch to local FTS5 search (#21) and search 2-char Chinese word "定位"
     await user.click(screen.getByRole("button", { name: "切换到本地搜索 (⌘K)" }));
-    const searchInput = screen.getByLabelText("本地 FTS5 全文搜索");
+    const searchInput = screen.getByLabelText("本地全文搜索");
     await user.type(searchInput, "定位");
 
     await waitFor(() => {
@@ -463,18 +463,18 @@ describe("CoDesk M1 Core Loop", () => {
       expect(marks[0].textContent).toBe("定位");
     });
 
-    // Navigate to Model API settings (#/system#system-model)
-    await user.click(screen.getByRole("link", { name: /模型 API：未配置/ }));
+    // Navigate to Model settings via status pill
+    await user.click(screen.getByRole("link", { name: /智能助理：需安装组件/ }));
     expect(
-      await screen.findByRole("heading", { name: "模型 API 配置" }),
+      await screen.findByRole("heading", { name: "智能模型设置" }),
     ).toBeInTheDocument();
 
-    // Fill config and test missing-Node error feedback
-    await user.type(screen.getByLabelText("模型名称（Model）"), "deepseek-chat");
+    // Fill config and test missing-runtime error feedback
+    await user.type(screen.getByLabelText("模型名称"), "deepseek-chat");
     await user.type(screen.getByLabelText("API Key"), "sk-test-key");
     await user.click(screen.getByRole("button", { name: "测试连通性" }));
     expect(
-      await screen.findByText(/尚未检测到可用 Node\.js/),
+      await screen.findByText(/尚未检测到可用的智能助理运行环境/),
     ).toBeInTheDocument();
   });
 

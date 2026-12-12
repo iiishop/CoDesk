@@ -1,10 +1,11 @@
 import { enums } from "./workspaceContract.json";
 import { vi } from "vitest";
 import type {
-  Config as MulticaConfig,
-  Execution as MulticaExecution,
-  Snapshot as MulticaSnapshot,
-} from "../../bindings/github.com/iiishop/CoDesk/internal/multica/models";
+  Config as ConnectorConfig,
+  Execution as ConnectorExecution,
+  Metadata as ConnectorMetadata,
+  Snapshot as ConnectorSnapshot,
+} from "../../bindings/github.com/iiishop/CoDesk/internal/connector/models";
 import type { Item as WorkItem } from "../../bindings/github.com/iiishop/CoDesk/internal/workitem/models";
 import type {
   AgentRun,
@@ -26,10 +27,11 @@ import type {
   SearchHit,
 } from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
 import {
-  isEmptyMulticaConfig,
-  isValidMulticaConfig,
+  hasConnectorCapability,
+  isEmptyConnectorConfig,
+  isValidConnectorConfig,
+  isValidConnectorId,
   utf8ByteLength,
-  UUID_LOWER_RE,
   WORK_ITEM_LINKABLE_KINDS,
   WORK_ITEM_PRIORITIES,
   WORK_ITEM_STATUSES,
@@ -49,21 +51,32 @@ export interface MockWorkspaceSeed {
   activeRun?: AgentRun;
   conflictProposalIds?: Set<string>;
   workItems?: WorkItem[];
-  multicaConfig?: MulticaConfig;
-  multicaExecutions?: Record<string, MulticaExecution>;
-  multicaCheckError?: string;
-  multicaConfirmMode?: "linked" | "submission_unknown" | "error";
-  multicaConfirmError?: string;
-  multicaSyncError?: string;
-  multicaReconcileToLinked?: boolean;
-  multicaNextSnapshots?: Record<string, MulticaSnapshot>;
+  connectors?: ConnectorMetadata[];
+  connectorConfigs?: Record<string, ConnectorConfig>;
+  externalExecutions?: Record<string, ConnectorExecution>;
+  connectorCheckErrors?: Record<string, string>;
+  connectorConfirmMode?: "linked" | "submission_unknown" | "error";
+  connectorConfirmError?: string;
+  connectorSyncError?: string;
+  connectorReconcileToLinked?: boolean;
+  connectorNextSnapshots?: Record<string, ConnectorSnapshot>;
 }
+
+const DEFAULT_CONNECTORS: ConnectorMetadata[] = [
+  {
+    providerId: "multica",
+    displayName: "Multica",
+    capabilities: ["sync_items", "dispatch_work", "emit_events"],
+    development: true,
+    idFormat: "uuid",
+  },
+];
 
 const VALID_WI_STATUSES = new Set<string>(WORK_ITEM_STATUSES);
 const VALID_WI_PRIORITIES = new Set<string>(WORK_ITEM_PRIORITIES);
 const VALID_WI_LINK_KINDS = new Set<string>(WORK_ITEM_LINKABLE_KINDS);
 
-function emptySnapshot(): MulticaSnapshot {
+function emptySnapshot(): ConnectorSnapshot {
   return {
     status: "",
     revision: 0,
@@ -127,12 +140,22 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
     blockedBy: w.blockedBy ? [...w.blockedBy] : [],
     blocks: w.blocks ? [...w.blocks] : [],
   }));
-  let multicaConfig: MulticaConfig = seed.multicaConfig
-    ? { ...seed.multicaConfig }
-    : { path: "", workspace: "", project: "" };
-  const multicaExecutions: Record<string, MulticaExecution> = {};
-  for (const [k, v] of Object.entries(seed.multicaExecutions ?? {})) {
-    multicaExecutions[k] = {
+  const connectors: ConnectorMetadata[] = (
+    seed.connectors ?? DEFAULT_CONNECTORS
+  ).map((c) => ({
+    ...c,
+    capabilities: c.capabilities ? [...c.capabilities] : null,
+  }));
+  const connectorConfigs: Record<string, ConnectorConfig> = {};
+  for (const c of connectors) {
+    connectorConfigs[c.providerId] = { path: "", workspace: "", project: "" };
+  }
+  for (const [pid, cfg] of Object.entries(seed.connectorConfigs ?? {})) {
+    connectorConfigs[pid] = { ...cfg };
+  }
+  const externalExecutions: Record<string, ConnectorExecution> = {};
+  for (const [k, v] of Object.entries(seed.externalExecutions ?? {})) {
+    externalExecutions[k] = {
       ...v,
       request: { ...v.request, ref: { ...v.request.ref } },
       target: { ...v.target },
@@ -140,14 +163,22 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
     };
   }
   const mockControls = {
-    multicaCheckError: seed.multicaCheckError ?? "",
-    multicaConfirmMode: seed.multicaConfirmMode ?? "linked",
-    multicaConfirmError: seed.multicaConfirmError ?? "",
-    multicaSyncError: seed.multicaSyncError ?? "",
-    multicaReconcileToLinked: seed.multicaReconcileToLinked ?? false,
-    multicaNextSnapshots: { ...(seed.multicaNextSnapshots ?? {}) },
+    connectorCheckErrors: { ...(seed.connectorCheckErrors ?? {}) },
+    connectorConfirmMode: seed.connectorConfirmMode ?? "linked",
+    connectorConfirmError: seed.connectorConfirmError ?? "",
+    connectorSyncError: seed.connectorSyncError ?? "",
+    connectorReconcileToLinked: seed.connectorReconcileToLinked ?? false,
+    connectorNextSnapshots: { ...(seed.connectorNextSnapshots ?? {}) },
   };
   let nextSeq = 100;
+
+  const findConnector = (providerId: string): ConnectorMetadata => {
+    const found = connectors.find((c) => c.providerId === providerId);
+    if (!found) {
+      throw new Error("connector_not_found");
+    }
+    return found;
+  };
 
   const projectWorkItem = (item: WorkItem): WorkItem => {
     const curBlockedBy: Ref[] = (item.blockedBy ?? [])
@@ -157,13 +188,14 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
     const curBlocks: Ref[] = workItems
       .filter((w) => (w.blockedBy ?? []).some((b) => b.id === item.ref.id))
       .map((w) => ({ ...w.ref }));
-    const exec = multicaExecutions[item.ref.id];
+    const exec = externalExecutions[item.ref.id];
     return {
       ...item,
       ref: { ...item.ref },
       blockedBy: curBlockedBy,
       blocks: curBlocks,
       externalPhase: exec?.phase ?? item.externalPhase ?? "",
+      providerId: exec?.providerId ?? item.providerId ?? "",
     };
   };
 
@@ -825,15 +857,19 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
           "revision_conflict: entity is still referenced as work item owner",
         );
       if (ref.kind === "work_item") {
-        if (multicaExecutions[ref.id]?.phase === "submission_unknown")
+        if (externalExecutions[ref.id]?.phase === "submission_unknown")
           throw new Error(
             "revision_conflict: cannot delete work item in submission_unknown phase",
           );
+        const now = new Date().toISOString();
         for (const w of workItems) {
-          if (w.blockedBy)
+          if (w.blockedBy && w.blockedBy.some((b) => b.id === ref.id)) {
             w.blockedBy = w.blockedBy.filter((b) => b.id !== ref.id);
+            w.ref = { ...w.ref, revision: w.ref.revision + 1 };
+            w.updatedAt = now;
+          }
         }
-        delete multicaExecutions[ref.id];
+        delete externalExecutions[ref.id];
       }
       const items = collections[ref.kind];
       items.splice(
@@ -1023,38 +1059,76 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
         blocks: [],
         createdAt,
         updatedAt: now,
-        externalPhase: multicaExecutions[id]?.phase ?? "",
+        externalPhase: externalExecutions[id]?.phase ?? "",
+        providerId: externalExecutions[id]?.providerId ?? "",
       };
       if (existingIdx >= 0) workItems[existingIdx] = saved;
       else workItems.unshift(saved);
       return projectWorkItem(saved);
     }),
 
-    getMulticaConfig: vi.fn(async () => ({ ...multicaConfig })),
-    saveMulticaConfig: vi.fn(async (config) => {
-      if (!isEmptyMulticaConfig(config) && !isValidMulticaConfig(config)) {
-        throw new Error("invalid_multica_config");
-      }
-      multicaConfig = { ...config };
+    listConnectors: vi.fn(async () =>
+      connectors.map((c) => ({
+        ...c,
+        capabilities: c.capabilities ? [...c.capabilities] : [],
+      })),
+    ),
+    getConnectorConfig: vi.fn(async (providerId: string) => {
+      findConnector(providerId);
+      return {
+        ...(connectorConfigs[providerId] ?? {
+          path: "",
+          workspace: "",
+          project: "",
+        }),
+      };
     }),
-    checkMultica: vi.fn(async (config) => {
-      if (!isValidMulticaConfig(config)) {
-        throw new Error("invalid_multica_config");
+    saveConnectorConfig: vi.fn(
+      async (providerId: string, config: ConnectorConfig) => {
+        const meta = findConnector(providerId);
+        if (
+          !isEmptyConnectorConfig(config) &&
+          !isValidConnectorConfig(config, meta.idFormat)
+        ) {
+          throw new Error("invalid_connector_config");
+        }
+        connectorConfigs[providerId] = { ...config };
+      },
+    ),
+    checkConnector: vi.fn(
+      async (providerId: string, config: ConnectorConfig) => {
+        const meta = findConnector(providerId);
+        if (!isValidConnectorConfig(config, meta.idFormat)) {
+          throw new Error("invalid_connector_config");
+        }
+        const err = mockControls.connectorCheckErrors[providerId];
+        if (err) {
+          throw new Error(err);
+        }
+      },
+    ),
+    prepareExternalDispatch: vi.fn(async (providerId: string, dispatch) => {
+      const meta = findConnector(providerId);
+      if (!hasConnectorCapability(meta, "dispatch_work")) {
+        throw new Error("unsupported_connector_capability");
       }
-      if (mockControls.multicaCheckError) {
-        throw new Error(mockControls.multicaCheckError);
-      }
-    }),
-    prepareMultica: vi.fn(async (dispatch) => {
+      const cfg = connectorConfigs[providerId] ?? {
+        path: "",
+        workspace: "",
+        project: "",
+      };
       if (
-        !isValidMulticaConfig(multicaConfig) ||
+        !isValidConnectorConfig(cfg, meta.idFormat) ||
         dispatch.ref.kind !== "work_item" ||
+        !dispatch.ref.id ||
+        dispatch.ref.revision <= 0 ||
         !dispatch.title.trim() ||
         utf8ByteLength(dispatch.title) > 512 ||
         utf8ByteLength(dispatch.description) > 131072 ||
         (dispatch.title + dispatch.description).includes("\0") ||
-        !UUID_LOWER_RE.test(dispatch.project) ||
-        (dispatch.assignee !== "" && !UUID_LOWER_RE.test(dispatch.assignee))
+        !isValidConnectorId(dispatch.project, meta.idFormat) ||
+        (dispatch.assignee !== "" &&
+          !isValidConnectorId(dispatch.assignee, meta.idFormat))
       ) {
         throw new Error("invalid_dispatch");
       }
@@ -1064,19 +1138,22 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
         wi.ref.revision !== dispatch.ref.revision ||
         wi.status === "cancelled"
       ) {
-        throw new Error("revision_conflict: work item version or status mismatch");
+        throw new Error(
+          "revision_conflict: work item version or status mismatch",
+        );
       }
-      const existing = multicaExecutions[wi.ref.id];
+      const existing = externalExecutions[wi.ref.id];
       if (existing && existing.phase !== "pending") {
         throw new Error(
           "revision_conflict: external execution is already submitted or linked",
         );
       }
-      const opId = `op_mc_${++nextSeq}`;
-      const exec: MulticaExecution = {
+      const opId = `op_${providerId}_${++nextSeq}`;
+      const exec: ConnectorExecution = {
+        providerId,
         operationId: opId,
         request: { ...dispatch, ref: { ...dispatch.ref } },
-        target: { ...multicaConfig, project: dispatch.project },
+        target: { ...cfg, project: dispatch.project },
         phase: "pending",
         issueId: "",
         identifier: "",
@@ -1084,118 +1161,159 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
         lastSync: "",
         syncError: "",
       };
-      multicaExecutions[wi.ref.id] = exec;
+      externalExecutions[wi.ref.id] = exec;
       wi.externalPhase = "pending";
+      wi.providerId = providerId;
       return { ...exec };
     }),
-    confirmMultica: vi.fn(async (operationId: string, confirmed: boolean) => {
-      if (!confirmed) {
-        throw new Error("confirmation_required");
-      }
-      const entry = Object.entries(multicaExecutions).find(
-        ([, ex]) => ex.operationId === operationId,
-      );
-      if (!entry) {
-        throw new Error("not_found: operation not found");
-      }
-      const [itemId, exec] = entry;
-      if (exec.phase !== "pending") {
-        return { ...exec };
-      }
-      if (
-        multicaConfig.workspace !== exec.target.workspace ||
-        multicaConfig.path !== exec.target.path
-      ) {
-        throw new Error("revision_conflict: multica target config changed");
-      }
-      if (mockControls.multicaCheckError) {
-        throw new Error(mockControls.multicaCheckError);
-      }
-      const wi = workItems.find((w) => w.ref.id === itemId);
-      if (
-        !wi ||
-        wi.ref.revision !== exec.request.ref.revision ||
-        wi.status === "cancelled"
-      ) {
-        throw new Error("revision_conflict: work item changed before confirm");
-      }
-      if (
-        mockControls.multicaConfirmMode === "error" ||
-        mockControls.multicaConfirmMode === "submission_unknown"
-      ) {
+    confirmExternalDispatch: vi.fn(
+      async (providerId: string, operationId: string, confirmed: boolean) => {
+        const meta = findConnector(providerId);
+        if (!hasConnectorCapability(meta, "dispatch_work")) {
+          throw new Error("unsupported_connector_capability");
+        }
+        if (!confirmed) {
+          throw new Error("confirmation_required");
+        }
+        const entry = Object.entries(externalExecutions).find(
+          ([, ex]) =>
+            ex.providerId === providerId && ex.operationId === operationId,
+        );
+        if (!entry) {
+          throw new Error("not_found: operation not found");
+        }
+        const [itemId, exec] = entry;
+        if (exec.phase !== "pending") {
+          return { ...exec };
+        }
+        const cfg = connectorConfigs[providerId] ?? {
+          path: "",
+          workspace: "",
+          project: "",
+        };
+        if (
+          !isValidConnectorConfig(cfg, meta.idFormat) ||
+          cfg.workspace !== exec.target.workspace ||
+          cfg.path !== exec.target.path
+        ) {
+          throw new Error("revision_conflict: connector target config changed");
+        }
+        const checkErr = mockControls.connectorCheckErrors[providerId];
+        if (checkErr) {
+          throw new Error(checkErr);
+        }
+        const wi = workItems.find((w) => w.ref.id === itemId);
+        if (
+          !wi ||
+          wi.ref.revision !== exec.request.ref.revision ||
+          wi.status === "cancelled"
+        ) {
+          throw new Error("revision_conflict: work item changed before confirm");
+        }
+        // Reserve submission_unknown before external write
         exec.phase = "submission_unknown";
-        exec.syncError =
-          mockControls.multicaConfirmError || "multica_unavailable";
         wi.externalPhase = "submission_unknown";
-        return { ...exec };
-      }
-      const issueNum = ++nextSeq;
-      exec.phase = "linked";
-      exec.issueId = `01900000-0000-7000-8000-${String(issueNum).padStart(12, "0")}`;
-      exec.identifier = `DEA-${issueNum}`;
-      exec.syncError = "";
-      exec.snapshot = {
-        status: "todo",
-        revision: 1,
-        comments: [],
-        attachments: [],
-        runs: [],
-        prs: [],
-      };
-      exec.lastSync = new Date().toISOString();
-      wi.externalPhase = "linked";
-      return { ...exec };
-    }),
-    getMultica: vi.fn(async (workItemId: string) => {
-      const exec = multicaExecutions[workItemId];
-      if (!exec) {
-        throw new Error("not_found: external execution not found");
-      }
-      return { ...exec };
-    }),
-    syncMultica: vi.fn(async (workItemId: string) => {
-      const exec = multicaExecutions[workItemId];
-      if (!exec) {
-        throw new Error("not_found: external execution not found");
-      }
-      if (exec.phase === "pending") {
-        throw new Error("confirmation_required");
-      }
-      if (multicaConfig.workspace !== exec.target.workspace) {
-        exec.syncError = "workspace_mismatch";
-        return { ...exec };
-      }
-      if (mockControls.multicaSyncError) {
-        exec.syncError = mockControls.multicaSyncError;
-        return { ...exec };
-      }
-      if (exec.phase === "submission_unknown") {
-        if (!mockControls.multicaReconcileToLinked) {
-          exec.syncError = "multica_unavailable";
+        wi.providerId = providerId;
+        if (
+          mockControls.connectorConfirmMode === "error" ||
+          mockControls.connectorConfirmMode === "submission_unknown"
+        ) {
+          exec.syncError =
+            mockControls.connectorConfirmError || "connector_unavailable";
           return { ...exec };
         }
         const issueNum = ++nextSeq;
         exec.phase = "linked";
         exec.issueId = `01900000-0000-7000-8000-${String(issueNum).padStart(12, "0")}`;
-        exec.identifier = `DEA-${issueNum}`;
-        const wi = workItems.find((w) => w.ref.id === workItemId);
-        if (wi) wi.externalPhase = "linked";
-      }
-      const nextSnap = mockControls.multicaNextSnapshots[workItemId];
-      if (nextSnap) {
-        if (
-          !nextSnap.status ||
-          nextSnap.revision < exec.snapshot.revision
-        ) {
-          exec.syncError = "invalid_multica_response";
+        exec.identifier =
+          providerId === "multica"
+            ? `DEA-${issueNum}`
+            : `${providerId.toUpperCase()}-${issueNum}`;
+        exec.syncError = "";
+        exec.snapshot = {
+          status: "todo",
+          revision: 1,
+          comments: [],
+          attachments: [],
+          runs: [],
+          prs: [],
+        };
+        exec.lastSync = new Date().toISOString();
+        wi.externalPhase = "linked";
+        wi.providerId = providerId;
+        return { ...exec };
+      },
+    ),
+    getExternalExecution: vi.fn(
+      async (providerId: string, workItemId: string) => {
+        findConnector(providerId);
+        const exec = externalExecutions[workItemId];
+        if (!exec || exec.providerId !== providerId) {
+          throw new Error("not_found: external execution not found");
+        }
+        return { ...exec };
+      },
+    ),
+    syncExternalExecution: vi.fn(
+      async (providerId: string, workItemId: string) => {
+        const meta = findConnector(providerId);
+        if (!hasConnectorCapability(meta, "sync_items")) {
+          throw new Error("unsupported_connector_capability");
+        }
+        const exec = externalExecutions[workItemId];
+        if (!exec || exec.providerId !== providerId) {
+          throw new Error("not_found: external execution not found");
+        }
+        if (exec.phase === "pending") {
+          throw new Error("confirmation_required");
+        }
+        const cfg = connectorConfigs[providerId] ?? {
+          path: "",
+          workspace: "",
+          project: "",
+        };
+        if (cfg.workspace !== exec.target.workspace) {
+          exec.syncError = "workspace_mismatch";
           return { ...exec };
         }
-        exec.snapshot = { ...nextSnap };
-      }
-      exec.lastSync = new Date().toISOString();
-      exec.syncError = "";
-      return { ...exec };
-    }),
+        if (mockControls.connectorSyncError) {
+          exec.syncError = mockControls.connectorSyncError;
+          return { ...exec };
+        }
+        if (exec.phase === "submission_unknown") {
+          if (!mockControls.connectorReconcileToLinked) {
+            exec.syncError = "connector_unavailable";
+            return { ...exec };
+          }
+          const issueNum = ++nextSeq;
+          exec.phase = "linked";
+          exec.issueId = `01900000-0000-7000-8000-${String(issueNum).padStart(12, "0")}`;
+          exec.identifier =
+            providerId === "multica"
+              ? `DEA-${issueNum}`
+              : `${providerId.toUpperCase()}-${issueNum}`;
+          const wi = workItems.find((w) => w.ref.id === workItemId);
+          if (wi) {
+            wi.externalPhase = "linked";
+            wi.providerId = providerId;
+          }
+        }
+        const nextSnap = mockControls.connectorNextSnapshots[workItemId];
+        if (nextSnap) {
+          if (
+            !nextSnap.status ||
+            nextSnap.revision < exec.snapshot.revision
+          ) {
+            exec.syncError = "invalid_external_response";
+            return { ...exec };
+          }
+          exec.snapshot = { ...nextSnap };
+        }
+        exec.lastSync = new Date().toISOString();
+        exec.syncError = "";
+        return { ...exec };
+      },
+    ),
   };
 
   return {
@@ -1206,7 +1324,9 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
     commitments,
     claims,
     workItems,
-    multicaExecutions,
+    connectors,
+    connectorConfigs,
+    externalExecutions,
     mockControls,
   };
 }

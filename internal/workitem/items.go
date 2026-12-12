@@ -29,6 +29,7 @@ type Item struct {
 	CreatedAt     string          `json:"createdAt"`
 	UpdatedAt     string          `json:"updatedAt"`
 	ExternalPhase string          `json:"externalPhase"`
+	ProviderID    string          `json:"providerId"`
 }
 type Service struct {
 	ctx context.Context
@@ -38,7 +39,7 @@ type Service struct {
 func New(ctx context.Context, db *store.DB) *Service { return &Service{ctx, db} }
 
 const projection = `SELECT w.id,w.revision,title,goal,acceptance,status,priority,coalesce(owner_id,''),created_at,updated_at,
- coalesce(e.phase,''),
+ coalesce(e.phase,''),coalesce(e.external_provider,''),
  (SELECT json_group_array(json_object('kind','work_item','id',b.id,'revision',b.revision)) FROM blocked_by d JOIN work_item b ON b.id=d.blocker WHERE d.item=w.id),
  (SELECT json_group_array(json_object('kind','work_item','id',b.id,'revision',b.revision)) FROM blocked_by d JOIN work_item b ON b.id=d.item WHERE d.blocker=w.id)
  FROM work_item w LEFT JOIN external_execution e ON w.id=e.item WHERE deleted=0`
@@ -46,7 +47,7 @@ const projection = `SELECT w.id,w.revision,title,goal,acceptance,status,priority
 func read(row interface{ Scan(...any) error }) (x Item, err error) {
 	var from, to string
 	x.Ref.Kind = "work_item"
-	err = row.Scan(&x.Ref.ID, &x.Ref.Revision, &x.Title, &x.Goal, &x.Acceptance, &x.Status, &x.Priority, &x.OwnerID, &x.CreatedAt, &x.UpdatedAt, &x.ExternalPhase, &from, &to)
+	err = row.Scan(&x.Ref.ID, &x.Ref.Revision, &x.Title, &x.Goal, &x.Acceptance, &x.Status, &x.Priority, &x.OwnerID, &x.CreatedAt, &x.UpdatedAt, &x.ExternalPhase, &x.ProviderID, &from, &to)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = workspace.ErrNotFound
 	}
@@ -105,6 +106,14 @@ func (s *Service) Save(d Draft) (out Item, err error) {
 		}
 	}
 	id := d.Ref.ID
+	var before string
+	if id != "" {
+		if err = tx.QueryRow("SELECT snapshot FROM work_slots WHERE subject_id=?", id).Scan(&before); errors.Is(err, sql.ErrNoRows) {
+			return out, workspace.ErrConflict
+		} else if err != nil {
+			return
+		}
+	}
 	now := time.Now().UTC().Format("2006-01-02T15:04:05.000000000Z")
 	if d.Ref == (workspace.Ref{}) {
 		id = rand.Text()
@@ -145,6 +154,9 @@ WHERE id=? AND revision=? AND deleted=0 AND ?='work_item' RETURNING id`, d.Title
 	}
 	out, err = read(tx.QueryRow(projection+" AND w.id=?", id))
 	if err != nil {
+		return
+	}
+	if _, err = tx.Exec(`INSERT INTO schedule(source_key,rule_id,subject_type,subject_id,revision,snapshot,slot,next_fire_at) SELECT * FROM work_slots WHERE subject_id=? AND snapshot<>?`, id, before); err != nil {
 		return
 	}
 	return out, tx.Commit()

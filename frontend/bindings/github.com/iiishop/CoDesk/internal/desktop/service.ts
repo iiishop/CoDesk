@@ -7,7 +7,7 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
-import * as multica$0 from "../multica/models.js";
+import * as connector$0 from "../connector/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
 import * as workitem$0 from "../workitem/models.js";
@@ -24,28 +24,28 @@ export function CancelUpdate(): $CancellablePromise<void> {
     return $Call.ByID(2957958296);
 }
 
-export function CheckMultica(c: multica$0.Config): $CancellablePromise<void> {
-    return $Call.ByID(20945514, c);
+export function CheckConnector(providerID: string, c: connector$0.Config): $CancellablePromise<void> {
+    return $Call.ByID(3059688068, providerID, c);
 }
 
 export function CheckUpdate(): $CancellablePromise<void> {
     return $Call.ByID(796172272);
 }
 
-export function ConfirmMultica(operationID: string, confirmed: boolean): $CancellablePromise<multica$0.Execution> {
-    return $Call.ByID(1068295394, operationID, confirmed);
+export function ConfirmExternalDispatch(providerID: string, operationID: string, confirmed: boolean): $CancellablePromise<connector$0.Execution> {
+    return $Call.ByID(1925686320, providerID, operationID, confirmed);
 }
 
 export function DownloadUpdate(): $CancellablePromise<void> {
     return $Call.ByID(2928883754);
 }
 
-export function GetMultica(id: string): $CancellablePromise<multica$0.Execution> {
-    return $Call.ByID(2091004946, id);
+export function GetConnectorConfig(providerID: string): $CancellablePromise<connector$0.Config> {
+    return $Call.ByID(399089130, providerID);
 }
 
-export function GetMulticaConfig(): $CancellablePromise<multica$0.Config> {
-    return $Call.ByID(39895004);
+export function GetExternalExecution(providerID: string, workItemID: string): $CancellablePromise<connector$0.Execution> {
+    return $Call.ByID(2403308476, providerID, workItemID);
 }
 
 export function GetStatus(): $CancellablePromise<$models.Status> {
@@ -64,6 +64,10 @@ export function InstallUpdate(): $CancellablePromise<void> {
     return $Call.ByID(3200672975);
 }
 
+export function ListConnectors(): $CancellablePromise<connector$0.Metadata[] | null> {
+    return $Call.ByID(3811044267);
+}
+
 export function ListWorkItems(): $CancellablePromise<workitem$0.Item[] | null> {
     return $Call.ByID(4055360814);
 }
@@ -75,16 +79,16 @@ export function MarkReady(): $CancellablePromise<void> {
     return $Call.ByID(1115434385);
 }
 
-export function PrepareMultica(d: multica$0.Dispatch): $CancellablePromise<multica$0.Execution> {
-    return $Call.ByID(2949004075, d);
+export function PrepareExternalDispatch(providerID: string, d: connector$0.Dispatch): $CancellablePromise<connector$0.Execution> {
+    return $Call.ByID(1029273671, providerID, d);
 }
 
 export function RefreshNode(): $CancellablePromise<void> {
     return $Call.ByID(1137909918);
 }
 
-export function SaveMulticaConfig(c: multica$0.Config): $CancellablePromise<void> {
-    return $Call.ByID(3885886441, c);
+export function SaveConnectorConfig(providerID: string, c: connector$0.Config): $CancellablePromise<void> {
+    return $Call.ByID(2861545399, providerID, c);
 }
 
 export function SaveWorkItem(d: workitem$0.Draft): $CancellablePromise<workitem$0.Item> {
@@ -99,6 +103,6 @@ export function SetPreviewUpdates(enabled: boolean): $CancellablePromise<void> {
     return $Call.ByID(1655390895, enabled);
 }
 
-export function SyncMultica(id: string): $CancellablePromise<multica$0.Execution> {
-    return $Call.ByID(3159512689, id);
+export function SyncExternalExecution(providerID: string, workItemID: string): $CancellablePromise<connector$0.Execution> {
+    return $Call.ByID(721004519, providerID, workItemID);
 }

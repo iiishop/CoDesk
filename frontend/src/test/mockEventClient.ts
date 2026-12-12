@@ -104,6 +104,26 @@ export function createMockEventClient(seed: MockEventSeed = {}) {
       return structuredClone(matched.map((m) => m.ev));
     }),
 
+    workItemEvents: vi.fn(async (workItemId: string): Promise<Event[]> => {
+      if (!workItemId.trim()) {
+        throw new Error("invalid_event_input: workItemId is required");
+      }
+      const matched = events
+        .map((ev, idx) => ({ ev, idx }))
+        .filter(
+          ({ ev }) =>
+            ev.workItemId === workItemId ||
+            (ev.subjectType === "work_item" && ev.subjectId === workItemId),
+        )
+        .sort((a, b) => {
+          if (b.ev.occurredAt !== a.ev.occurredAt) {
+            return b.ev.occurredAt - a.ev.occurredAt;
+          }
+          return b.idx - a.idx;
+        });
+      return structuredClone(matched.map((m) => m.ev));
+    }),
+
     trace: vi.fn(async (id: string): Promise<Chain> => {
       const ev = events.find((e) => e.id === id);
       if (!ev) {
@@ -218,6 +238,7 @@ export function createMockEventClient(seed: MockEventSeed = {}) {
           const failDeliveryId = `del-native-fail-${deliveries.length + 1}`;
           const ts = nowUnix();
           events.push({
+            workItemId: "",
             title: "系统通知未能开启",
             sourceKey: failEventId,
             schemaVersion: 1,

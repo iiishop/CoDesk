@@ -4,13 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/iiishop/CoDesk/internal/store"
-	"github.com/iiishop/CoDesk/internal/workitem"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/iiishop/CoDesk/internal/connector"
+	"github.com/iiishop/CoDesk/internal/events"
+	"github.com/iiishop/CoDesk/internal/store"
+	"github.com/iiishop/CoDesk/internal/workitem"
+	"github.com/iiishop/CoDesk/internal/workspace"
 )
 
 const wid = "11111111-1111-1111-1111-111111111111"
@@ -132,14 +136,15 @@ func TestDispatch(t *testing.T) {
 			db, e := store.Open(ctx, path+".db")
 			check(e)
 			defer func() { check(db.Close()) }()
-			s := New(ctx, db)
-			cfg := Config{cli, wid, pid}
+			s, e := connector.New(ctx, db, events.New(db), New(ctx)).Provider("multica")
+			check(e)
+			cfg := Config{Path: cli, Workspace: wid, Project: pid}
 			check(s.Configure(cfg))
 			check(s.Probe(cfg))
 			w := workitem.New(ctx, db)
 			x, e := w.Save(workitem.Draft{Title: "local", Status: "todo", Priority: "low"})
 			check(e)
-			d := Dispatch{x.Ref, "dispatch", "验收", pid, wid}
+			d := Dispatch{Ref: x.Ref, Title: "dispatch", Description: "验收", Project: pid, Assignee: wid}
 			a, e := s.Prepare(d)
 			check(e)
 			if _, e = s.Confirm(a.OperationID, false); e == nil {
@@ -159,13 +164,20 @@ func TestDispatch(t *testing.T) {
 			a, e = s.Confirm(a.OperationID, true)
 			check(e)
 			if loss == "yes" {
+				if err := workspace.New(ctx, db).DeleteObject(x.Ref); err == nil || !strings.Contains(err.Error(), "submission_unknown") {
+					t.Fatal("unknown deletion", err)
+				}
+				if _, err := db.Exec(`UPDATE external_execution SET request=json_remove(request,'$.providerId') WHERE operation_id=?`, a.OperationID); err != nil {
+					t.Fatal(err)
+				}
 				if a.Phase != "submission_unknown" {
 					t.Fatal(a)
 				}
 				check(db.Close())
 				db, e = store.Open(ctx, path+".db")
 				check(e)
-				s = New(ctx, db)
+				s, e = connector.New(ctx, db, events.New(db), New(ctx)).Provider("multica")
+				check(e)
 				w = workitem.New(ctx, db)
 				t.Setenv("WRONG_TEST", "yes")
 				wrong, e := s.Sync(x.Ref.ID)
@@ -202,7 +214,7 @@ func TestDispatch(t *testing.T) {
 			}
 			t.Setenv("OFFLINE_TEST", "no")
 			loop, cancel := context.WithCancel(ctx)
-			s.sweep(loop, time.Now())
+			s.Sweep(loop, time.Now())
 			cancel()
 			b, e = s.Get(x.Ref.ID)
 			check(e)

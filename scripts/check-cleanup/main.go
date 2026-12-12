@@ -179,7 +179,7 @@ func scan(root string, w io.Writer) error {
 		}
 		rel = filepath.ToSlash(rel)
 		switch strings.Split(rel, "/")[1] {
-		case "canvas", "store", "update", "transfer", "modelconfig", "workspace", "noderuntime":
+		case "canvas", "store", "update", "transfer", "modelconfig", "workspace", "noderuntime", "workitem", "multica", "connector", "events", "desktop":
 		default:
 			return nil
 		}

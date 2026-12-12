@@ -27,9 +27,12 @@ import type {
   SystemSectionId,
 } from "../state/router";
 import type { DesktopStatusController } from "../state/useDesktopStatus";
+import {
+  ConnectorsSettingsIsland,
+  type ConnectorsSummary,
+} from "./ConnectorsSettingsIsland";
 import { EventsTraySettingsIsland } from "./EventsTraySettingsIsland";
 import { ModelSettingsIsland } from "./ModelSettingsIsland";
-import { MulticaSettingsIsland } from "./MulticaSettingsIsland";
 
 interface SystemViewProps {
   controller: DesktopStatusController;
@@ -38,6 +41,7 @@ interface SystemViewProps {
   eventsTick: number;
   modelStatus: ModelStatus | null;
   onModelStatusChange: (next: ModelStatus) => void;
+  onConnectorsSummaryChange?: (summary: ConnectorsSummary) => void;
   onNavigate: (
     next: AppRoute,
     options?: NavigateOptions | SystemSectionId,
@@ -183,6 +187,7 @@ export function SystemView({
   eventsTick,
   modelStatus,
   onModelStatusChange,
+  onConnectorsSummaryChange,
   onNavigate,
   onEventsMutated,
   onToast,
@@ -307,7 +312,36 @@ export function SystemView({
 
   return (
     <>
-      {/* Island A: App Version & Local Storage */}
+      {/* 1. 提醒与桌面驻留 */}
+      <EventsTraySettingsIsland
+        eventClient={eventClient}
+        eventsTick={eventsTick}
+        dimmedClass={dimSiblings}
+        onNavigate={onNavigate}
+        onEventsMutated={onEventsMutated}
+        onToast={onToast}
+      />
+
+      {/* 2. 外部连接 */}
+      <ConnectorsSettingsIsland
+        status={status}
+        workspace={workspace}
+        dimmedClass={dimSiblings}
+        onSummaryChange={onConnectorsSummaryChange}
+        onToast={onToast}
+      />
+
+      {/* 3. 智能模型设置 */}
+      <ModelSettingsIsland
+        status={status}
+        modelStatus={modelStatus}
+        workspace={workspace}
+        dimmedClass={dimSiblings}
+        onModelStatusChange={onModelStatusChange}
+        onToast={onToast}
+      />
+
+      {/* 4. 本地数据与版本 */}
       <section
         id="system-storage"
         tabIndex={-1}
@@ -317,7 +351,7 @@ export function SystemView({
         <div className="cd-island-header">
           <div className="cd-island-title-group">
             <h2 id="section-app-storage" className="cd-island-title">
-              本地存储与应用信息
+              本地数据与版本
             </h2>
             <span className={`cd-badge cd-badge--${storageTone}`}>
               {storageHealthy ? "存储健康" : "存储异常"}
@@ -349,12 +383,12 @@ export function SystemView({
               </dd>
             </div>
             <div className="cd-kv-item">
-              <dt>SQLite 数据库</dt>
+              <dt>本地数据库</dt>
               <dd>{status.sqliteHealthy ? "已连接并完成迁移" : "异常"}</dd>
             </div>
             <div className="cd-kv-item">
-              <dt>FTS5 全文索引</dt>
-              <dd>{status.fts5Healthy ? "中英文检索正常" : "异常"}</dd>
+              <dt>全文搜索索引</dt>
+              <dd>{status.fts5Healthy ? "中英文搜索正常" : "异常"}</dd>
             </div>
           </dl>
         </div>
@@ -366,27 +400,7 @@ export function SystemView({
         )}
       </section>
 
-      {/* Island M1: Lightweight Model API Configuration */}
-      <ModelSettingsIsland
-        status={status}
-        modelStatus={modelStatus}
-        workspace={workspace}
-        dimmedClass={dimSiblings}
-        onModelStatusChange={onModelStatusChange}
-        onToast={onToast}
-      />
-
-      {/* Island M4: Events, Quiet Hours, Tray & Optional Native Notifications */}
-      <EventsTraySettingsIsland
-        eventClient={eventClient}
-        eventsTick={eventsTick}
-        dimmedClass={dimSiblings}
-        onNavigate={onNavigate}
-        onEventsMutated={onEventsMutated}
-        onToast={onToast}
-      />
-
-      {/* Island B: Node.js Runtime & One-Click Install */}
+      {/* 5. 智能助理运行环境 */}
       <section
         id="system-node"
         tabIndex={-1}
@@ -396,7 +410,7 @@ export function SystemView({
         <div className="cd-island-header">
           <div className="cd-island-title-group">
             <h2 id="section-node-runtime" className="cd-island-title">
-              Node.js 运行时
+              智能助理运行环境
             </h2>
             <span className={`cd-badge cd-badge--${nodeTone}`}>
               {labelNodeState(node.state)}
@@ -585,7 +599,7 @@ export function SystemView({
         </div>
       </section>
 
-      {/* Island C: Pi Sidecar Heartbeat */}
+      {/* 5b. 智能助理本地服务 */}
       <section
         id="system-pi"
         tabIndex={-1}
@@ -595,7 +609,7 @@ export function SystemView({
         <div className="cd-island-header">
           <div className="cd-island-title-group">
             <h2 id="section-pi-sidecar" className="cd-island-title">
-              Pi Sidecar
+              智能助理本地服务
             </h2>
             <span
               className={`cd-badge cd-badge--${piTone}`}
@@ -628,7 +642,7 @@ export function SystemView({
 
         {status.piError && (
           <div className="cd-notice cd-notice--error" role="alert">
-            <span>Pi Sidecar 异常：{status.piError}</span>
+            <span>智能助理本地服务异常：{status.piError}</span>
           </div>
         )}
 
@@ -654,15 +668,7 @@ export function SystemView({
         </div>
       </section>
 
-      {/* Island M3: Multica External Execution Connector */}
-      <MulticaSettingsIsland
-        status={status}
-        workspace={workspace}
-        dimmedClass={dimSiblings}
-        onToast={onToast}
-      />
-
-      {/* Island D: In-App Update */}
+      {/* 6. 应用更新 */}
       <section
         id="system-update"
         tabIndex={-1}

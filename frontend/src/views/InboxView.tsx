@@ -142,6 +142,7 @@ export function InboxView({
   const kindParam = parsedParams.get("kind") ?? "";
   const subjectTypeParam = parsedParams.get("subjectType") ?? "";
   const subjectIdParam = parsedParams.get("subjectId") ?? "";
+  const workItemIdParam = parsedParams.get("workItemId") ?? "";
   const targetTypeParam = parsedParams.get("targetType") ?? "";
   const targetIdParam = parsedParams.get("targetId") ?? "";
   const focusEventId = parsedParams.get("event") ?? "";
@@ -176,6 +177,8 @@ export function InboxView({
   const [markingAll, setMarkingAll] = useState(false);
 
   const mountedRef = useRef(true);
+  const inboxSeqRef = useRef(0);
+  const timelineSeqRef = useRef(0);
   const traceEpochRef = useRef(0);
   const traceSeqRef = useRef<Map<string, number>>(new Map());
   const eventRowRefs = useRef<Record<string, HTMLElement | null>>({});
@@ -185,6 +188,8 @@ export function InboxView({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      inboxSeqRef.current += 1;
+      timelineSeqRef.current += 1;
     };
   }, []);
 
@@ -207,8 +212,10 @@ export function InboxView({
     [paramsKey, onNavigate],
   );
 
-  // Load inbox items & full timeline metadata for dynamic source discovery
+  // Load inbox items & full timeline metadata for dynamic source discovery (guarded by monotonic inboxSeqRef)
   const loadInboxData = useCallback(async () => {
+    const seq = ++inboxSeqRef.current;
+    const isCurrent = () => mountedRef.current && inboxSeqRef.current === seq;
     setLoadingInbox(true);
     setInboxError("");
     try {
@@ -216,37 +223,60 @@ export function InboxView({
         eventClient.inbox(),
         eventClient.timeline(emptyEventFilter()),
       ]);
+      if (!isCurrent()) return;
       setBoxItems(box.items ?? []);
       setUnreadCount(box.unread ?? 0);
       setAllEvents(events);
     } catch (err) {
+      if (!isCurrent()) return;
       setInboxError(errorMessage(err));
     } finally {
-      setLoadingInbox(false);
+      if (isCurrent()) {
+        setLoadingInbox(false);
+      }
     }
   }, [eventClient]);
 
   useEffect(() => {
     void loadInboxData();
+    return () => {
+      inboxSeqRef.current += 1;
+    };
   }, [loadInboxData, eventsTick]);
 
-  // Load filtered timeline
+  // Load filtered timeline (both workItemEvents and timeline branches share monotonic timelineSeqRef + mountedRef guard)
   const loadTimelineData = useCallback(async () => {
+    const seq = ++timelineSeqRef.current;
+    const isCurrent = () =>
+      mountedRef.current && timelineSeqRef.current === seq;
     setLoadingTimeline(true);
     setTimelineError("");
     try {
-      const filter = {
-        ...emptyEventFilter(),
-        providerId: providerParam,
-        sourceType: sourceTypeParam,
-        kind: kindParam,
-        subjectType: subjectTypeParam,
-        subjectId: subjectIdParam,
-        outcome: outcomeParam,
-        targetType: targetTypeParam && targetIdParam ? targetTypeParam : "",
-        targetId: targetTypeParam && targetIdParam ? targetIdParam : "",
-      };
-      const rows = await eventClient.timeline(filter);
+      let rows: Event[];
+      if (workItemIdParam) {
+        const allForWorkItem = await eventClient.workItemEvents(workItemIdParam);
+        rows = allForWorkItem.filter((ev) => {
+          if (providerParam && ev.providerId !== providerParam) return false;
+          if (sourceTypeParam && ev.sourceType !== sourceTypeParam) return false;
+          if (kindParam && ev.kind !== kindParam) return false;
+          if (outcomeParam && ev.outcome !== outcomeParam) return false;
+          return true;
+        });
+      } else {
+        const filter = {
+          ...emptyEventFilter(),
+          providerId: providerParam,
+          sourceType: sourceTypeParam,
+          kind: kindParam,
+          subjectType: subjectTypeParam,
+          subjectId: subjectIdParam,
+          outcome: outcomeParam,
+          targetType: targetTypeParam && targetIdParam ? targetTypeParam : "",
+          targetId: targetTypeParam && targetIdParam ? targetIdParam : "",
+        };
+        rows = await eventClient.timeline(filter);
+      }
+      if (!isCurrent()) return;
       setTimelineEvents(rows);
       setVisibleCount((prev) => {
         if (focusEventId) {
@@ -256,12 +286,16 @@ export function InboxView({
         return PAGE_SIZE;
       });
     } catch (err) {
+      if (!isCurrent()) return;
       setTimelineError(errorMessage(err));
     } finally {
-      setLoadingTimeline(false);
+      if (isCurrent()) {
+        setLoadingTimeline(false);
+      }
     }
   }, [
     eventClient,
+    workItemIdParam,
     providerParam,
     sourceTypeParam,
     kindParam,
@@ -275,6 +309,9 @@ export function InboxView({
 
   useEffect(() => {
     void loadTimelineData();
+    return () => {
+      timelineSeqRef.current += 1;
+    };
   }, [loadTimelineData, eventsTick]);
 
   const invalidateTraces = useCallback(() => {
@@ -579,6 +616,7 @@ export function InboxView({
       providerParam ||
       sourceTypeParam ||
       kindParam ||
+      workItemIdParam ||
       subjectTypeParam ||
       subjectIdParam ||
       targetTypeParam ||
@@ -952,6 +990,26 @@ export function InboxView({
               <option value="notification">通知通道</option>
               {hasExternalEvents && <option value="change">外部进展变化</option>}
             </select>
+
+            {workItemIdParam && (
+              <span className="cd-filter-chip">
+                <span>关联对象：工作事项（含外部同步）</span>
+                <button
+                  type="button"
+                  className="cd-filter-chip-close"
+                  aria-label="清除工作事项筛选"
+                  onClick={() =>
+                    updateRouteParams({
+                      tab: "timeline",
+                      workItemId: undefined,
+                      event: undefined,
+                    })
+                  }
+                >
+                  <CloseIcon size={12} />
+                </button>
+              </span>
+            )}
 
             {subjectTypeParam && subjectIdParam && (
               <span className="cd-filter-chip">

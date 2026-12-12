@@ -706,6 +706,7 @@ describe("CoDesk M2a UI flows: 4 internal captures, #26 highlighter, office shap
       createdAt: "2026-12-12T00:00:00Z",
       updatedAt: "2026-12-12T00:00:00Z",
       externalPhase: "",
+      providerId: "",
     };
 
     const ws = createMockWorkspaceClient({

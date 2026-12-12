@@ -255,7 +255,7 @@ export function MarkdownCodeMirror({
         markdown(),
         EditorView.lineWrapping,
         codeskEditorTheme,
-        cmPlaceholder("开始撰写本地 Markdown 文档，输入 @ 可插入稳定实体引用…"),
+        cmPlaceholder("开始撰写本地文档，输入 @ 可插入稳定人物或组织引用…"),
         saveKeymap,
         readOnlyCompartment.current.of(EditorState.readOnly.of(readOnly)),
         decoCompartment.current.of(makeDecoPlugin),

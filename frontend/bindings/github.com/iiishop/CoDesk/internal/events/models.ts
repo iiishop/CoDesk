@@ -36,6 +36,7 @@ export interface Edge {
 }
 
 export interface Event {
+    "workItemId": string;
     "title": string;
     "sourceKey": string;
     "schemaVersion": number;

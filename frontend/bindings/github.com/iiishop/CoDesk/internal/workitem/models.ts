@@ -29,4 +29,5 @@ export interface Item {
     "createdAt": string;
     "updatedAt": string;
     "externalPhase": string;
+    "providerId": string;
 }
