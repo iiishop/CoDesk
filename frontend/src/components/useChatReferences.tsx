@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type KeyboardEvent,
@@ -14,6 +15,7 @@ export type ReferenceChoice = {
   title: string;
   type: string;
   parent?: string;
+  expired?: boolean;
 };
 const otherTypes: Record<string, string> = {
   document: "文档",
@@ -21,6 +23,7 @@ const otherTypes: Record<string, string> = {
   commitment: "承诺",
   work_item: "工作事项",
 };
+const shortId = (r: ReferenceChoice) => r.ref.id.slice(-8);
 const key = ({ ref }: ReferenceChoice) => ref.kind + ":" + ref.id;
 const label = (r: ReferenceChoice) =>
   [r.title, r.parent].filter(Boolean).join(" · ");
@@ -71,7 +74,7 @@ export async function validateReferences(
   ws: WorkspaceClient,
   refs: ReferenceChoice[],
 ) {
-  await Promise.all(
+  const results = await Promise.allSettled(
     refs.map(async ({ ref }) => {
       const { id, kind } = ref;
       const current = await (kind === "entity"
@@ -92,9 +95,51 @@ export async function validateReferences(
           kind === "work_item" &&
           current.status === "cancelled")
       )
-        throw Error("invalid_reference:");
+        return false;
+      return true;
     }),
   );
+  return refs.filter((_, i) => {
+    const result = results[i];
+    return result.status === "rejected" || !result.value;
+  });
+}
+
+function branchLabel(parent: string) {
+  const chars = Array.from(parent);
+  return chars.length > 9 ? "…" + chars.slice(-5).join("") : parent;
+}
+
+// Both the scroll area and the floating sheet inherit this measured increment.
+function useReferenceSpace(visible: boolean, expired: boolean) {
+  const root = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = root.current;
+    const column = el?.closest<HTMLElement>(".cd-main-column");
+    if (!el || !column) return;
+    const measure = () => {
+      if (root.current !== el) return;
+      column.style.setProperty(
+        "--cd-reference-space",
+        el.getBoundingClientRect().height + 10 + "px",
+      );
+    };
+    measure();
+    const observer =
+      typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver(measure)
+        : null;
+    observer?.observe(el);
+    if (expired)
+      el.querySelector(".cd-ref-expired")?.scrollIntoView?.({
+        block: "nearest",
+      });
+    return () => {
+      observer?.disconnect();
+      column.style.removeProperty("--cd-reference-space");
+    };
+  }, [visible, expired]);
+  return root;
 }
 
 export function useChatReferences(
@@ -166,17 +211,23 @@ export function useChatReferences(
         .getElementById("cd-choice-" + index)
         ?.scrollIntoView?.({ block: "nearest" });
   }, [index]);
+  const caret = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    if (caret.current === null) return;
+    const pos = caret.current;
+    caret.current = null;
+    input.current?.focus();
+    input.current?.setSelectionRange(pos, pos);
+  }, [input, text, token]);
+
   function choose(r: ReferenceChoice) {
     if (!token || locked) return;
     setChosen((prev) =>
       prev.some((c) => key(c) === key(r)) ? prev : [...prev, r],
     );
+    caret.current = token.start;
     setText(text.slice(0, token.start) + text.slice(token.end));
     close();
-    requestAnimationFrame(() => {
-      input.current?.focus();
-      input.current?.setSelectionRange(token.start, token.start);
-    });
   }
   function handleKey(e: KeyboardEvent<HTMLInputElement>) {
     if (composing.current || e.nativeEvent.isComposing || e.keyCode === 229)
@@ -209,9 +260,11 @@ export function useChatReferences(
             <div>
               <strong>{r.title}</strong>
               <small>
-                {[r.type, r.parent, r.ref.id.slice(-10)]
-                  .filter(Boolean)
-                  .join(" · ")}
+                <span>
+                  {r.type}
+                  {r.parent && " · " + r.parent}
+                </span>
+                <bdi>{shortId(r)}</bdi>
               </small>
             </div>
           </div>
@@ -236,29 +289,50 @@ export function useChatReferences(
       )}
     </div>
   );
-  const chips = enabled && chosen.length > 0 && (
-    <div className="cd-ref-chips" aria-label="手动引用">
-      {chosen.map((r) => (
-        <button
-          disabled={locked}
-          key={key(r)}
-          title={label(r) + " · " + r.ref.id}
-          aria-label={"移除引用 " + label(r) + " · " + r.ref.id}
-          onClick={() =>
-            setChosen((prev) => prev.filter((x) => key(x) !== key(r)))
-          }
-        >
-          <span>{label(r)}</span> ×
-        </button>
-      ))}
-      {chosen.length > 1 && (
-        <button disabled={locked} onClick={() => setChosen([])}>
-          清空引用
-        </button>
-      )}
+  const expired = chosen.some((r) => r.expired);
+  const visible = enabled && chosen.length > 0;
+  const root = useReferenceSpace(visible, expired);
+  const chips = visible && (
+    <div className="cd-references" ref={root}>
+      {expired && <div role="alert">引用已失效。请移除后重新选择。</div>}
+      <div className="cd-ref-chips" aria-label="手动引用">
+        {chosen.map((r) => (
+          <button
+            disabled={locked}
+            key={key(r)}
+            title={label(r) + " · " + r.ref.id}
+            className={r.expired ? "cd-ref-expired" : undefined}
+            aria-label={
+              "移除引用 " +
+              label(r) +
+              " · " +
+              r.ref.id +
+              (r.expired ? " 已失效" : "")
+            }
+            onClick={() =>
+              setChosen((prev) => prev.filter((x) => key(x) !== key(r)))
+            }
+          >
+            <span>{r.title}</span>
+            {r.parent && <bdi>{branchLabel(r.parent)}</bdi>}
+            {(r.parent ||
+              chosen.some((x) => x !== r && x.title === r.title)) && (
+              <bdi className="cd-ref-id">{shortId(r)}</bdi>
+            )}
+            {r.expired && <bdi>已失效</bdi>}
+            <bdi aria-hidden="true">×</bdi>
+          </button>
+        ))}
+        {chosen.length > 1 && (
+          <button disabled={locked} onClick={() => setChosen([])}>
+            清空引用
+          </button>
+        )}
+      </div>
     </div>
   );
   return {
+    expired,
     chosen,
     setChosen,
     handleKey,

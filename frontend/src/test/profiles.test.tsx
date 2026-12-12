@@ -822,8 +822,106 @@ it("rejects mixed, hidden, stale and unsupported references atomically in the tr
   await expect(client.chat({ ...req, confirmed: false })).rejects.toThrow(
     "consent_required",
   );
-  await expect(client.chat({ ...req, model: "other" })).rejects.toThrow("revision_conflict");
+  await expect(client.chat({ ...req, model: "other" })).rejects.toThrow(
+    "revision_conflict",
+  );
   expect(onChat).not.toHaveBeenCalled();
   await client.chat({ ...req, references: [one.ref, one.ref] });
   expect(onChat).toHaveBeenCalledWith({ ...req, references: [one.ref] });
+});
+
+it("distinguishes long branch names and blocks only the stale department before history or transport", async () => {
+  const { client, user, dock, choose, send } = await openChat();
+  const teams = [];
+  for (const city of ["上海", "杭州"]) {
+    const org = await client.saveEntity({
+      ...base,
+      kind: "organization",
+      name: "华东智能制造产业技术创新联合研究院" + city + "分公司",
+    });
+    teams.push(
+      await client.saveEntity({
+        ...base,
+        kind: "team",
+        name: "研发部",
+        organizationId: org.ref.id,
+        organizationName: org.name,
+      }),
+    );
+  }
+  await choose("请核对 @研发", /上海分公司/);
+  await choose("请核对 @研发", /杭州分公司/);
+  const sh = screen.getByRole("button", { name: /移除引用 .*上海分公司/ });
+  const hz = screen.getByRole("button", { name: /移除引用 .*杭州分公司/ });
+  expect(sh).toHaveTextContent("上海分公司");
+  expect(hz).toHaveTextContent("杭州分公司");
+  expect(sh).toHaveTextContent(teams[0].ref.id);
+  expect(hz).toHaveTextContent(teams[1].ref.id);
+  await client.saveEntity({ ...teams[0], name: "平台研发部" });
+  await send();
+  await screen.findByText("引用已失效。请移除后重新选择。");
+  expect(sh).toHaveAccessibleName(/已失效/);
+  expect(hz).not.toHaveTextContent("已失效");
+  expect(button("发送对话")).toBeDisabled();
+  expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+  fireEvent.keyDown(dock, { key: "Enter" });
+  expect(client.appendChatMessage).not.toHaveBeenCalled();
+  expect(client.chat).not.toHaveBeenCalled();
+  expect(dock).toHaveValue("请核对 ");
+  await user.click(sh);
+  await send();
+  await waitFor(() => expect(dock).toHaveValue(""));
+  expect(vi.mocked(client.chat).mock.calls[0][0].references).toEqual([
+    teams[1].ref,
+  ]);
+});
+it("keeps both references unmarked when only the server reports a group error", async () => {
+  const { client, dock, choose, send } = await openChat();
+  await choose("请核对 @研发", /迦智/);
+  await choose("请核对 @研发", /山岚/);
+  vi.mocked(client.chat).mockRejectedValueOnce(
+    Error("invalid_reference: reselect or remove"),
+  );
+  await send();
+  await screen.findByText(/请重新核对引用/);
+  expect(screen.queryByText("已失效")).toBeNull();
+  expect(screen.getAllByRole("button", { name: /移除引用/ })).toHaveLength(2);
+  expect(dock).toHaveValue("请核对 ");
+});
+
+it("reserves the measured reference height and gap, then releases both on clear", async () => {
+  let measure!: () => void;
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(private callback: ResizeObserverCallback) {}
+      observe(el: Element) {
+        if (el.matches(".cd-references"))
+          measure = () => this.callback([], this);
+      }
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  try {
+    const { choose, dock, user } = await openChat();
+    const column = dock.closest<HTMLElement>(".cd-main-column")!;
+    const space = () => column.style.getPropertyValue("--cd-reference-space");
+    await choose("草稿 @研发", /山岚/);
+    const strip = column.querySelector(".cd-references")!;
+    const rect = vi.spyOn(strip, "getBoundingClientRect");
+    rect.mockReturnValue(new DOMRect(0, 0, 300, 46));
+    measure();
+    expect(space()).toBe("56px");
+    await choose("草稿 @研发", /迦智/);
+    rect.mockReturnValue(new DOMRect(0, 0, 300, 81));
+    measure();
+    expect(space()).toBe("91px");
+    await user.click(button("清空引用"));
+    measure();
+    expect(space()).toBe("");
+    expect(dock).toHaveValue("草稿 ");
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

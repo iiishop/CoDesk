@@ -527,7 +527,7 @@ export function PersonalAgentDock({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const references = useChatReferences(workspace, inputRef, inputText, setInputText,
     mode === "agent" && !canvasAction, thinking || !!reconcilingMsgId);
-  const { chosen, setChosen } = references;
+  const { chosen, setChosen, expired } = references;
   const abortFlagRef = useRef(false);
   const activeTaskRef = useRef<{ taskId: string; owner: ChatSession } | null>(null);
   const pendingCanvasRef = useRef<ChatSession | null>(null);
@@ -940,7 +940,7 @@ export function PersonalAgentDock({
       const trimmed = question.trim();
       if (!trimmed) return;
 
-      if (activeTaskRef.current || thinking) return;
+      if (activeTaskRef.current || thinking || expired) return;
       if (!explicitConsent && grantedConsentKey !== currentConsentKey) {
         setPendingConsentQuestion(trimmed);
         setChatSheetOpen(true);
@@ -959,29 +959,29 @@ export function PersonalAgentDock({
       setOfflineGuideOpen(false);
       setNetworkError("");
       setChatSheetOpen(true);
-      setChatMessages((prev) => [
-        ...prev,
-        { id: userMsgId, sender: "user", text: trimmed, task: taskId, scopeLabel },
-      ]);
-      persistDisplayMessage(owner, {
-        id: userMsgId,
-        sender: "user",
-        text: trimmed,
-        task: taskId,
-        scopeLabel,
-      });
       setThinking(true);
       setThinkingLabel("正在检索相关资料…");
 
       try {
         if (chosen.length) {
-          try {
-            await validateReferences(workspace, chosen);
-          } catch {
-            throw new Error("invalid_reference:");
-          }
+          const stale = await validateReferences(workspace, chosen);
           if (activeTaskRef.current !== task || sessionRef.current !== owner) return;
+          if (stale.length) {
+            setChosen(chosen.map(r => stale.includes(r) ? { ...r, expired: true } : r));
+            return;
+          }
         }
+        setChatMessages((prev) => [
+          ...prev,
+          { id: userMsgId, sender: "user", text: trimmed, task: taskId, scopeLabel },
+        ]);
+        persistDisplayMessage(owner, {
+          id: userMsgId,
+          sender: "user",
+          text: trimmed,
+          task: taskId,
+          scopeLabel,
+        });
         const answer = await workspace.chat({
           task: taskId,
           question: trimmed,
@@ -1033,8 +1033,10 @@ export function PersonalAgentDock({
           return;
         }
         const classified = classifyAgentError(err);
+        const groupError = errorMessage(err).includes("invalid_reference:");
+        const statusNote = groupError ? "请重新核对引用，移除不可用的对象或重新选择。" : classified.message;
         const assistantMsgId = createOperationId("a");
-        setRetryId(assistantMsgId);
+        if (!groupError) setRetryId(assistantMsgId);
         setChatMessages((prev) => [
           ...prev,
           {
@@ -1043,8 +1045,8 @@ export function PersonalAgentDock({
             text: "",
             task: taskId,
             scopeLabel,
-            statusNote: classified.message,
-            canRetry: true,
+            statusNote,
+            canRetry: !groupError,
             retryQuestion: trimmed,
             retryMode: "global",
             showSettings: classified.showSettings,
@@ -1057,7 +1059,7 @@ export function PersonalAgentDock({
           text: "",
           task: taskId,
           scopeLabel,
-          statusNote: classified.message,
+          statusNote,
         });
       } finally {
         if (activeTaskRef.current === task) {
@@ -1073,6 +1075,7 @@ export function PersonalAgentDock({
       grantedConsentKey,
       currentConsentKey,
       chosen,
+      expired,
       scopeLabel,
       setChosen,
       workspace,
@@ -2866,7 +2869,7 @@ export function PersonalAgentDock({
                 className="cd-dock-send-btn"
                 aria-label="发送对话"
                 title="发送对话 (Enter)"
-                disabled={!inputText.trim()}
+                disabled={!inputText.trim() || (!canvasAction && expired)}
                 onClick={handleSubmitAgent}
               >
                 <SendIcon size={15} />
