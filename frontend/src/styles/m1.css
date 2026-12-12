@@ -1827,7 +1827,7 @@
 
 /* P0-3: KitesMotion #18 Three-part fixed head / scrollable body / fixed foot */
 .cd-dock-sheet {
-  max-height: min(520px, calc(100vh - 188px));
+  max-height: min(520px, calc(100dvh - 188px - var(--cd-reference-space, 0px)));
   overflow: hidden;
   padding: 0;
   border-radius: 22px;
@@ -2054,7 +2054,7 @@
   }
 
   .cd-dock-sheet {
-    max-height: min(360px, calc(100vh - 220px));
+    max-height: min(360px, calc(100dvh - 220px - var(--cd-reference-space, 0px)));
   }
 
   .cd-mobile-rail-bar {
@@ -2186,7 +2186,7 @@
   display:flex; align-items:center; gap:6px; font-size:13px;
   padding:4px 10px; max-width:100%; min-height:30px; background:var(--cd-accent-soft); border-radius:16px; color:var(--cd-accent);
 }
-.cd-dock-anchor:has(.cd-ref-chips) .cd-dock-sheet { max-height:min(520px,calc(84dvh - 196px)); }
+.cd-dock-anchor:has(.cd-ref-chips) { --cd-reference-space: calc(16dvh + 10px); }
 .cd-scroll:has(+ .cd-dock-anchor .cd-ref-chips) { --cd-dock-space: calc(106px + 16dvh); }
 .cd-dock-sheet-head .cd-badge { min-width:0; text-overflow:ellipsis; overflow:hidden; white-space:nowrap; display:block; }
 .cd-dock-chat-user small { color:var(--cd-text-secondary); }
