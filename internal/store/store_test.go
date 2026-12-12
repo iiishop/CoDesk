@@ -52,7 +52,7 @@ func TestVersionOneMigrationPreservesSettings(t *testing.T) {
 		t.Fatalf("settings changed: %q %v", value, err)
 	}
 	var version, foreignKeys int
-	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 2 {
+	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 3 {
 		t.Fatalf("schema version = %d %v", version, err)
 	}
 	if err = db.QueryRow("PRAGMA foreign_keys").Scan(&foreignKeys); err != nil || foreignKeys != 1 {

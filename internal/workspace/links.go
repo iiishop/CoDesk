@@ -18,6 +18,13 @@ type ObjectLink struct {
 }
 
 func (s *Service) LinkObjects(link LinkDraft) (out ObjectLink, err error) {
+	if link.Source.Kind == "work_item" || link.Target.Kind == "work_item" {
+		for _, r := range []Ref{link.Source, link.Target} {
+			if r.Kind == "claim" || link.Source.Kind == link.Target.Kind {
+				return out, errors.New("invalid work item link")
+			}
+		}
+	}
 	if link.Source.Kind == link.Target.Kind && link.Source.ID == link.Target.ID {
 		return out, errors.New("reference must point to a different object")
 	}
