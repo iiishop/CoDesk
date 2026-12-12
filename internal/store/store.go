@@ -69,13 +69,20 @@ func migrateConnectors(ctx context.Context, tx *sql.Tx) error {
 	return script(connectors)(ctx, tx)
 }
 
-var migrations = []migration{script(initial), script(workspace), script(work), migrateEvents, migrateConnectors}
+//go:embed migrations/007-archive.sql
+var archive string
+
+//go:embed migrations/009-fields.sql
+var fields string
+
+var migrations = []migration{script(initial), script(workspace), script(work), migrateEvents, migrateConnectors, migratePairs, script(archive), migrateBatch, script(fields)}
 
 const Filename = "workspace.sqlite"
 
 type DB struct {
 	*sql.DB
 	changes chan struct{}
+	host    *WorkspaceHost
 }
 
 // Coalesce commits while the desktop is refreshing its projections.
@@ -114,18 +121,43 @@ func OpenSnapshot(path string) (*sql.DB, error) {
 }
 
 func Open(ctx context.Context, path string) (*DB, error) {
+	return openWorkspace(ctx, path, true)
+}
+func OpenOffline(ctx context.Context, path string) (*DB, error) {
+	return openWorkspace(ctx, path, false)
+}
+func openWorkspace(ctx context.Context, path string, migrate bool) (*DB, error) {
 	dsn, err := databaseURI(path)
 	if err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", dsn+"?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=secure_delete(1)")
+	host, err := acquire(path)
 	if err != nil {
 		return nil, err
 	}
+	if !migrate {
+		dsn += "?mode=rw&"
+	} else {
+		dsn += "?"
+	}
+	db, err := sql.Open("sqlite", dsn+"_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=secure_delete(1)")
+	if err != nil {
+		if host.file != nil {
+			err = errors.Join(err, host.file.Close())
+		}
+		return nil, err
+	}
 	db.SetMaxOpenConns(1)
-	out := &DB{db, make(chan struct{}, 1)}
+	out := &DB{db, make(chan struct{}, 1), host}
+	if !migrate {
+		var version int
+		if e := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); e != nil || version != len(migrations) {
+			return nil, errors.Join(errors.New("desktop upgrade required"), e, out.Close())
+		}
+		return out, nil
+	}
 	if err := out.migrate(ctx); err != nil {
-		return nil, errors.Join(err, db.Close())
+		return nil, errors.Join(err, out.Close())
 	}
 	return out, nil
 }

@@ -1,6 +1,7 @@
 package pi
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -39,7 +40,7 @@ func TestCanvasTurn(t *testing.T) {
 		fmt.Fprint(w, "data: {\"id\":\"a\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n")
 	}))
 	defer api.Close()
-	if supported, e := b.Vision(ctx, "unknown-model"); e != nil || supported {
+	if supported, e := b.Vision(ctx, "unknown-model", nil); e != nil || supported {
 		t.Fatal("unknown model must be text-only", e)
 	}
 	var vision bool
@@ -66,6 +67,20 @@ func TestCanvasTurn(t *testing.T) {
 	var count atomic.Int32
 	if _, err = b.Canvas(ctx, "late", 1, cfg, prompt, png, func() bool { return count.Add(1) < 3 }); !errors.Is(err, ErrStaleRevision) || seen.Load() != 2 {
 		t.Fatal("late completion", err)
+	}
+	mustOverride := func(flag string) {
+		if err := json.Unmarshal([]byte(`{"supportsVision":`+flag+"}"), &cfg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustOverride("false")
+	if _, err = b.Canvas(ctx, "disabled", 1, cfg, prompt, png, func() bool { return true }); err == nil || seen.Load() != 2 {
+		t.Fatal("disabled image sent")
+	}
+	cfg.Model = "deepseek-flash"
+	mustOverride("true")
+	if _, err = b.Canvas(ctx, "custom", 1, cfg, prompt, png, func() bool { return true }); err != nil || seen.Load() != 3 {
+		t.Fatal("custom vision", err)
 	}
 	for _, r := range []*reference{{Session: "s", Revision: 1, Epoch: "foreign"}, {Session: "unknown", Revision: 1, Epoch: b.Epoch()}, {Session: "s", Revision: 2, Epoch: b.Epoch()}} {
 		if b.authorizeRun(r) {

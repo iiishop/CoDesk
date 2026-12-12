@@ -15,6 +15,8 @@ import (
 
 	"github.com/iiishop/CoDesk/internal/canvas"
 	"github.com/iiishop/CoDesk/internal/desktop"
+	"github.com/iiishop/CoDesk/internal/localipc"
+	"github.com/iiishop/CoDesk/internal/skills"
 	"github.com/iiishop/CoDesk/internal/update"
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
@@ -47,11 +49,14 @@ func run() error {
 	case len(os.Args) == 2 && os.Args[1] == "--smoke-ui":
 		smoke = true
 	}
+	if err := skills.Verify(); err != nil {
+		return err
+	}
 	version := strings.TrimSpace(versionFile)
 	if err := checkWebView(); err != nil {
 		return err
 	}
-	root, err := dataRoot()
+	root, err := localipc.Root()
 	if err != nil {
 		return err
 	}
@@ -79,7 +84,7 @@ func run() error {
 		}
 	}()
 	if updateReady == "" {
-		guard, err = update.Guard(root, false)
+		guard, err = update.Guard(root, true)
 	} else {
 		err = update.ValidateRestart(updateReady, root, exe, version)
 	}
@@ -108,7 +113,7 @@ func run() error {
 		}
 		deadline := time.Now().Add(5 * time.Second)
 		for {
-			nextGuard, err := update.Guard(root, false)
+			nextGuard, err := update.Guard(root, true)
 			if !errors.Is(err, update.ErrWorkspaceBusy) || time.Now().After(deadline) {
 				guard = nextGuard
 				return err
@@ -162,14 +167,4 @@ func run() error {
 		}
 	}
 	return nil
-}
-
-func dataRoot() (string, error) {
-	if runtime.GOOS == "windows" {
-		if local := os.Getenv("LOCALAPPDATA"); filepath.IsAbs(local) {
-			return filepath.Join(local, "CoDesk"), nil
-		}
-	}
-	root, err := os.UserConfigDir()
-	return filepath.Join(root, "CoDesk"), err
 }

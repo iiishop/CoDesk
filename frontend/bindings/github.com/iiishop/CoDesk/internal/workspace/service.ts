@@ -9,6 +9,18 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 // @ts-ignore: Unused imports
 import * as $models from "./models.js";
 
+export function Archive($in: $models.ImportFile): $CancellablePromise<$models.Receipt> {
+    return $Call.ByID(283992566, $in);
+}
+
+/**
+ * Each file has an independent receipt. Pin the historical cut before the first
+ * publication so concurrent arrivals and siblings cannot enter the recall set.
+ */
+export function ArchiveBatch(files: $models.ImportFile[] | null): $CancellablePromise<$models.FileOutcome[] | null> {
+    return $Call.ByID(3258874754, files);
+}
+
 export function ClaimTimeline(q: $models.ClaimQuery): $CancellablePromise<$models.Claim[] | null> {
     return $Call.ByID(3486438647, q);
 }
@@ -23,6 +35,10 @@ export function DocumentHistory(id: string): $CancellablePromise<$models.Documen
 
 export function ExportMarkdown(id: string, revision: number): $CancellablePromise<$models.MarkdownFile> {
     return $Call.ByID(1445972379, id, revision);
+}
+
+export function Folder(id: string, parent: string, name: string, rev: number): $CancellablePromise<string> {
+    return $Call.ByID(1843931228, id, parent, name, rev);
 }
 
 export function GetCommitment(id: string): $CancellablePromise<$models.Commitment> {
@@ -73,16 +89,32 @@ export function MergeEntities(source: $models.Ref, target: $models.Ref): $Cancel
     return $Call.ByID(595545127, source, target);
 }
 
+export function MoveEntry(id: string, folder: string, alias: string, rev: number): $CancellablePromise<void> {
+    return $Call.ByID(1851329715, id, folder, alias, rev);
+}
+
 export function RebuildSearch(): $CancellablePromise<void> {
     return $Call.ByID(4224231055);
+}
+
+export function Recall(q: string): $CancellablePromise<$models.Citation[] | null> {
+    return $Call.ByID(2621782469, q);
 }
 
 export function RecordConversationMessage(message: $models.ConversationMessage): $CancellablePromise<$models.Ref> {
     return $Call.ByID(84080797, message);
 }
 
+export function RecordHistory(id: string): $CancellablePromise<string[] | null> {
+    return $Call.ByID(4064724951, id);
+}
+
 export function ResolveEntity(id: string): $CancellablePromise<$models.Entity> {
     return $Call.ByID(3222611759, id);
+}
+
+export function ReviewBatch(q: $models.Review): $CancellablePromise<$models.Batch> {
+    return $Call.ByID(522713188, q);
 }
 
 export function SaveClaim(draft: $models.ClaimDraft): $CancellablePromise<$models.Claim> {
@@ -107,4 +139,24 @@ export function SaveExchange(draft: $models.ExchangeDraft): $CancellablePromise<
 
 export function Search(query: string): $CancellablePromise<$models.SearchHit[] | null> {
     return $Call.ByID(4053908964, query);
+}
+
+export function ShowBatch(id: string): $CancellablePromise<$models.Batch> {
+    return $Call.ByID(3835154871, id);
+}
+
+export function Source(id: string): $CancellablePromise<$models.Citation> {
+    return $Call.ByID(2549462957, id);
+}
+
+export function Stage(action: string, q: $models.StageRequest): $CancellablePromise<$models.Batch> {
+    return $Call.ByID(2909162790, action, q);
+}
+
+export function SuggestType(name: string): $CancellablePromise<$models.TypeMatch[] | null> {
+    return $Call.ByID(2735197778, name);
+}
+
+export function Window(id: string): $CancellablePromise<$models.EvidenceWindow> {
+    return $Call.ByID(1406591332, id);
 }

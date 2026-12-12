@@ -1,0 +1,26 @@
+{
+  "cli": 1,
+  "skills": [
+    {
+      "description": "整理资料目录",
+      "name": "ingest-archive",
+      "permission": "read,stage",
+      "sha256": "e2ee550087131d5d5cc6fc10b213dfc19a9c48cfda21609d58d1feb5475edc8b",
+      "version": "1.0.0"
+    },
+    {
+      "description": "多来源证据对照",
+      "name": "cross-doc-synthesis",
+      "permission": "read,stage",
+      "sha256": "b97c137355bcd6b555142b0c9948388aacad279422777915cec957b4aac3ccb4",
+      "version": "1.0.0"
+    },
+    {
+      "description": "复用类型与提议新类型",
+      "name": "open-schema-modeling",
+      "permission": "read,stage",
+      "sha256": "4f0af8f3bdf2b5c8a697c316ab0e8f3f3dff2e41b2420b7eb024541a617b2ed5",
+      "version": "1.0.0"
+    }
+  ]
+}

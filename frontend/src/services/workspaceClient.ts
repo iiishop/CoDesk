@@ -221,6 +221,119 @@ export function daysOverdue(dueAt: string, now = new Date()): number {
   return Math.max(1, Math.ceil(diffMs / (24 * 60 * 60 * 1000)));
 }
 
+export function normalizeSupportsVision(
+  value: boolean | null | undefined,
+): boolean | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === "boolean") return value;
+  throw new Error("supportsVision must be boolean, null, or undefined");
+}
+
+const modelUtf8Encoder = new TextEncoder();
+
+function modelUtf8ByteLength(value: string): number {
+  return modelUtf8Encoder.encode(value).length;
+}
+
+function isLoopbackHost(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  if (lower === "localhost" || lower === "::1" || lower === "[::1]") {
+    return true;
+  }
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(lower);
+  if (!ipv4) return false;
+  const octets = ipv4.slice(1).map(Number);
+  return octets.every((n) => n >= 0 && n <= 255) && octets[0] === 127;
+}
+
+/**
+ * Mirrors Go internal/modelconfig/config.go normalize() so frontend & mocks
+ * enforce the exact same provider, endpoint URL, model ID and supportsVision rules.
+ */
+export function normalizeModelSettings(input: ModelSettings): ModelSettings {
+  const provider = (input.provider ?? "").trim();
+  const model = (input.model ?? "").trim();
+  let baseUrl = (input.baseUrl ?? "").trim();
+  if (provider === "openai" && baseUrl === "") {
+    baseUrl = "https://api.openai.com/v1";
+  }
+  if (provider !== "openai" && provider !== "openai-compatible") {
+    throw new Error("choose OpenAI or OpenAI-compatible");
+  }
+  baseUrl = baseUrl.replace(/\/+$/, "");
+  if (
+    !baseUrl ||
+    modelUtf8ByteLength(baseUrl) > 1024 ||
+    baseUrl.includes("#")
+  ) {
+    throw new Error("enter a base URL without credentials, query or fragment");
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(baseUrl);
+  } catch {
+    throw new Error("enter a base URL without credentials, query or fragment");
+  }
+  if (
+    parsed.username ||
+    parsed.password ||
+    !parsed.hostname ||
+    parsed.search ||
+    baseUrl.includes("?")
+  ) {
+    throw new Error("enter a base URL without credentials, query or fragment");
+  }
+  if (
+    parsed.protocol !== "https:" &&
+    !(parsed.protocol === "http:" && isLoopbackHost(parsed.hostname))
+  ) {
+    throw new Error("model URL requires HTTPS or local loopback HTTP");
+  }
+  if (!model || modelUtf8ByteLength(model) > 256 || /[\r\n\0]/.test(model)) {
+    throw new Error("enter a model ID");
+  }
+  const supportsVision = normalizeSupportsVision(input.supportsVision);
+  const apiKey = (input.apiKey ?? "").trim();
+  const clearKey = Boolean(input.clearKey);
+  return {
+    provider,
+    baseUrl,
+    model,
+    ...(supportsVision !== undefined ? { supportsVision } : {}),
+    apiKey,
+    clearKey,
+  };
+}
+
+export function validateModelApiKey(raw: string): string {
+  const key = (raw ?? "").trim();
+  if (!key || key.length > 4096) {
+    throw new Error("enter a valid API key");
+  }
+  for (let i = 0; i < key.length; i++) {
+    const code = key.charCodeAt(i);
+    if (code < 33 || code > 126) {
+      throw new Error("enter a valid API key");
+    }
+  }
+  return key;
+}
+
+export function normalizeModelStatus(status: ModelStatus): ModelStatus {
+  const supportsVision = normalizeSupportsVision(status.supportsVision);
+  const next: ModelStatus = {
+    provider: status.provider,
+    baseUrl: status.baseUrl,
+    model: status.model,
+    hasKey: Boolean(status.hasKey),
+    state: status.state,
+  };
+  if (supportsVision !== undefined) {
+    next.supportsVision = supportsVision;
+  }
+  return next;
+}
+
 export function createOperationId(prefix = "op"): string {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 }
@@ -265,9 +378,18 @@ export const wailsWorkspaceClient: WorkspaceClient = {
   listActiveProposals: async () => (await AgentApi.ListActiveProposals()) ?? [],
   decide: (decision) => AgentApi.Decide(decision),
 
-  getModelConfig: () => AgentApi.GetModelConfig(),
-  setModelConfig: (input) => AgentApi.SetModelConfig(input),
-  testModelConfig: (input) => AgentApi.TestModelConfig(input),
+  getModelConfig: async () =>
+    normalizeModelStatus(await AgentApi.GetModelConfig()),
+  setModelConfig: async (input) =>
+    normalizeModelStatus(
+      await AgentApi.SetModelConfig(normalizeModelSettings(input)),
+    ),
+  testModelConfig: async (input) => {
+    if (input.clearKey) {
+      throw new Error("enter an API key to test the connection");
+    }
+    return AgentApi.TestModelConfig(normalizeModelSettings(input));
+  },
 
   listWorkItems: async () => (await CoDesk.ListWorkItems()) ?? [],
   getWorkItem: (id) => CoDesk.GetWorkItem(id),

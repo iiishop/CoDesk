@@ -11,7 +11,8 @@ const cwd = await mkdtemp(join(process.cwd(), "host-"));
 const sessions = new Map();
 const pending = new Map();
 const maxFrame = 2 * 1024 * 1024;
-async function vision(id) {
+async function vision({model: id, supportsVision}) {
+  if (supportsVision !== undefined) return supportsVision === true;
   const runtime = await ModelRuntime.create({ modelsPath: null, allowModelNetwork: false, refreshOnCreate: false });
   return runtime.getModel("openai", id)?.input.includes("image") === true;
 }
@@ -36,7 +37,7 @@ function authority(params) {
 async function handle(method, params) {
   if (method === "ping") return { protocol: 2, sdk: "pi" };
   if (method === "model.test") return await runModel(ModelRuntime, params?.model, null, true);
-  if (method === "canvas.vision.v1") return vision(params.model.model);
+  if (method === "canvas.vision.v1") return vision(params.model);
   if (method === "model.run" || method === "canvas.run.v1") {
     const { session, revision, epoch, prompt, model } = params ?? {};
     const ref = { session, revision, epoch };
@@ -53,7 +54,7 @@ async function handle(method, params) {
       if (image !== undefined) {
         if (typeof image !== "string" || !image.startsWith("iVBORw0KGgo") ||
             Buffer.byteLength(image, "base64") > 1048576 || Buffer.from(image, "base64").toString("base64") !== image ||
-            !await vision(model.model)) throw new Error("invalid image");
+            !await vision(model)) throw new Error("invalid image");
       }
     } else if (image !== undefined) throw new Error("invalid attachment");
     if (!await authority(ref)) throw Object.assign(new Error("stale revision"), { code: -32001 });

@@ -27,7 +27,7 @@ type MarkdownFile struct {
 }
 
 func (s *Service) SaveDocument(draft DocumentDraft) (out Document, err error) {
-	err = s.transaction(func(tx *sql.Tx) error {
+	err = s.documentTransaction(s.ctx, func(tx *sql.Tx) error {
 		out, err = s.saveDocument(tx, draft)
 		return err
 	})

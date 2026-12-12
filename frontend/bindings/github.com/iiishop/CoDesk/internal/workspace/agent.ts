@@ -13,6 +13,17 @@ export function Decide(d: $models.ProposalDecision): $CancellablePromise<$models
     return $Call.ByID(460950374, d);
 }
 
+export function DescribeImage(q: $models.ImageConsent): $CancellablePromise<$models.Ref> {
+    return $Call.ByID(3618103760, q);
+}
+
+/**
+ * Embed authorizes one bounded batch only. Never infer consent from a chat credential.
+ */
+export function Embed(req: $models.EmbedRequest): $CancellablePromise<$models.Retrieval> {
+    return $Call.ByID(1043052455, req);
+}
+
 export function Generate(generation: number, kind: string): $CancellablePromise<$models.AgentRun> {
     return $Call.ByID(2349712045, generation, kind);
 }
@@ -35,6 +46,13 @@ export function SetModelConfig(input: $models.ModelSettings): $CancellablePromis
 
 export function SyncContext(page: $models.PageContext): $CancellablePromise<$models.ContextSnapshot> {
     return $Call.ByID(1477821176, page);
+}
+
+/**
+ * TaskInstructions returns only the selected signed text. It grants no tools.
+ */
+export function TaskInstructions(task: string): $CancellablePromise<string> {
+    return $Call.ByID(3406986290, task);
 }
 
 export function TestModelConfig(input: $models.ModelSettings): $CancellablePromise<void> {
