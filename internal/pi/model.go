@@ -1,8 +1,11 @@
 package pi
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
+	"image/png"
 )
 
 const maxFrame = 256 * 1024
@@ -40,6 +43,33 @@ func (b *Bridge) TestModel(ctx context.Context, model ModelConfig) error {
 }
 
 func (b *Bridge) Generate(ctx context.Context, run string, revision int64, model ModelConfig, prompt Prompt, check func() bool) (string, error) {
+	return b.generate(ctx, "model.run", run, revision, model, prompt, "", check)
+}
+
+func (b *Bridge) Vision(ctx context.Context, model string) (bool, error) {
+	var supported bool
+	err := b.call(ctx, "canvas.vision.v1", &reference{Model: &ModelConfig{Model: model}}, &supported, nil)
+	return supported, err
+}
+
+// Canvas receives only a Go-encoded, explicitly released PNG. No file or URL capability.
+func (b *Bridge) Canvas(ctx context.Context, run string, revision int64, model ModelConfig, prompt Prompt, crop string, check func() bool) (string, error) {
+	if run == "" || revision < 1 || len(crop) > 1400000 || len(prompt.System)+len(prompt.Input) > 65536 || !check() {
+		return "", ErrStaleRevision
+	}
+	if crop != "" {
+		data, err := base64.StdEncoding.Strict().DecodeString(crop)
+		if err != nil || len(data) > 1<<20 {
+			return "", errors.New("invalid crop")
+		}
+		cfg, err := png.DecodeConfig(bytes.NewReader(data))
+		if err != nil || cfg.Width > 8192 || cfg.Height > 8192 || cfg.Width*cfg.Height > 16<<20 {
+			return "", errors.New("invalid crop")
+		}
+	}
+	return b.generate(ctx, "canvas.run.v1", run, revision, model, prompt, crop, check)
+}
+func (b *Bridge) generate(ctx context.Context, method, run string, revision int64, model ModelConfig, prompt Prompt, crop string, check func() bool) (string, error) {
 	b.mu.Lock()
 	_, exists := b.checks[run]
 	if exists || len(b.checks) >= 4 {
@@ -50,8 +80,9 @@ func (b *Bridge) Generate(ctx context.Context, run string, revision int64, model
 	b.mu.Unlock()
 	defer func() { b.mu.Lock(); delete(b.checks, run); b.mu.Unlock() }()
 	ref := b.reference(run, revision)
+	ref.Image = crop
 	ref.Model, ref.Prompt = &model, &prompt
 	var text string
-	err := b.call(ctx, "model.run", &ref, &text, nil)
+	err := b.call(ctx, method, &ref, &text, nil)
 	return text, err
 }

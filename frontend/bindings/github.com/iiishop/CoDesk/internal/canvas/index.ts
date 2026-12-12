@@ -7,18 +7,31 @@ export {
 };
 
 export type {
+    Action,
+    Anchor,
+    Answer,
     Asset,
     Board,
     Box,
+    Camera,
     Command,
+    Difference,
     Edge,
     Element,
     End,
     Frame,
     Hit,
+    Params,
+    Placement,
     Point,
     Port,
+    Preview,
+    Row,
+    Selection,
+    Snapshot,
     Stroke,
+    Subscription,
     Summary,
-    TextRange
+    TextRange,
+    WidgetVersion
 } from "./models.js";
