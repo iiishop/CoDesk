@@ -357,3 +357,52 @@ func TestSearchExposesOnlyMatchingEntries(t *testing.T) {
 	_, e = c.tool(t.Context(), "codesk_stage", raw)
 	must(t, e)
 }
+
+func TestChatEvidenceBudgetBeforeDispatch(t *testing.T) {
+	s := testWorkspace(t)
+	ids := budgetChunks(t, s)
+	node, e := exec.LookPath("node")
+	must(t, e)
+	script, e := filepath.Abs("../../sidecar/host.mjs")
+	must(t, e)
+	bridge, e := pi.Start(t.Context(), node, script, t.TempDir())
+	must(t, e)
+	defer bridge.Close()
+	var requests, lookups atomic.Int32
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer api.Close()
+	a, e := NewAgent(s, t.TempDir(), func() *pi.Bridge { lookups.Add(1); return bridge })
+	must(t, e)
+	_, e = a.SetModelConfig(ModelSettings{Provider: "openai-compatible", BaseURL: api.URL, Model: "chat", APIKey: "fixture"})
+	must(t, e)
+	lookups.Store(0)
+	for _, size := range []int{32, 33, 1} {
+		t.Run(fmt.Sprint(size), func(t *testing.T) {
+			chunks := ids
+			if size == 33 {
+				chunks = append(chunks, ids[0])
+			}
+			if size == 1 {
+				// One legal chunk can exceed the complete serialized budget with workspace metadata.
+				for j := range 82 {
+					_, e := s.Folder("", "root", fmt.Sprintf("%03d%s", j, strings.Repeat("x", 245)), 0)
+					must(t, e)
+				}
+				chunks = ids[:1]
+			}
+			q := ChatRequest{Task: fmt.Sprint("budget-", size), Question: "compare", Scope: "workspace", Confirmed: true, BaseURL: api.URL, Model: "chat", Chunks: chunks}
+			_, e := a.Chat(q)
+			if e == nil || !strings.HasPrefix(e.Error(), "evidence_budget_exceeded:") || requests.Load() != 0 || lookups.Load() != 0 {
+				t.Fatalf("err=%v model=%d bridge=%d", e, requests.Load(), lookups.Load())
+			}
+			batches, e := s.BatchesByTask(q.Task)
+			must(t, e)
+			if len(batches) != 0 || a.CancelChat(q.Task) {
+				t.Fatal("oversize request left a batch or active task")
+			}
+		})
+	}
+}

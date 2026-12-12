@@ -59,12 +59,18 @@ func (a *Agent) CancelChat(task string) bool {
 	return ok
 }
 
+// Only preflight rejections may signal that splitting and resending is safe.
+const evidenceBudgetPrefix = "evidence_budget_exceeded: "
+
 func (a *Agent) Chat(q ChatRequest) (ChatAnswer, error) {
 	if a.s.db == nil {
 		return ChatAnswer{}, ErrNotFound
 	}
-	if !q.Confirmed || q.Scope != "workspace" || !logical(q.Task) || len(q.Task) > 128 || !required(q.Question, 4096) || len(q.Chunks) > 32 {
+	if !q.Confirmed || q.Scope != "workspace" || !logical(q.Task) || len(q.Task) > 128 || !required(q.Question, 4096) {
 		return ChatAnswer{}, errors.New("confirm the model and workspace search scope")
+	}
+	if len(q.Chunks) > 32 {
+		return ChatAnswer{}, errors.New(evidenceBudgetPrefix + "more than 32 chunks")
 	}
 	ctx, cancel := context.WithTimeout(a.s.ctx, 90*time.Second)
 	defer cancel()
@@ -72,10 +78,6 @@ func (a *Agent) Chat(q ChatRequest) (ChatAnswer, error) {
 		return ChatAnswer{}, ErrConflict
 	}
 	defer a.chats.Delete(q.Task)
-	b := a.bridge()
-	if b == nil || !b.Alive() {
-		return ChatAnswer{}, errors.New("Agent runtime unavailable")
-	}
 	opts, has, target, e := a.config.Target(ctx)
 	if e != nil {
 		return ChatAnswer{}, e
@@ -92,6 +94,10 @@ func (a *Agent) Chat(q ChatRequest) (ChatAnswer, error) {
 	p, e := c.prompt(q)
 	if e != nil {
 		return ChatAnswer{}, e
+	}
+	b := a.bridge()
+	if b == nil || !b.Alive() {
+		return ChatAnswer{}, errors.New("Agent runtime unavailable")
 	}
 	validate := func(tx *sql.Tx) error {
 		_, has, current, e := modelconfig.TargetTx(tx)
@@ -214,7 +220,7 @@ func (c *conversation) prompt(q ChatRequest) (pi.Prompt, error) {
 		return p, e
 	}
 	if len(raw) > 20000 {
-		return p, errors.New("evidence budget exceeded, select fewer chunks")
+		return p, errors.New(evidenceBudgetPrefix + "serialized evidence exceeds 20000 bytes")
 	}
 	p.Input = string(raw)
 	return p, nil
