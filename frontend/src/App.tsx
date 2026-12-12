@@ -26,6 +26,7 @@ import { DocumentsView } from "./views/DocumentsView";
 import { OrganizationView } from "./views/OrganizationView";
 import type { ExchangeAnchorHighlight } from "./views/organization/ExchangesPanel";
 import { SystemView } from "./views/SystemView";
+import { WorkItemsView } from "./views/WorkItemsView";
 import { WorkspaceView } from "./views/WorkspaceView";
 
 export interface AppProps {
@@ -224,7 +225,10 @@ export function App({
   }
 
   const showDock =
-    route === "workspace" || route === "organization" || route === "documents";
+    route === "workspace" ||
+    route === "workitems" ||
+    route === "organization" ||
+    route === "documents";
   const canRunAgent =
     controller.status.node.state === "ready" &&
     Boolean(modelStatus?.hasKey) &&
@@ -284,6 +288,16 @@ export function App({
             workspace={workspaceClient}
             refreshTick={refreshTick}
             onNavigate={navigate}
+          />
+        ) : route === "workitems" ? (
+          <WorkItemsView
+            workspace={workspaceClient}
+            params={params}
+            refreshTick={refreshTick}
+            onContextChange={syncPageContext}
+            onNavigate={navigate}
+            onMutated={triggerRefresh}
+            onToast={pushToast}
           />
         ) : route === "organization" ? (
           <OrganizationView

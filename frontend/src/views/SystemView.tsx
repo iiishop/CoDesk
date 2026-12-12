@@ -22,6 +22,7 @@ import type { ModelStatus } from "../../bindings/github.com/iiishop/CoDesk/inter
 import type { WorkspaceClient } from "../services/workspaceClient";
 import type { DesktopStatusController } from "../state/useDesktopStatus";
 import { ModelSettingsIsland } from "./ModelSettingsIsland";
+import { MulticaSettingsIsland } from "./MulticaSettingsIsland";
 
 interface SystemViewProps {
   controller: DesktopStatusController;
@@ -624,6 +625,14 @@ export function SystemView({
           </button>
         </div>
       </section>
+
+      {/* Island M3: Multica External Execution Connector */}
+      <MulticaSettingsIsland
+        status={status}
+        workspace={workspace}
+        dimmedClass={dimSiblings}
+        onToast={onToast}
+      />
 
       {/* Island D: In-App Update */}
       <section

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { Item as WorkItem } from "../../bindings/github.com/iiishop/CoDesk/internal/workitem/models";
 import type {
   Alias,
   Commitment,
@@ -22,7 +23,12 @@ import {
   TeamIcon,
   TopicIcon,
   TrashIcon,
+  WorkItemsIcon,
 } from "../components/Icons";
+import {
+  labelWorkItemStatus,
+  workItemStatusBadgeClass,
+} from "../services/workItemContract";
 import {
   emptyRef,
   errorMessage,
@@ -148,6 +154,7 @@ export function OrganizationView({
 
   const [exchanges, setExchanges] = useState<ExchangeDraft[]>([]);
   const [links, setLinks] = useState<ObjectLink[]>([]);
+  const [allWorkItems, setAllWorkItems] = useState<WorkItem[]>([]);
   const [anchorHighlight, setAnchorHighlight] =
     useState<ExchangeAnchorHighlight | null>(null);
 
@@ -291,12 +298,14 @@ export function OrganizationView({
             .listExchanges(resolved.kind === "person" ? resolved.ref.id : "")
             .catch(() => []),
           workspace.listLinks("entity", resolved.ref.id).catch(() => []),
+          workspace.listWorkItems().catch(() => []),
         ]);
       })
       .then((res) => {
         if (!active || !res) return;
         setExchanges(res[0]);
         setLinks(res[1]);
+        setAllWorkItems(res[2]);
       })
       .catch(() => {
         if (active) setResolvedEntity(null);
@@ -355,6 +364,17 @@ export function OrganizationView({
     }
     return allDocuments.filter((d) => docIds.has(d.ref.id));
   }, [links, allDocuments]);
+
+  const linkedWorkItems = useMemo(() => {
+    const wiIds = new Set<string>();
+    for (const l of links) {
+      if (l.source.kind === "work_item") wiIds.add(l.source.id);
+      if (l.target.kind === "work_item") wiIds.add(l.target.id);
+    }
+    return allWorkItems.filter(
+      (w) => wiIds.has(w.ref.id) || w.ownerId === resolvedEntity?.ref.id,
+    );
+  }, [links, allWorkItems, resolvedEntity?.ref.id]);
 
   const handleSelectEntity = useCallback(
     (id: string) => {
@@ -1169,6 +1189,41 @@ export function OrganizationView({
                         </span>
                       </button>
                     ))
+                  )}
+
+                  {linkedWorkItems.length > 0 && (
+                    <div
+                      style={{
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 8,
+                        marginTop: 8,
+                      }}
+                    >
+                      <span className="cd-hint cd-tabular">
+                        关联工作事项（{linkedWorkItems.length}）
+                      </span>
+                      {linkedWorkItems.map((wi) => (
+                        <button
+                          key={wi.ref.id}
+                          type="button"
+                          className="cd-wi-backlink-row"
+                          onClick={() =>
+                            onNavigate("workitems", {
+                              params: { item: wi.ref.id },
+                            })
+                          }
+                        >
+                          <WorkItemsIcon size={14} />
+                          <span className="cd-wi-backlink-title">{wi.title}</span>
+                          <span
+                            className={`cd-wi-badge ${workItemStatusBadgeClass(wi.status)}`}
+                          >
+                            {labelWorkItemStatus(wi.status)}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
                   )}
                 </div>
               )}

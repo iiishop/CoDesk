@@ -77,6 +77,7 @@ const ENTITY_LINK_RE = /\[([^\]]+)\]\(codesk:\/\/entity\/([A-Za-z0-9_-]+)\)/g;
 
 function groupSearchHits(hits: SearchHit[]) {
   return {
+    work_item: hits.filter((h) => h.ref.kind === "work_item").slice(0, 5),
     entity: hits.filter((h) => h.ref.kind === "entity").slice(0, 5),
     document: hits.filter((h) => h.ref.kind === "document").slice(0, 5),
     exchange: hits.filter((h) => h.ref.kind === "exchange").slice(0, 5),
@@ -622,7 +623,9 @@ export function PersonalAgentDock({
   const handleNavigateHit = async (hit: SearchHit) => {
     setMode("agent");
     setSearchQuery("");
-    if (hit.ref.kind === "entity") {
+    if (hit.ref.kind === "work_item") {
+      onNavigate("workitems", { params: { item: hit.ref.id } });
+    } else if (hit.ref.kind === "entity") {
       await handleOpenEntityChip(hit.ref.id);
     } else if (hit.ref.kind === "document") {
       onNavigate("documents", { params: { doc: hit.ref.id } });
@@ -638,6 +641,7 @@ export function PersonalAgentDock({
   const groupedHits = useMemo(() => groupSearchHits(searchHits), [searchHits]);
   const flatVisibleHits = useMemo(
     () => [
+      ...groupedHits.work_item,
       ...groupedHits.entity,
       ...groupedHits.document,
       ...groupedHits.exchange,
@@ -750,6 +754,7 @@ export function PersonalAgentDock({
               <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                 {(
                   [
+                    ["work_item", "工作事项", groupedHits.work_item],
                     ["entity", "人物与别名", groupedHits.entity],
                     ["document", "文档", groupedHits.document],
                     ["exchange", "交流记录", groupedHits.exchange],
