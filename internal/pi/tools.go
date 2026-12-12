@@ -6,11 +6,13 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 type ToolHandler func(context.Context, string, json.RawMessage) (any, error)
@@ -25,8 +27,8 @@ type toolRun struct {
 	turns, spent, requested int
 }
 
-var errDenied = errors.New("Agent capability denied")
-var errBudget = errors.New("Agent budget exceeded")
+var errDenied = errors.New("capability_denied")
+var errBudget = errors.New("budget_exceeded")
 
 // Each run owns a disposable host and a serial callback reader. Only Go knows
 // the configured endpoint and credential. Cancellation also closes HTTP calls.
@@ -64,6 +66,9 @@ func (b *Bridge) Tools(parent context.Context, task string, model ModelConfig, p
 	if cause := context.Cause(ctx); cause != nil {
 		return "", cause
 	}
+	if err == nil && model.APIKey != "" && strings.Contains(answer, model.APIKey) {
+		return "", errLeak
+	}
 	if err == nil && (!check() || !b.Alive()) {
 		return "", ErrStaleRevision
 	}
@@ -81,18 +86,22 @@ func (w *toolRun) respond(b *Bridge, f frame) error {
 	case "revision.check":
 		result = true
 	case "model.request":
-		result, err = w.request(p.Args)
+		var stream string
+		stream, err = w.request(p.Args)
+		// JSON encodes bytes as base64, bounding expansion even for heavily escaped frames.
+		result = []byte(stream)
 	case "tool.call":
 		if len(w.seen) >= 12 {
 			return errBudget
 		}
-		if p.CallID == "" || len(p.CallID) > 128 || w.seen[p.CallID] || len(p.Args) > 16384 {
+		if len(p.Args) > 16384 {
+			return errBudget
+		}
+		if p.CallID == "" || len(p.CallID) > 128 || w.seen[p.CallID] {
 			return errDenied
 		}
 		w.seen[p.CallID] = true
-		switch p.Name {
-		case "codesk_search", "codesk_read", "codesk_stage":
-		default:
+		if !allowedTool(p.Name) {
 			return errDenied
 		}
 		ctx, cancel := context.WithTimeout(w.ctx, 5*time.Second)
@@ -115,11 +124,11 @@ func (w *toolRun) respond(b *Bridge, f frame) error {
 	if err != nil {
 		return err
 	}
-	return b.send(w.ctx, frame{ID: f.ID, Result: raw}, nil)
+	return b.sendFrame(w.ctx, frame{ID: f.ID, Result: raw}, nil, f.Method == "model.request")
 }
 
 // Reserve UTF-8 bytes plus chat framing and maximum output before every
-// dispatch, including retries. Fail closed on missing or inconsistent usage.
+// dispatch, including retries. Validate reported usage and estimate missing usage from payloads.
 func (w *toolRun) request(raw []byte) (string, error) {
 	var q struct {
 		Model    string
@@ -127,7 +136,10 @@ func (w *toolRun) request(raw []byte) (string, error) {
 		Stream   bool
 		Messages []json.RawMessage
 	}
-	if json.Unmarshal(raw, &q) != nil || !q.Stream || q.Model != "codesk" || q.Max != 2048 {
+	if json.Unmarshal(raw, &q) != nil {
+		return "", errors.New("invalid_model_request")
+	}
+	if !q.Stream || q.Model != "codesk" || q.Max != 2048 {
 		return "", errDenied
 	}
 	reserve := len(raw) + 512 + 32*len(q.Messages) + q.Max
@@ -137,7 +149,7 @@ func (w *toolRun) request(raw []byte) (string, error) {
 	w.turns++
 	var payload map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &payload); err != nil {
-		return "", errDenied
+		return "", errors.New("invalid_model_request")
 	}
 	payload["model"], _ = json.Marshal(w.model.Model)
 	payload["stream_options"] = json.RawMessage(`{"include_usage":true}`)
@@ -147,7 +159,7 @@ func (w *toolRun) request(raw []byte) (string, error) {
 	}
 	req, err := http.NewRequestWithContext(w.ctx, "POST", strings.TrimRight(w.model.BaseURL, "/")+"/chat/completions", bytes.NewReader(body))
 	if err != nil {
-		return "", errDenied
+		return "", errors.New("model_config_error")
 	}
 	req.Header.Set("Authorization", "Bearer "+w.model.APIKey)
 	req.Header.Set("Content-Type", "application/json")
@@ -157,67 +169,136 @@ func (w *toolRun) request(raw []byte) (string, error) {
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", errors.New("model delivery unknown")
+		return "", errors.New("model_delivery_unknown")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return "", errors.New("model request rejected")
+		return "", fmt.Errorf("model_http_error: HTTP %d", resp.StatusCode)
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 128<<10))
-	if err != nil || len(data) >= 128<<10 || bytes.Contains(data, []byte(w.model.APIKey)) {
-		return "", errDenied
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxStream+1))
+	if err != nil {
+		return "", errors.New("model_delivery_unknown")
 	}
+	if len(data) > maxStream {
+		return "", errOutput
+	}
+	if !utf8.Valid(data) {
+		return "", errSSE
+	}
+	if w.model.APIKey != "" && bytes.Contains(data, []byte(w.model.APIKey)) {
+		return "", errLeak
+	}
+	return w.parseStream(string(data), reserve-q.Max, q.Max)
+}
+
+const maxStream = 1 << 20
+
+var (
+	errOutput = errors.New("model_output_limit")
+	errSSE    = errors.New("sse_parse_error")
+	errLeak   = errors.New("model_response_blocked")
+)
+
+func allowedTool(name string) bool {
+	return name == "codesk_search" || name == "codesk_read" || name == "codesk_stage"
+}
+
+type streamChunk struct {
+	Choices []struct {
+		Finish string `json:"finish_reason"`
+		Delta  struct {
+			Content   string
+			Reasoning string `json:"reasoning_content"`
+			Calls     []struct {
+				Index    int
+				Function struct{ Name, Arguments string }
+			} `json:"tool_calls"`
+		}
+	}
+	Usage *struct {
+		Input  int `json:"prompt_tokens"`
+		Output int `json:"completion_tokens"`
+		Total  int `json:"total_tokens"`
+	}
+	Error json.RawMessage
+}
+
+// Forward only validated data events. Meter generated text, not the repeated
+// JSON envelope, and check decoded fragments before the SDK sees the stream.
+func (w *toolRun) parseStream(data string, input, maxOutput int) (string, error) {
+	var stream, answer, reasoning strings.Builder
+	calls := map[int]*strings.Builder{}
+	fragments := []*strings.Builder{&answer, &reasoning}
 	total := 0
-	calls := map[int]bool{}
-	for line := range strings.SplitSeq(string(data), "\n") {
+	for line := range strings.SplitSeq(data, "\n") {
 		if !strings.HasPrefix(line, "data:") {
 			continue
 		}
 		d := strings.TrimSpace(line[5:])
-		if d == "[DONE]" {
+		if d == "" {
 			continue
 		}
-		var part struct {
-			Choices []struct {
-				Delta struct {
-					Calls []struct{ Index int } `json:"tool_calls"`
-				}
-			}
-			Usage *struct {
-				Input  int `json:"prompt_tokens"`
-				Output int `json:"completion_tokens"`
-				Total  int `json:"total_tokens"`
-			}
+		stream.WriteString("data:")
+		stream.WriteString(d)
+		stream.WriteString("\n\n")
+		if d == "[DONE]" {
+			break
 		}
-		if json.Unmarshal([]byte(d), &part) != nil {
-			return "", errDenied
-		}
-		if len(part.Choices) > 1 {
-			return "", errDenied
-		}
-		for _, choice := range part.Choices {
-			for _, call := range choice.Delta.Calls {
-				if call.Index < 0 || call.Index >= 12 {
-					return "", errBudget
-				}
-				calls[call.Index] = true
-			}
+		var part streamChunk
+		if json.Unmarshal([]byte(d), &part) != nil || len(part.Choices) > 1 || len(part.Error) > 0 && string(part.Error) != "null" {
+			return "", errSSE
 		}
 		if u := part.Usage; u != nil {
-			if u.Input < 1 || u.Input > reserve-q.Max || u.Output < 1 || u.Output > q.Max || u.Total != u.Input+u.Output {
+			if u.Input < 1 || u.Input > input || u.Output < 1 || u.Output > maxOutput || u.Total != u.Input+u.Output {
 				return "", errBudget
 			}
 			total = max(total, u.Total)
 		}
-	}
-	if total == 0 {
-		return "", errors.New("model token usage unavailable")
+		if len(part.Choices) == 0 && part.Usage == nil {
+			return "", errSSE
+		}
+		for _, choice := range part.Choices {
+			if choice.Finish == "length" {
+				return "", errOutput
+			}
+			answer.WriteString(choice.Delta.Content)
+			reasoning.WriteString(choice.Delta.Reasoning)
+			for _, call := range choice.Delta.Calls {
+				if call.Index < 0 || call.Index >= 12 {
+					return "", errBudget
+				}
+				if name := call.Function.Name; name != "" && !allowedTool(name) {
+					return "", errDenied
+				}
+				if calls[call.Index] == nil {
+					calls[call.Index] = new(strings.Builder)
+					fragments = append(fragments, calls[call.Index])
+				}
+				calls[call.Index].WriteString(call.Function.Arguments)
+			}
+		}
 	}
 	// Count requests even when the SDK rejects invalid arguments before execute.
 	w.requested = max(w.requested, len(w.seen)) + len(calls)
 	if w.requested > 12 {
 		return "", errBudget
 	}
+	if answer.Len() == 0 && len(calls) == 0 {
+		return "", errSSE
+	}
+	output := 0
+	for _, v := range fragments {
+		if key := w.model.APIKey; key != "" && strings.Contains(v.String(), key) {
+			return "", errLeak
+		}
+		output += utf8.RuneCountInString(v.String())
+	}
+	if total == 0 {
+		total = input + max(1, output)
+		if total > 32000-w.spent {
+			return "", errBudget
+		}
+	}
 	w.spent += total
-	return string(data), nil
+	return stream.String(), nil
 }

@@ -89,6 +89,24 @@ export interface ChatAnswer {
     "truncated": boolean;
 }
 
+export interface ChatHistory {
+    "sessionId": string;
+    "messages": ChatMessage[] | null;
+}
+
+/**
+ * Local display history only. Never replay stored text as instructions,
+ * approval state, tool results or consent to send data to a provider.
+ */
+export interface ChatMessage {
+    "id": string;
+    "sender": string;
+    "text": string;
+    "task"?: string;
+    "scopeLabel"?: string;
+    "statusNote"?: string;
+}
+
 export interface ChatRequest {
     "task": string;
     "question": string;

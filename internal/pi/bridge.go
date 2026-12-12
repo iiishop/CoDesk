@@ -18,7 +18,7 @@ import (
 	"github.com/iiishop/CoDesk/internal/noderuntime"
 )
 
-var ErrStaleRevision = errors.New("stale revision")
+var ErrStaleRevision = errors.New("stale_revision")
 
 type reference struct {
 	Task     string          `json:"task,omitempty"`
@@ -216,6 +216,9 @@ func (b *Bridge) authorized(ref *reference) bool {
 }
 
 func (b *Bridge) send(ctx context.Context, message frame, beforeWrite func()) error {
+	return b.sendFrame(ctx, message, beforeWrite, false)
+}
+func (b *Bridge) sendFrame(ctx context.Context, message frame, beforeWrite func(), modelReply bool) error {
 	b.writeMu.Lock()
 	defer b.writeMu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -229,7 +232,11 @@ func (b *Bridge) send(ctx context.Context, message frame, beforeWrite func()) er
 	if err != nil {
 		return err
 	}
-	if len(data) > maxFrame && (message.Method != "canvas.run.v1" || len(data) > 2<<20) {
+	limit := maxFrame
+	if modelReply || message.Method == "canvas.run.v1" {
+		limit = 2 << 20
+	}
+	if len(data) > limit {
 		return errors.New("Pi sidecar request exceeds the frame limit")
 	}
 	_, err = b.input.Write(append(data, '\n'))
@@ -310,6 +317,14 @@ func (b *Bridge) call(ctx context.Context, method string, params *reference, res
 			}
 			if response.Error.Code == -32001 {
 				return ErrStaleRevision
+			}
+			if method == "tools.run.v1" {
+				switch response.Error.Code {
+				case -32002:
+					return errOutput
+				case -32003:
+					return errSSE
+				}
 			}
 			// A model.test error reply proves the host was reachable. Keep
 			// provider failures distinct from the local disconnect path.

@@ -28,7 +28,12 @@ func NewAgent(s *Service, root string, bridge func() *pi.Bridge) (*Agent, error)
 	if s.db == nil {
 		return a, nil
 	}
-	return a, s.transaction(a.invalidate)
+	return a, s.transaction(func(tx *sql.Tx) error {
+		if err := initChatHistory(tx); err != nil {
+			return err
+		}
+		return a.invalidate(tx)
+	})
 }
 
 type PageContext struct {

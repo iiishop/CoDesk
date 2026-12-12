@@ -17,6 +17,8 @@ export type {
     BatchItem,
     BatchSummary,
     ChatAnswer,
+    ChatHistory,
+    ChatMessage,
     ChatRequest,
     Citation,
     Claim,
