@@ -1,6 +1,7 @@
 package update
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -82,5 +84,28 @@ func TestDownloadCancelAndTamper(t *testing.T) {
 				t.Fatalf("updates directory: %v, %v", files, err)
 			}
 		})
+	}
+}
+
+func TestUpdateRanges(t *testing.T) {
+	data := make([]byte, 8<<20)
+	var parts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v2/SHA256SUMS" {
+			fmt.Fprintf(w, "%x  package.zip\n", sha256.Sum256(data))
+			return
+		}
+		if r.Header.Get("If-Match") == `"version"` {
+			parts.Add(1)
+		}
+		w.Header().Set("ETag", `"version"`)
+		http.ServeContent(w, r, "package.zip", time.Time{}, bytes.NewReader(data))
+	}))
+	defer srv.Close()
+	m := New(t.TempDir(), "1.0.0", false, srv.Client())
+	m.downloads = srv.URL
+	m.state.Release = &Release{Tag: "v2", Asset: "package.zip", Bytes: int64(len(data))}
+	if err := m.DownloadWithLanes(t.Context(), 2); err != nil || parts.Load() != 2 || m.Snapshot().Phase != "ready" || m.Snapshot().ReceivedBytes != int64(len(data)) {
+		t.Fatal(err, parts.Load(), m.Snapshot())
 	}
 }

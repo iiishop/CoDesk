@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,6 +28,13 @@ func TestInstallerCommitsOnlyVerifiedArchive(t *testing.T) {
 		}
 		fmt.Fprint(entry, body)
 	}
+	padding, err := archive.CreateHeader(&zip.FileHeader{Name: "padding", Method: zip.Store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := padding.Write(make([]byte, 6<<20)); err != nil {
+		t.Fatal(err)
+	}
 	if err := archive.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -36,12 +44,17 @@ func TestInstallerCommitsOnlyVerifiedArchive(t *testing.T) {
 			if scenario == "tampered" {
 				digest[0] ^= 1
 			}
+			var parts atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/" + Version + "/SHASUMS256.txt":
 					fmt.Fprintf(w, "%x  node-%s-win-x64.zip\n", digest, Version)
 				case "/" + Version + "/node-" + Version + "-win-x64.zip":
-					w.Write(payload.Bytes())
+					if r.Header.Get("If-Match") == `"node"` {
+						parts.Add(1)
+					}
+					w.Header().Set("ETag", `"node"`)
+					http.ServeContent(w, r, "node.zip", time.Time{}, bytes.NewReader(payload.Bytes()))
 				default:
 					http.NotFound(w, r)
 				}
@@ -50,13 +63,16 @@ func TestInstallerCommitsOnlyVerifiedArchive(t *testing.T) {
 			root := t.TempDir()
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			err := install(ctx, server.Client(), server.URL, "windows", "amd64", root, func(_, _ int64) {
+			err := install(ctx, server.Client(), server.URL, "windows", "amd64", root, 2, func(_, _ int64) {
 				if scenario == "cancelled" {
 					cancel()
 				}
 			})
 			switch scenario {
 			case "verified":
+				if parts.Load() != 2 {
+					t.Fatal(parts.Load())
+				}
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -110,7 +126,7 @@ func TestIdleDownload(t *testing.T) {
 			}))
 			defer server.Close()
 			client := server.Client()
-			client.Transport = idleTransport{client.Transport, 200 * time.Millisecond}
+			client.Transport = transfer.WithIdleTimeout(client.Transport, 200*time.Millisecond)
 			dest := filepath.Join(t.TempDir(), "node")
 			err := transfer.Download(ctx, client, server.URL, dest, func(n, _ int64) {
 				if n > 0 && mode == "cancel" {
@@ -123,7 +139,7 @@ func TestIdleDownload(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "stall":
-				if !errors.Is(err, errIdle) {
+				if !errors.Is(err, transfer.ErrIdle) {
 					t.Fatal(err)
 				}
 			case "cancel":
