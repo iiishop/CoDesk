@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/iiishop/CoDesk/internal/store"
@@ -154,6 +156,112 @@ func TestEntityMergeAliasesAndStableLinks(t *testing.T) {
 	must(t, err)
 	if file.Filename != "minutes.md" || file.Markdown != doc.Markdown {
 		t.Fatalf("export: %#v", file)
+	}
+}
+
+func TestEntityMergeReportingPeriods(t *testing.T) {
+	const (
+		jan = "2026-01-01T00:00:00Z"
+		feb = "2026-02-01T00:00:00Z"
+		mar = "2026-03-01T00:00:00Z"
+	)
+	for _, tc := range []struct {
+		name, sourceEnd, targetStart, targetEnd, conflict string
+		redirectedSubject, managerIsTarget, transition    bool
+	}{
+		{name: "overlapping current periods", targetStart: jan, conflict: "overlapping confirmed reporting periods"},
+		{name: "overlapping ended periods on a redirected subject", sourceEnd: mar, targetStart: feb, targetEnd: mar,
+			redirectedSubject: true, conflict: "overlapping confirmed reporting periods"},
+		{name: "self report after redirect", redirectedSubject: true, managerIsTarget: true, conflict: "self-reporting"},
+		{name: "one reporting period"},
+		{name: "half-open periods share only a boundary", sourceEnd: feb, targetStart: feb},
+		{name: "transition closes the original open period", targetStart: mar, transition: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := testWorkspace(t)
+			person := func(name string) Entity {
+				e, err := s.SaveEntity(EntityDraft{Kind: "person", Name: name})
+				must(t, err)
+				return e
+			}
+			source, target := person("Duplicate contact"), person("Canonical contact")
+			firstManager, secondManager := person("First manager"), person("Second manager")
+			record, err := s.SaveDocument(DocumentDraft{Title: "Org", Markdown: "Confirmed reporting lines"})
+			must(t, err)
+			draft := ClaimDraft{SubjectID: source.Ref.ID, ObjectID: firstManager.Ref.ID, Predicate: "reports_to",
+				Status: "confirmed", Layer: "fact", ValidFrom: jan, ValidTo: tc.sourceEnd,
+				Evidence: []EvidenceAnchor{{Source: record.Ref, Quote: record.Markdown}}}
+			if tc.redirectedSubject {
+				draft.SubjectID = person("Former contact").Ref.ID
+			}
+			if tc.managerIsTarget {
+				draft.ObjectID = target.Ref.ID
+			}
+			first, err := s.SaveClaim(draft)
+			must(t, err)
+			if tc.redirectedSubject {
+				source, err = s.MergeEntities(Ref{Kind: "entity", ID: draft.SubjectID, Revision: 1}, source.Ref)
+				must(t, err)
+			}
+			if tc.transition {
+				draft.ValidFrom, draft.ValidTo, draft.Supersedes, draft.ReplaceMode = feb, mar, first.Ref, "transition"
+				_, err := s.SaveClaim(draft)
+				must(t, err)
+			}
+			var second Claim
+			if tc.targetStart != "" {
+				draft.SubjectID, draft.ObjectID = target.Ref.ID, secondManager.Ref.ID
+				draft.ValidFrom, draft.ValidTo, draft.Supersedes, draft.ReplaceMode = tc.targetStart, tc.targetEnd, Ref{}, ""
+				second, err = s.SaveClaim(draft)
+				must(t, err)
+			}
+			history := func(id string) []Claim {
+				claims, err := s.ClaimTimeline(ClaimQuery{EntityID: id, Predicate: "reports_to", IncludeHistory: true})
+				must(t, err)
+				return claims
+			}
+			beforeSource, beforeTarget := history(source.Ref.ID), history(target.Ref.ID)
+
+			merged, err := s.MergeEntities(source.Ref, target.Ref)
+			if tc.conflict != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.conflict) {
+					t.Fatalf("merge error = %v, want %q", err, tc.conflict)
+				}
+				for _, entity := range []Entity{source, target} {
+					resolved, err := s.ResolveEntity(entity.Ref.ID)
+					must(t, err)
+					if !reflect.DeepEqual(resolved, entity) {
+						t.Fatalf("rejected merge changed entity or aliases: got %#v, want %#v", resolved, entity)
+					}
+				}
+				if !reflect.DeepEqual(history(source.Ref.ID), beforeSource) || !reflect.DeepEqual(history(target.Ref.ID), beforeTarget) {
+					t.Fatal("rejected merge changed reporting history")
+				}
+				return
+			}
+			must(t, err)
+			resolved, err := s.ResolveEntity(source.Ref.ID)
+			must(t, err)
+			if merged.Ref.ID != target.Ref.ID || resolved.Ref != merged.Ref {
+				t.Fatalf("source reference did not resolve to target: got %#v, want %#v", resolved.Ref, merged.Ref)
+			}
+			for _, check := range []struct {
+				at   string
+				want Ref
+			}{{jan, first.Ref}, {tc.targetStart, second.Ref}} {
+				if check.at == "" {
+					continue
+				}
+				claims, err := s.ClaimTimeline(ClaimQuery{EntityID: merged.Ref.ID, Predicate: "reports_to", ValidAt: check.at})
+				must(t, err)
+				if len(claims) != 1 || claims[0].Ref.ID != check.want.ID || claims[0].SubjectID != merged.Ref.ID {
+					t.Fatalf("merged timeline at %s: got %#v, want only claim %s", check.at, claims, check.want.ID)
+				}
+			}
+			if got, want := len(history(merged.Ref.ID)), len(beforeSource)+len(beforeTarget); got != want {
+				t.Fatalf("merged history has %d claims, want %d", got, want)
+			}
+		})
 	}
 }
 

@@ -178,6 +178,11 @@ func (s *Service) MergeEntities(source, target Ref) (out Entity, err error) {
 		if origin.Ref != source || dest.Ref != target || origin.Kind != dest.Kind {
 			return errors.New("merge requires distinct canonical entities of the same kind")
 		}
+		if origin.Kind == "person" {
+			if err := s.checkMergedReporting(tx, source.ID, target.ID); err != nil {
+				return err
+			}
+		}
 		if _, err = tx.ExecContext(s.ctx, "UPDATE entity SET redirect_to=?,revision=revision+1 WHERE id=?", target.ID, source.ID); err != nil {
 			return err
 		}
@@ -198,4 +203,32 @@ func (s *Service) MergeEntities(source, target Ref) (out Entity, err error) {
 		return err
 	})
 	return
+}
+
+func (s *Service) checkMergedReporting(tx *sql.Tx, source, target string) error {
+	var selfReport, overlaps bool
+	// All original IDs under either canonical person will share one subject.
+	// In start order, comparing each period to the next start detects any overlap.
+	err := tx.QueryRowContext(s.ctx, canonicalCTE+`,
+		merging AS (SELECT original FROM canonical WHERE canonical IN (?,?)),
+		reporting AS (
+			SELECT cl.object_id, coalesce(nullif(cl.closed_valid_to,''),cl.valid_to) AS effective_to,
+				lead(cl.valid_from) OVER (ORDER BY cl.valid_from,cl.id) AS next_start
+			FROM claim cl JOIN merging m ON m.original=cl.subject_id
+			WHERE cl.predicate='reports_to' AND cl.deleted=0
+				AND cl.status='confirmed' AND cl.changed_status<>'superseded'
+		)
+		SELECT EXISTS(SELECT 1 FROM reporting WHERE object_id IN (SELECT original FROM merging)),
+			EXISTS(SELECT 1 FROM reporting WHERE next_start IS NOT NULL
+				AND (effective_to='' OR next_start<effective_to))`, source, target).Scan(&selfReport, &overlaps)
+	if err != nil {
+		return err
+	}
+	if selfReport {
+		return errors.New("entity merge would create a self-reporting relationship")
+	}
+	if overlaps {
+		return errors.New("entity merge would create overlapping confirmed reporting periods")
+	}
+	return nil
 }
