@@ -638,6 +638,7 @@ describe("DEA-732 Personal Agent hotfix regressions", () => {
 
     // Initial read failure surfaces explicitly with 重试同步 button
     expect(await screen.findByText(/无法读取本地对话历史/)).toBeInTheDocument();
+    expect(screen.queryByText(/sqlite_busy/)).toBeNull();
     await user.click(screen.getByRole("button", { name: "重试同步" }));
     await waitFor(() => {
       expect(screen.queryByText(/无法读取本地对话历史/)).not.toBeInTheDocument();
@@ -652,13 +653,14 @@ describe("DEA-732 Personal Agent hotfix regressions", () => {
     vi.mocked(client.getChatHistory).mockRejectedValueOnce(new Error("disk_io_error"));
     await user.click(screen.getByRole("button", { name: "清空对话" }));
 
-    expect(await screen.findByText(/清空对话失败且未能重新同步本地记录/)).toBeInTheDocument();
-    expect(onToast).toHaveBeenCalledWith(
-      expect.objectContaining({
-        title: "清空对话失败，且未能重新同步本地记录",
-        tone: "error",
-      }),
-    );
+    const warning = "暂时无法确认对话是否已清空，请重试同步";
+    expect(await screen.findByText(warning)).toBeInTheDocument();
+    expect(screen.queryByText(/disk_io_error/)).toBeNull();
+    expect(onToast).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "收起对话面板" }));
+    expect(screen.getByText(warning)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "重试同步" }));
+    expect(screen.queryByText(warning)).toBeNull();
   });
 
   it("blocks canvas retry when selection drifts (Region A -> Region B) or whole-canvas adds a selection, and allows retry when fingerprint is unchanged", async () => {

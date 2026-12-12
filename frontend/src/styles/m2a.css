@@ -1,6 +1,7 @@
 /* CoDesk M2a Infinite Canvas — v2-b airy light glass language + KitesMotion #26 */
 
 :root {
+  --cd-canvas-toolbar-width: 48px;
   --cd-canvas-bg: #F8FAFF;
   --cd-canvas-dot: rgba(40, 51, 84, 0.14);
   --cd-canvas-glass: rgba(255, 255, 255, 0.88);
@@ -28,6 +29,20 @@
 /* Full-bleed ShellLayout canvas mode */
 .cd-topbar--canvas {
   max-width: none;
+}
+
+.cd-main-column:has(> .cd-scroll--canvas) {
+  container-type: inline-size;
+}
+
+/* The centered dock already leaves half the unused column width on each side.
+   Reserve only the missing space for the stage border, toolbar and 8px gap. */
+.cd-scroll--canvas + .cd-dock-anchor > :is(.cd-dock-quick-row, .cd-dock-sync-warning) {
+  margin-inline-start: max(0px, calc(1px + var(--cd-canvas-toolbar-width) + 8px + 50% - 50cqi));
+}
+
+.cd-scroll--canvas + .cd-dock-anchor .cd-dock-input {
+  min-width: 0;
 }
 
 .cd-scroll--canvas {
@@ -527,12 +542,11 @@
 .cd-canvas-toolbar {
   position: absolute;
   top: 68px;
-  inset-inline-start: 14px;
+  inset-inline-start: 0;
   bottom: auto;
-  left: auto;
   transform: none;
   z-index: 20;
-  width: 48px;
+  width: var(--cd-canvas-toolbar-width);
   max-height: calc(100% - 156px);
   overflow-y: auto;
   overscroll-behavior: contain;

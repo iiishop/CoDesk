@@ -528,12 +528,12 @@ export function PersonalAgentDock({
         const head = owner.pending[0];
         try {
           await workspace.appendChatMessage(owner.id, head);
-        } catch (err) {
+        } catch {
           if (owner !== sessionRef.current || owner.paused) return;
           if (owner.pending[0] !== head) continue;
           owner.paused = true;
           setHistorySyncError(
-            `部分对话未能保存到本地存储，后续记录已暂停写入以保持顺序，请点击重试同步。（${errorMessage(err)}）`,
+            "部分对话未能保存，后续记录已暂停写入以保持顺序，请重试同步。",
           );
           return;
         }
@@ -609,9 +609,9 @@ export function PersonalAgentDock({
       if (disposed) return;
       reconcileHistory(owner, history.sessionId, history.messages);
       void drainPersistQueue(owner);
-    }).catch((err) => {
+    }).catch(() => {
       if (!disposed && owner === sessionRef.current) {
-        setHistorySyncError(`无法读取本地对话历史，可点击重试同步。（${errorMessage(err)}）`);
+        setHistorySyncError("无法读取本地对话历史，请重试同步。");
       }
     });
     historyLoadPromiseRef.current = load;
@@ -629,9 +629,9 @@ export function PersonalAgentDock({
       if (owner !== sessionRef.current) return;
       owner.paused = false;
       await drainPersistQueue(owner);
-    } catch (err) {
+    } catch {
       if (owner === sessionRef.current) {
-        setHistorySyncError(`无法读取本地对话历史，可点击重试同步。（${errorMessage(err)}）`);
+        setHistorySyncError("无法读取本地对话历史，请重试同步。");
       }
     } finally {
       setRetryingHistorySync(false);
@@ -651,7 +651,7 @@ export function PersonalAgentDock({
       owner.paused = true;
       const next = await workspace.clearChatHistory(owner.id);
       reconcileHistory(owner, next, []);
-    } catch (err) {
+    } catch {
       try {
         await readHistory(owner);
         if (owner !== sessionRef.current) return;
@@ -661,18 +661,10 @@ export function PersonalAgentDock({
         }
         onToast?.({
           title: "清空对话未完成，已重新同步本地记录",
-          detail: errorMessage(err),
           tone: "warn",
         });
-      } catch (reconcileErr) {
-        setHistorySyncError(
-          `清空对话失败且未能重新同步本地记录，请点击重试同步。（${errorMessage(reconcileErr)}）`,
-        );
-        onToast?.({
-          title: "清空对话失败，且未能重新同步本地记录",
-          detail: errorMessage(err),
-          tone: "error",
-        });
+      } catch {
+        setHistorySyncError("暂时无法确认对话是否已清空，请重试同步");
       }
     } finally {
       setClearingChat(false);
@@ -2744,7 +2736,7 @@ export function PersonalAgentDock({
 
       {/* History Sync Recovery Banner when chat sheet is collapsed */}
       {mode === "agent" && !chatSheetOpen && historySyncError && (
-        <div className="cd-notice cd-notice--warn" role="alert" style={{ flexWrap: "wrap" }}>
+        <div className="cd-notice cd-notice--warn cd-dock-sync-warning" role="alert">
           <span>{historySyncError}</span>
           <button
             type="button"
