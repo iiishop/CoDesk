@@ -15,6 +15,7 @@ import (
 
 	"github.com/iiishop/CoDesk/internal/canvas"
 	"github.com/iiishop/CoDesk/internal/desktop"
+	"github.com/iiishop/CoDesk/internal/localipc"
 	"github.com/iiishop/CoDesk/internal/skills"
 	"github.com/iiishop/CoDesk/internal/update"
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -55,7 +56,7 @@ func run() error {
 	if err := checkWebView(); err != nil {
 		return err
 	}
-	root, err := dataRoot()
+	root, err := localipc.Root()
 	if err != nil {
 		return err
 	}
@@ -166,14 +167,4 @@ func run() error {
 		}
 	}
 	return nil
-}
-
-func dataRoot() (string, error) {
-	if runtime.GOOS == "windows" {
-		if local := os.Getenv("LOCALAPPDATA"); filepath.IsAbs(local) {
-			return filepath.Join(local, "CoDesk"), nil
-		}
-	}
-	root, err := os.UserConfigDir()
-	return filepath.Join(root, "CoDesk"), err
 }

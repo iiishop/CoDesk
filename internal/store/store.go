@@ -118,6 +118,12 @@ func OpenSnapshot(path string) (*sql.DB, error) {
 }
 
 func Open(ctx context.Context, path string) (*DB, error) {
+	return openWorkspace(ctx, path, true)
+}
+func OpenOffline(ctx context.Context, path string) (*DB, error) {
+	return openWorkspace(ctx, path, false)
+}
+func openWorkspace(ctx context.Context, path string, migrate bool) (*DB, error) {
 	dsn, err := databaseURI(path)
 	if err != nil {
 		return nil, err
@@ -126,7 +132,12 @@ func Open(ctx context.Context, path string) (*DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", dsn+"?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=secure_delete(1)")
+	if !migrate {
+		dsn += "?mode=rw&"
+	} else {
+		dsn += "?"
+	}
+	db, err := sql.Open("sqlite", dsn+"_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=secure_delete(1)")
 	if err != nil {
 		if host.file != nil {
 			err = errors.Join(err, host.file.Close())
@@ -135,6 +146,13 @@ func Open(ctx context.Context, path string) (*DB, error) {
 	}
 	db.SetMaxOpenConns(1)
 	out := &DB{db, make(chan struct{}, 1), host}
+	if !migrate {
+		var version int
+		if e := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); e != nil || version != len(migrations) {
+			return nil, errors.Join(errors.New("desktop upgrade required"), e, out.Close())
+		}
+		return out, nil
+	}
 	if err := out.migrate(ctx); err != nil {
 		return nil, errors.Join(err, out.Close())
 	}
