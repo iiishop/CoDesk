@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -104,6 +106,91 @@ func TestModelConnectivity(t *testing.T) {
 			}
 			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 				t.Fatalf("want %q, got %v", tc.want, err)
+			}
+		})
+	}
+}
+
+// Count requests at separate loopback listeners: a failed model call by
+// itself cannot distinguish proxy rejection from unintended direct access.
+func TestModelProxyRoutes(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, err := filepath.Abs("../../sidecar/host.mjs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"} {
+		t.Setenv(name, "")
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		key      string
+		https    bool
+		fallback string
+		bypass   string
+	}{
+		{"ALL_PROXY", false, "", ""},
+		{"all_proxy", false, "", ""},
+		{"ALL_PROXY", true, "", ""},
+		{"all_proxy", true, "", ""},
+		{"HTTP_PROXY", false, "all_proxy", ""},
+		{"http_proxy", false, "ALL_PROXY", ""},
+		{"HTTPS_PROXY", true, "all_proxy", ""},
+		{"https_proxy", true, "ALL_PROXY", ""},
+		{"HTTP_PROXY", false, "", "NO_PROXY"},
+		{"all_proxy", false, "", "no_proxy"},
+	} {
+		scheme := "http"
+		if tc.https {
+			scheme = "https"
+		}
+		t.Run(scheme+"/"+tc.key+"/"+tc.bypass, func(t *testing.T) {
+			const secret = "proxy-fixture-secret"
+			var direct, proxy, other atomic.Int32
+			listener := func(hits *atomic.Int32) *httptest.Server {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					hits.Add(1)
+					if hits == &direct && r.Header.Get("Proxy-Authorization") != "" {
+						t.Error("proxy credentials reached origin")
+					}
+					if tc.https && r.Method != http.MethodConnect {
+						t.Error("expected CONNECT")
+					}
+					w.Header().Set("x-should-retry", "false")
+					http.Error(w, "fixture", http.StatusForbidden)
+				}))
+				t.Cleanup(srv.Close)
+				return srv
+			}
+			origin := listener(&direct)
+			selected := listener(&proxy)
+			t.Setenv(tc.key, strings.Replace(selected.URL, "http://", "http://user:"+secret+"@", 1))
+			if tc.fallback != "" {
+				t.Setenv(tc.fallback, listener(&other).URL)
+			}
+			if tc.bypass != "" {
+				t.Setenv(tc.bypass, "127.0.0.1")
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+			defer cancel()
+			b, err := Start(ctx, node, host, t.TempDir())
+			if err != nil {
+				t.Fatal("Pi did not start")
+			}
+			defer b.Close()
+			target := strings.Replace(origin.URL, "http:", scheme+":", 1)
+			err = b.TestModel(ctx, ModelConfig{Model: "deepseek-reasoner", BaseURL: target, APIKey: "fixture-key"})
+			if err == nil || strings.Contains(err.Error(), secret) || strings.Contains(err.Error(), "fixture-key") {
+				t.Fatal("missing or unsafe error")
+			}
+			via, directHits := proxy.Load(), direct.Load()
+			if other.Load() != 0 || tc.bypass == "" && (via == 0 || directHits != 0) || tc.bypass != "" && (via != 0 || directHits == 0) {
+				t.Fatalf("proxy=%d direct=%d lower-priority proxy=%d", via, directHits, other.Load())
 			}
 		})
 	}

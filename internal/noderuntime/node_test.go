@@ -52,3 +52,22 @@ func TestProxyEnvironment(t *testing.T) {
 		}
 	}
 }
+
+func TestProxyFallbackScope(t *testing.T) {
+	for _, name := range []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"} {
+		t.Setenv(name, "")
+	}
+	t.Setenv("ALL_PROXY", "socks5://127.0.0.1:1080")
+	for _, v := range Environment() {
+		k, _, _ := strings.Cut(v, "=")
+		if strings.EqualFold(k, "HTTP_PROXY") || strings.EqualFold(k, "HTTPS_PROXY") {
+			t.Fatal("unsupported fallback passed to Node fetch")
+		}
+	}
+	t.Setenv("all_proxy", "http://127.0.0.1:8080")
+	t.Setenv("HTTP_PROXY", "http://127.0.0.1:3128")
+	env := Environment()
+	if !slices.Contains(env, "HTTP_PROXY=http://127.0.0.1:3128") || !slices.Contains(env, "HTTPS_PROXY=http://127.0.0.1:8080") {
+		t.Fatal("fallback should fill only the missing protocol")
+	}
+}
