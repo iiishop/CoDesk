@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/iiishop/CoDesk/internal/events"
+	"github.com/iiishop/CoDesk/internal/events/journal"
 )
 
 type TypeMatch struct {
@@ -266,7 +266,7 @@ func undo(tx *sql.Tx, b Batch) (Batch, error) {
 			return b, nil
 		}
 	}
-	event, e := events.BatchEvent(tx, b.ID, b.Rev+1, "reverted", b.Digest)
+	event, e := journal.BatchEvent(tx, b.ID, b.Rev+1, "reverted", b.Digest)
 	if e != nil {
 		return b, e
 	}
@@ -300,7 +300,7 @@ func undo(tx *sql.Tx, b Batch) (Batch, error) {
 		if _, e = tx.Exec("INSERT INTO change_set VALUES(?,?,?,?,?,?,(SELECT snapshot FROM object_version WHERE kind=? AND object=? AND rev=?),?)", event, d.item, d.kind, d.id, d.rev, d.rev+1, d.kind, d.id, d.rev, d.event); e != nil {
 			return b, e
 		}
-		if e = events.BatchTrace(tx, event, d.kind, d.id, "reverted"); e != nil {
+		if e = journal.BatchTrace(tx, event, d.kind, d.id, "reverted"); e != nil {
 			return b, e
 		}
 	}

@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"github.com/iiishop/CoDesk/internal/events"
+	"github.com/iiishop/CoDesk/internal/events/journal"
 	"strings"
 )
 
@@ -229,7 +229,7 @@ func (s *Service) ReviewBatch(q Review) (Batch, error) {
 		if _, e = tx.Exec("SAVEPOINT review"); e != nil {
 			return b, e
 		}
-		event, e := events.BatchEvent(tx, b.ID, b.Rev+1, state, b.Digest)
+		event, e := journal.BatchEvent(tx, b.ID, b.Rev+1, state, b.Digest)
 		if e != nil {
 			return b, e
 		}
@@ -258,7 +258,7 @@ func (s *Service) ReviewBatch(q Review) (Batch, error) {
 				}
 				ids[i.ID] = target
 			}
-			if e = events.BatchTrace(tx, event, i.Kind, target, decision); e != nil {
+			if e = journal.BatchTrace(tx, event, i.Kind, target, decision); e != nil {
 				return b, e
 			}
 			if _, e = tx.Exec("UPDATE proposal_item SET decision=? WHERE batch=? AND id=?", decision, b.ID, i.ID); e != nil {
