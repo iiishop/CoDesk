@@ -54,7 +54,7 @@ func TestVersionOneMigrationPreservesSettings(t *testing.T) {
 		t.Fatalf("settings changed: %q %v", value, err)
 	}
 	var version, foreignKeys int
-	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 3 {
+	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 4 {
 		t.Fatalf("schema version = %d %v", version, err)
 	}
 	if err = db.QueryRow("PRAGMA foreign_keys").Scan(&foreignKeys); err != nil || foreignKeys != 1 {
@@ -86,5 +86,99 @@ func TestReportRollback(t *testing.T) {
 	ReportRollback(tx, &result)
 	if result != previous {
 		t.Fatalf("finished transaction: %v", result)
+	}
+}
+
+func TestEventsUpgrade(t *testing.T) {
+	db, err := Open(t.Context(), ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, table := range []string{"local_event", "trigger_rule", "schedule", "delivery", "inbox", "event_trace"} {
+		var n int
+		if err = db.QueryRow("select count(*) from sqlite_master where type='table' and name=?", table).Scan(&n); err != nil || n != 1 {
+			t.Fatalf("missing %s: %v", table, err)
+		}
+	}
+}
+
+func TestEventMigrationReentry(t *testing.T) {
+	db, err := Open(t.Context(), ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.Exec("INSERT INTO exchange(id,revision,title,body,occurred_at,context,pending_revision) VALUES('x',1,'t','b','','',4)"); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err = migrateEvents(t.Context(), tx); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err = tx.QueryRow("SELECT pending_revision FROM exchange WHERE id='x'").Scan(&n); err != nil || n != 4 {
+		t.Fatal(n, err)
+	}
+	if err = tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWorkspaceUpgradeToV4(t *testing.T) {
+	for _, from := range []string{"v2", "v3"} {
+		t.Run(from, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), Filename)
+			legacy, err := sql.Open("sqlite", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			schema := initial + workspace + `
+   INSERT INTO exchange(id,revision,title,body,occurred_at,context) VALUES ('e',1,'legacy','body','','');
+   PRAGMA user_version=2;`
+			if from == "v3" {
+				schema += work + `
+    INSERT INTO work_item(id,revision,title,goal,acceptance,status,priority,created_at,updated_at)
+    VALUES ('i',1,'keep','','','todo','medium','','');
+    INSERT INTO external_execution(item,operation_id,request,phase) VALUES ('i','op','{}','submission_unknown');
+    PRAGMA user_version=3;`
+			}
+			_, err = legacy.Exec(schema)
+			if err = errors.Join(err, legacy.Close()); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				db, err := Open(t.Context(), path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var version int
+				if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 4 {
+					t.Fatalf("version %d: %v", version, err)
+				}
+				var pending, organized, events, items int
+				err = db.QueryRow(`SELECT pending_revision,organized_revision,(SELECT count(*) FROM local_event),
+    (SELECT count(*) FROM work_item) FROM exchange WHERE id='e' AND body='body'`).Scan(&pending, &organized, &events, &items)
+				if err != nil || pending != 0 || organized != 0 || events != 0 {
+					t.Fatalf("legacy exchange %d/%d events %d: %v", pending, organized, events, err)
+				}
+				if from == "v3" {
+					var phase string
+					err = db.QueryRow(`SELECT phase FROM external_execution JOIN search_projection ON kind='work_item' AND id=item WHERE operation_id='op' AND title='keep'`).Scan(&phase)
+					if err != nil || items != 1 || phase != "submission_unknown" {
+						t.Fatalf("M3 state %d %q: %v", items, phase, err)
+					}
+				} else if items != 0 {
+					t.Fatal("unexpected work items")
+				}
+				if err = db.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
 	}
 }

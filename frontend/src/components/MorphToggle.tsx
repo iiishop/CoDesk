@@ -4,6 +4,7 @@ interface MorphToggleProps {
   checked: boolean;
   disabled?: boolean;
   label: string;
+  hideLabel?: boolean;
   onChange: (checked: boolean) => void;
 }
 
@@ -13,6 +14,7 @@ export function MorphToggle({
   checked,
   disabled = false,
   label,
+  hideLabel = false,
   onChange,
 }: MorphToggleProps) {
   return (
@@ -32,7 +34,7 @@ export function MorphToggle({
         />
         <span className="cd-toggle-thumb" aria-hidden="true" />
       </span>
-      <span>{label}</span>
+      <span className={hideLabel ? "cd-sr-only" : undefined}>{label}</span>
     </label>
   );
 }

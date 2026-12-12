@@ -3,6 +3,7 @@ package desktop
 import (
 	"context"
 	"errors"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -134,7 +135,9 @@ func New(ctx context.Context, root, sidecar, version string, quit func(), ready 
 			s.bridge.Close()
 		}
 		if s.db != nil {
-			s.db.Close()
+			if err := s.db.Close(); err != nil {
+				log.Printf("workspace close: %v", err)
+			}
 		}
 	}
 	return s, local, agent, start, closeService

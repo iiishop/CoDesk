@@ -8,6 +8,11 @@ import * as noderuntime$0 from "../noderuntime/models.js";
 // @ts-ignore: Unused imports
 import * as update$0 from "../update/models.js";
 
+export interface Channels {
+    "tray": string;
+    "native": string;
+}
+
 export interface NodeInstallation {
     "phase": string;
     "receivedBytes": number;

@@ -22,7 +22,34 @@ var workspace string
 //go:embed migrations/003-work.sql
 var work string
 
-var migrations = []string{initial, workspace, work}
+//go:embed migrations/004-events.sql
+var eventSchema string
+
+type migration func(context.Context, *sql.Tx) error
+
+func script(body string) migration {
+	return func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, body)
+		return err
+	}
+}
+
+func migrateEvents(ctx context.Context, tx *sql.Tx) error {
+	for _, name := range []string{"pending_revision", "organized_revision"} {
+		var exists bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM pragma_table_info('exchange') WHERE name=?)", name).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			if _, err := tx.ExecContext(ctx, "ALTER TABLE exchange ADD COLUMN "+name+" INTEGER NOT NULL DEFAULT 0"); err != nil {
+				return err
+			}
+		}
+	}
+	return script(eventSchema)(ctx, tx)
+}
+
+var migrations = []migration{script(initial), script(workspace), script(work), migrateEvents}
 
 const Filename = "workspace.sqlite"
 
@@ -76,7 +103,7 @@ func (db *DB) migrate(ctx context.Context) (err error) {
 		return fmt.Errorf("unsupported workspace schema %d", current)
 	}
 	for i := current; i < len(migrations); i++ {
-		if _, err := tx.ExecContext(ctx, migrations[i]); err != nil {
+		if err := migrations[i](ctx, tx); err != nil {
 			return fmt.Errorf("apply migration %d: %w", i+1, err)
 		}
 		if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", i+1)); err != nil {

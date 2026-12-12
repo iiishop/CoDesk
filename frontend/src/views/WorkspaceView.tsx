@@ -8,6 +8,13 @@ import type {
   ModelStatus,
 } from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
 import { PlusIcon } from "../components/Icons";
+import { RecoveryDigestCard } from "../components/RecoveryDigestCard";
+import {
+  isSummaryItem,
+  openVerifiedSubject,
+  type EventClient,
+  type Item as InboxItem,
+} from "../services/eventClient";
 import {
   daysOverdue,
   formatShortDate,
@@ -25,25 +32,38 @@ interface WorkspaceViewProps {
   viewModel: RuntimeViewModel;
   modelStatus: ModelStatus | null;
   workspace: WorkspaceClient;
+  eventClient: EventClient;
   refreshTick: number;
+  eventsTick: number;
+  onEventsMutated: () => void;
   onNavigate: (
     next: AppRoute,
     options?: NavigateOptions | SystemSectionId,
   ) => void;
+  onToast?: (toast: {
+    title: string;
+    detail?: string;
+    tone: "ok" | "warn" | "error" | "neutral";
+  }) => void;
 }
 
 export function WorkspaceView({
   viewModel,
   modelStatus,
   workspace,
+  eventClient,
   refreshTick,
+  eventsTick,
+  onEventsMutated,
   onNavigate,
+  onToast,
 }: WorkspaceViewProps) {
   const [loading, setLoading] = useState(true);
   const [entities, setEntities] = useState<Entity[]>([]);
   const [commitments, setCommitments] = useState<Commitment[]>([]);
   const [documents, setDocuments] = useState<DocumentSummary[]>([]);
   const [exchanges, setExchanges] = useState<ExchangeDraft[]>([]);
+  const [unreadSummary, setUnreadSummary] = useState<InboxItem | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -72,6 +92,25 @@ export function WorkspaceView({
       active = false;
     };
   }, [workspace, refreshTick]);
+
+  useEffect(() => {
+    let active = true;
+    eventClient
+      .inbox()
+      .then((box) => {
+        if (!active) return;
+        const latestUnread = (box.items ?? []).find(
+          (item) => isSummaryItem(item) && item.readAt === 0,
+        );
+        setUnreadSummary(latestUnread ?? null);
+      })
+      .catch(() => {
+        if (active) setUnreadSummary(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [eventClient, eventsTick, refreshTick]);
 
   const entityMap = useMemo(() => {
     const map = new Map<string, Entity>();
@@ -128,6 +167,36 @@ export function WorkspaceView({
 
   return (
     <>
+      {unreadSummary && (
+        <RecoveryDigestCard
+          summary={unreadSummary}
+          eventClient={eventClient}
+          eventsTick={eventsTick}
+          compactMode
+          onMarkRead={async (id) => {
+            await eventClient.markRead(id);
+            setUnreadSummary(null);
+            onEventsMutated();
+          }}
+          onNavigate={onNavigate}
+          onOpenSubject={(subjectType, subjectId) => {
+            void openVerifiedSubject(
+              workspace,
+              subjectType,
+              subjectId,
+              onNavigate,
+              (msg) => {
+                onToast?.({
+                  title: "无法打开关联对象",
+                  detail: msg,
+                  tone: "error",
+                });
+              },
+            );
+          }}
+        />
+      )}
+
       <section
         className="cd-island cd-island--hero"
         aria-labelledby="ws-hero-title"

@@ -3,7 +3,8 @@ import type {
   Entity,
   ExchangeDraft,
 } from "../../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
-import { PlusIcon, SparklesIcon } from "../../components/Icons";
+import { HistoryIcon, PlusIcon, SparklesIcon } from "../../components/Icons";
+import type { EventClient, Organization } from "../../services/eventClient";
 import {
   byteRangeToCharRange,
   emptyRef,
@@ -25,13 +26,17 @@ interface ExchangesPanelProps {
   entities: Entity[];
   exchanges: ExchangeDraft[];
   workspace: WorkspaceClient;
+  eventClient?: EventClient;
+  eventsTick?: number;
   initialCompose?: boolean;
   highlightAnchor?: ExchangeAnchorHighlight | null;
   canRunAgent: boolean;
   onSelectEntity: (entityId: string) => void;
   onFocusExchange: (exchange: ExchangeDraft) => void;
   onExtractProposals: (exchange: ExchangeDraft) => void;
+  onOpenTimeline?: (exchangeId: string) => void;
   onMutated: () => void;
+  onEventsMutated?: () => void;
   onToast?: (toast: {
     title: string;
     detail?: string;
@@ -44,13 +49,17 @@ export function ExchangesPanel({
   entities,
   exchanges,
   workspace,
+  eventClient,
+  eventsTick = 0,
   initialCompose = false,
   highlightAnchor,
   canRunAgent,
   onSelectEntity,
   onFocusExchange,
   onExtractProposals,
+  onOpenTimeline,
   onMutated,
+  onEventsMutated,
   onToast,
 }: ExchangesPanelProps) {
   const [composeOpen, setComposeOpen] = useState(initialCompose);
@@ -67,7 +76,67 @@ export function ExchangesPanel({
   const [formError, setFormError] = useState("");
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const [flashingId, setFlashingId] = useState<string | null>(null);
+  const [orgByExchange, setOrgByExchange] = useState<
+    Record<string, Organization>
+  >({});
+  const [togglingOrgId, setTogglingOrgId] = useState<string | null>(null);
   const cardRefs = useRef<Record<string, HTMLElement | null>>({});
+
+  useEffect(() => {
+    if (!eventClient || exchanges.length === 0) return;
+    let active = true;
+    Promise.all(
+      exchanges.map(async (ex) => {
+        try {
+          const org = await eventClient.organization(ex.ref.id);
+          return [ex.ref.id, org] as const;
+        } catch {
+          return null;
+        }
+      }),
+    ).then((entries) => {
+      if (!active) return;
+      const next: Record<string, Organization> = {};
+      for (const pair of entries) {
+        if (pair) next[pair[0]] = pair[1];
+      }
+      setOrgByExchange(next);
+    });
+    return () => {
+      active = false;
+    };
+  }, [eventClient, exchanges, eventsTick]);
+
+  const handleTogglePending = async (exId: string, nextPending: boolean) => {
+    if (!eventClient || togglingOrgId) return;
+    const expected = orgByExchange[exId];
+    if (!expected) return;
+    setTogglingOrgId(exId);
+    try {
+      await eventClient.setPending(exId, expected, nextPending);
+      const fresh = await eventClient.organization(exId);
+      setOrgByExchange((prev) => ({ ...prev, [exId]: fresh }));
+      onEventsMutated?.();
+      onToast?.({
+        title: nextPending ? "已标记为待整理交流" : "已标记为已整理",
+        tone: "ok",
+      });
+    } catch (err) {
+      try {
+        const fresh = await eventClient.organization(exId);
+        setOrgByExchange((prev) => ({ ...prev, [exId]: fresh }));
+      } catch {
+        // ignore refresh error
+      }
+      onToast?.({
+        title: "更新整理状态失败",
+        detail: errorMessage(err),
+        tone: "error",
+      });
+    } finally {
+      setTogglingOrgId(null);
+    }
+  };
 
   useEffect(() => {
     if (initialCompose) {
@@ -338,6 +407,12 @@ export function ExchangesPanel({
                     </span>
                     {ex.context && <span>· {ex.context}</span>}
                     <span className="cd-mono">rev {ex.ref.revision}</span>
+                    {(() => {
+                      const org = orgByExchange[ex.ref.id];
+                      return org && org.pendingRevision > org.organizedRevision ? (
+                        <span className="cd-badge cd-badge--warn">待整理</span>
+                      ) : null;
+                    })()}
                   </div>
                 </div>
 
@@ -395,6 +470,36 @@ export function ExchangesPanel({
                 >
                   {isExpanded ? "收起正文" : "展开全文"}
                 </button>
+                {onOpenTimeline && (
+                  <button
+                    type="button"
+                    className="cd-btn cd-btn--ghost cd-btn--sm cd-btn--has-icon"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenTimeline(ex.ref.id);
+                    }}
+                  >
+                    <HistoryIcon size={13} />
+                    <span>查看提醒脉络</span>
+                  </button>
+                )}
+                {eventClient && orgByExchange[ex.ref.id] && (() => {
+                  const org = orgByExchange[ex.ref.id];
+                  const isPending = org.pendingRevision > org.organizedRevision;
+                  return (
+                    <button
+                      type="button"
+                      className="cd-btn cd-btn--ghost cd-btn--sm"
+                      disabled={togglingOrgId === ex.ref.id}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handleTogglePending(ex.ref.id, !isPending);
+                      }}
+                    >
+                      {isPending ? "标记已整理" : "标记待整理"}
+                    </button>
+                  );
+                })()}
               </div>
             </article>
           );

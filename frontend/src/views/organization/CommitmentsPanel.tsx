@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   Commitment,
   Entity,
   Evidence,
   ExchangeDraft,
 } from "../../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
-import { PlusIcon } from "../../components/Icons";
+import { HistoryIcon, PlusIcon } from "../../components/Icons";
 import {
   daysOverdue,
   emptyRef,
@@ -17,13 +17,20 @@ import {
 } from "../../services/workspaceClient";
 import { labelCommitmentStatus } from "./orgLabels";
 
+export interface CommitmentHighlight {
+  commitmentId: string;
+  nonce: number;
+}
+
 interface CommitmentsPanelProps {
   entity: Entity;
   entities: Entity[];
   exchanges: ExchangeDraft[];
   workspace: WorkspaceClient;
   refreshTick: number;
+  highlightCommitment?: CommitmentHighlight | null;
   onLocateEvidence: (ev: Evidence) => void;
+  onOpenTimeline?: (commitmentId: string) => void;
   onMutated: () => void;
   onToast?: (toast: {
     title: string;
@@ -41,7 +48,9 @@ export function CommitmentsPanel({
   exchanges,
   workspace,
   refreshTick,
+  highlightCommitment,
   onLocateEvidence,
+  onOpenTimeline,
   onMutated,
   onToast,
 }: CommitmentsPanelProps) {
@@ -49,6 +58,8 @@ export function CommitmentsPanel({
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("open");
   const [commitments, setCommitments] = useState<Commitment[]>([]);
   const [loading, setLoading] = useState(true);
+  const [flashingId, setFlashingId] = useState<string | null>(null);
+  const cardRefs = useRef<Record<string, HTMLElement | null>>({});
 
   // Composer
   const [composeOpen, setComposeOpen] = useState(false);
@@ -110,6 +121,45 @@ export function CommitmentsPanel({
     }
     return commitments.filter((c) => c.status === statusFilter);
   }, [commitments, statusFilter]);
+
+  useEffect(() => {
+    if (!highlightCommitment) return;
+    const targetId = highlightCommitment.commitmentId;
+    const present = filtered.some((c) => c.ref.id === targetId);
+    if (!present) {
+      let active = true;
+      workspace
+        .getCommitment(targetId)
+        .then((target) => {
+          if (!active) return;
+          setDirection("all");
+          if (
+            target.status === "agreed" ||
+            target.status === "tentative" ||
+            target.status === "fulfilled" ||
+            target.status === "cancelled"
+          ) {
+            setStatusFilter(target.status);
+          }
+        })
+        .catch(() => undefined);
+      return () => {
+        active = false;
+      };
+    }
+    setFlashingId(targetId);
+    const raf = window.requestAnimationFrame(() => {
+      cardRefs.current[targetId]?.scrollIntoView?.({
+        behavior: "smooth",
+        block: "center",
+      });
+    });
+    const timer = window.setTimeout(() => setFlashingId(null), 1300);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.clearTimeout(timer);
+    };
+  }, [highlightCommitment, filtered, workspace]);
 
   const handleCreate = async () => {
     setFormError("");
@@ -441,13 +491,16 @@ export function CommitmentsPanel({
           return (
             <article
               key={c.ref.id}
+              ref={(node) => {
+                cardRefs.current[c.ref.id] = node;
+              }}
               className={`cd-commitment-card ${
                 isTentative
                   ? "cd-commitment-card--tentative"
                   : isAgreed
                     ? "cd-commitment-card--agreed"
                     : "cd-commitment-card--closed"
-              }`}
+              } ${flashingId === c.ref.id ? "is-flashing" : ""}`}
             >
               <div className="cd-claim-row-top">
                 <div className="cd-claim-semantic">
@@ -504,6 +557,16 @@ export function CommitmentsPanel({
                     onClick={() => void handleOpenEvidence(c.evidenceId)}
                   >
                     来源证据
+                  </button>
+                )}
+                {onOpenTimeline && (
+                  <button
+                    type="button"
+                    className="cd-trace-chip"
+                    onClick={() => onOpenTimeline(c.ref.id)}
+                  >
+                    <HistoryIcon size={12} />
+                    <span>提醒脉络</span>
                   </button>
                 )}
 

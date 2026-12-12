@@ -18,6 +18,7 @@ type ExchangeDraft struct {
 }
 
 func (s *Service) SaveExchange(draft ExchangeDraft) (out ExchangeDraft, err error) {
+	defer s.signalReminder()
 	err = s.transaction(func(tx *sql.Tx) error {
 		if !required(draft.Title, 512) || len(draft.Body) > MaxMarkdown || len(draft.Context) > 4096 || len(draft.Participants) == 0 || len(draft.Participants) > 100 {
 			return errors.New("invalid exchange title, content or participants")

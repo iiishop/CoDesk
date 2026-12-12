@@ -25,12 +25,20 @@ type Ref struct {
 }
 
 type Service struct {
-	ctx context.Context
-	db  *store.DB
+	ctx            context.Context
+	db             *store.DB
+	reminderChange func()
 }
 
 func New(ctx context.Context, db *store.DB) *Service { return &Service{ctx: ctx, db: db} }
 
+// OnReminderChange is installed once before the desktop starts.
+func OnReminderChange(s *Service, signal func()) { s.reminderChange = signal }
+func (s *Service) signalReminder() {
+	if s.reminderChange != nil {
+		s.reminderChange()
+	}
+}
 func now() string { return time.Now().UTC().Format(timestamp) }
 
 func date(raw string, fallback string) (string, error) {
@@ -102,6 +110,7 @@ func (s *Service) next(tx *sql.Tx, ref Ref, kind string) (Ref, error) {
 }
 
 func (s *Service) DeleteObject(ref Ref) error {
+	defer s.signalReminder()
 	return s.transaction(func(tx *sql.Tx) error {
 		if err := s.check(tx, ref); err != nil {
 			return err
