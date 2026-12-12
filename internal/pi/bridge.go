@@ -262,6 +262,11 @@ func (b *Bridge) call(ctx context.Context, method string, params *reference, res
 			if response.Error.Code == -32001 {
 				return ErrStaleRevision
 			}
+			// A model.test error reply proves the host was reachable. Keep
+			// provider failures distinct from the local disconnect path.
+			if method == "model.test" {
+				return errors.New(response.Error.Message)
+			}
 			return fmt.Errorf("Pi sidecar: %s", response.Error.Message)
 		}
 		if result != nil {

@@ -1,7 +1,7 @@
 import { Console } from "node:console";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { runModel } from "./model.mjs";
+import { ModelHTTPError, runModel } from "./model.mjs";
 
 globalThis.console = new Console(process.stderr);
 const { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } =
@@ -111,10 +111,20 @@ async function handle(method, params) {
 }
 
 function safeModelError(error) {
+  if (error instanceof ModelHTTPError && Number.isInteger(error.status) &&
+      error.status >= 400 && error.status <= 599) {
+    const status = error.status;
+    const reasons = {
+      401: "model provider rejected the API key or permissions",
+      403: "model provider rejected the API key or permissions",
+      404: "model or API endpoint was not found",
+      429: "model provider is rate limited or has insufficient quota",
+    };
+    return `HTTP ${status}: ${reasons[status] ?? "model request failed"}`;
+  }
   const message = String(error?.message);
   const allowed = [
-    "stale revision", "model provider rejected the API key or permissions", "model or API endpoint was not found",
-    "model provider is rate limited or has insufficient quota", "model request timed out",
+    "stale revision", "model request timed out",
     "model response exceeded the output limit", "model response was empty or invalid",
   ];
   return allowed.includes(message) ? message : "model request failed; check the endpoint, model and network";
