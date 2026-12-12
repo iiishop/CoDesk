@@ -3,6 +3,8 @@ package update
 import (
 	"context"
 	"errors"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -68,5 +70,26 @@ func TestPortableTransactionRestoresOriginalAfterFailedReady(t *testing.T) {
 				t.Fatalf("%q, %v", got, err)
 			}
 		})
+	}
+}
+
+type offlineTransport struct{}
+
+func (offlineTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, &net.DNSError{Err: "network unreachable", Name: "updates.example", IsTemporary: true}
+}
+
+func TestStartupCheckKeepsOfflineWorkspaceQuiet(t *testing.T) {
+	m := New(t.TempDir(), "1.0.0", false, &http.Client{Transport: offlineTransport{}})
+	m.platform = "windows-x64"
+	m.api = "https://updates.example"
+	if err := m.CheckAtStartup(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.Snapshot(); got.Phase != "idle" || got.Message != "" {
+		t.Fatalf("automatic check showed an error: %#v", got)
+	}
+	if err := m.Check(context.Background()); err == nil || m.Snapshot().Phase != "failed" {
+		t.Fatalf("explicit check lost failure: %v, %#v", err, m.Snapshot())
 	}
 }

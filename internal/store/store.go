@@ -6,6 +6,9 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"net/url"
+	"path/filepath"
+	"strings"
 
 	_ "modernc.org/sqlite"
 )
@@ -13,14 +16,30 @@ import (
 //go:embed migrations/001-initial.sql
 var initial string
 
-var migrations = []string{initial}
+//go:embed migrations/002-workspace.sql
+var workspace string
+
+var migrations = []string{initial, workspace}
 
 const Filename = "workspace.sqlite"
 
 type DB struct{ *sql.DB }
 
 func Open(ctx context.Context, path string) (*DB, error) {
-	db, err := sql.Open("sqlite", path)
+	dsn := "file::memory:"
+	if path != ":memory:" {
+		absolute, err := filepath.Abs(path)
+		if err != nil {
+			return nil, err
+		}
+		slashPath := filepath.ToSlash(absolute)
+		if !strings.HasPrefix(slashPath, "/") {
+			slashPath = "/" + slashPath
+		}
+		uri := url.URL{Scheme: "file", Path: slashPath}
+		dsn = uri.String()
+	}
+	db, err := sql.Open("sqlite", dsn+"?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=secure_delete(1)")
 	if err != nil {
 		return nil, err
 	}
@@ -34,9 +53,6 @@ func Open(ctx context.Context, path string) (*DB, error) {
 }
 
 func (db *DB) migrate(ctx context.Context) error {
-	if _, err := db.ExecContext(ctx, "PRAGMA busy_timeout = 5000"); err != nil {
-		return err
-	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -96,6 +112,12 @@ func (db *DB) Get(ctx context.Context, key string) (string, error) {
 }
 
 func (db *DB) Set(ctx context.Context, key, value string) error {
+	return SetSetting(ctx, db.DB, key, value)
+}
+
+func SetSetting(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, key, value string) error {
 	_, err := db.ExecContext(ctx, "INSERT INTO settings VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", key, value)
 	return err
 }

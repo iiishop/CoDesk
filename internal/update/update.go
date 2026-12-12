@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -130,6 +131,14 @@ func (m *Manager) beginCheck(parent context.Context) (context.Context, bool, err
 }
 
 func (m *Manager) Check(parent context.Context) error {
+	return m.check(parent, false)
+}
+
+func (m *Manager) CheckAtStartup(parent context.Context) error {
+	return m.check(parent, true)
+}
+
+func (m *Manager) check(parent context.Context, background bool) error {
 	ctx, preview, err := m.beginCheck(parent)
 	if err != nil {
 		return err
@@ -163,6 +172,12 @@ func (m *Manager) Check(parent context.Context) error {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	var transportError *url.Error
+	if background && ctx.Err() == nil && errors.As(err, &transportError) {
+		_ = m.finish(ctx, nil)
+		m.state = Snapshot{Phase: "idle"}
+		return nil
+	}
 	if err = m.finish(ctx, err); err != nil {
 		return err
 	}

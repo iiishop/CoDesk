@@ -1,0 +1,240 @@
+package workspace
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"testing"
+
+	"github.com/iiishop/CoDesk/internal/store"
+)
+
+func testWorkspace(t *testing.T) *Service {
+	t.Helper()
+	db, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "workspace.sqlite"))
+	must(t, err)
+	t.Cleanup(func() { db.Close() })
+	return New(context.Background(), db)
+}
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMarkdownSearchVersionsAndDelete(t *testing.T) {
+	s := testWorkspace(t)
+	doc, err := s.SaveDocument(DocumentDraft{Title: "Plans", Markdown: "机器人定位 and roadmap"})
+	must(t, err)
+	for _, query := range []string{"定位", "机器人", "ROADMAP"} {
+		hits, err := s.Search(query)
+		must(t, err)
+		if len(hits) != 1 || hits[0].Ref.ID != doc.Ref.ID {
+			t.Fatalf("%q: %#v", query, hits)
+		}
+	}
+	second, err := s.SaveDocument(DocumentDraft{Ref: doc.Ref, Title: "Plans", Markdown: "第二版"})
+	must(t, err)
+	_, err = s.SaveDocument(DocumentDraft{Ref: doc.Ref, Title: "Stale"})
+	if !errors.Is(err, ErrConflict) {
+		t.Fatalf("stale write: %v", err)
+	}
+	history, err := s.DocumentHistory(doc.Ref.ID)
+	must(t, err)
+	if len(history) != 2 || history[1] != doc {
+		t.Fatalf("history: %#v", history)
+	}
+	must(t, s.DeleteObject(second.Ref))
+	must(t, s.RebuildSearch())
+	for _, query := range []string{"Plans", "定位", "第二"} {
+		hits, err := s.Search(query)
+		must(t, err)
+		if len(hits) != 0 {
+			t.Fatalf("deleted content for %q: %#v", query, hits)
+		}
+	}
+}
+
+func TestOrganizationAsOfBothClocks(t *testing.T) {
+	s := testWorkspace(t)
+	person, err := s.SaveEntity(EntityDraft{Kind: "person", Name: "Dana"})
+	must(t, err)
+	boss, err := s.SaveEntity(EntityDraft{Kind: "person", Name: "Lee"})
+	must(t, err)
+	next, err := s.SaveEntity(EntityDraft{Kind: "person", Name: "New manager"})
+	must(t, err)
+	project, err := s.SaveEntity(EntityDraft{Kind: "project", Name: "Kit"})
+	must(t, err)
+	e, err := s.SaveExchange(ExchangeDraft{Title: "Interview", Body: "Lee manages Dana", Participants: []string{person.Ref.ID, boss.Ref.ID}})
+	must(t, err)
+	from, change := "2026-01-01T00:00:00Z", "2026-02-01T00:00:00Z"
+	draft := ClaimDraft{SubjectID: person.Ref.ID, ObjectID: boss.Ref.ID, Predicate: "reports_to", Layer: "fact", Status: "confirmed", ValidFrom: from, Evidence: []EvidenceAnchor{{Source: e.Ref, Quote: "Lee manages Dana"}}}
+	first, err := s.SaveClaim(draft)
+	must(t, err)
+	collaboration := draft
+	collaboration.Predicate, collaboration.ProjectID = "collaborates_with", project.Ref.ID
+	collaboration.ValidTo = "2026-04-01T00:00:00Z"
+	_, err = s.SaveClaim(collaboration)
+	must(t, err)
+	draft.ObjectID, draft.ValidFrom, draft.Supersedes, draft.ReplaceMode = next.Ref.ID, change, first.Ref, "transition"
+	replacement, err := s.SaveClaim(draft)
+	must(t, err)
+	for _, test := range []struct{ valid, known, want string }{
+		{from, "", boss.Ref.ID}, {change, "", next.Ref.ID}, {change, first.RecordedAt, boss.Ref.ID},
+	} {
+		list, err := s.ClaimTimeline(ClaimQuery{EntityID: person.Ref.ID, Predicate: "reports_to", ValidAt: test.valid, KnownAt: test.known})
+		must(t, err)
+		if len(list) != 1 || list[0].ObjectID != test.want {
+			t.Fatalf("timeline %+v, replacement %s, got %#v", test, replacement.Ref.ID, list)
+		}
+	}
+	list, err := s.ClaimTimeline(ClaimQuery{EntityID: person.Ref.ID, Predicate: "collaborates_with", ValidAt: change})
+	must(t, err)
+	if len(list) != 1 || list[0].ObjectID != boss.Ref.ID {
+		t.Fatalf("collaboration changed: %#v", list)
+	}
+}
+
+func TestEntityMergeAliasesAndStableLinks(t *testing.T) {
+	s := testWorkspace(t)
+	person, err := s.SaveEntity(EntityDraft{Kind: "person", Name: "小李", Aliases: []Alias{{Text: "Lee Old Alias"}}})
+	must(t, err)
+	duplicate, err := s.SaveEntity(EntityDraft{Kind: "person", Name: "李明"})
+	must(t, err)
+	sameName, err := s.SaveEntity(EntityDraft{Kind: "person", Name: "李明"})
+	must(t, err)
+	if sameName.Ref.ID == duplicate.Ref.ID {
+		t.Fatal("same names merged automatically")
+	}
+	doc, err := s.ImportMarkdown(MarkdownFile{Filename: "minutes.md", Markdown: "# 交流\r\n"})
+	must(t, err)
+	if _, err = s.LinkObjects(LinkDraft{Source: doc.Ref, Target: person.Ref, Role: "mentions"}); err != nil {
+		t.Fatal(err)
+	}
+	renamed, err := s.SaveEntity(EntityDraft{Ref: person.Ref, Kind: "person", Name: "李同学"})
+	must(t, err)
+	for _, query := range []string{"Lee Old", "小李"} {
+		hits, err := s.Search(query)
+		must(t, err)
+		if len(hits) != 1 || hits[0].Ref != renamed.Ref {
+			t.Fatalf("alias %q: %#v", query, hits)
+		}
+	}
+	_, err = s.LinkObjects(LinkDraft{Source: doc.Ref, Target: person.Ref, Role: "mentions"})
+	if !errors.Is(err, ErrConflict) {
+		t.Fatalf("stale link: %v", err)
+	}
+	_, err = s.LinkObjects(LinkDraft{Source: doc.Ref, Target: Ref{Kind: "entity", ID: "missing", Revision: 1}, Role: "mentions"})
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("dangling link: %v", err)
+	}
+	merged, err := s.MergeEntities(renamed.Ref, duplicate.Ref)
+	must(t, err)
+	resolved, err := s.ResolveEntity(person.Ref.ID)
+	must(t, err)
+	if resolved.Ref != merged.Ref {
+		t.Fatalf("redirect: %#v", resolved)
+	}
+	if _, err = s.MergeEntities(merged.Ref, Ref{Kind: "entity", ID: renamed.Ref.ID, Revision: renamed.Ref.Revision + 1}); err == nil {
+		t.Fatal("reverse merge would create cycle")
+	}
+	links, err := s.ListLinks("entity", merged.Ref.ID)
+	must(t, err)
+	if len(links) != 1 || links[0].Target.ID != person.Ref.ID {
+		t.Fatalf("stable links: %#v", links)
+	}
+	hits, err := s.Search("Lee Old")
+	must(t, err)
+	if len(hits) != 1 || hits[0].Ref != resolved.Ref {
+		t.Fatalf("alias redirect: %#v", hits)
+	}
+	file, err := s.ExportMarkdown(doc.Ref.ID, 0)
+	must(t, err)
+	if file.Filename != "minutes.md" || file.Markdown != doc.Markdown {
+		t.Fatalf("export: %#v", file)
+	}
+}
+
+func TestInvalidatingInferencePreservesObservation(t *testing.T) {
+	s := testWorkspace(t)
+	person, err := s.SaveEntity(EntityDraft{Kind: "person", Name: "A"})
+	must(t, err)
+	entity, err := s.SaveEntity(EntityDraft{Kind: "topic", Name: "B"})
+	must(t, err)
+	doc, err := s.SaveDocument(DocumentDraft{Title: "Notes", Markdown: "A discussed B."})
+	must(t, err)
+	base := ClaimDraft{SubjectID: person.Ref.ID, ObjectID: entity.Ref.ID, Predicate: "knows_about", Layer: "observation", Status: "confirmed",
+		Evidence: []EvidenceAnchor{{Source: doc.Ref, Quote: "A discussed B."}}}
+	observation, err := s.SaveClaim(base)
+	must(t, err)
+	base.Layer = "inference"
+	guess, err := s.SaveClaim(base)
+	must(t, err)
+	base.Status, base.Supersedes, base.ReplaceMode = "rejected", guess.Ref, "correction"
+	_, err = s.SaveClaim(base)
+	must(t, err)
+	after, err := s.ClaimTimeline(ClaimQuery{EntityID: person.Ref.ID, IncludeHistory: true})
+	must(t, err)
+	if len(after) != 3 || after[1].Ref.ID != guess.Ref.ID || after[1].Status != "superseded" ||
+		after[2].Ref.ID != observation.Ref.ID || after[2].Status != "confirmed" {
+		t.Fatalf("after: %#v", after)
+	}
+	before, err := s.ClaimTimeline(ClaimQuery{EntityID: person.Ref.ID, IncludeHistory: true, KnownAt: guess.RecordedAt})
+	must(t, err)
+	if len(before) != 2 || before[0].Status != "confirmed" || before[0].Layer != "inference" {
+		t.Fatalf("known beforehand: %#v", before)
+	}
+	anchor, err := s.GetEvidence(observation.EvidenceRefs[0].ID)
+	must(t, err)
+	if anchor.Quote != "A discussed B." {
+		t.Fatalf("anchor: %#v", anchor)
+	}
+	must(t, s.DeleteObject(doc.Ref))
+	_, err = s.GetEvidence(observation.EvidenceRefs[0].ID)
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("deleted evidence leaked: %v", err)
+	}
+}
+
+func TestCommitmentDirectionsExcludeTentativeFromOverdue(t *testing.T) {
+	s := testWorkspace(t)
+	me, err := s.SaveEntity(EntityDraft{Kind: "person", Name: "Me"})
+	must(t, err)
+	peer, err := s.SaveEntity(EntityDraft{Kind: "person", Name: "Peer"})
+	must(t, err)
+	out, err := s.SaveCommitment(CommitmentDraft{PromisorID: me.Ref.ID, PromiseeID: peer.Ref.ID, Body: "Ship agreed", Status: "agreed", DueAt: "2026-10-01T00:00:00Z"})
+	must(t, err)
+	in, err := s.SaveCommitment(CommitmentDraft{PromisorID: peer.Ref.ID, PromiseeID: me.Ref.ID, Body: "Maybe send data", Status: "tentative", DueAt: "2026-10-01T00:00:00Z"})
+	must(t, err)
+	for _, tc := range []struct {
+		query CommitmentQuery
+		want  []Ref
+	}{
+		{CommitmentQuery{PersonID: me.Ref.ID, Direction: "outgoing"}, []Ref{out.Ref}},
+		{CommitmentQuery{PersonID: me.Ref.ID, Direction: "incoming"}, []Ref{in.Ref}},
+		{CommitmentQuery{PersonID: me.Ref.ID, OverdueAt: "2026-11-01T00:00:00Z"}, []Ref{out.Ref}},
+	} {
+		results, err := s.ListCommitments(tc.query)
+		must(t, err)
+		if len(results) != 1 || results[0].Ref != tc.want[0] {
+			t.Fatalf("%#v: %#v", tc.query, results)
+		}
+	}
+	doc, err := s.SaveDocument(DocumentDraft{Title: "Work item", Markdown: "Work completed."})
+	must(t, err)
+	_, err = s.LinkObjects(LinkDraft{Source: out.Ref, Target: doc.Ref, Role: "related"})
+	must(t, err)
+	_, err = s.SaveDocument(DocumentDraft{Ref: doc.Ref, Title: doc.Title, Markdown: "Work independently marked done."})
+	must(t, err)
+	got, err := s.GetCommitment(out.Ref.ID)
+	must(t, err)
+	if got.Status != "agreed" || got.Ref != out.Ref {
+		t.Fatalf("linked edit altered commitment: %#v", got)
+	}
+	got.Status = "fulfilled"
+	if _, err = s.SaveCommitment(got.CommitmentDraft); err == nil {
+		t.Fatal("fulfilled commitment without completion evidence")
+	}
+}

@@ -1,15 +1,16 @@
 import { Console } from "node:console";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
+import { runModel } from "./model.mjs";
 
 globalThis.console = new Console(process.stderr);
-const { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager } =
+const { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } =
   await import("@earendil-works/pi-coding-agent");
 
 const cwd = await mkdtemp(join(process.cwd(), "host-"));
 const sessions = new Map();
 const pending = new Map();
-const maxFrame = 65536;
+const maxFrame = 256 * 1024;
 let sequence = 0;
 const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
 
@@ -29,7 +30,18 @@ function authority(params) {
 }
 
 async function handle(method, params) {
-  if (method === "ping") return { protocol: 1, sdk: "pi" };
+  if (method === "ping") return { protocol: 2, sdk: "pi" };
+  if (method === "model.test") return await runModel(ModelRuntime, params?.model, null, true);
+  if (method === "model.run") {
+    const { session, revision, epoch, prompt, model } = params ?? {};
+    const ref = { session, revision, epoch };
+    if (!prompt || !await authority(ref)) {
+      throw Object.assign(new Error("stale revision"), { code: -32001 });
+    }
+    const text = await runModel(ModelRuntime, model, prompt, false);
+    if (!await authority(ref)) throw Object.assign(new Error("stale revision"), { code: -32001 });
+    return text;
+  }
   if (!["session.open", "session.abort"].includes(method)) {
     throw Object.assign(new Error("unknown method"), { code: -32601 });
   }
@@ -79,6 +91,16 @@ async function handle(method, params) {
   return true;
 }
 
+function safeModelError(error) {
+  const message = String(error?.message);
+  const allowed = [
+    "stale revision", "model provider rejected the API key or permissions", "model or API endpoint was not found",
+    "model provider is rate limited or has insufficient quota", "model request timed out",
+    "model response exceeded the output limit", "model response was empty or invalid",
+  ];
+  return allowed.includes(message) ? message : "model request failed; check the endpoint, model and network";
+}
+
 let queue = Promise.resolve();
 function dispatch(line) {
   const request = JSON.parse(line);
@@ -96,7 +118,7 @@ function dispatch(line) {
     try {
       send({ id, result: await handle(method, params) });
     } catch (error) {
-      send({ id, error: { code: error.code ?? -32000, message: String(error.message) } });
+      send({ id, error: { code: error.code ?? -32000, message: method.startsWith("model.") ? safeModelError(error) : String(error.message) } });
     }
   };
   if (method === "ping") void run();
