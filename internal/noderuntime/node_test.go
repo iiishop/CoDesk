@@ -4,6 +4,8 @@ import (
 	"context"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -31,6 +33,22 @@ func TestNodeVersionFloor(t *testing.T) {
 	for version, want := range map[string]bool{"v22.18.9": false, "v22.19.0": true, "v24.24.0": true, "v26.8.2": true, "v25.9.0": false, "v24.0.0-rc.1": false} {
 		if got := supported(version); got != want {
 			t.Errorf("%s: %v", version, got)
+		}
+	}
+}
+
+func TestProxyEnvironment(t *testing.T) {
+	t.Setenv("OPENAI_API_KEY", "forbidden")
+	t.Setenv("NODE_OPTIONS", "forbidden")
+	for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy"} {
+		t.Setenv(key, "proxy-fixture")
+		if !slices.Contains(Environment(), key+"=proxy-fixture") {
+			t.Errorf("missing %s", key)
+		}
+	}
+	for _, v := range Environment() {
+		if strings.HasSuffix(v, "=forbidden") {
+			t.Fatal("unexpected credential or injection variable")
 		}
 	}
 }

@@ -85,6 +85,8 @@ type Host struct {
 	native                        *notifications.NotificationService
 	trayCount                     chan int64
 	helperDone                    chan struct{}
+	trayChanged                   func()
+	stopHelper                    context.CancelFunc
 	attached                      atomic.Bool
 }
 
@@ -138,9 +140,27 @@ func (h *Host) Configure(o *application.Options, smoke bool) {
 func (h *Host) Attach(app *application.App, w *application.WebviewWindow, smoke bool) {
 	h.app, h.window = app, w
 	h.attached.Store(true)
+	h.trayChanged = func() { app.Event.Emit("codesk:tray") }
 	if !smoke && runtime.GOOS == "windows" {
 		h.helperDone = make(chan struct{})
-		go func() { defer close(h.helperDone); h.helper() }()
+		ctx, cancel := context.WithCancel(app.Context())
+		h.stopHelper = cancel
+		started := make(chan struct{}, 1)
+		app.Event.OnApplicationEvent(we.Common.ApplicationStarted, func(*application.ApplicationEvent) {
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+		})
+		go func() {
+			defer close(h.helperDone)
+			select {
+			case <-ctx.Done():
+				return
+			case <-started:
+				h.helper(ctx)
+			}
+		}()
 	}
 	app.OnShutdown(func() {
 		h.exiting()
@@ -300,6 +320,7 @@ func (h *Host) send(id string, count int) (code string) {
 func (h *Host) Close() {
 	h.exiting()
 	if h.helperDone != nil {
+		h.stopHelper()
 		select {
 		case <-h.helperDone:
 		case <-time.After(2 * time.Second):

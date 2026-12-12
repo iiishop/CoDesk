@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/iiishop/CoDesk/internal/events"
@@ -78,5 +79,23 @@ func TestInitFailureLedger(t *testing.T) {
 	chain, err := h.api.Trace(list[0].ID)
 	if err != nil || len(chain.Deliveries) != 1 || chain.Deliveries[0].ErrorCode != "init_failed" || len(chain.Items) != 0 {
 		t.Fatal(chain, err)
+	}
+}
+
+func TestTrayTransitions(t *testing.T) {
+	h := newHost(nil)
+	h.resident.Store(true)
+	var got []string
+	h.trayChanged = func() { got = append(got, h.api.Channels().Tray) }
+	for _, v := range []string{"lost", "ready", "ready", "lost", "lost", "ready"} {
+		h.action(v)
+	}
+	if !slices.Equal(got, []string{"ready", "unavailable", "ready"}) || !h.hide() {
+		t.Fatal(got)
+	}
+	h.exiting()
+	h.action("lost")
+	if h.hide() || len(got) != 3 {
+		t.Fatal("shutdown intercepted")
 	}
 }

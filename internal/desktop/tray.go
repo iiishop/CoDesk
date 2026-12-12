@@ -2,18 +2,17 @@ package desktop
 
 import (
 	"bufio"
+	"context"
 	_ "embed"
 	"errors"
 	"fmt"
 	"log"
 	"os"
-	"os/exec"
-	"strconv"
 	"strings"
 	"time"
 
+	"github.com/iiishop/CoDesk/internal/childproc"
 	"github.com/wailsapp/wails/v3/pkg/application"
-	we "github.com/wailsapp/wails/v3/pkg/events"
 )
 
 //go:embed tray.png
@@ -35,11 +34,15 @@ func (h *Host) action(cmd string) {
 		return
 	}
 	switch cmd {
-	case "ready":
-		h.ready.Store(true)
-	case "lost":
-		if h.ready.Swap(false) {
-			h.show()
+	case "ready", "lost":
+		ready := cmd == "ready"
+		if h.ready.Swap(ready) != ready {
+			if !ready {
+				h.show()
+			}
+			if h.trayChanged != nil {
+				h.trayChanged()
+			}
 		}
 	case "show":
 		h.show()
@@ -58,7 +61,7 @@ func (h *Host) startTray() {
 	}()
 
 	_, update := tray(h.app, h.action)
-	h.ready.Store(true)
+	h.action("ready")
 	go func() {
 		for {
 			select {
@@ -74,14 +77,17 @@ func (h *Host) startTray() {
 // Windows Wails fatals on CreateWindowEx failure. The helper owns only the
 // tray, never the data root, update guard, webview, or any service bindings.
 // Both pipes are inherited handles, not a listening port.
-func (h *Host) helper() {
+func (h *Host) helper(ctx context.Context) {
 	exe, err := os.Executable()
 	if err != nil {
 		log.Print(err)
 		return
 	}
-	cmd := exec.CommandContext(h.app.Context(), exe, "--tray-helper")
-	cmd.Stderr = os.Stderr
+	// GUI-subsystem parents need not have a valid stderr handle.
+	// Let os/exec open NUL and explicitly inherit only the two protocol pipes.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := childproc.CommandContext(ctx, exe, "--tray-helper")
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		log.Print(err)
@@ -115,13 +121,20 @@ func (h *Host) helper() {
 			}
 		}
 	}()
+	// If Explorer or the helper UI hangs, EOF must revoke residency.
+	watchdog := time.AfterFunc(20*time.Second, cancel)
+	defer watchdog.Stop()
 	scan := bufio.NewScanner(out)
 	for scan.Scan() {
 		if cmd, ok := strings.CutPrefix(scan.Text(), "codesk-tray "); ok {
+			if cmd == "ready" || cmd == "lost" {
+				watchdog.Reset(20 * time.Second)
+			}
 			h.action(cmd)
 		}
 	}
 	close(done)
+	cancel()
 	h.action("lost")
 	if err := scan.Err(); err != nil {
 		log.Print(err)
@@ -129,50 +142,4 @@ func (h *Host) helper() {
 	if err := cmd.Wait(); err != nil && h.app.Context().Err() == nil {
 		log.Print(err)
 	}
-}
-
-// The public Wails PositionWindow implementation checks Shell_NotifyIconGetRect
-// before setting bounds. Use a nonvisual target so a probe never moves a window.
-type trayProbe struct{ application.Window }
-
-func (trayProbe) Bounds() application.Rect   { return application.Rect{Width: 1, Height: 1} }
-func (trayProbe) SetBounds(application.Rect) {}
-func TrayHelper() error {
-	app := application.New(application.Options{Name: "CoDesk", Windows: application.WindowsOptions{DisableQuitOnLastWindowClosed: true}})
-	action := func(v string) {
-		if _, err := fmt.Fprintln(os.Stdout, "codesk-tray", v); err != nil {
-			log.Print(err)
-			app.Quit()
-		}
-	}
-	t, update := tray(app, action)
-	app.Event.OnApplicationEvent(we.Common.ApplicationStarted, func(*application.ApplicationEvent) {
-		go func() {
-			scan := bufio.NewScanner(os.Stdin)
-			for scan.Scan() {
-				if n, err := strconv.ParseInt(scan.Text(), 10, 64); err == nil {
-					update(n)
-				}
-			}
-			if err := scan.Err(); err != nil {
-				log.Print(err)
-			}
-			app.Quit()
-		}()
-		ticker := time.NewTicker(5 * time.Second)
-		defer ticker.Stop()
-		for {
-			if t.PositionWindow(trayProbe{}, 0) == nil {
-				action("ready")
-			} else {
-				action("lost")
-			}
-			select {
-			case <-app.Context().Done():
-				return
-			case <-ticker.C:
-			}
-		}
-	})
-	return app.Run()
 }

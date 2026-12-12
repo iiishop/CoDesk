@@ -5,12 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
 
+	"github.com/iiishop/CoDesk/internal/childproc"
 	"github.com/iiishop/CoDesk/internal/connector"
 )
 
@@ -49,7 +49,7 @@ func call(c Config, ctx context.Context, dir string, out any, args ...string) er
 	if path == "" {
 		path = "multica"
 	}
-	cmd := exec.CommandContext(ctx, path, append(args, "--output", "json")...)
+	cmd := childproc.CommandContext(ctx, path, append(args, "--output", "json")...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "MULTICA_WORKSPACE_ID="+c.Workspace)
 	cmd.WaitDelay = time.Second

@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/iiishop/CoDesk/internal/transfer"
 )
@@ -64,6 +65,10 @@ func TestInstallerCommitsOnlyVerifiedArchive(t *testing.T) {
 					t.Fatalf("%q, %v", content, err)
 				}
 			case "tampered":
+				var failure *InstallError
+				if !errors.As(err, &failure) || failure.Phase != "verifying" {
+					t.Fatal("wrong checksum stage")
+				}
 				if !errors.Is(err, transfer.ErrChecksum) {
 					t.Fatalf("got %v", err)
 				}
@@ -82,6 +87,54 @@ func TestInstallerCommitsOnlyVerifiedArchive(t *testing.T) {
 			}
 			if len(entries) != want {
 				t.Fatalf("unexpected files: %v", entries)
+			}
+		})
+	}
+}
+
+func TestIdleDownload(t *testing.T) {
+	for _, mode := range []string{"progress", "stall", "cancel"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				for range 6 {
+					fmt.Fprint(w, "a")
+					w.(http.Flusher).Flush()
+					if mode != "progress" {
+						<-r.Context().Done()
+						return
+					}
+					time.Sleep(50 * time.Millisecond)
+				}
+			}))
+			defer server.Close()
+			client := server.Client()
+			client.Transport = idleTransport{client.Transport, 200 * time.Millisecond}
+			dest := filepath.Join(t.TempDir(), "node")
+			err := transfer.Download(ctx, client, server.URL, dest, func(n, _ int64) {
+				if n > 0 && mode == "cancel" {
+					cancel()
+				}
+			})
+			switch mode {
+			case "progress":
+				if err != nil {
+					t.Fatal(err)
+				}
+			case "stall":
+				if !errors.Is(err, errIdle) {
+					t.Fatal(err)
+				}
+			case "cancel":
+				if !errors.Is(err, context.Canceled) {
+					t.Fatal(err)
+				}
+			}
+			if err != nil {
+				if _, e := os.Stat(dest); !errors.Is(e, os.ErrNotExist) {
+					t.Error("partial download retained")
+				}
 			}
 		})
 	}

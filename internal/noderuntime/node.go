@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/iiishop/CoDesk/internal/childproc"
 	"golang.org/x/mod/semver"
 )
 
@@ -70,7 +71,7 @@ func Probe(ctx context.Context, manual, managed string) Status {
 			continue
 		}
 		bounded, cancel := context.WithTimeout(ctx, 2*time.Second)
-		cmd := exec.CommandContext(bounded, candidate.Path, "--version")
+		cmd := childproc.CommandContext(bounded, candidate.Path, "--version")
 		cmd.Env = Environment()
 		output, err := cmd.Output()
 		cancel()
@@ -93,6 +94,7 @@ func Probe(ctx context.Context, manual, managed string) Status {
 // Environment omits Node startup injection, user SDK configuration, and provider credentials.
 func Environment() []string {
 	names := []string{"PATH", "SystemRoot", "WINDIR", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL"}
+	names = append(names, "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy")
 	var allowed []string
 	for _, name := range names {
 		if value, ok := os.LookupEnv(name); ok {
