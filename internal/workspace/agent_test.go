@@ -144,6 +144,26 @@ func TestAgentRealSidecarProposalLoop(t *testing.T) {
 	if _, err = agent.Decide(wrongRevision); !errors.Is(err, ErrConflict) {
 		t.Fatalf("invalid proposal revision: %v", err)
 	}
+	// A refused edit must leave both the proposal and the operation reusable.
+	assertPending := func(p Proposal, want int) {
+		t.Helper()
+		var state string
+		var revision int64
+		var receipts int
+		must(t, s.db.QueryRow("SELECT state,revision,(SELECT count(*) FROM agent_audit WHERE proposal_id=?) FROM agent_proposal WHERE id=?", p.ID, p.ID).Scan(&state, &revision, &receipts))
+		rows, err := s.ListCommitments(CommitmentQuery{})
+		must(t, err)
+		if state != "pending" || revision != p.Revision || receipts != 0 || len(rows) != want {
+			t.Fatalf("refused decision: state=%s revision=%d receipts=%d commitments=%d", state, revision, receipts, len(rows))
+		}
+	}
+	missing := *run.Proposals[0].Commitment
+	missing.Evidence = nil
+	decision.Edit = &ProposalContent{Commitment: &missing}
+	if _, err = agent.Decide(decision); err == nil || !strings.Contains(err.Error(), "evidence-backed commitment") {
+		t.Fatalf("missing proposal evidence: %v", err)
+	}
+	assertPending(run.Proposals[0], 0)
 	edited := *run.Proposals[0].Commitment
 	edited.Body = "Send guide by Friday"
 	decision.Edit = &ProposalContent{Commitment: &edited}
@@ -179,6 +199,13 @@ func TestAgentRealSidecarProposalLoop(t *testing.T) {
 	_, err = agent.Decide(ProposalDecision{ID: stale.Proposals[0].ID, Revision: 1, Decision: "accept", OperationID: "stale"})
 	if !errors.Is(err, ErrConflict) {
 		t.Fatalf("stale source accepted: %v", err)
+	}
+
+	assertPending(stale.Proposals[0], 1)
+	replayed, err = agent.Decide(decision)
+	must(t, err)
+	if replayed.Result != accepted.Result {
+		t.Fatal("source edit invalidated committed receipt")
 	}
 
 	snap, err = agent.SyncContext(PageContext{SchemaVersion: 1, Ref: bo.Ref})

@@ -8,6 +8,7 @@ import commitmentsPanel from "../views/organization/CommitmentsPanel.tsx?raw";
 import documentsView from "../views/DocumentsView.tsx?raw";
 import agentDock from "../components/PersonalAgentDock.tsx?raw";
 import { expect, it, vi } from "vitest";
+import type { ProposalContent } from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
 import { emptyRef } from "../services/workspaceClient";
 import labels from "../views/organization/orgLabels.ts?raw";
 import { createMockWorkspaceClient } from "./mockWorkspaceClient";
@@ -414,3 +415,175 @@ it("checks claim and commitment write options and literal payload fields against
     for (const [, value] of matches) expect(allowed).toContain(value);
   }
 });
+
+const exchange = {
+  ref: { kind: "exchange", id: "ex1", revision: 1 },
+  title: "Plan",
+  body: "Ada will send the guide.",
+  participants: [person.ref.id, other.ref.id],
+  context: "",
+  occurredAt: "",
+};
+const anchor = {
+  ...draft.evidence![0],
+  source: exchange.ref,
+  quote: exchange.body,
+};
+const extraction = {
+  commitment: {
+    ref: emptyRef(),
+    promisorId: person.ref.id,
+    promiseeId: other.ref.id,
+    exchangeId: exchange.ref.id,
+    body: "Send the guide",
+    dueAt: "",
+    status: "agreed",
+    evidence: anchor,
+    completion: null,
+  },
+  claim: {
+    ...first,
+    predicate: "reports_to",
+    objectId: other.ref.id,
+    value: "",
+    evidence: [anchor],
+  },
+} satisfies Required<Pick<ProposalContent, "claim" | "commitment">>;
+
+for (const kind of ["commitment", "claim"] as const) {
+  const content = {
+    document: null,
+    claim: null,
+    commitment: null,
+    [kind]: extraction[kind],
+  };
+  const proposal = {
+    ...content,
+    id: "proposal",
+    kind,
+    state: "pending",
+    result: emptyRef(),
+    revision: 1,
+  };
+  const accept = {
+    id: proposal.id,
+    revision: 1,
+    decision: "accept",
+    operationId: "one",
+    edit: null,
+  };
+  async function generate() {
+    const ws = createMockWorkspaceClient({
+      entities: [person, other],
+      exchanges: [exchange],
+      documents: [{ ...doc, markdown: exchange.body }],
+      activeRun: {
+        id: "extract",
+        generation: 1,
+        revision: 1,
+        kind: "extract",
+        invalidProposals: 0,
+        proposals: [proposal],
+      },
+    });
+    await ws.client.generate(1, "extract");
+    return { ...ws, writes: kind === "claim" ? ws.claims : ws.commitments };
+  }
+  it(`rejects stale ${kind} sources even when the original evidence still exists`, async () => {
+    const { client, writes } = await generate();
+    const v2 = await client.saveExchange({
+      ...exchange,
+      body: exchange.body + " Changed.",
+    });
+    await expect(client.decide(accept)).rejects.toThrow("revision_conflict");
+    const fresh = { ...anchor, source: v2.ref };
+    const edit = {
+      ...content,
+      [kind]: {
+        ...extraction[kind],
+        evidence: kind === "claim" ? [fresh] : fresh,
+      },
+    };
+    await expect(
+      client.decide({ ...accept, edit, operationId: "two" }),
+    ).rejects.toThrow("revision_conflict");
+    expect(writes).toHaveLength(0);
+    expect(await client.listActiveProposals()).toEqual([proposal]);
+    if (kind === "claim") await client.saveClaim(extraction.claim);
+    else await client.saveCommitment(extraction.commitment);
+    expect(writes).toHaveLength(1);
+  });
+  it(`validates edited ${kind} evidence before writing and retries without a receipt`, async () => {
+    const { client, writes } = await generate();
+    const wrongSource = { ...anchor, source: doc.ref };
+    for (const evidence of [
+      null,
+      kind === "claim" ? [wrongSource] : wrongSource,
+    ]) {
+      const edit = { ...content, [kind]: { ...extraction[kind], evidence } };
+      await expect(client.decide({ ...accept, edit })).rejects.toThrow(
+        /evidence/,
+      );
+      expect(writes).toHaveLength(0);
+      expect(await client.listActiveProposals()).toEqual([proposal]);
+    }
+    await expect(
+      client.decide({
+        ...accept,
+        edit: { claim: null, commitment: null, document: null },
+      }),
+    ).rejects.toThrow(/evidence/);
+    const accepted = await client.decide(accept);
+    expect(accepted.state).toBe("accepted");
+    await client.saveExchange({ ...exchange, body: "Changed." });
+    await expect(client.decide(accept)).resolves.toEqual(accepted);
+    expect(writes).toHaveLength(1);
+  });
+  it(`preserves the applied ${kind} edit on replay`, async () => {
+    const { client, writes } = await generate();
+    const changed =
+      kind === "claim" ? { layer: "observation" } : { body: "Revised" };
+    const edit = { ...content, [kind]: { ...extraction[kind], ...changed } };
+    const request = { ...accept, edit };
+    const saved = await client.decide(request);
+    expect(saved[kind]).toMatchObject(changed);
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).toMatchObject(changed);
+    await expect(client.decide(request)).resolves.toEqual(saved);
+    expect(writes).toHaveLength(1);
+  });
+  it(`checks the pinned document for restored ${kind} proposals`, async () => {
+    const evidence = { ...anchor, source: doc.ref, quote: doc.markdown };
+    const item =
+      kind === "claim"
+        ? { claim: { ...extraction.claim, evidence: [evidence] } }
+        : {
+            commitment: { ...extraction.commitment, exchangeId: "", evidence },
+          };
+    const restored = { ...proposal, ...item };
+    const ws = createMockWorkspaceClient({
+      entities: [person, other],
+      documents: [doc],
+      activeRun: {
+        id: "restore",
+        generation: 1,
+        revision: 1,
+        kind: "extract",
+        invalidProposals: 0,
+        proposals: [restored],
+      },
+    });
+    await ws.client.deleteObject(doc.ref);
+    await expect(ws.client.decide(accept)).rejects.toThrow("revision_conflict");
+    expect(await ws.client.listActiveProposals()).toEqual([restored]);
+    expect(ws.commitments).toHaveLength(0);
+    expect(ws.claims).toHaveLength(0);
+  });
+  it(`rechecks entity revisions for ${kind} proposals`, async () => {
+    const { client, writes } = await generate();
+    await client.saveEntity({ ...person, name: "Changed" });
+    await expect(client.decide(accept)).rejects.toThrow("revision_conflict");
+    expect(writes).toHaveLength(0);
+    expect(await client.listActiveProposals()).toEqual([proposal]);
+  });
+}

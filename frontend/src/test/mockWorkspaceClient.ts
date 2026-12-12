@@ -15,6 +15,7 @@ import type {
   ObjectLink,
   Proposal,
   ProposalDecision,
+  ProposalContent,
   Ref,
   SearchHit,
 } from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
@@ -63,7 +64,23 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
     generation: 0,
     label: "",
   };
-  let proposals: Proposal[] = [...(seed.activeRun?.proposals ?? [])];
+  let proposals: Proposal[] = [];
+  let pinnedSource: Ref | undefined;
+  const pinnedEntities = new Map<string, Ref>();
+  // AgentRun omits the backend run-source table. For restored seed runs
+  // derive the original source from evidence, never from an edited draft.
+  function loadRun(run: AgentRun, page?: Ref) {
+    proposals = structuredClone(run.proposals ?? []);
+    const first = proposals[0];
+    const source = page?.id
+      ? page
+      : (first?.claim?.evidence?.[0]?.source ??
+        first?.commitment?.evidence?.source);
+    pinnedSource = source && { ...source };
+    pinnedEntities.clear();
+    for (const { ref } of entities) pinnedEntities.set(ref.id, { ...ref });
+  }
+  if (seed.activeRun) loadRun(seed.activeRun);
   const decisions = new Map<string, ProposalDecision>();
   const conflictProposalIds = seed.conflictProposalIds ?? new Set<string>();
   let nextSeq = 100;
@@ -142,6 +159,87 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
     }
   }
 
+  function requireCurrent(ref: Ref) {
+    if (
+      !collections[ref.kind]?.some(
+        (item) => item.ref.id === ref.id && item.ref.revision === ref.revision,
+      )
+    )
+      throw new Error(
+        "revision_conflict: source object was updated after proposal generation",
+      );
+  }
+
+  function validateExtraction(
+    kind: string,
+    { claim, commitment, document }: ProposalContent,
+    source: Ref | undefined,
+  ) {
+    const empty = (ref: Ref) =>
+      ref.kind === "" && ref.id === "" && ref.revision === 0;
+    let anchor: EvidenceAnchor;
+    let ids: string[];
+    if (kind === "claim") {
+      if (
+        !claim ||
+        commitment ||
+        document ||
+        claim.evidence?.length !== 1 ||
+        !empty(claim.supersedes) ||
+        claim.replaceMode ||
+        claim.status !== "confirmed" ||
+        !claim.subjectId ||
+        !claim.objectId ||
+        claim.subjectId === claim.objectId ||
+        claim.value ||
+        (claim.predicate !== "reports_to" &&
+          claim.predicate !== "collaborates_with")
+      )
+        throw new Error(
+          "proposal must remain an evidence-backed relationship addition",
+        );
+      anchor = claim.evidence[0];
+      ids = [claim.subjectId, claim.objectId, claim.projectId];
+    } else {
+      if (
+        kind !== "commitment" ||
+        !commitment ||
+        claim ||
+        document ||
+        !commitment.evidence ||
+        !empty(commitment.ref) ||
+        commitment.completion ||
+        (commitment.status !== "agreed" && commitment.status !== "tentative") ||
+        commitment.exchangeId !==
+          (source?.kind === "exchange" ? source.id : "") ||
+        !commitment.promisorId ||
+        !commitment.promiseeId ||
+        commitment.promisorId === commitment.promiseeId ||
+        !commitment.body?.trim() ||
+        new TextEncoder().encode(commitment.body).length > 8192
+      )
+        throw new Error(
+          "proposal must remain an evidence-backed commitment addition",
+        );
+      anchor = commitment.evidence;
+      ids = [commitment.promisorId, commitment.promiseeId];
+    }
+    if (
+      !source ||
+      (source.kind !== "exchange" && source.kind !== "document") ||
+      anchor.source.kind !== source.kind ||
+      anchor.source.id !== source.id ||
+      anchor.source.revision !== source.revision
+    )
+      throw new Error("proposal requires evidence from the pinned source");
+    for (const id of ids) {
+      if (!id) continue;
+      const ref = pinnedEntities.get(id);
+      if (!ref) throw new Error("entity was outside the source context");
+      requireCurrent(ref);
+    }
+  }
+
   // Like Agent.Decide, serialize the revision check, write and receipt together.
   let decisionTail = Promise.resolve();
   async function applyDecision(decision: ProposalDecision): Promise<Proposal> {
@@ -152,14 +250,6 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
       (decision.decision === "reject" && decision.edit)
     )
       throw new Error("invalid proposal decision");
-    if (
-      decision.decision === "accept" &&
-      conflictProposalIds.has(decision.id)
-    ) {
-      throw new Error(
-        "revision_conflict: source object was updated after proposal generation",
-      );
-    }
     const found = proposals.find((p) => p.id === decision.id);
     if (!found) throw new Error("proposal not found");
     if (found.state !== "pending") {
@@ -175,32 +265,44 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
     }
     if (decision.revision !== found.revision)
       throw new Error("revision_conflict");
+    if (
+      decision.decision === "accept" &&
+      conflictProposalIds.has(decision.id)
+    ) {
+      throw new Error(
+        "revision_conflict: source object was updated after proposal generation",
+      );
+    }
+    if (pinnedSource) requireCurrent(pinnedSource);
     let result: Ref = emptyRef();
+    const content = decision.edit ?? found;
     if (decision.decision === "accept") {
-      if (
-        found.kind === "document" &&
-        (decision.edit?.document ?? found.document)
-      ) {
-        const d = decision.edit?.document ?? found.document!;
-        const saved = await client.saveDocument(d);
-        result = saved.ref;
-      } else if (
-        found.kind === "commitment" &&
-        (decision.edit?.commitment ?? found.commitment)
-      ) {
-        const c = decision.edit?.commitment ?? found.commitment!;
-        const saved = await client.saveCommitment(c);
-        result = saved.ref;
-      } else if (
-        found.kind === "claim" &&
-        (decision.edit?.claim ?? found.claim)
-      ) {
-        result = (await client.saveClaim(decision.edit?.claim ?? found.claim!))
-          .ref;
-      } else throw new Error("invalid proposal content");
+      const { claim, commitment, document } = content;
+      if (found.kind === "document") {
+        if (
+          !document ||
+          claim ||
+          commitment ||
+          !document.title?.trim() ||
+          !document.markdown?.trim() ||
+          document.ref.id ||
+          document.ref.kind ||
+          document.ref.revision
+        )
+          throw new Error("brief must be saved as a new Markdown document");
+        result = (await client.saveDocument(document)).ref;
+      } else {
+        validateExtraction(found.kind, content, pinnedSource);
+        result = claim
+          ? (await client.saveClaim(claim)).ref
+          : (await client.saveCommitment(commitment!)).ref;
+      }
     }
     const updated: Proposal = {
       ...found,
+      claim: content.claim,
+      commitment: content.commitment,
+      document: content.document,
       revision: found.revision + 1,
       state: decision.decision === "accept" ? "accepted" : "rejected",
       result,
@@ -642,8 +744,8 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
     getContext: vi.fn(async () => lastContext),
     generate: vi.fn(async (gen: number, kind: string) => {
       if (seed.activeRun) {
-        proposals = [...(seed.activeRun.proposals ?? [])];
-        return { ...seed.activeRun, generation: gen, kind };
+        loadRun(seed.activeRun, lastContext.ref);
+        return structuredClone({ ...seed.activeRun, generation: gen, kind });
       }
       return {
         id: `run_${++nextSeq}`,
@@ -654,7 +756,7 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
         invalidProposals: 0,
       };
     }),
-    listActiveProposals: vi.fn(async () => proposals),
+    listActiveProposals: vi.fn(async () => structuredClone(proposals)),
     decide: vi.fn((decision: ProposalDecision) => {
       const result = decisionTail.then(() => applyDecision(decision));
       // Each caller gets its own rejection. A failed write must not block retries.
