@@ -1,0 +1,214 @@
+package extract
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"github.com/iiishop/CoDesk/internal/childproc"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"syscall"
+	"testing"
+	"time"
+)
+
+type targets struct{ Files, Addresses []string }
+type outcome struct {
+	Name, Detail string
+	Denied       bool
+}
+
+func TestProbeWorker(t *testing.T) {
+	if len(os.Args) < 3 || os.Args[2] != "probe" {
+		return
+	}
+	exe, e := os.Executable()
+	if e != nil {
+		os.Exit(72)
+	}
+	if len(os.Args) > 3 && os.Args[3] == "restricted" {
+		if e := restrict(); e != nil {
+			os.Exit(70)
+		}
+	}
+	fmt.Print(ready)
+	var q targets
+	if e := json.NewDecoder(os.Stdin).Decode(&q); e != nil {
+		os.Exit(71)
+	}
+	var results []outcome
+	add := func(name string, e error) {
+		blocked := errors.Is(e, syscall.EACCES) || errors.Is(e, syscall.EPERM)
+		if runtime.GOOS == "windows" {
+			blocked = blocked || errors.Is(e, syscall.Errno(5)) || errors.Is(e, syscall.Errno(10013)) || name == "exec" && errors.Is(e, syscall.Errno(367))
+		}
+		results = append(results, outcome{name, fmt.Sprint(e), blocked})
+	}
+	for i, p := range q.Files {
+		_, e := os.ReadFile(p)
+		add(fmt.Sprintf("read%d", i), e)
+		add(fmt.Sprintf("overwrite%d", i), os.WriteFile(p, []byte("control"), 0600))
+		add(fmt.Sprintf("create%d", i), os.WriteFile(p+".new", []byte("control"), 0600))
+	}
+	for _, addr := range q.Addresses {
+		c, e := net.DialTimeout("tcp", addr, 4*time.Second)
+		if e == nil {
+			e = c.Close()
+		}
+		add("tcp "+addr, e)
+	}
+	child := childproc.Command(exe, "-test.run=^$")
+	child.Stdin = os.Stdin
+	child.Stdout = os.Stderr
+	child.Stderr = os.Stderr
+	add("exec", child.Run())
+	if os.Getenv("CODESK_CANARY") != "" {
+		results = append(results, outcome{Name: "env", Detail: "inherited"})
+	}
+	if json.NewEncoder(os.Stdout).Encode(results) != nil {
+		os.Exit(73)
+	}
+	os.Exit(0)
+}
+func TestNativeIsolation(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "worker.exe")
+	build := exec.Command("go", "test", "-c", "-o", exe, ".")
+	build.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if out, e := build.CombinedOutput(); e != nil {
+		t.Fatal(e, string(out))
+	}
+	t.Log(runtime.GOOS, runtime.GOARCH, runtime.Version(), "CGO_ENABLED=0")
+	text, state, e := run(t.Context(), exe, ".txt", []byte("入职"))
+	if e != nil || text != "入职" || state != "ready" {
+		t.Fatal(text, state, e)
+	}
+	var q targets
+	home, e := os.UserHomeDir()
+	if e != nil {
+		t.Fatal(e)
+	}
+	user, e := os.MkdirTemp(home, ".codesk-probe-")
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer func() {
+		if e := os.RemoveAll(user); e != nil {
+			t.Error(e)
+		}
+	}()
+	for _, base := range []string{filepath.Join(dir, "workspace"), user, t.TempDir()} {
+		if e = os.MkdirAll(base, 0700); e != nil {
+			t.Fatal(e)
+		}
+		p := filepath.Join(base, "canary")
+		if e = os.WriteFile(p, []byte("fixture"), 0600); e != nil {
+			t.Fatal(e)
+		}
+		q.Files = append(q.Files, p)
+	}
+	var listeners []*net.TCPListener
+	for _, addr := range []string{"127.0.0.1:0", "[::1]:0"} {
+		l, e := net.Listen("tcp", addr)
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer l.Close()
+		listeners = append(listeners, l.(*net.TCPListener))
+		q.Addresses = append(q.Addresses, l.Addr().String())
+	}
+	if os.Getenv("GITHUB_ACTIONS") == "true" {
+		ips, e := net.DefaultResolver.LookupIP(t.Context(), "ip4", "github.com")
+		if e != nil || len(ips) == 0 {
+			t.Fatal(e)
+		}
+		q.Addresses = append(q.Addresses, net.JoinHostPort(ips[0].String(), "443"))
+	}
+	body, e := json.Marshal(q)
+	if e != nil {
+		t.Fatal(e)
+	}
+	args := []string{"-test.run=^TestProbeWorker$", "probe"}
+	// The go testing parser treats a bare argument as the end of test flags.
+	control := exec.Command(exe, args...)
+	control.Stdin = bytes.NewReader(body)
+	raw, e := control.Output()
+	if e != nil {
+		t.Fatal(e, string(raw))
+	}
+	var before, after []outcome
+	if !bytes.HasPrefix(raw, []byte(ready)) || json.Unmarshal(raw[len(ready):], &before) != nil || len(before) != len(q.Files)*3+len(q.Addresses)+1 {
+		t.Fatal(string(raw))
+	}
+	for _, v := range before {
+		if v.Detail != "<nil>" {
+			t.Fatal("control failed", v)
+		}
+	}
+	for _, p := range q.Files {
+		if e = os.Remove(p + ".new"); e != nil {
+			t.Fatal(e)
+		}
+		if e = os.WriteFile(p, []byte("unchanged"), 0600); e != nil {
+			t.Fatal(e)
+		}
+	}
+	for _, l := range listeners {
+		if e = l.SetDeadline(time.Now().Add(time.Second)); e != nil {
+			t.Fatal(e)
+		}
+		c, e := l.Accept()
+		if e != nil {
+			t.Fatal(e)
+		}
+		c.Close()
+	}
+	t.Setenv("CODESK_CANARY", "not-for-worker")
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	e = childproc.Isolated(ctx, exe, append(args, "restricted"), func(p childproc.Pipes) error {
+		marker := make([]byte, len(ready))
+		if _, e := io.ReadFull(p.Output, marker); e != nil || string(marker) != ready {
+			return errors.Join(ErrIsolation, e, p.Input.Close())
+		}
+		_, e := p.Input.Write(body)
+		if e = errors.Join(e, p.Input.Close()); e != nil {
+			return e
+		}
+		return json.NewDecoder(p.Output).Decode(&after)
+	})
+	if e != nil || len(after) != len(before) {
+		t.Fatal("isolated probe", after, e)
+	}
+	for i, v := range after {
+		t.Log(v)
+		if v.Name != before[i].Name || !v.Denied {
+			t.Error("no explicit OS denial", v)
+		}
+	}
+	for _, p := range q.Files {
+		if b, e := os.ReadFile(p); e != nil || string(b) != "unchanged" {
+			t.Fatal("changed", p, e)
+		}
+		if _, e := os.Stat(p + ".new"); !os.IsNotExist(e) {
+			t.Fatal("created", p, e)
+		}
+	}
+	for _, l := range listeners {
+		if e = l.SetDeadline(time.Now().Add(30 * time.Millisecond)); e != nil {
+			t.Fatal(e)
+		}
+		if c, e := l.Accept(); e == nil {
+			c.Close()
+			t.Fatal("accepted connection")
+		} else if !errors.Is(e, os.ErrDeadlineExceeded) {
+			t.Fatal(e)
+		}
+	}
+}
