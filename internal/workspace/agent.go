@@ -13,11 +13,13 @@ import (
 )
 
 type Agent struct {
-	s      *Service
-	config modelconfig.Store
-	bridge func() *pi.Bridge
-	mu     sync.Mutex // Serializes page version changes and model configuration writes.
-	page   ContextSnapshot
+	embedding sync.Mutex
+	nextEmbed time.Time
+	s         *Service
+	config    modelconfig.Store
+	bridge    func() *pi.Bridge
+	mu        sync.Mutex // Serializes page version changes and model configuration writes.
+	page      ContextSnapshot
 }
 
 func NewAgent(s *Service, root string, bridge func() *pi.Bridge) (*Agent, error) {
@@ -92,6 +94,9 @@ func (a *Agent) SetModelConfig(input ModelSettings) (ModelStatus, error) {
 	}
 	if err := a.s.transaction(func(tx *sql.Tx) error {
 		if err := a.invalidate(tx); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("DELETE FROM settings WHERE key='embedding.active'"); err != nil {
 			return err
 		}
 		return a.config.Commit(a.s.ctx, tx, payload)

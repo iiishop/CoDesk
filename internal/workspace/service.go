@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/iiishop/CoDesk/internal/store"
@@ -25,6 +26,8 @@ type Ref struct {
 }
 
 type Service struct {
+	vectors        vectorCache
+	archive        sync.Mutex
 	ctx            context.Context
 	db             *store.DB
 	reminderChange func()

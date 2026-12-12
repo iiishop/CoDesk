@@ -69,7 +69,10 @@ func migrateConnectors(ctx context.Context, tx *sql.Tx) error {
 	return script(connectors)(ctx, tx)
 }
 
-var migrations = []migration{script(initial), script(workspace), script(work), migrateEvents, migrateConnectors, migratePairs}
+//go:embed migrations/007-archive.sql
+var archive string
+
+var migrations = []migration{script(initial), script(workspace), script(work), migrateEvents, migrateConnectors, migratePairs, script(archive)}
 
 const Filename = "workspace.sqlite"
 

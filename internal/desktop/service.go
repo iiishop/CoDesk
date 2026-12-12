@@ -113,6 +113,11 @@ func New(ctx context.Context, root, sidecar, version string, quit func(), ready 
 		s.status.SQLiteHealthy = false
 	}
 	local := workspace.New(ctx, s.db)
+	if s.db != nil {
+		if err := workspace.RecoverArchive(local); err != nil {
+			s.status.StorageError = strings.TrimSpace(s.status.StorageError + "\n" + err.Error())
+		}
+	}
 	bridgeForRun := func() *pi.Bridge {
 		s.mu.Lock()
 		defer s.mu.Unlock()
