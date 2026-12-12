@@ -1329,4 +1329,573 @@ describe("M2b CanvasView End-to-End Flows", () => {
     );
     expect(p95).toBeLessThanOrEqual(1000);
   });
+
+  it("cancels pending Prepare in both selection and widget flows with zero late Ask calls", async () => {
+    const ws = makeSeedWorkspace();
+    const firstWi = ws.workItems[0];
+    const mock = createMockCanvasClient({
+      workItems: ws.workItems,
+      entities: ws.entities,
+      commitments: ws.commitments,
+      documents: ws.documents,
+      agent: { state: "ready", vision: true },
+    });
+
+    await mock.client.apply({
+      opId: "op_cancel_prep_b",
+      canvasId: "board_cancel_prep",
+      baseRevision: 0,
+      action: "create",
+      title: "挂起取消回归画布",
+    });
+    await mock.client.apply({
+      opId: "op_cancel_prep_f",
+      canvasId: "board_cancel_prep",
+      baseRevision: 1,
+      action: "edit",
+      put: [
+        {
+          id: "fr_cancel_prep",
+          kind: "frame",
+          bounds: { x: 80, y: 80, w: 320, h: 200 },
+          z: 1,
+          label: "挂起测试帧",
+          frame: {
+            mode: "projection",
+            source: { ...firstWi.ref },
+            viewport: { x: 0, y: 0, w: 320, h: 200 },
+            scroll: 0,
+            layoutRev: "v1",
+            themeRev: "v2b",
+            pixelRatio: 1,
+            hits: [
+              {
+                elementKey: "cp_title",
+                entityRef: { ...firstWi.ref },
+                role: "title",
+                localBounds: { x: 10, y: 10, w: 280, h: 40 },
+                rects: [{ x: 10, y: 10, w: 280, h: 40 }],
+                z: 1,
+                clip: { x: 0, y: 0, w: 320, h: 200 },
+                excerpt: firstWi.title,
+              },
+            ],
+          },
+        },
+      ],
+    });
+
+    const origPrepare = mock.client.prepare;
+    const origAsk = mock.client.ask;
+    const origDiscard = mock.client.discard;
+    let askCount = 0;
+    const discardedTickets: string[] = [];
+
+    mock.client.ask = vi.fn(async (req) => {
+      askCount += 1;
+      return origAsk(req);
+    }) as typeof mock.client.ask;
+
+    mock.client.discard = vi.fn(async (ticketId: string) => {
+      discardedTickets.push(ticketId);
+      return origDiscard(ticketId);
+    }) as typeof mock.client.discard;
+
+    let holdNextSelectionSubmitPrepare = false;
+    let releaseSelectionPrepare: (() => void) | null = null;
+    let lateSelectionTicket = "";
+
+    let holdNextWidgetPrepare = false;
+    let releaseWidgetPrepare: (() => void) | null = null;
+    let lateWidgetTicket = "";
+
+    mock.client.prepare = vi.fn(async (req) => {
+      const res = await origPrepare(req);
+      if (req.intent === "annotate" && holdNextSelectionSubmitPrepare) {
+        holdNextSelectionSubmitPrepare = false;
+        lateSelectionTicket = res.ticket;
+        await new Promise<void>((r) => {
+          releaseSelectionPrepare = r;
+        });
+      } else if (req.intent === "widget" && holdNextWidgetPrepare) {
+        holdNextWidgetPrepare = false;
+        lateWidgetTicket = res.ticket;
+        await new Promise<void>((r) => {
+          releaseWidgetPrepare = r;
+        });
+      }
+      return res;
+    }) as typeof mock.client.prepare;
+
+    const user = userEvent.setup();
+    render(
+      <CanvasView
+        canvasClient={mock.client}
+        workspaceClient={ws.client}
+        params={new URLSearchParams("id=board_cancel_prep")}
+        onNavigate={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    );
+
+    // 1. Selection flow: open composer, hold submit Prepare pending, click 取消圈选, then release Prepare
+    await user.click(await screen.findByText("挂起测试帧"));
+    await user.click(await screen.findByRole("button", { name: /向 Agent 提问/ }));
+    await user.type(await screen.findByLabelText("向 Agent 提问"), "挂起期取消选区");
+
+    holdNextSelectionSubmitPrepare = true;
+    const askBeforeSelection = askCount;
+    await user.click(screen.getByRole("button", { name: "发送提问" }));
+    await waitFor(() => {
+      expect(releaseSelectionPrepare).not.toBeNull();
+    });
+
+    await user.click(screen.getByRole("button", { name: "取消圈选" }));
+    releaseSelectionPrepare!();
+    await waitFor(() => {
+      expect(discardedTickets).toContain(lateSelectionTicket);
+    });
+    await new Promise((r) => setTimeout(r, 40));
+    expect(askCount - askBeforeSelection).toBe(0);
+    expect(screen.queryByRole("button", { name: "接受为持久注释" })).not.toBeInTheDocument();
+
+    // 2. Widget generation flow: open W popover, hold widget Prepare pending, click 停止生成, then release Prepare
+    await user.click(screen.getByRole("button", { name: "添加联动控件 (W)" }));
+    await user.type(
+      await screen.findByLabelText("描述要生成的实时联动控件"),
+      "挂起期停止生成控件",
+    );
+
+    holdNextWidgetPrepare = true;
+    const askBeforeWidget = askCount;
+    await user.click(screen.getByRole("button", { name: "生成预览" }));
+    await waitFor(() => {
+      expect(releaseWidgetPrepare).not.toBeNull();
+    });
+
+    await user.click(screen.getByRole("button", { name: "停止生成" }));
+    releaseWidgetPrepare!();
+    await waitFor(() => {
+      expect(discardedTickets).toContain(lateWidgetTicket);
+    });
+    await new Promise((r) => setTimeout(r, 40));
+    expect(askCount - askBeforeWidget).toBe(0);
+    expect(screen.queryByRole("button", { name: "确认放置" })).not.toBeInTheDocument();
+  });
+
+  it("watermark refetch loop catches nested seq3 delta during Snapshot seq2 and stays clear after revoke", async () => {
+    const ws = makeSeedWorkspace();
+    const mock = createMockCanvasClient({
+      workItems: ws.workItems,
+      entities: ws.entities,
+      commitments: ws.commitments,
+      documents: ws.documents,
+    });
+    await mock.client.apply({
+      opId: "op_nested_b",
+      canvasId: "board_nested_seq",
+      baseRevision: 0,
+      action: "create",
+      title: "嵌套重取画布",
+    });
+    const rev = await mock.client.placeWidget({
+      opId: "op_nested_w",
+      canvasId: "board_nested_seq",
+      baseRevision: 1,
+      widgetId: "wgt_nested",
+      bounds: { x: 40, y: 40, w: 360, h: 320 },
+      tree: JSON.stringify(BUILTIN_WIDGET_PRESETS[0].tree),
+      restoreRev: 0,
+      confirmed: true,
+    });
+    const epoch = await mock.client.activate("board_nested_seq");
+
+    const origSubscribe = mock.client.subscribe;
+    const origSnapshot = mock.client.snapshot;
+
+    let releaseSub1!: () => void;
+    let capturedSubId = "";
+    mock.client.subscribe = vi.fn(async (q) => {
+      const snap = await origSubscribe(q);
+      capturedSubId = snap.subscriptionId;
+      await new Promise<void>((r) => {
+        releaseSub1 = r;
+      });
+      return snap;
+    }) as typeof mock.client.subscribe;
+
+    let snapshotCount = 0;
+    let releaseSnap2!: () => void;
+    mock.client.snapshot = vi.fn(async (subId: string, ep: string) => {
+      snapshotCount += 1;
+      const callIdx = snapshotCount;
+      const snap = await origSnapshot(subId, ep);
+      if (callIdx === 1) {
+        // Return seq2 snapshot before 工作三 exists, held pending so seq3 can arrive in-flight
+        const frozenSnap = {
+          ...snap,
+          seq: 2,
+          rows: [...(snap.rows ?? [])],
+        };
+        await new Promise<void>((r) => {
+          releaseSnap2 = r;
+        });
+        return frozenSnap;
+      }
+      return {
+        ...snap,
+        seq: 3,
+      };
+    }) as typeof mock.client.snapshot;
+
+    const mgr = new WidgetLiveManager(mock.client);
+    const key = widgetQueryKey("wgt_nested", rev, "openWork");
+    mgr.resetSession("board_nested_seq", epoch);
+    mgr.syncSubscriptions([
+      { widgetId: "wgt_nested", widgetRev: rev, queryId: "openWork" },
+    ]);
+
+    await waitFor(() => {
+      expect(capturedSubId).not.toBe("");
+      expect(releaseSub1).toBeDefined();
+    });
+
+    // Step 1: seq2 arrives while Subscribe seq1 is still in flight
+    mock.emitRawWidgetEvent({
+      canvasId: "board_nested_seq",
+      elementId: "wgt_nested",
+      subscriptionId: capturedSubId,
+      epoch,
+      seq: 2,
+      dataRev: 2,
+      rows: [],
+      order: [],
+      revoked: false,
+    });
+
+    // Step 2: release Subscribe seq1 -> triggers Snapshot #1 (seq2, held pending)
+    releaseSub1();
+    await waitFor(() => {
+      expect(snapshotCount).toBe(1);
+      expect(releaseSnap2).toBeDefined();
+    });
+
+    // Step 3: while Snapshot #1 (seq2) is in flight, add 工作三 and emit seq3
+    ws.workItems.push({
+      ref: { kind: "work_item", id: "wi_nested_3", revision: 1 },
+      title: "工作三",
+      goal: "验证嵌套增量不丢失",
+      acceptance: "自动追发 Snapshot seq3",
+      status: "todo",
+      priority: "high",
+      ownerId: "ent_1",
+      blockedBy: [],
+      blocks: [],
+      createdAt: "2026-12-12T05:00:00Z",
+      updatedAt: "2026-12-12T05:00:00Z",
+      externalPhase: "",
+    });
+    mock.emitRawWidgetEvent({
+      canvasId: "board_nested_seq",
+      elementId: "wgt_nested",
+      subscriptionId: capturedSubId,
+      epoch,
+      seq: 3,
+      dataRev: 3,
+      rows: [],
+      order: [],
+      revoked: false,
+    });
+
+    // Step 4: release Snapshot #1 -> manager must serially fire Snapshot #2 (seq3) and surface 工作三
+    releaseSnap2();
+    await waitFor(() => {
+      expect(snapshotCount).toBe(2);
+      const st = mgr.getSnapshot().byKey.get(key);
+      expect(st?.status).toBe("live");
+      expect(st?.rows.some((r) => r.title === "工作三")).toBe(true);
+    });
+
+    // Step 5: subsequent revocation clears rows and late delta cannot resurrect
+    mock.revokeSubscription(capturedSubId);
+    await waitFor(() => {
+      const st = mgr.getSnapshot().byKey.get(key);
+      expect(st?.status).toBe("revoked");
+      expect(st?.rows).toEqual([]);
+    });
+    mock.emitRawWidgetEvent({
+      canvasId: "board_nested_seq",
+      elementId: "wgt_nested",
+      subscriptionId: capturedSubId,
+      epoch,
+      seq: 4,
+      dataRev: 4,
+      rows: [],
+      order: [],
+      revoked: false,
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(mgr.getSnapshot().byKey.get(key)?.status).toBe("revoked");
+    expect(mgr.getSnapshot().byKey.get(key)?.rows).toEqual([]);
+    mgr.dispose();
+  });
+
+  it("decodes 16-bit RGBA and Adam7 interlaced red PNGs with exact pixel parity under none, 10%, and full masks", async () => {
+    // Minimal spec-compliant PNG builder using zlib stored blocks + CRC32 + Adler32
+    const crcTable = new Uint32Array(256);
+    for (let n = 0; n < 256; n += 1) {
+      let c = n;
+      for (let k = 0; k < 8; k += 1) {
+        c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+      }
+      crcTable[n] = c >>> 0;
+    }
+    const crc32 = (bytes: Uint8Array): number => {
+      let c = 0xffffffff;
+      for (let i = 0; i < bytes.length; i += 1) {
+        c = crcTable[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+      }
+      return (c ^ 0xffffffff) >>> 0;
+    };
+    const adler32 = (bytes: Uint8Array): number => {
+      let s1 = 1;
+      let s2 = 0;
+      for (let i = 0; i < bytes.length; i += 1) {
+        s1 = (s1 + bytes[i]) % 65521;
+        s2 = (s2 + s1) % 65521;
+      }
+      return ((s2 << 16) | s1) >>> 0;
+    };
+    const zlibStore = (raw: Uint8Array): Uint8Array => {
+      const blocks: Uint8Array[] = [];
+      blocks.push(new Uint8Array([0x78, 0x01]));
+      let offset = 0;
+      while (offset < raw.length || offset === 0) {
+        const len = Math.min(65535, raw.length - offset);
+        const isFinal = offset + len >= raw.length ? 1 : 0;
+        const header = new Uint8Array(5);
+        header[0] = isFinal;
+        header[1] = len & 0xff;
+        header[2] = (len >>> 8) & 0xff;
+        const nlen = ~len & 0xffff;
+        header[3] = nlen & 0xff;
+        header[4] = (nlen >>> 8) & 0xff;
+        blocks.push(header);
+        blocks.push(raw.subarray(offset, offset + len));
+        offset += len;
+        if (raw.length === 0) break;
+      }
+      const adler = adler32(raw);
+      const trailer = new Uint8Array([
+        (adler >>> 24) & 0xff,
+        (adler >>> 16) & 0xff,
+        (adler >>> 8) & 0xff,
+        adler & 0xff,
+      ]);
+      blocks.push(trailer);
+      const total = blocks.reduce((acc, b) => acc + b.length, 0);
+      const out = new Uint8Array(total);
+      let pos = 0;
+      for (const b of blocks) {
+        out.set(b, pos);
+        pos += b.length;
+      }
+      return out;
+    };
+    const makeChunk = (type: string, data: Uint8Array): Uint8Array => {
+      const out = new Uint8Array(12 + data.length);
+      const dv = new DataView(out.buffer);
+      dv.setUint32(0, data.length, false);
+      for (let i = 0; i < 4; i += 1) out[4 + i] = type.charCodeAt(i);
+      out.set(data, 8);
+      const crc = crc32(out.subarray(4, 8 + data.length));
+      dv.setUint32(8 + data.length, crc, false);
+      return out;
+    };
+    const buildPng = (
+      w: number,
+      h: number,
+      bitDepth: number,
+      colorType: number,
+      interlace: number,
+      rawScanlines: Uint8Array,
+    ): Uint8Array => {
+      const sig = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+      const ihdrData = new Uint8Array(13);
+      const dv = new DataView(ihdrData.buffer);
+      dv.setUint32(0, w, false);
+      dv.setUint32(4, h, false);
+      ihdrData[8] = bitDepth;
+      ihdrData[9] = colorType;
+      ihdrData[10] = 0;
+      ihdrData[11] = 0;
+      ihdrData[12] = interlace;
+      const ihdr = makeChunk("IHDR", ihdrData);
+      const idat = makeChunk("IDAT", zlibStore(rawScanlines));
+      const iend = makeChunk("IEND", new Uint8Array(0));
+      const out = new Uint8Array(sig.length + ihdr.length + idat.length + iend.length);
+      out.set(sig, 0);
+      out.set(ihdr, sig.length);
+      out.set(idat, sig.length + ihdr.length);
+      out.set(iend, sig.length + ihdr.length + idat.length);
+      return out;
+    };
+
+    const encode16BitRgbaRedPng = (w: number, h: number): Uint8Array => {
+      const stride = 1 + w * 8;
+      const raw = new Uint8Array(h * stride);
+      for (let y = 0; y < h; y += 1) {
+        const rowOff = y * stride;
+        raw[rowOff] = 0; // filter None
+        for (let x = 0; x < w; x += 1) {
+          const p = rowOff + 1 + x * 8;
+          // 16-bit big-endian RGBA: R=65535, G=0, B=0, A=65535
+          raw[p] = 0xff;
+          raw[p + 1] = 0xff;
+          raw[p + 2] = 0x00;
+          raw[p + 3] = 0x00;
+          raw[p + 4] = 0x00;
+          raw[p + 5] = 0x00;
+          raw[p + 6] = 0xff;
+          raw[p + 7] = 0xff;
+        }
+      }
+      return buildPng(w, h, 16, 6, 0, raw);
+    };
+
+    const encodeAdam7RgbaRedPng = (w: number, h: number): Uint8Array => {
+      const passes = [
+        [0, 0, 8, 8],
+        [4, 0, 8, 8],
+        [0, 4, 4, 8],
+        [2, 0, 4, 4],
+        [0, 2, 2, 4],
+        [1, 0, 2, 2],
+        [0, 1, 1, 2],
+      ];
+      const chunks: Uint8Array[] = [];
+      for (const [x0, y0, xStep, yStep] of passes) {
+        if (x0 >= w || y0 >= h) continue;
+        const pw = Math.ceil((w - x0) / xStep);
+        const ph = Math.ceil((h - y0) / yStep);
+        const stride = 1 + pw * 4;
+        const passRaw = new Uint8Array(ph * stride);
+        for (let py = 0; py < ph; py += 1) {
+          const rowOff = py * stride;
+          passRaw[rowOff] = 0;
+          for (let px = 0; px < pw; px += 1) {
+            const p = rowOff + 1 + px * 4;
+            passRaw[p] = 255;
+            passRaw[p + 1] = 0;
+            passRaw[p + 2] = 0;
+            passRaw[p + 3] = 255;
+          }
+        }
+        chunks.push(passRaw);
+      }
+      const total = chunks.reduce((acc, c) => acc + c.length, 0);
+      const raw = new Uint8Array(total);
+      let pos = 0;
+      for (const c of chunks) {
+        raw.set(c, pos);
+        pos += c.length;
+      }
+      return buildPng(w, h, 8, 6, 1, raw);
+    };
+
+    const ws = makeSeedWorkspace();
+    const mock = createMockCanvasClient({
+      workItems: ws.workItems,
+      entities: ws.entities,
+      commitments: ws.commitments,
+      documents: ws.documents,
+    });
+    await mock.client.apply({
+      opId: "op_png_b",
+      canvasId: "board_png_parity",
+      baseRevision: 0,
+      action: "create",
+      title: "PNG 完整解码画布",
+    });
+    const epoch = await mock.client.activate("board_png_parity");
+
+    const cases = [
+      { id: "img_16bit_1x1", w: 1, h: 1, bytes: encode16BitRgbaRedPng(1, 1) },
+      { id: "img_16bit_10x2", w: 10, h: 2, bytes: encode16BitRgbaRedPng(10, 2) },
+      { id: "img_adam7_1x1", w: 1, h: 1, bytes: encodeAdam7RgbaRedPng(1, 1) },
+      { id: "img_adam7_10x2", w: 10, h: 2, bytes: encodeAdam7RgbaRedPng(10, 2) },
+    ];
+
+    let rev = 1;
+    const decodePixel = async (dataUrl: string, x: number, y: number) => {
+      const b64 = dataUrl.replace(/^data:image\/png;base64,/, "");
+      const dec = await decodeImageFull(base64ToBytes(b64));
+      const idx = (y * dec.w + x) * 4;
+      return [dec.rgba[idx], dec.rgba[idx + 1], dec.rgba[idx + 2], dec.rgba[idx + 3]];
+    };
+
+    for (const c of cases) {
+      const asset = await uploadImageBytes(mock.client, c.bytes);
+      await mock.client.apply({
+        opId: `op_${c.id}`,
+        canvasId: "board_png_parity",
+        baseRevision: rev,
+        action: "edit",
+        put: [
+          {
+            id: c.id,
+            kind: "image",
+            bounds: { x: 100, y: 100, w: 100, h: 100 },
+            z: 1,
+            hash: asset.hash,
+            label: c.id,
+          },
+        ],
+      });
+      rev += 1;
+
+      const prep = (masks: Array<{ x: number; y: number; w: number; h: number }>, suffix: string) =>
+        mock.client.prepare({
+          version: "selection.v1",
+          workspace: "local",
+          canvasId: "board_png_parity",
+          epoch,
+          baseRevision: rev,
+          frameId: c.id,
+          requestId: `req_${c.id}_${suffix}`,
+          intent: "annotate",
+          question: "像素解码校验",
+          camera: { x: 0, y: 0, zoom: 1 },
+          path: [
+            { x: 100, y: 100 },
+            { x: 200, y: 100 },
+            { x: 200, y: 200 },
+            { x: 100, y: 200 },
+          ],
+          width: 12,
+          closed: true,
+          masks,
+        });
+
+      const pNone = await prep([], "none");
+      const p10 = await prep([{ x: 0, y: 0, w: 0.1, h: 1 }], "mask10");
+      const pFull = await prep([{ x: 0, y: 0, w: 1, h: 1 }], "full");
+
+      // No mask -> red
+      expect(await decodePixel(pNone.png, 0, 0)).toEqual([255, 0, 0, 255]);
+      // Full mask -> black
+      expect(await decodePixel(pFull.png, 0, 0)).toEqual([0, 0, 0, 255]);
+      // 10% mask -> leftmost pixel black; on 10x2 multi-pixel, unmasked right pixel remains red
+      expect(await decodePixel(p10.png, 0, 0)).toEqual([0, 0, 0, 255]);
+      if (c.w >= 10) {
+        expect(await decodePixel(p10.png, c.w - 1, 0)).toEqual([255, 0, 0, 255]);
+        expect(await decodePixel(pFull.png, c.w - 1, 0)).toEqual([0, 0, 0, 255]);
+      }
+    }
+
+    // Corrupted PNG stream must reject strictly
+    const badPng = encode16BitRgbaRedPng(1, 1);
+    badPng[badPng.length - 1] ^= 0xff;
+    await expect(decodeImageFull(badPng)).rejects.toThrow();
+  });
 });

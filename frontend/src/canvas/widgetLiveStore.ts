@@ -51,13 +51,19 @@ interface ActiveEntry {
   requestId: string;
   subscriptionId: string;
   epoch: string;
-  seq: number;
+  /** Highest sequence number whose authoritative state is currently rendered. */
+  appliedSeq: number;
+  /** Highest non-revoked sequence number ever observed for this subscription (including while refetching). */
+  highestObservedSeq: number;
+  /** Irreversible termination tombstone (revoked, unsubscribed, or session reset). */
+  terminated: boolean;
   dataRev: number;
   status: QueryLiveStatus;
   rows: Row[];
   changedRowIds: Set<string>;
   justUpdatedAt: number;
   refetching: boolean;
+  refetchHighlight: boolean;
   flashTimer: ReturnType<typeof setTimeout> | null;
   renewTimer: ReturnType<typeof setInterval> | null;
 }
@@ -66,20 +72,17 @@ const LEASE_RENEW_MS = 90_000;
 const ROW_FLASH_MS = 650;
 
 /**
- * Authoritative frontend realtime subscription state machine for Tier 1 widgets.
+ * Watermark-driven realtime subscription state machine for Tier 1 widgets.
  *
- * Guarantees:
- * - Subscribes to `codesk:widget` before issuing `Subscribe` RPCs.
- * - Immediately clears all old rows/subscriptions on board/epoch change.
- * - Validates `epoch`, `canvasId`, `elementId`, and `subscriptionId` on every event.
- * - Records revocation tombstones even when `revoked: true` arrives BEFORE `Subscribe`
- *   resolves; late `Subscribe` or in-flight `Snapshot` replies can NEVER resurrect a
- *   revoked subscription or its rows.
- * - Drops duplicate/stale `seq <= current.seq`.
- * - Auto-refetches full `Snapshot` on sequence gap (`seq > current.seq + 1`),
- *   missing row in `order`, or initial-packet race; clears screen if refetch fails.
- * - Renews 2-minute leases via `Snapshot` every 90s and reports cleanup failures
- *   through structured diagnostics without blocking local screen clearing.
+ * Invariants:
+ * - Every subscription tracks monotonic `(appliedSeq, highestObservedSeq, terminated)`.
+ * - Any non-revoked event/response advances `highestObservedSeq` EVEN while `Subscribe`
+ *   or `Snapshot` is in flight; nested deltas (`seq3` arriving during `Snapshot seq2`)
+ *   are never dropped — completion immediately chains a single-flight `Snapshot` until
+ *   `appliedSeq >= highestObservedSeq` or `terminated`.
+ * - Revocation tombstones are strictly scoped to `subscriptionId` so a legal widget
+ *   rollback to a new revision (`v3 -> v4`) subscribes cleanly, while any late `Subscribe`
+ *   or in-flight `Snapshot` for a revoked `subscriptionId` can never resurrect rows.
  */
 export class WidgetLiveManager {
   private readonly client: CanvasClient;
@@ -90,7 +93,7 @@ export class WidgetLiveManager {
   private entries = new Map<string, ActiveEntry>();
   private bySubId = new Map<string, ActiveEntry>();
   private revokedSubIds = new Set<string>();
-  private pendingEventSubIds = new Map<string, number>();
+  private observedBeforeSubscribe = new Map<string, number>();
   private listeners = new Set<Listener>();
   private offEvent: (() => void) | null = null;
   private disposed = false;
@@ -131,7 +134,7 @@ export class WidgetLiveManager {
         subscriptionId: e.subscriptionId,
         queryId: e.queryId,
         epoch: e.epoch,
-        seq: e.seq,
+        seq: e.appliedSeq,
         dataRev: e.dataRev,
         status: e.status,
         rows: e.rows,
@@ -169,13 +172,14 @@ export class WidgetLiveManager {
     this.generation += 1;
     const oldSubIds: string[] = [];
     for (const entry of this.entries.values()) {
+      entry.terminated = true;
       this.clearTimers(entry);
       if (entry.subscriptionId) oldSubIds.push(entry.subscriptionId);
     }
     this.entries.clear();
     this.bySubId.clear();
     this.revokedSubIds.clear();
-    this.pendingEventSubIds.clear();
+    this.observedBeforeSubscribe.clear();
     this.canvasId = canvasId;
     this.epoch = epoch;
     this.emit();
@@ -205,6 +209,7 @@ export class WidgetLiveManager {
     let changed = false;
     for (const [k, entry] of Array.from(this.entries.entries())) {
       if (!wantedKeys.has(k)) {
+        entry.terminated = true;
         this.clearTimers(entry);
         this.entries.delete(k);
         if (entry.subscriptionId) {
@@ -230,13 +235,16 @@ export class WidgetLiveManager {
         requestId: createCanvasKey("sub"),
         subscriptionId: "",
         epoch: currentEpoch,
-        seq: 0,
+        appliedSeq: 0,
+        highestObservedSeq: 0,
+        terminated: false,
         dataRev: 0,
         status: "loading",
         rows: [],
         changedRowIds: new Set(),
         justUpdatedAt: 0,
         refetching: false,
+        refetchHighlight: false,
         flashTimer: null,
         renewTimer: null,
       };
@@ -259,10 +267,10 @@ export class WidgetLiveManager {
         entry.widgetId === widgetId &&
         entry.widgetRev === widgetRev &&
         entry.subscriptionId &&
-        entry.status !== "revoked" &&
+        !entry.terminated &&
         !this.isRevokedSubscription(entry.subscriptionId)
       ) {
-        tasks.push(this.refetchFullSnapshot(entry, gen, false));
+        tasks.push(this.runSnapshotRefetchLoop(entry, gen, false));
       }
     }
     await Promise.all(tasks);
@@ -284,7 +292,12 @@ export class WidgetLiveManager {
         queryId: entry.queryId,
         requestId: entry.requestId,
       });
-      if (this.disposed || this.generation !== gen || this.entries.get(entry.key) !== entry) {
+      if (
+        this.disposed ||
+        this.generation !== gen ||
+        this.entries.get(entry.key) !== entry ||
+        entry.terminated
+      ) {
         if (snap.subscriptionId) {
           this.safeUnsubscribe(snap.subscriptionId, "unsubscribe_stale_subscribe");
         }
@@ -295,22 +308,22 @@ export class WidgetLiveManager {
       if (snap.elementId && snap.elementId !== entry.widgetId) return;
 
       // Guard against early revocation tombstone that arrived before Subscribe resolved
-      if (
-        snap.revoked ||
-        entry.status === "revoked" ||
-        this.isRevokedSubscription(snap.subscriptionId)
-      ) {
+      if (snap.revoked || this.isRevokedSubscription(snap.subscriptionId)) {
         if (snap.subscriptionId) {
           this.revokedSubIds.add(snap.subscriptionId);
-          this.pendingEventSubIds.delete(snap.subscriptionId);
+          this.observedBeforeSubscribe.delete(snap.subscriptionId);
           this.safeUnsubscribe(snap.subscriptionId, "unsubscribe_after_early_revoke");
         }
         this.markRevoked(entry);
         return;
       }
 
+      const preObserved = this.observedBeforeSubscribe.get(snap.subscriptionId) ?? 0;
+      this.observedBeforeSubscribe.delete(snap.subscriptionId);
+
       entry.subscriptionId = snap.subscriptionId;
-      entry.seq = snap.seq;
+      entry.appliedSeq = snap.seq;
+      entry.highestObservedSeq = Math.max(entry.highestObservedSeq, snap.seq, preObserved);
       entry.dataRev = snap.dataRev;
       entry.rows = snap.rows ?? [];
       entry.status = "live";
@@ -318,14 +331,17 @@ export class WidgetLiveManager {
       this.startLeaseRenewal(entry, gen);
       this.emit();
 
-      // If an incremental delta arrived before Subscribe resolved, auto-refetch authoritative Snapshot
-      const pendingSeq = this.pendingEventSubIds.get(snap.subscriptionId);
-      this.pendingEventSubIds.delete(snap.subscriptionId);
-      if (pendingSeq !== undefined && pendingSeq > snap.seq) {
-        void this.refetchFullSnapshot(entry, gen, true);
+      // Watermark invariant: if any higher seq arrived while Subscribe was in flight, catch up now
+      if (!entry.terminated && entry.highestObservedSeq > entry.appliedSeq) {
+        void this.runSnapshotRefetchLoop(entry, gen, true);
       }
     } catch (err) {
-      if (this.disposed || this.generation !== gen || this.entries.get(entry.key) !== entry) {
+      if (
+        this.disposed ||
+        this.generation !== gen ||
+        this.entries.get(entry.key) !== entry ||
+        entry.terminated
+      ) {
         return;
       }
       this.reportDiagnostic("subscribe_failed", err);
@@ -341,13 +357,13 @@ export class WidgetLiveManager {
         this.generation !== gen ||
         this.entries.get(entry.key) !== entry ||
         !entry.subscriptionId ||
-        entry.status === "revoked" ||
+        entry.terminated ||
         this.isRevokedSubscription(entry.subscriptionId)
       ) {
         this.clearTimers(entry);
         return;
       }
-      void this.refetchFullSnapshot(entry, gen, false);
+      void this.runSnapshotRefetchLoop(entry, gen, false);
     }, LEASE_RENEW_MS);
   }
 
@@ -358,7 +374,7 @@ export class WidgetLiveManager {
     if (ev.revoked) {
       if (ev.subscriptionId) {
         this.revokedSubIds.add(ev.subscriptionId);
-        this.pendingEventSubIds.delete(ev.subscriptionId);
+        this.observedBeforeSubscribe.delete(ev.subscriptionId);
       }
       const direct = this.bySubId.get(ev.subscriptionId);
       if (direct) {
@@ -373,26 +389,37 @@ export class WidgetLiveManager {
 
     const entry = this.bySubId.get(ev.subscriptionId);
     if (!entry) {
-      // Delta arrived before Subscribe initial packet resolved -> record highest seq for auto-refetch
+      // Advance pre-subscribe watermark so initial-packet race never loses deltas
       if (ev.subscriptionId && ev.seq > 0) {
-        const prev = this.pendingEventSubIds.get(ev.subscriptionId) ?? 0;
+        const prev = this.observedBeforeSubscribe.get(ev.subscriptionId) ?? 0;
         if (ev.seq > prev) {
-          this.pendingEventSubIds.set(ev.subscriptionId, ev.seq);
+          this.observedBeforeSubscribe.set(ev.subscriptionId, ev.seq);
         }
       }
       return;
     }
-    if (entry.epoch !== this.epoch || entry.status === "revoked") return;
+    if (entry.epoch !== this.epoch || entry.terminated) return;
     if (ev.elementId && ev.elementId !== entry.widgetId) return;
 
-    // Duplicate or out-of-order stale packet -> drop
-    if (ev.seq <= entry.seq) {
+    // Always advance highestObservedSeq BEFORE any refetching/gap check so nested deltas are never lost
+    if (ev.seq > entry.highestObservedSeq) {
+      entry.highestObservedSeq = ev.seq;
+    }
+
+    // Duplicate or stale packet already applied -> drop
+    if (ev.seq <= entry.appliedSeq) {
       return;
     }
 
-    // Sequence gap or initial-packet race -> auto-refetch authoritative Snapshot
-    if (entry.seq === 0 || ev.seq > entry.seq + 1) {
-      void this.refetchFullSnapshot(entry, this.generation, true);
+    // If a Snapshot refetch is already in flight, watermark is already advanced; loop will catch up automatically
+    if (entry.refetching) {
+      entry.refetchHighlight = true;
+      return;
+    }
+
+    // Sequence gap or initial-packet race -> watermark-driven authoritative Snapshot refetch
+    if (entry.appliedSeq === 0 || ev.seq > entry.appliedSeq + 1) {
+      void this.runSnapshotRefetchLoop(entry, this.generation, true);
       return;
     }
 
@@ -400,7 +427,7 @@ export class WidgetLiveManager {
     const order = ev.order ?? [];
     if (order.length === 0) {
       entry.rows = [];
-      entry.seq = ev.seq;
+      entry.appliedSeq = ev.seq;
       entry.dataRev = ev.dataRev;
       entry.status = "live";
       entry.justUpdatedAt = Date.now();
@@ -420,96 +447,124 @@ export class WidgetLiveManager {
     for (const id of order) {
       const found = rowById.get(id);
       if (!found) {
-        // Missing row in delta -> auto-refetch authoritative Snapshot
-        void this.refetchFullSnapshot(entry, this.generation, true);
+        // Missing row in delta -> authoritative Snapshot refetch
+        void this.runSnapshotRefetchLoop(entry, this.generation, true);
         return;
       }
       rebuilt.push(found);
     }
 
     entry.rows = rebuilt;
-    entry.seq = ev.seq;
+    entry.appliedSeq = ev.seq;
     entry.dataRev = ev.dataRev;
     entry.status = "live";
     this.triggerFlash(entry, changedIds);
     this.emit();
   }
 
-  private async refetchFullSnapshot(
+  /**
+   * Single-flight watermark catch-up loop: keeps issuing serial `Snapshot` calls
+   * until `appliedSeq >= highestObservedSeq` or `entry.terminated`.
+   */
+  private async runSnapshotRefetchLoop(
     entry: ActiveEntry,
     gen: number,
     highlightChanges: boolean,
   ): Promise<void> {
     if (
-      entry.refetching ||
       !entry.subscriptionId ||
-      entry.status === "revoked" ||
+      entry.terminated ||
       this.isRevokedSubscription(entry.subscriptionId)
     ) {
       return;
     }
+    if (highlightChanges) {
+      entry.refetchHighlight = true;
+    }
+    if (entry.refetching) {
+      return;
+    }
+
     const subId = entry.subscriptionId;
     entry.refetching = true;
     try {
-      const snap = await this.client.snapshot(subId, entry.epoch);
-      if (
-        this.disposed ||
-        this.generation !== gen ||
-        this.entries.get(entry.key) !== entry
-      ) {
-        return;
-      }
-      if (snap.epoch !== this.epoch) return;
-      if (snap.canvasId && snap.canvasId !== this.canvasId) return;
-      if (snap.elementId && snap.elementId !== entry.widgetId) return;
+      for (;;) {
+        const shouldHighlight = entry.refetchHighlight;
+        entry.refetchHighlight = false;
+        const observedBeforeCall = entry.highestObservedSeq;
+        const appliedBeforeCall = entry.appliedSeq;
 
-      // Never allow an in-flight Snapshot response to resurrect a revoked subscription
-      if (
-        snap.revoked ||
-        (entry.status as QueryLiveStatus) === "revoked" ||
-        this.isRevokedSubscription(subId)
-      ) {
-        this.revokedSubIds.add(subId);
-        this.markRevoked(entry);
-        return;
-      }
-      if (snap.seq < entry.seq) {
-        return;
-      }
-      const prevMap = new Map(entry.rows.map((r) => [r.ref.id, r]));
-      const nextRows = snap.rows ?? [];
-      const changedIds = new Set<string>();
-      if (highlightChanges) {
-        for (const r of nextRows) {
-          const prev = prevMap.get(r.ref.id);
-          if (
-            !prev ||
-            prev.title !== r.title ||
-            prev.status !== r.status ||
-            prev.ref.revision !== r.ref.revision
-          ) {
-            changedIds.add(r.ref.id);
+        const snap = await this.client.snapshot(subId, entry.epoch);
+        if (
+          this.disposed ||
+          this.generation !== gen ||
+          this.entries.get(entry.key) !== entry
+        ) {
+          return;
+        }
+        if (snap.epoch !== this.epoch) return;
+        if (snap.canvasId && snap.canvasId !== this.canvasId) return;
+        if (snap.elementId && snap.elementId !== entry.widgetId) return;
+
+        // Irreversible termination check: never allow an in-flight Snapshot to resurrect rows
+        if (snap.revoked || entry.terminated || this.isRevokedSubscription(subId)) {
+          this.revokedSubIds.add(subId);
+          this.markRevoked(entry);
+          return;
+        }
+
+        if (snap.seq > entry.highestObservedSeq) {
+          entry.highestObservedSeq = snap.seq;
+        }
+        if (snap.seq >= entry.appliedSeq) {
+          const prevMap = new Map(entry.rows.map((r) => [r.ref.id, r]));
+          const nextRows = snap.rows ?? [];
+          const changedIds = new Set<string>();
+          if (shouldHighlight) {
+            for (const r of nextRows) {
+              const prev = prevMap.get(r.ref.id);
+              if (
+                !prev ||
+                prev.title !== r.title ||
+                prev.status !== r.status ||
+                prev.ref.revision !== r.ref.revision
+              ) {
+                changedIds.add(r.ref.id);
+              }
+            }
           }
+          entry.rows = nextRows;
+          entry.appliedSeq = snap.seq;
+          entry.dataRev = snap.dataRev;
+          entry.status = "live";
+          if (changedIds.size > 0) {
+            this.triggerFlash(entry, changedIds);
+          }
+          this.emit();
+        }
+
+        // Continue serially if a newer seq arrived while this Snapshot was in flight
+        // (or if Snapshot made forward progress but still trails highestObservedSeq).
+        const newEventArrivedInFlight = entry.highestObservedSeq > observedBeforeCall;
+        const madeProgress = entry.appliedSeq > appliedBeforeCall;
+        if (
+          entry.terminated ||
+          entry.appliedSeq >= entry.highestObservedSeq ||
+          (!newEventArrivedInFlight && !madeProgress)
+        ) {
+          break;
         }
       }
-      entry.rows = nextRows;
-      entry.seq = snap.seq;
-      entry.dataRev = snap.dataRev;
-      entry.status = "live";
-      if (changedIds.size > 0) {
-        this.triggerFlash(entry, changedIds);
-      }
-      this.emit();
     } catch (err) {
       if (
         this.disposed ||
         this.generation !== gen ||
-        this.entries.get(entry.key) !== entry
+        this.entries.get(entry.key) !== entry ||
+        entry.terminated
       ) {
         return;
       }
       this.reportDiagnostic("snapshot_refetch_failed", err);
-      // Refetch failure -> clear screen to prevent stale data leakage
       this.revokedSubIds.add(subId);
       this.markRevoked(entry);
     } finally {
@@ -529,9 +584,11 @@ export class WidgetLiveManager {
   }
 
   private markRevoked(entry: ActiveEntry): void {
+    entry.terminated = true;
     this.clearTimers(entry);
     if (entry.subscriptionId) {
       this.revokedSubIds.add(entry.subscriptionId);
+      this.observedBeforeSubscribe.delete(entry.subscriptionId);
       this.bySubId.delete(entry.subscriptionId);
     }
     entry.rows = [];

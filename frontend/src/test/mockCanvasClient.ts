@@ -628,32 +628,76 @@ function paethPredictor(a: number, b: number, c: number): number {
   return c;
 }
 
-function unfilterPngToRgba(
+const ADAM7_PASSES: ReadonlyArray<readonly [number, number, number, number]> = [
+  [0, 0, 8, 8],
+  [4, 0, 8, 8],
+  [0, 4, 4, 8],
+  [2, 0, 4, 4],
+  [0, 2, 2, 4],
+  [1, 0, 2, 2],
+  [0, 1, 1, 2],
+];
+
+function isValidPngBitDepth(colorType: number, bitDepth: number): boolean {
+  switch (colorType) {
+    case 0:
+      return bitDepth === 1 || bitDepth === 2 || bitDepth === 4 || bitDepth === 8 || bitDepth === 16;
+    case 2:
+    case 4:
+    case 6:
+      return bitDepth === 8 || bitDepth === 16;
+    case 3:
+      return bitDepth === 1 || bitDepth === 2 || bitDepth === 4 || bitDepth === 8;
+    default:
+      return false;
+  }
+}
+
+function decodePngPassPixels(
   decoded: Uint8Array,
-  w: number,
-  h: number,
+  startOffset: number,
+  passW: number,
+  passH: number,
+  x0: number,
+  y0: number,
+  dx: number,
+  dy: number,
+  fullW: number,
+  rgba: Uint8Array,
   channels: number,
   colorType: number,
   bitDepth: number,
-): Uint8Array {
-  const rgba = new Uint8Array(w * h * 4);
-  if (bitDepth !== 8) {
-    for (let i = 3; i < rgba.length; i += 4) rgba[i] = 255;
-    return rgba;
-  }
-  const bpp = channels;
-  const stride = w * bpp;
+  plte: Uint8Array | null,
+  trns: Uint8Array | null,
+): number {
+  const bppBytes = Math.max(1, Math.ceil((channels * bitDepth) / 8));
+  const stride = Math.ceil((passW * channels * bitDepth) / 8);
   const rowBytes = 1 + stride;
+  const endOffset = startOffset + passH * rowBytes;
+  if (endOffset > decoded.length) {
+    throw new Error("expected PNG or JPEG within canvas image budget");
+  }
+
   const prev = new Uint8Array(stride);
   const cur = new Uint8Array(stride);
-  for (let y = 0; y < h; y += 1) {
-    const rowOff = y * rowBytes;
+  const trnsGray16 =
+    colorType === 0 && trns && trns.length >= 2 ? (trns[0] << 8) | trns[1] : -1;
+  const trnsRgb16 =
+    colorType === 2 && trns && trns.length >= 6
+      ? [(trns[0] << 8) | trns[1], (trns[2] << 8) | trns[3], (trns[4] << 8) | trns[5]]
+      : null;
+
+  for (let py = 0; py < passH; py += 1) {
+    const rowOff = startOffset + py * rowBytes;
     const filter = decoded[rowOff];
+    if (filter > 4) {
+      throw new Error("expected PNG or JPEG within canvas image budget");
+    }
     for (let i = 0; i < stride; i += 1) {
       const x = decoded[rowOff + 1 + i];
-      const a = i >= bpp ? cur[i - bpp] : 0;
+      const a = i >= bppBytes ? cur[i - bppBytes] : 0;
       const b = prev[i];
-      const c = i >= bpp ? prev[i - bpp] : 0;
+      const c = i >= bppBytes ? prev[i - bppBytes] : 0;
       switch (filter) {
         case 0:
           cur[i] = x;
@@ -670,38 +714,186 @@ function unfilterPngToRgba(
         case 4:
           cur[i] = (x + paethPredictor(a, b, c)) & 0xff;
           break;
-        default:
-          cur[i] = x;
       }
     }
-    for (let x = 0; x < w; x += 1) {
-      const dst = (y * w + x) * 4;
-      const src = x * bpp;
-      if (colorType === 6) {
-        rgba[dst] = cur[src];
-        rgba[dst + 1] = cur[src + 1];
-        rgba[dst + 2] = cur[src + 2];
-        rgba[dst + 3] = cur[src + 3];
-      } else if (colorType === 2) {
-        rgba[dst] = cur[src];
-        rgba[dst + 1] = cur[src + 1];
-        rgba[dst + 2] = cur[src + 2];
-        rgba[dst + 3] = 255;
-      } else if (colorType === 4) {
-        rgba[dst] = cur[src];
-        rgba[dst + 1] = cur[src];
-        rgba[dst + 2] = cur[src];
-        rgba[dst + 3] = cur[src + 1];
+
+    const dstY = y0 + py * dy;
+    for (let px = 0; px < passW; px += 1) {
+      const dstX = x0 + px * dx;
+      const dst = (dstY * fullW + dstX) * 4;
+
+      if (bitDepth === 16) {
+        const src = px * channels * 2;
+        if (colorType === 6) {
+          rgba[dst] = cur[src];
+          rgba[dst + 1] = cur[src + 2];
+          rgba[dst + 2] = cur[src + 4];
+          rgba[dst + 3] = cur[src + 6];
+        } else if (colorType === 2) {
+          const r16 = (cur[src] << 8) | cur[src + 1];
+          const g16 = (cur[src + 2] << 8) | cur[src + 3];
+          const b16 = (cur[src + 4] << 8) | cur[src + 5];
+          rgba[dst] = cur[src];
+          rgba[dst + 1] = cur[src + 2];
+          rgba[dst + 2] = cur[src + 4];
+          rgba[dst + 3] =
+            trnsRgb16 &&
+            r16 === trnsRgb16[0] &&
+            g16 === trnsRgb16[1] &&
+            b16 === trnsRgb16[2]
+              ? 0
+              : 255;
+        } else if (colorType === 4) {
+          const g = cur[src];
+          rgba[dst] = g;
+          rgba[dst + 1] = g;
+          rgba[dst + 2] = g;
+          rgba[dst + 3] = cur[src + 2];
+        } else {
+          const g16 = (cur[src] << 8) | cur[src + 1];
+          const g = cur[src];
+          rgba[dst] = g;
+          rgba[dst + 1] = g;
+          rgba[dst + 2] = g;
+          rgba[dst + 3] = trnsGray16 >= 0 && g16 === trnsGray16 ? 0 : 255;
+        }
+      } else if (bitDepth === 8) {
+        const src = px * channels;
+        if (colorType === 6) {
+          rgba[dst] = cur[src];
+          rgba[dst + 1] = cur[src + 1];
+          rgba[dst + 2] = cur[src + 2];
+          rgba[dst + 3] = cur[src + 3];
+        } else if (colorType === 2) {
+          const r = cur[src];
+          const g = cur[src + 1];
+          const b = cur[src + 2];
+          rgba[dst] = r;
+          rgba[dst + 1] = g;
+          rgba[dst + 2] = b;
+          rgba[dst + 3] =
+            trnsRgb16 &&
+            r === trnsRgb16[0] &&
+            g === trnsRgb16[1] &&
+            b === trnsRgb16[2]
+              ? 0
+              : 255;
+        } else if (colorType === 4) {
+          const g = cur[src];
+          rgba[dst] = g;
+          rgba[dst + 1] = g;
+          rgba[dst + 2] = g;
+          rgba[dst + 3] = cur[src + 1];
+        } else if (colorType === 3) {
+          const idx = cur[src];
+          if (!plte || idx * 3 + 2 >= plte.length) {
+            throw new Error("expected PNG or JPEG within canvas image budget");
+          }
+          rgba[dst] = plte[idx * 3];
+          rgba[dst + 1] = plte[idx * 3 + 1];
+          rgba[dst + 2] = plte[idx * 3 + 2];
+          rgba[dst + 3] = trns && idx < trns.length ? trns[idx] : 255;
+        } else {
+          const g = cur[src];
+          rgba[dst] = g;
+          rgba[dst + 1] = g;
+          rgba[dst + 2] = g;
+          rgba[dst + 3] = trnsGray16 >= 0 && g === trnsGray16 ? 0 : 255;
+        }
       } else {
-        rgba[dst] = cur[src];
-        rgba[dst + 1] = cur[src];
-        rgba[dst + 2] = cur[src];
-        rgba[dst + 3] = 255;
+        // Sub-byte bit depths: 1, 2, 4 (colorType 0 grayscale or 3 indexed)
+        const bitPos = px * bitDepth;
+        const byteIdx = bitPos >>> 3;
+        const shift = 8 - bitDepth - (bitPos & 7);
+        const mask = (1 << bitDepth) - 1;
+        const val = (cur[byteIdx] >>> shift) & mask;
+        if (colorType === 3) {
+          if (!plte || val * 3 + 2 >= plte.length) {
+            throw new Error("expected PNG or JPEG within canvas image budget");
+          }
+          rgba[dst] = plte[val * 3];
+          rgba[dst + 1] = plte[val * 3 + 1];
+          rgba[dst + 2] = plte[val * 3 + 2];
+          rgba[dst + 3] = trns && val < trns.length ? trns[val] : 255;
+        } else {
+          const scaled = Math.round((val * 255) / mask);
+          rgba[dst] = scaled;
+          rgba[dst + 1] = scaled;
+          rgba[dst + 2] = scaled;
+          rgba[dst + 3] = trnsGray16 >= 0 && val === trnsGray16 ? 0 : 255;
+        }
       }
     }
     prev.set(cur);
   }
-  return rgba;
+  return endOffset;
+}
+
+function unfilterPngToRgba(
+  decoded: Uint8Array,
+  w: number,
+  h: number,
+  channels: number,
+  colorType: number,
+  bitDepth: number,
+  interlace: number,
+  plte: Uint8Array | null,
+  trns: Uint8Array | null,
+): Uint8Array {
+  const rgba = new Uint8Array(w * h * 4);
+  if (interlace === 0) {
+    const consumed = decodePngPassPixels(
+      decoded,
+      0,
+      w,
+      h,
+      0,
+      0,
+      1,
+      1,
+      w,
+      rgba,
+      channels,
+      colorType,
+      bitDepth,
+      plte,
+      trns,
+    );
+    if (consumed !== decoded.length) {
+      throw new Error("expected PNG or JPEG within canvas image budget");
+    }
+    return rgba;
+  }
+  if (interlace === 1) {
+    let offset = 0;
+    for (const [x0, y0, dx, dy] of ADAM7_PASSES) {
+      const passW = Math.ceil((w - x0) / dx);
+      const passH = Math.ceil((h - y0) / dy);
+      if (passW <= 0 || passH <= 0) continue;
+      offset = decodePngPassPixels(
+        decoded,
+        offset,
+        passW,
+        passH,
+        x0,
+        y0,
+        dx,
+        dy,
+        w,
+        rgba,
+        channels,
+        colorType,
+        bitDepth,
+        plte,
+        trns,
+      );
+    }
+    if (offset !== decoded.length) {
+      throw new Error("expected PNG or JPEG within canvas image budget");
+    }
+    return rgba;
+  }
+  throw new Error("expected PNG or JPEG within canvas image budget");
 }
 
 export async function decodeImageFull(bytes: Uint8Array): Promise<{
@@ -731,6 +923,8 @@ export async function decodeImageFull(bytes: Uint8Array): Promise<{
     let interlace = 0;
     let sawIhdr = false;
     let sawIend = false;
+    let plte: Uint8Array | null = null;
+    let trns: Uint8Array | null = null;
     const idatChunks: Uint8Array[] = [];
     let idatTotal = 0;
 
@@ -761,6 +955,16 @@ export async function decodeImageFull(bytes: Uint8Array): Promise<{
         colorType = bytes[offset + 17];
         interlace = bytes[offset + 20];
         sawIhdr = true;
+      } else if (type === "PLTE") {
+        if (!sawIhdr || chunkLen === 0 || chunkLen % 3 !== 0 || chunkLen > 768) {
+          throw new Error("expected PNG or JPEG within canvas image budget");
+        }
+        plte = bytes.subarray(offset + 8, offset + 8 + chunkLen);
+      } else if (type === "tRNS") {
+        if (!sawIhdr) {
+          throw new Error("expected PNG or JPEG within canvas image budget");
+        }
+        trns = bytes.subarray(offset + 8, offset + 8 + chunkLen);
       } else if (type === "IDAT") {
         if (!sawIhdr || chunkLen === 0) {
           throw new Error("expected PNG or JPEG within canvas image budget");
@@ -785,7 +989,9 @@ export async function decodeImageFull(bytes: Uint8Array): Promise<{
       idatChunks.length === 0 ||
       !sawIend ||
       channels === 0 ||
-      bitDepth < 1 ||
+      !isValidPngBitDepth(colorType, bitDepth) ||
+      (colorType === 3 && !plte) ||
+      (interlace !== 0 && interlace !== 1) ||
       w < 1 ||
       h < 1 ||
       w > CANVAS_MAX_IMAGE_DIM ||
@@ -795,7 +1001,7 @@ export async function decodeImageFull(bytes: Uint8Array): Promise<{
       throw new Error("expected PNG or JPEG within canvas image budget");
     }
 
-    // Actually decompress IDAT zlib stream & verify scanline byte count
+    // Actually decompress IDAT zlib stream & decode all passes (0=none, 1=Adam7)
     const combinedIdat = new Uint8Array(idatTotal);
     let pos = 0;
     for (const c of idatChunks) {
@@ -808,21 +1014,17 @@ export async function decodeImageFull(bytes: Uint8Array): Promise<{
     } catch {
       throw new Error("expected PNG or JPEG within canvas image budget");
     }
-    if (interlace === 0) {
-      const expectedRowBytes = 1 + Math.ceil((w * channels * bitDepth) / 8);
-      if (decoded.length !== h * expectedRowBytes) {
-        throw new Error("expected PNG or JPEG within canvas image budget");
-      }
-      for (let row = 0; row < h; row += 1) {
-        if (decoded[row * expectedRowBytes] > 4) {
-          throw new Error("expected PNG or JPEG within canvas image budget");
-        }
-      }
-    }
-    const rgba =
-      interlace === 0
-        ? unfilterPngToRgba(decoded, w, h, channels, colorType, bitDepth)
-        : new Uint8Array(w * h * 4);
+    const rgba = unfilterPngToRgba(
+      decoded,
+      w,
+      h,
+      channels,
+      colorType,
+      bitDepth,
+      interlace,
+      plte,
+      trns,
+    );
     return { mime: "image/png", w, h, rgba };
   }
 
