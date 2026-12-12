@@ -121,7 +121,7 @@ async function checkNarrowCanvas(page, failures) {
   assert.equal(await input.inputValue(), draft);
 }
 
-async function run() {
+async function withDockPage(check) {
   const src = path.resolve(__dirname, "../src");
   const styles = fs
     .readFileSync(path.join(src, "main.tsx"), "utf8")
@@ -144,7 +144,17 @@ async function run() {
       const modelStatus = { state: "ready", provider: "openai-compatible", model: "test",
         baseUrl: "https://example.invalid", supportsVision: true, hasKey: true };
       const { client: canvasClient } = createMockCanvasClient({ agent: modelStatus });
-      const { client: workspaceClient } = createMockWorkspaceClient({ modelStatus });
+      const capture = location.pathname === "/capture";
+      const { client: workspaceClient } = createMockWorkspaceClient({
+        modelStatus,
+        ...(capture && {
+          chatHistory: {sessionId:"local", messages:[{id:"reply",sender:"assistant",text:"已整理",task:"note"}]},
+          batches: [{batchId:"batch",task:"note",state:"pending",rev:3,digest:"pending",skipped:[],
+            items:[{id:"src",kind:"exchange",title:"面试交流",body:"面试",source:{
+              body:"面试",chunkId:"chat:1",quoteHash:"hash",section:"今天",doc:"local",rev:1,start:0,end:6,score:0
+            }}]}],
+        }),
+      });
       if (location.pathname === "/long") {
         const apply = canvasClient.apply;
         canvasClient.apply = cmd => apply(cmd.action === "create" ? { ...cmd, title: "${longTitle}" } : cmd);
@@ -187,7 +197,6 @@ async function run() {
   });
 
   const browser = await chromium.launch();
-  const failures = [];
   try {
     const page = await browser.newPage({ reducedMotion: "reduce" });
     page.setDefaultTimeout(5000);
@@ -207,6 +216,16 @@ async function run() {
             body: '<meta charset="utf-8"><link rel="stylesheet" href="/stdin.css"><div id="root"></div><script type="module" src="/stdin.js"></script>',
           });
     });
+    await check(page);
+  } finally {
+    await browser.close();
+  }
+}
+
+module.exports = { withDockPage };
+
+if (require.main === module) withDockPage(async (page) => {
+    const failures = [];
     for (const [width, height, warning] of [
       [744, 660, false],
       [768, 656, true],
@@ -258,12 +277,7 @@ async function run() {
     }
     await checkNarrowCanvas(page, failures);
     assert.deepEqual(failures, []);
-  } finally {
-    await browser.close();
-  }
-}
-
-run().catch((err) => {
+}).catch((err) => {
   console.error(err);
   process.exitCode = 1;
 });

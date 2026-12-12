@@ -264,3 +264,11 @@
 .capture-dock .capture-line:first-child > button {
   font-size: 0.8929rem;
 }
+
+/* Wrapped navigation can leave less height than the viewport cap. */
+.cd-dock-anchor:has(.capture) {
+  max-height: calc(100% - 24px);
+}
+.cd-dock-anchor:has(.capture) > :not(.cd-dock-sheet) {
+  flex-shrink: 0;
+}
