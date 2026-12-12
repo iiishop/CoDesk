@@ -142,18 +142,19 @@ func (s *Service) DeleteObject(ref Ref) error {
 				return errors.New("entity is referenced by workspace records")
 			}
 		}
-		if ref.Kind == "document" {
-			if err := retireDocumentJobs(tx, ref.ID); err != nil {
-				return err
-			}
-		}
 		if _, err := tx.ExecContext(s.ctx, "UPDATE "+t+" SET deleted=1,revision=revision+1 WHERE id=?", ref.ID); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(s.ctx, "DELETE FROM object_link WHERE (source_kind=? AND source_id=?) OR (target_kind=? AND target_id=?)", ref.Kind, ref.ID, ref.Kind, ref.ID); err != nil {
 			return err
 		}
-		return s.refreshIndex(tx, ref)
+		if err := s.refreshIndex(tx, ref); err != nil {
+			return err
+		}
+		if ref.Kind == "document" {
+			return reconcileEmbeddingState(s.ctx, tx)
+		}
+		return nil
 	})
 }
 

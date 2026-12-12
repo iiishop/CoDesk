@@ -21,8 +21,7 @@ INSERT OR IGNORE INTO index_job(object,rev,chunk_hash,model_version,action)
 SELECT c.doc,c.rev,c.quote_hash,s.id,'embed' FROM current_chunk c CROSS JOIN spaces s
 WHERE NOT EXISTS (SELECT 1 FROM embedding e WHERE e.space_id=s.id AND e.input_hash=c.quote_hash)`
 
-// Reconcile when the target set changes or at startup. Both jobs and
-// pointers commit together. No queued work authorizes a provider request.
+// Record jobs are independent of document coverage. No job authorizes a request.
 func reconcileDocumentJobs(tx *sql.Tx) error {
 	if _, err := tx.Exec(documentSpaces + `
  DELETE FROM index_job AS j WHERE j.action='embed'
@@ -36,52 +35,67 @@ func reconcileDocumentJobs(tx *sql.Tx) error {
 	return err
 }
 
-func clearEmbeddingSpaces(tx *sql.Tx) error {
-	if _, err := tx.Exec("DELETE FROM settings WHERE key IN ('embedding.active','embedding.building')"); err != nil {
+// Only an authorized embedding response can select a target. Selecting the
+// current space cancels an outstanding switch without changing active.
+func updateEmbeddingSpace(ctx context.Context, tx *sql.Tx, space string) error {
+	var selected bool
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM settings WHERE key='embedding.active' AND value=?)", space).Scan(&selected); err != nil {
 		return err
 	}
-	return reconcileDocumentJobs(tx)
+	if selected {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM settings WHERE key='embedding.building'"); err != nil {
+			return err
+		}
+	} else if err := store.SetSetting(ctx, tx, "embedding.building", space); err != nil {
+		return err
+	}
+	return reconcileEmbeddingState(ctx, tx)
 }
 
-// Keep the previous space readable until the explicitly requested target
-// covers all current inputs. Re-selecting an old space reuses its vectors.
-func updateEmbeddingSpace(ctx context.Context, tx *sql.Tx, space string, chunks []Citation) error {
+func clearEmbeddingSpaces(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx, "DELETE FROM settings WHERE key IN ('embedding.active','embedding.building')"); err != nil {
+		return err
+	}
+	return reconcileEmbeddingState(ctx, tx)
+}
+
+// Run once at the transaction boundary, after all changes to current_chunk.
+// A revision is transiently empty between saveDocument and indexChunks.
+func reconcileEmbeddingState(ctx context.Context, tx *sql.Tx) error {
 	var active, building string
-	if err := tx.QueryRow(`SELECT
+	if err := tx.QueryRowContext(ctx, `SELECT
  coalesce((SELECT value FROM settings WHERE key='embedding.active'),''),
  coalesce((SELECT value FROM settings WHERE key='embedding.building'),'')`).Scan(&active, &building); err != nil {
 		return err
 	}
-	if (space == active && building == "") || space == building {
-		// One vector covers every current occurrence of the same input.
-		for _, c := range chunks {
-			if _, err := tx.Exec(`DELETE FROM index_job WHERE action='embed' AND model_version=? AND chunk_hash=?`, space, c.QuoteHash); err != nil {
+	if building != "" {
+		var covered bool
+		if err := tx.QueryRowContext(ctx, `SELECT NOT EXISTS(
+ SELECT 1 FROM current_chunk c WHERE NOT EXISTS(
+ SELECT 1 FROM embedding e WHERE e.space_id=? AND e.input_hash=c.quote_hash))`, building).Scan(&covered); err != nil {
+			return err
+		}
+		if covered {
+			if active != building {
+				if err := store.SetSetting(ctx, tx, "embedding.active", building); err != nil {
+					return err
+				}
+			}
+			if _, err := tx.ExecContext(ctx, "DELETE FROM settings WHERE key='embedding.building'"); err != nil {
 				return err
 			}
 		}
-		if space == active {
-			return nil
-		}
-	}
-	var missing bool
-	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM current_chunk c WHERE NOT EXISTS
- (SELECT 1 FROM embedding e WHERE e.space_id=? AND e.input_hash=c.quote_hash))`, space).Scan(&missing); err != nil {
-		return err
-	}
-	if space != active && missing {
-		if building == space {
-			return nil
-		}
-		if err := store.SetSetting(ctx, tx, "embedding.building", space); err != nil {
-			return err
-		}
-	} else {
-		if _, err := tx.Exec("DELETE FROM settings WHERE key='embedding.building'"); err != nil {
-			return err
-		}
-		if err := store.SetSetting(ctx, tx, "embedding.active", space); err != nil {
-			return err
-		}
 	}
 	return reconcileDocumentJobs(tx)
+}
+
+// Document writes can span multiple statements, including file-state
+// changes. Reconcile the final set before committing any of them.
+func (s *Service) documentTransaction(ctx context.Context, run func(*sql.Tx) error) error {
+	return s.transactionContext(ctx, func(tx *sql.Tx) error {
+		if err := run(tx); err != nil {
+			return err
+		}
+		return reconcileEmbeddingState(ctx, tx)
+	})
 }

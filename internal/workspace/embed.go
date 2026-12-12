@@ -209,16 +209,14 @@ func (a *Agent) Embed(req EmbedRequest) (out Retrieval, err error) {
 				return e
 			}
 		}
-		if len(chunks) > 0 {
-			if e = updateEmbeddingSpace(ctx, tx, space, chunks); e != nil {
-				return e
-			}
-		}
 		if req.Query != "" {
 			out.Hits, _, e = a.s.recall(tx, req.Query, 1<<63-1, "", space, vectors[len(vectors)-1])
 			if e != nil {
 				return e
 			}
+		}
+		if len(chunks) > 0 {
+			return updateEmbeddingSpace(ctx, tx, space)
 		}
 		return nil
 	})

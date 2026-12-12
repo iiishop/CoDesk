@@ -96,10 +96,10 @@ func (a *Agent) SetModelConfig(input ModelSettings) (ModelStatus, error) {
 		if err := a.invalidate(tx); err != nil {
 			return err
 		}
-		if err := clearEmbeddingSpaces(tx); err != nil {
+		if err := a.config.Commit(a.s.ctx, tx, payload); err != nil {
 			return err
 		}
-		return a.config.Commit(a.s.ctx, tx, payload)
+		return clearEmbeddingSpaces(a.s.ctx, tx)
 	}); err != nil {
 		return ModelStatus{}, err
 	}

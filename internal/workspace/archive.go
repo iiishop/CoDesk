@@ -262,7 +262,7 @@ func (s *Service) importFile(ctx context.Context, in ImportFile, watermark int64
 	case ".jpg", ".jpeg", ".png", ".webp":
 		parser = ext + ":2"
 	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO blob VALUES(?,?,?,'ready',?) ON CONFLICT(hash) DO UPDATE SET state='ready'`, out.Hash, len(data), ext, time.Now().Unix()+86400)
+	_, err = s.db.ExecContext(ctx, `INSERT INTO blob VALUES(?,?,?,'ready',?) ON CONFLICT(hash) DO NOTHING`, out.Hash, len(data), ext, time.Now().Unix()+86400)
 	if err != nil {
 		return out, err
 	}
@@ -278,7 +278,7 @@ func (s *Service) importFile(ctx context.Context, in ImportFile, watermark int64
 		return out, errors.New("invalid extraction")
 	}
 	out.State = state
-	err = s.transactionContext(ctx, func(tx *sql.Tx) error {
+	err = s.documentTransaction(ctx, func(tx *sql.Tx) error {
 		if in.Base == (Ref{}) {
 			e := tx.QueryRow(`SELECT d.id,d.revision,r.watermark,r.state FROM revision r JOIN document d ON d.id=r.doc AND d.revision=r.rev WHERE r.hash=? AND d.deleted=0 AND r.parser_rev=? ORDER BY d.id LIMIT 1`, out.Hash, parser).Scan(&out.Ref.ID, &out.Ref.Revision, &out.Watermark, &out.State)
 			if e == nil {
@@ -306,7 +306,7 @@ func (s *Service) importFile(ctx context.Context, in ImportFile, watermark int64
 		if e := tx.QueryRow(`INSERT INTO entry(id,folder,doc,alias) VALUES(?,?,?,?) ON CONFLICT(folder,alias) DO UPDATE SET doc=excluded.doc WHERE entry.doc=excluded.doc RETURNING id`, rand.Text(), in.Folder, out.Ref.ID, in.Name).Scan(&out.Entry); e != nil {
 			return e
 		}
-		if _, e := tx.Exec("UPDATE blob SET collect_after=NULL WHERE hash=?", out.Hash); e != nil {
+		if _, e := tx.Exec("UPDATE blob SET state='ready',collect_after=NULL WHERE hash=?", out.Hash); e != nil {
 			return e
 		}
 		result, e := json.Marshal(out)
@@ -321,7 +321,7 @@ func (s *Service) importFile(ctx context.Context, in ImportFile, watermark int64
 
 // Use UTF-8 bytes as a conservative token upper bound, never split a rune.
 func indexChunks(tx *sql.Tx, d Document) error {
-	err := sections(d.Markdown, d.Title, func(section string, start, end int) error {
+	return sections(d.Markdown, d.Title, func(section string, start, end int) error {
 		body := d.Markdown[start:end]
 		hash := sum([]byte(body))
 		var seq int64
@@ -336,11 +336,6 @@ func indexChunks(tx *sql.Tx, d Document) error {
 		}
 		return nil
 	})
-	if err != nil {
-		return err
-	}
-	_, err = tx.Exec(enqueueMissing+" AND c.doc=? AND c.rev=?", d.Ref.ID, d.Ref.Revision)
-	return err
 }
 
 // RecoverArchive runs before accepting imports. Disk-only objects are assigned
@@ -397,6 +392,7 @@ func RecoverArchive(s *Service) error {
 		return err
 	}
 	var problems error
+	var missing []string
 	for _, o := range objects {
 		if _, e = hex.DecodeString(o.hash); e != nil || len(o.hash) != 64 {
 			return errors.New("bad object key")
@@ -419,9 +415,17 @@ func RecoverArchive(s *Service) error {
 			})
 			problems = errors.Join(problems, e)
 		} else if e = verifyFile(path, o.hash, o.n); e != nil {
-			_, mark := s.db.Exec("UPDATE blob SET state='missing' WHERE hash=?", o.hash)
-			problems = errors.Join(problems, e, mark)
+			missing = append(missing, o.hash)
+			problems = errors.Join(problems, e)
 		}
 	}
-	return errors.Join(problems, s.transaction(reconcileDocumentJobs))
+	err = s.documentTransaction(s.ctx, func(tx *sql.Tx) error {
+		for _, hash := range missing {
+			if _, e := tx.Exec("UPDATE blob SET state='missing' WHERE hash=?", hash); e != nil {
+				return e
+			}
+		}
+		return nil
+	})
+	return errors.Join(problems, err)
 }

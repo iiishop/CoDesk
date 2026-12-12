@@ -3,6 +3,7 @@ package workspace
 import (
 	"archive/zip"
 	"bytes"
+	"database/sql"
 	"encoding/base64"
 	"fmt"
 	"github.com/iiishop/CoDesk/internal/pi"
@@ -117,10 +118,33 @@ func TestImageApproval(t *testing.T) {
 	_, e = s.db.Exec("UPDATE revision SET hash=? WHERE doc=?", r.Hash, r.Ref.ID)
 	must(t, e)
 	q.Hash = r.Hash
+	// A normal pending PNG has no text. Seed a legacy placeholder as
+	// the last gap, with a cached vector for the actual vision result.
+	must(t, s.transaction(func(tx *sql.Tx) error {
+		if err := indexChunks(tx, Document{DocumentDraft: DocumentDraft{Ref: r.Ref, Title: "example.png", Markdown: "占位"}}); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("INSERT INTO settings VALUES('embedding.building','vision-space')"); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("INSERT INTO embedding VALUES('vision-space',?,?)", sum([]byte("模型识图结果（待核实）\n入职清单")), []byte{0, 0, 128, 63}); err != nil {
+			return err
+		}
+		_, err := tx.Exec("INSERT OR IGNORE INTO index_job VALUES(?,1,?,'vision-space','embed')", r.Ref.ID, sum([]byte("占位")))
+		return err
+	}))
 	ref, e := a.DescribeImage(q)
 	must(t, e)
 	if ref.Revision != 2 || calls.Load() != 1 {
 		t.Fatal(ref)
+	}
+	var promoted bool
+	must(t, s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM settings WHERE key='embedding.active' AND value='vision-space')
+ AND NOT EXISTS(SELECT 1 FROM settings WHERE key='embedding.building')
+ AND NOT EXISTS(SELECT 1 FROM index_job WHERE action='embed')
+ AND EXISTS(SELECT 1 FROM current_chunk c JOIN embedding e ON e.input_hash=c.quote_hash WHERE e.space_id='vision-space' AND c.rev=2)`).Scan(&promoted))
+	if !promoted {
+		t.Error("vision revision did not activate covered space")
 	}
 	hits, e := s.Recall("入职")
 	must(t, e)

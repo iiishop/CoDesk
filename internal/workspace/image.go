@@ -97,7 +97,7 @@ func (a *Agent) DescribeImage(q ImageConsent) (out Ref, err error) {
 	if e != nil {
 		return out, e
 	}
-	err = a.s.transaction(func(tx *sql.Tx) error {
+	err = a.s.documentTransaction(ctx, func(tx *sql.Tx) error {
 		if e := check(tx); e != nil {
 			return e
 		}
