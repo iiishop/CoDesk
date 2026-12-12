@@ -1,3 +1,11 @@
+// Only the numeric status from restrictedFetch crosses the provider boundary.
+export class ModelHTTPError extends Error {
+  constructor(status) {
+    super(`HTTP ${status}`);
+    this.status = status;
+  }
+}
+
 // Use the Pi SDK's model adapter for a bounded, tool-free turn.
 export async function runModel(ModelRuntime, config, prompt, test, image) {
   if (!config || typeof config.apiKey !== "string" || typeof config.model !== "string") {
@@ -35,17 +43,21 @@ export async function runModel(ModelRuntime, config, prompt, test, image) {
     ] : prompt.input, timestamp: Date.now() }],
   }, {
     apiKey: config.apiKey, signal, fetch: restrictedFetch,
-    maxTokens: test ? 16 : 4096, cacheRetention: "none",
+    maxTokens: test ? 512 : 4096, cacheRetention: "none",
   });
-  if (message.stopReason !== "stop") {
-    if (status === 401 || status === 403) throw new Error("model provider rejected the API key or permissions");
-    if (status === 404) throw new Error("model or API endpoint was not found");
-    if (status === 429) throw new Error("model provider is rate limited or has insufficient quota");
+  if (status >= 400 && status <= 599) throw new ModelHTTPError(status);
+  if (message.stopReason !== "stop" && !(test && message.stopReason === "length")) {
     if (signal.aborted) throw new Error("model request timed out");
     if (message.stopReason === "length") throw new Error("model response exceeded the output limit");
     throw new Error("model request failed; check the endpoint, model and network");
   }
-  const text = message.content.filter(part => part.type === "text").map(part => part.text).join("").trim();
+  // A reasoning model can exhaust the probe budget before emitting text.
+  // Validate the combined content but never return reasoning to the caller.
+  const text = message.content.map(part => {
+    if (part.type === "text") return part.text;
+    if (test && part.type === "thinking") return part.thinking;
+    return "";
+  }).join("").trim();
   if (!text || Buffer.byteLength(text) > 32000 || text.includes(config.apiKey)) {
     throw new Error("model response was empty or invalid");
   }

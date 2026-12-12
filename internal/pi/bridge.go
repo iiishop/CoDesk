@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/iiishop/CoDesk/internal/childproc"
 	"github.com/iiishop/CoDesk/internal/noderuntime"
 )
 
@@ -43,6 +44,7 @@ type frame struct {
 
 type Bridge struct {
 	cmd     *exec.Cmd
+	stderr  *stderrTail
 	input   io.WriteCloser
 	done    chan struct{}
 	writeMu sync.Mutex
@@ -58,14 +60,16 @@ func Start(ctx context.Context, node, script, workingDir string) (*Bridge, error
 	if err := os.MkdirAll(workingDir, 0700); err != nil {
 		return nil, err
 	}
-	cmd := exec.Command(node, script)
+	cmd := childproc.Command(node, script)
 	cmd.Dir = workingDir
-	cmd.Env = noderuntime.Environment()
+	cmd.Env = append(noderuntime.Environment(), "NODE_USE_ENV_PROXY=1")
 	for _, name := range []string{"HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA"} {
 		cmd.Env = append(cmd.Env, name+"="+workingDir)
 	}
 	cmd.Env = append(cmd.Env, "PI_CODING_AGENT_DIR="+workingDir)
-	cmd.Stderr = io.Discard
+	tail := new(stderrTail)
+	cmd.Stderr = tail
+	cmd.WaitDelay = 2 * time.Second
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -80,12 +84,12 @@ func Start(ctx context.Context, node, script, workingDir string) (*Bridge, error
 		out.Close()
 		return nil, err
 	}
-	b := &Bridge{cmd: cmd, input: in, done: make(chan struct{}), waiting: make(map[string]chan frame),
+	b := &Bridge{cmd: cmd, stderr: tail, input: in, done: make(chan struct{}), waiting: make(map[string]chan frame),
 		active: make(map[string]int64), checks: make(map[string]runAuthority), epoch: rand.Text()}
 	go b.read(out)
 	if err := b.Ping(ctx); err != nil {
 		b.Close()
-		return nil, err
+		return nil, fmt.Errorf("Pi handshake: %w (%s)", err, b.Diagnostic())
 	}
 	return b, nil
 }
@@ -192,8 +196,13 @@ func (b *Bridge) send(ctx context.Context, message frame, beforeWrite func()) er
 
 func (b *Bridge) read(out io.Reader) {
 	defer close(b.done)
-	defer b.cmd.Wait()
-	defer b.cmd.Process.Kill()
+	// EOF can precede process termination on Windows. Preserve the actual
+	// exit status but still reap a malformed or hung peer.
+	defer func() {
+		kill := time.AfterFunc(time.Second, func() { b.cmd.Process.Kill() })
+		b.cmd.Wait()
+		kill.Stop()
+	}()
 	scanner := bufio.NewScanner(out)
 	scanner.Buffer(make([]byte, 8192), maxFrame+1)
 	for scanner.Scan() {
@@ -247,8 +256,16 @@ func (b *Bridge) call(ctx context.Context, method string, params *reference, res
 		return errors.New("Pi sidecar disconnected")
 	case response := <-waiter:
 		if response.Error != nil {
+			if method == "ping" {
+				return errors.New("Pi rejected handshake")
+			}
 			if response.Error.Code == -32001 {
 				return ErrStaleRevision
+			}
+			// A model.test error reply proves the host was reachable. Keep
+			// provider failures distinct from the local disconnect path.
+			if method == "model.test" {
+				return errors.New(response.Error.Message)
 			}
 			return fmt.Errorf("Pi sidecar: %s", response.Error.Message)
 		}

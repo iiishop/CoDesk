@@ -14,6 +14,7 @@ export interface Channels {
 }
 
 export interface NodeInstallation {
+    "failedPhase"?: string;
     "phase": string;
     "receivedBytes": number;
     "totalBytes": number;

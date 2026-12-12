@@ -1,7 +1,9 @@
 package noderuntime
 
 import (
+	"cmp"
 	"context"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/iiishop/CoDesk/internal/childproc"
 	"golang.org/x/mod/semver"
 )
 
@@ -70,7 +73,7 @@ func Probe(ctx context.Context, manual, managed string) Status {
 			continue
 		}
 		bounded, cancel := context.WithTimeout(ctx, 2*time.Second)
-		cmd := exec.CommandContext(bounded, candidate.Path, "--version")
+		cmd := childproc.CommandContext(bounded, candidate.Path, "--version")
 		cmd.Env = Environment()
 		output, err := cmd.Output()
 		cancel()
@@ -97,6 +100,26 @@ func Environment() []string {
 	for _, name := range names {
 		if value, ok := os.LookupEnv(name); ok {
 			allowed = append(allowed, name+"="+value)
+		}
+	}
+	// Node's environment proxy agent reads protocol-specific variables
+	// at startup. Supply only missing protocols, never overriding either
+	// spelling, and leave bypass matching to the agent.
+	fallback := cmp.Or(os.Getenv("all_proxy"), os.Getenv("ALL_PROXY"))
+	if u, err := url.Parse(fallback); err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		fallback = ""
+	}
+	for _, name := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"} {
+		lower := strings.ToLower(name)
+		upperValue, lowerValue := os.Getenv(name), os.Getenv(lower)
+		if lowerValue == "" && upperValue == "" && (name == "HTTP_PROXY" || name == "HTTPS_PROXY") {
+			upperValue = fallback
+		}
+		if upperValue != "" {
+			allowed = append(allowed, name+"="+upperValue)
+		}
+		if lowerValue != "" {
+			allowed = append(allowed, lower+"="+lowerValue)
 		}
 	}
 	return allowed

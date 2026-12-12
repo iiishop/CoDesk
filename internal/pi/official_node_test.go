@@ -2,7 +2,6 @@ package pi
 
 import (
 	"context"
-	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -22,7 +21,7 @@ func TestOfficialNodeConnectsPi(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	root := t.TempDir()
-	client := &http.Client{Timeout: 2 * time.Minute}
+	client := noderuntime.DownloadClient()
 	err := noderuntime.Install(ctx, client, root, nil)
 	if err != nil {
 		t.Fatal(err)

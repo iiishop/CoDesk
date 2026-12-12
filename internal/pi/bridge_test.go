@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -84,3 +86,51 @@ type rpcWriteObserver struct {
 }
 
 func (w *rpcWriteObserver) Write(data []byte) (int, error) { return w.write(data) }
+
+func TestStartupDiagnostics(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, timeout := range []bool{false, true} {
+		dir := t.TempDir()
+		file := filepath.Join(dir, "failure.mjs")
+		code := "console.error('X'.repeat(9000)+'\\nError [ERR_MODULE_NOT_FOUND]: apiKey=sk-private-fixture https://user:password@example.org');"
+		if timeout {
+			code += "process.stdin.resume()"
+		} else {
+			code += "process.exitCode=17"
+		}
+		if err := os.WriteFile(file, []byte(code), 0600); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		_, err := Start(ctx, node, file, dir)
+		cancel()
+		if err == nil || !strings.Contains(err.Error(), "ERR_MODULE_NOT_FOUND") || strings.Contains(err.Error(), "private-fixture") || strings.Contains(err.Error(), "password") || len(err.Error()) > 8192 {
+			t.Errorf("timeout=%v: missing safe diagnostic", timeout)
+		}
+		if timeout && !errors.Is(err, context.DeadlineExceeded) {
+			t.Error("timeout lost")
+		}
+		if !timeout && !strings.Contains(err.Error(), "17") {
+			t.Error("missing exit code")
+		}
+	}
+}
+
+func TestDiagnosticRingWrap(t *testing.T) {
+	var r stderrTail
+	for _, s := range []string{"EACCES", strings.Repeat("x", 4087), "ERR_MODULE_", "NOT_FOUND"} {
+		if n, err := r.Write([]byte(s)); err != nil || n != len(s) {
+			t.Fatal(n, err)
+		}
+	}
+	if r.summary() != "ERR_MODULE_NOT_FOUND" {
+		t.Fatal("lost wrapped error")
+	}
+	r.Write([]byte(strings.Repeat("x", 4096)))
+	if strings.Contains(r.summary(), "MODULE") {
+		t.Fatal("stale error after overwrite")
+	}
+}

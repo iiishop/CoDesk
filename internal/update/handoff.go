@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/iiishop/CoDesk/internal/childproc"
 	"github.com/iiishop/CoDesk/internal/transfer"
 )
 
@@ -153,7 +154,7 @@ func prepare(ctx context.Context, plan handoff) (err error) {
 	if err := os.WriteFile(planFile, data, 0600); err != nil {
 		return err
 	}
-	cmd := exec.Command(helper, "--apply-update", planFile)
+	cmd := childproc.Command(helper, "--apply-update", planFile)
 	cmd.Dir = plan.Stage
 	if err := cmd.Start(); err != nil {
 		return err

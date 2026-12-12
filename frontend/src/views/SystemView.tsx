@@ -54,73 +54,51 @@ interface SystemViewProps {
   }) => void;
 }
 
-function buildNodeSteps(status: Status): VerificationStep[] {
-  const { phase } = status.nodeInstall;
+const NODE_STEP_DEFS = [
+  { id: "dl", phase: "downloading", label: "下载官方 Node.js LTS 便携归档" },
+  { id: "sha", phase: "verifying", label: "核对官方 SHASUMS256.txt 并校验完整度" },
+  { id: "extract", phase: "extracting", label: "解压至 CoDesk 私有目录（不改系统环境）" },
+  { id: "pi", phase: "connecting", label: "重检运行时并握手 Pi Sidecar" },
+] as const;
+
+export function buildNodeSteps(status: Status): VerificationStep[] {
+  const { phase, failedPhase } = status.nodeInstall;
   const piFailed = status.piState === "failed";
 
-  if (phase === "downloading") {
-    return [
-      { id: "dl", label: "下载官方 Node.js LTS 便携归档", status: "active" },
-      { id: "sha", label: "核对官方 SHASUMS256.txt 并校验完整度", status: "pending" },
-      { id: "extract", label: "解压至 CoDesk 私有目录（不改系统环境）", status: "pending" },
-      { id: "pi", label: "重检运行时并握手 Pi Sidecar", status: "pending" },
-    ];
-  }
-
-  if (phase === "connecting") {
-    return [
-      { id: "dl", label: "下载官方 Node.js LTS 便携归档", status: "done" },
-      { id: "sha", label: "核对官方 SHASUMS256.txt 并校验完整度", status: "done" },
-      { id: "extract", label: "解压至 CoDesk 私有目录（不改系统环境）", status: "done" },
-      { id: "pi", label: "重检运行时并握手 Pi Sidecar", status: "active" },
-    ];
+  if (phase === "downloading" || phase === "verifying" || phase === "extracting" || phase === "connecting") {
+    const activeIdx = NODE_STEP_DEFS.findIndex((step) => step.phase === phase);
+    return NODE_STEP_DEFS.map((step, idx) => ({
+      id: step.id,
+      label: step.label,
+      status: idx < activeIdx ? "done" : idx === activeIdx ? "active" : "pending",
+    }));
   }
 
   if (phase === "ready") {
-    return [
-      { id: "dl", label: "下载官方 Node.js LTS 便携归档", status: "done" },
-      { id: "sha", label: "核对官方 SHASUMS256.txt 并校验完整度", status: "done" },
-      { id: "extract", label: "解压至 CoDesk 私有目录（不改系统环境）", status: "done" },
-      {
-        id: "pi",
-        label: "重检运行时并握手 Pi Sidecar",
-        status: piFailed ? "error" : "done",
-        ringOnDone: true,
-      },
-    ];
+    return NODE_STEP_DEFS.map((step, idx) => ({
+      id: step.id,
+      label: step.label,
+      status: idx === NODE_STEP_DEFS.length - 1 ? (piFailed ? "error" : "done") : "done",
+      ...(idx === NODE_STEP_DEFS.length - 1 ? { ringOnDone: true } : {}),
+    }));
   }
 
-  if (phase === "cancelled") {
-    return [
-      { id: "dl", label: "下载官方 Node.js LTS 便携归档", status: "cancelled" },
-      { id: "sha", label: "核对官方 SHASUMS256.txt 并校验完整度", status: "pending" },
-      { id: "extract", label: "解压至 CoDesk 私有目录（不改系统环境）", status: "pending" },
-      { id: "pi", label: "重检运行时并握手 Pi Sidecar", status: "pending" },
-    ];
-  }
+  const mappedIdx = failedPhase
+    ? NODE_STEP_DEFS.findIndex((step) => step.phase === failedPhase)
+    : -1;
+  const targetIdx =
+    mappedIdx >= 0
+      ? mappedIdx
+      : phase === "failed" && (piFailed || status.node.state === "ready")
+        ? NODE_STEP_DEFS.length - 1
+        : 0;
+  const targetStatus = phase === "cancelled" ? "cancelled" : "error";
 
-  return [
-    {
-      id: "dl",
-      label: "下载官方 Node.js LTS 便携归档",
-      status: piFailed ? "done" : "error",
-    },
-    {
-      id: "sha",
-      label: "核对官方 SHASUMS256.txt 并校验完整度",
-      status: piFailed ? "done" : "pending",
-    },
-    {
-      id: "extract",
-      label: "解压至 CoDesk 私有目录（不改系统环境）",
-      status: piFailed ? "done" : "pending",
-    },
-    {
-      id: "pi",
-      label: "重检运行时并握手 Pi Sidecar",
-      status: piFailed ? "error" : "pending",
-    },
-  ];
+  return NODE_STEP_DEFS.map((step, idx) => ({
+    id: step.id,
+    label: step.label,
+    status: idx < targetIdx ? "done" : idx === targetIdx ? targetStatus : "pending",
+  }));
 }
 
 function buildUpdateSteps(status: Status): VerificationStep[] {
@@ -261,6 +239,12 @@ export function SystemView({
     manualOverride !== null ? manualOverride : node.source === "manual";
   const isConfirmActive = update.phase === "ready" && confirmingInstall;
   const dimSiblings = isConfirmActive ? "cd-island--dimmed" : "";
+
+  const hideStaleNodeError =
+    node.state === "ready" &&
+    status.piState === "ready" &&
+    (nodeInstall.phase === "failed" || nodeInstall.phase === "cancelled");
+  const showNodeInstallFlow = nodeInstall.phase !== "idle" && !hideStaleNodeError;
 
   const showUpdateFlow =
     update.phase === "downloading" ||
@@ -501,11 +485,11 @@ export function SystemView({
         {/* KitesMotion #2: Inline Node Verification Flow */}
         <div
           className={`cd-expand ${
-            nodeInstall.phase !== "idle" ? "cd-expand--open" : ""
+            showNodeInstallFlow ? "cd-expand--open" : ""
           }`}
         >
           <div className="cd-expand-inner">
-            {nodeInstall.phase !== "idle" && (
+            {showNodeInstallFlow && (
               <div className="cd-expand-content">
                 <VerificationFlow
                   steps={nodeSteps}

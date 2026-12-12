@@ -23,7 +23,21 @@ func Install(ctx context.Context, client *http.Client, managed string, progress 
 	return install(ctx, client, "https://nodejs.org/dist", runtime.GOOS, runtime.GOARCH, managed, progress)
 }
 
+type InstallError struct {
+	Phase string
+	Err   error
+}
+
+func (e *InstallError) Error() string { return e.Err.Error() }
+func (e *InstallError) Unwrap() error { return e.Err }
+
 func install(ctx context.Context, client *http.Client, base, goos, arch, managed string, progress transfer.Progress) (err error) {
+	phase := "downloading"
+	defer func() {
+		if err != nil {
+			err = &InstallError{phase, err}
+		}
+	}()
 	prefix, suffix := "", ""
 	switch {
 	case goos == "windows" && arch == "amd64":
@@ -56,9 +70,11 @@ func install(ctx context.Context, client *http.Client, base, goos, arch, managed
 	if err := transfer.Download(ctx, client, url+"/"+name, archive, progress); err != nil {
 		return err
 	}
+	phase = "verifying"
 	if err := transfer.Verify(ctx, archive, digest); err != nil {
 		return err
 	}
+	phase = "extracting"
 	payload := filepath.Join(stage, "runtime")
 	if err := os.Mkdir(payload, 0700); err != nil {
 		return err

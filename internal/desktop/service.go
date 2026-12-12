@@ -19,6 +19,7 @@ import (
 	"github.com/iiishop/CoDesk/internal/noderuntime"
 	"github.com/iiishop/CoDesk/internal/pi"
 	"github.com/iiishop/CoDesk/internal/store"
+	"github.com/iiishop/CoDesk/internal/transfer"
 	"github.com/iiishop/CoDesk/internal/update"
 	"github.com/iiishop/CoDesk/internal/workitem"
 	"github.com/iiishop/CoDesk/internal/workspace"
@@ -41,6 +42,7 @@ type Status struct {
 }
 
 type NodeInstallation struct {
+	FailedPhase   string `json:"failedPhase,omitempty"`
 	Phase         string `json:"phase"`
 	ReceivedBytes int64  `json:"receivedBytes"`
 	TotalBytes    int64  `json:"totalBytes"`
@@ -56,6 +58,7 @@ type Service struct {
 	connectors *connector.Registry
 	engine     *events.Engine
 	updater    *update.Manager
+	install    func(context.Context, *http.Client, string, transfer.Progress) error
 	http       *http.Client
 	quit       func()
 	ready      func() error
@@ -73,8 +76,8 @@ type Service struct {
 
 func New(ctx context.Context, root, sidecar, version string, quit func(), ready func() error) (*Service, *workspace.Service, *workspace.Agent, *canvas.Service, func(bool), func()) {
 	ctx, cancel := context.WithCancel(ctx)
-	client := &http.Client{Timeout: 2 * time.Minute}
-	s := &Service{ctx: ctx, root: root, sidecar: sidecar, http: client, quit: quit, ready: ready,
+	updateClient := &http.Client{Timeout: 2 * time.Minute}
+	s := &Service{ctx: ctx, root: root, sidecar: sidecar, install: noderuntime.Install, http: noderuntime.DownloadClient(), quit: quit, ready: ready,
 		status: Status{Version: version, OS: runtime.GOOS, Architecture: runtime.GOARCH,
 			Node: noderuntime.Status{State: "missing"}, PiState: "offline", NodeInstall: NodeInstallation{Phase: "idle"}}}
 	if err := os.MkdirAll(root, 0700); err != nil {
@@ -124,7 +127,7 @@ func New(ctx context.Context, root, sidecar, version string, quit func(), ready 
 		s.status.StorageError = err.Error()
 		s.status.SQLiteHealthy = false
 	}
-	s.updater = update.New(filepath.Join(root, "updates"), version, s.status.PreviewUpdates, client)
+	s.updater = update.New(filepath.Join(root, "updates"), version, s.status.PreviewUpdates, updateClient)
 	start := func(offline bool) {
 		if offline {
 			return
@@ -171,6 +174,7 @@ func (s *Service) GetStatus() Status {
 	view := s.status
 	if s.bridge != nil && !s.bridge.Alive() && view.PiState == "ready" {
 		view.PiState = "offline"
+		view.PiError = s.bridge.Diagnostic()
 	}
 	view.Update = s.updater.Snapshot()
 	view.LastInstall = update.LastResult(filepath.Join(s.root, "updates"))
@@ -285,7 +289,7 @@ func (s *Service) refreshNode(ctx context.Context) error {
 	if node.State != "ready" {
 		return ctx.Err()
 	}
-	bounded, cancel := context.WithTimeout(ctx, 10*time.Second)
+	bounded, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	bridge, err := pi.Start(bounded, node.Path, s.sidecar, filepath.Join(s.root, "pi"))
 	s.mu.Lock()
@@ -295,6 +299,9 @@ func (s *Service) refreshNode(ctx context.Context) error {
 		return err
 	}
 	s.bridge, s.status.PiState = bridge, "ready"
+	if s.status.NodeInstall.Phase != "connecting" {
+		s.status.NodeInstall = NodeInstallation{Phase: "idle"}
+	}
 	return nil
 }
 
@@ -304,7 +311,7 @@ func (s *Service) InstallNode() error {
 		return err
 	}
 	defer s.endNode()
-	err = noderuntime.Install(ctx, s.http, filepath.Join(s.root, "node"), func(received, total int64) {
+	err = s.install(ctx, s.http, filepath.Join(s.root, "node"), func(received, total int64) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		s.status.NodeInstall.ReceivedBytes, s.status.NodeInstall.TotalBytes = received, total
@@ -318,11 +325,23 @@ func (s *Service) InstallNode() error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.status.NodeInstall.Phase = "ready"
-	if err != nil {
-		s.status.NodeInstall.Phase, s.status.NodeInstall.Message = "failed", err.Error()
+	installState := &s.status.NodeInstall
+	if err == nil && s.status.Node.State != "ready" {
+		err = errors.New("installed Node runtime could not be detected")
+	}
+	if err == nil {
+		installState.Phase = "ready"
+	} else if s.status.Node.State == "ready" && s.status.PiState == "ready" && s.bridge != nil && s.bridge.Alive() {
+		*installState = NodeInstallation{Phase: "idle"}
+	} else {
+		installState.FailedPhase = installState.Phase
+		var failure *noderuntime.InstallError
+		if errors.As(err, &failure) {
+			installState.FailedPhase = failure.Phase
+		}
+		installState.Phase, installState.Message = "failed", err.Error()
 		if errors.Is(err, context.Canceled) {
-			s.status.NodeInstall.Phase = "cancelled"
+			installState.Phase = "cancelled"
 		}
 	}
 	return err
