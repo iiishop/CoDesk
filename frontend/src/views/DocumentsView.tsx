@@ -164,8 +164,24 @@ export function DocumentsView({
   const [synthesizing, setSynthesizing] = useState(false);
   const [synthBatchId, setSynthBatchId] = useState<string>("");
   const [synthCoverageNote, setSynthCoverageNote] = useState<string>("");
+  const [synthConsentOpen, setSynthConsentOpen] = useState(false);
+  const [synthConsentModel, setSynthConsentModel] = useState<{
+    provider: string;
+    baseUrl: string;
+    model: string;
+  } | null>(null);
+  const [embedAuthorized, setEmbedAuthorized] = useState(false);
+  const [embedStatus, setEmbedStatus] = useState<"" | "hybrid" | "keyword_only" | "budget_paused">("");
+  const [pausedWindows, setPausedWindows] = useState<{
+    windows: Array<{ chunkIds: string[]; docIds: string[] }>;
+    startIndex: number;
+    totalChunks: number;
+    totalDocs: number;
+    coveredChunks: number;
+  } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
   const autoSaveTimerRef = useRef<number | undefined>(undefined);
   const createdNewRef = useRef(false);
   const importPromptedRef = useRef(false);
@@ -568,46 +584,141 @@ export function DocumentsView({
     }
   };
 
-  const handleSynthesizeArchived = async () => {
-    const readyDocIds = archiveItems
-      .filter((it) => (it.status === "ready" || it.status === "low_confidence") && it.docId)
-      .map((it) => it.docId!);
-    if (readyDocIds.length === 0) return;
-
-    setSynthesizing(true);
-    setSynthCoverageNote("");
-    try {
-      const allChunkIds: string[] = [];
-      let totalBytes = 0;
-      let truncated = false;
-      for (const docId of readyDocIds) {
-        const list = await workspace.listChunks(docId, 0);
-        for (const c of list) {
-          const approxBytes = new TextEncoder().encode(c.body).length + 128;
-          if (allChunkIds.length >= 32 || totalBytes + approxBytes > 20000) {
-            truncated = true;
-            break;
+  const collectDroppedFiles = async (dt: DataTransfer): Promise<File[]> => {
+    const out: File[] = [];
+    const items = dt.items ? Array.from(dt.items) : [];
+    const readEntry = async (entry: FileSystemEntry): Promise<void> => {
+      if (entry.isFile) {
+        const file = await new Promise<File | null>((resolve) => {
+          (entry as FileSystemFileEntry).file(
+            (f) => resolve(f),
+            () => resolve(null),
+          );
+        });
+        if (file) out.push(file);
+      } else if (entry.isDirectory) {
+        const reader = (entry as FileSystemDirectoryEntry).createReader();
+        const readBatch = async (): Promise<FileSystemEntry[]> =>
+          new Promise((resolve) => {
+            reader.readEntries(
+              (entries) => resolve(entries),
+              () => resolve([]),
+            );
+          });
+        let batch = await readBatch();
+        while (batch.length > 0) {
+          for (const child of batch) {
+            await readEntry(child);
           }
-          allChunkIds.push(c.chunkId);
-          totalBytes += approxBytes;
+          batch = await readBatch();
         }
-        if (truncated) break;
       }
-      if (truncated) {
-        setSynthCoverageNote(`已按上限分批处理前 ${allChunkIds.length} 个片段（上限 32 片段 / 20KB）`);
+    };
+    let usedEntries = false;
+    for (const item of items) {
+      const webkitEntry = (item as DataTransferItem & { webkitGetAsEntry?: () => FileSystemEntry | null }).webkitGetAsEntry?.();
+      if (webkitEntry) {
+        usedEntries = true;
+        await readEntry(webkitEntry);
       }
-      const cfg = await workspace.getModelConfig().catch(() => null);
-      const ans = await workspace.chat({
-        task: createOperationId("synth"),
-        question: "请对新归档的资料进行跨文档增量联合整理，识别冲突并暂存变更批次",
-        chunks: allChunkIds,
-        confirmed: true,
-        scope: "workspace",
-        baseUrl: cfg?.baseUrl ?? "",
-        model: cfg?.model ?? "",
-      });
-      if (ans.batch?.batchId) {
-        setSynthBatchId(ans.batch.batchId);
+    }
+    if (!usedEntries && dt.files) {
+      return Array.from(dt.files);
+    }
+    return out;
+  };
+
+  const openSynthConsent = async () => {
+    const cfg = await workspace.getModelConfig().catch(() => null);
+    setSynthConsentModel({
+      provider: cfg?.provider || "未配置",
+      baseUrl: cfg?.baseUrl || "未配置",
+      model: cfg?.model || "未配置",
+    });
+    setSynthConsentOpen(true);
+  };
+
+  const runSynthesisWindows = async (
+    windows: Array<{ chunkIds: string[]; docIds: string[] }>,
+    startIndex: number,
+    totalChunks: number,
+    totalDocs: number,
+    initialCovered: number,
+    allowEmbed: boolean,
+  ) => {
+    setSynthesizing(true);
+    setPausedWindows(null);
+    const cfg = await workspace.getModelConfig().catch(() => null);
+    let coveredChunks = initialCovered;
+    const coveredDocSet = new Set<string>();
+    for (let i = 0; i < startIndex; i += 1) {
+      for (const d of windows[i].docIds) coveredDocSet.add(d);
+    }
+    let lastBatchId = synthBatchId;
+    let useEmbed = allowEmbed;
+
+    try {
+      for (let i = startIndex; i < windows.length; i += 1) {
+        const win = windows[i];
+        if (useEmbed) {
+          try {
+            const ret = await workspace.embed({
+              confirmed: true,
+              baseUrl: cfg?.baseUrl ?? "",
+              model: cfg?.model ?? "",
+              version: "1",
+              budget: 20000,
+              chunks: win.chunkIds,
+              query: "",
+            });
+            setEmbedStatus(ret.mode === "hybrid" ? "hybrid" : "keyword_only");
+          } catch (err) {
+            const msg = errorMessage(err);
+            if (/budget|limit|quota/i.test(msg)) {
+              setEmbedStatus("budget_paused");
+              setPausedWindows({
+                windows,
+                startIndex: i,
+                totalChunks,
+                totalDocs,
+                coveredChunks,
+              });
+              setSynthCoverageNote(
+                `已覆盖 ${coveredDocSet.size}/${totalDocs} 份文档 · ${coveredChunks}/${totalChunks} 片段，剩余 ${totalChunks - coveredChunks} 片段（向量化达预算上限已暂停）`,
+              );
+              return;
+            }
+            setEmbedStatus("keyword_only");
+            useEmbed = false;
+          }
+        } else if (!embedStatus) {
+          setEmbedStatus("keyword_only");
+        }
+
+        const ans = await workspace.chat({
+          task: createOperationId("synth"),
+          question: `请对新归档资料第 ${i + 1}/${windows.length} 组进行跨文档增量联合整理，识别冲突并暂存变更批次`,
+          chunks: win.chunkIds,
+          confirmed: true,
+          scope: "workspace",
+          baseUrl: cfg?.baseUrl ?? "",
+          model: cfg?.model ?? "",
+        });
+        coveredChunks += win.chunkIds.length;
+        for (const d of win.docIds) coveredDocSet.add(d);
+        const remaining = Math.max(0, totalChunks - coveredChunks);
+        setSynthCoverageNote(
+          remaining > 0
+            ? `已覆盖 ${coveredDocSet.size}/${totalDocs} 份文档 · ${coveredChunks}/${totalChunks} 片段，剩余 ${remaining} 片段（窗口 ${i + 1}/${windows.length}）`
+            : `已覆盖全部 ${coveredDocSet.size}/${totalDocs} 份文档 · ${coveredChunks}/${totalChunks} 片段（共 ${windows.length} 组窗口）`,
+        );
+        if (ans.batch?.batchId) {
+          lastBatchId = ans.batch.batchId;
+          setSynthBatchId(ans.batch.batchId);
+        }
+      }
+
+      if (lastBatchId) {
         onToast?.({
           title: "已生成跨文档整理批次提案",
           detail: "请前往收件箱核对并确认后生效。",
@@ -628,6 +739,80 @@ export function DocumentsView({
       });
     } finally {
       setSynthesizing(false);
+    }
+  };
+
+  const handleSynthesizeArchived = async (allowEmbed: boolean) => {
+    const readyDocIds = archiveItems
+      .filter((it) => (it.status === "ready" || it.status === "low_confidence") && it.docId)
+      .map((it) => it.docId!);
+    if (readyDocIds.length === 0) return;
+
+    setSynthConsentOpen(false);
+    setSynthesizing(true);
+    setSynthCoverageNote("");
+    try {
+      // Paginate ListChunks(doc, offset) across ALL pages for EVERY ready document
+      const allChunks: Array<{ chunkId: string; docId: string; bytes: number }> = [];
+      const encoder = new TextEncoder();
+      for (const docId of readyDocIds) {
+        let offset = 0;
+        while (true) {
+          const page = await workspace.listChunks(docId, offset);
+          for (const c of page) {
+            allChunks.push({
+              chunkId: c.chunkId,
+              docId,
+              bytes: encoder.encode(c.body).length + 128,
+            });
+          }
+          if (page.length < 32) break;
+          offset += page.length;
+        }
+      }
+
+      // Partition into bounded windows (<= 32 chunks AND <= 20000 serialized bytes)
+      const windows: Array<{ chunkIds: string[]; docIds: string[] }> = [];
+      let curIds: string[] = [];
+      let curDocs = new Set<string>();
+      let curBytes = 0;
+      for (const ch of allChunks) {
+        if (
+          curIds.length > 0 &&
+          (curIds.length >= 32 || curBytes + ch.bytes > 20000)
+        ) {
+          windows.push({ chunkIds: curIds, docIds: [...curDocs] });
+          curIds = [];
+          curDocs = new Set<string>();
+          curBytes = 0;
+        }
+        curIds.push(ch.chunkId);
+        curDocs.add(ch.docId);
+        curBytes += ch.bytes;
+      }
+      if (curIds.length > 0) {
+        windows.push({ chunkIds: curIds, docIds: [...curDocs] });
+      }
+      if (windows.length === 0) {
+        setSynthesizing(false);
+        onToast?.({ title: "无可整理的新片段", tone: "neutral" });
+        return;
+      }
+      await runSynthesisWindows(
+        windows,
+        0,
+        allChunks.length,
+        readyDocIds.length,
+        0,
+        allowEmbed,
+      );
+    } catch (err) {
+      setSynthesizing(false);
+      onToast?.({
+        title: "读取文档切片失败",
+        detail: errorMessage(err),
+        tone: "error",
+      });
     }
   };
 
@@ -784,9 +969,9 @@ export function DocumentsView({
           onDrop={(e) => {
             e.preventDefault();
             setDragOver(false);
-            if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-              void handleImportFiles(e.dataTransfer.files);
-            }
+            void collectDroppedFiles(e.dataTransfer).then((dropped) => {
+              if (dropped.length > 0) void handleImportFiles(dropped);
+            });
           }}
         >
           {dragOver && (
@@ -847,11 +1032,34 @@ export function DocumentsView({
             >
               <UploadIcon size={15} />
             </button>
+            <button
+              type="button"
+              className="cd-btn cd-btn--ghost cd-btn--sm"
+              style={{ height: 36, padding: "0 8px", fontSize: 12 }}
+              aria-label="导入文件夹"
+              title="递归导入整个文件夹中的多格式资料"
+              onClick={() => folderInputRef.current?.click()}
+            >
+              文件夹
+            </button>
             <input
               ref={fileInputRef}
               type="file"
               multiple
               accept=".md,.markdown,.txt,.pdf,.docx,.pptx,.xlsx,.png,.jpg,.jpeg,.webp"
+              style={{ display: "none" }}
+              onChange={(e) => {
+                if (e.target.files && e.target.files.length > 0) {
+                  void handleImportFiles(e.target.files);
+                }
+                e.target.value = "";
+              }}
+            />
+            <input
+              ref={folderInputRef}
+              type="file"
+              multiple
+              {...({ webkitdirectory: "", directory: "" } as Record<string, string>)}
               style={{ display: "none" }}
               onChange={(e) => {
                 if (e.target.files && e.target.files.length > 0) {
@@ -1153,7 +1361,10 @@ export function DocumentsView({
           <div className="cd-archive-progress-bar" role="status" aria-label="批量归档进度">
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
               <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
-                <span className={`cd-status-dot ${archiveRunning ? "is-busy" : "is-ok"}`} aria-hidden="true" />
+                <span
+                  className={`cd-dot ${archiveRunning ? "cd-dot--warn cd-dot--pulse" : "cd-dot--ok"}`}
+                  aria-hidden="true"
+                />
                 <strong className="cd-tabular" style={{ fontSize: 13.5 }}>
                   {archiveRunning
                     ? `正在归档与解析资料 · ${archiveItems.filter((i) => i.status !== "pending").length}/${archiveItems.length}`
@@ -1186,7 +1397,7 @@ export function DocumentsView({
                       type="button"
                       className="cd-btn cd-btn--primary cd-btn--sm"
                       disabled={synthesizing}
-                      onClick={() => void handleSynthesizeArchived()}
+                      onClick={() => void openSynthConsent()}
                     >
                       {synthesizing ? "正在联合推理…" : "发起跨文档整理"}
                     </button>
@@ -1228,9 +1439,75 @@ export function DocumentsView({
               />
             </div>
 
-            {synthCoverageNote && (
-              <div style={{ fontSize: 12, color: "var(--cd-text-secondary)" }}>
-                {synthCoverageNote}
+            {synthConsentOpen && (
+              <div className="cd-tint-box" role="dialog" aria-label="确认跨文档整理与向量化授权" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                <div style={{ fontSize: 13, fontWeight: 600 }}>
+                  确认授权远端模型整理已归档资料
+                </div>
+                <div style={{ fontSize: 12.5, color: "var(--cd-text-secondary)" }}>
+                  目标模型：{synthConsentModel?.model}（{synthConsentModel?.provider}） · API Base URL：{synthConsentModel?.baseUrl}
+                </div>
+                <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5, cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={embedAuthorized}
+                    onChange={(e) => setEmbedAuthorized(e.target.checked)}
+                  />
+                  <span>同时授权语义向量化（Agent.Embed，不勾选则仅使用本地关键词检索）</span>
+                </label>
+                <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+                  <button
+                    type="button"
+                    className="cd-btn cd-btn--ghost cd-btn--sm"
+                    onClick={() => setSynthConsentOpen(false)}
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    className="cd-btn cd-btn--primary cd-btn--sm"
+                    onClick={() => void handleSynthesizeArchived(embedAuthorized)}
+                  >
+                    确认授权并开始整理
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {(synthCoverageNote || embedStatus) && (
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap", fontSize: 12, color: "var(--cd-text-secondary)" }}>
+                <span>{synthCoverageNote}</span>
+                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                  {embedStatus === "hybrid" && (
+                    <span className="cd-badge cd-badge--ok">混合检索已就绪</span>
+                  )}
+                  {embedStatus === "keyword_only" && (
+                    <span className="cd-badge cd-badge--neutral">仅关键词可搜</span>
+                  )}
+                  {embedStatus === "budget_paused" && (
+                    <>
+                      <span className="cd-badge cd-badge--warn">已暂停 · 达预算上限</span>
+                      {pausedWindows && (
+                        <button
+                          type="button"
+                          className="cd-btn cd-btn--ghost cd-btn--sm"
+                          onClick={() =>
+                            void runSynthesisWindows(
+                              pausedWindows.windows,
+                              pausedWindows.startIndex,
+                              pausedWindows.totalChunks,
+                              pausedWindows.totalDocs,
+                              pausedWindows.coveredChunks,
+                              false,
+                            )
+                          }
+                        >
+                          仅用关键词继续
+                        </button>
+                      )}
+                    </>
+                  )}
+                </div>
               </div>
             )}
 

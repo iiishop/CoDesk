@@ -2,7 +2,11 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import type {
   Batch,
   BatchItem,
+  BatchSummary,
+  Citation,
   FolderRow,
+  RestorePreview,
+  Value,
 } from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
 import {
   createOperationId,
@@ -32,14 +36,23 @@ interface BatchApprovalPanelProps {
 }
 
 type BatchFilter = "pending" | "applied" | "all";
-type ConflictChoice = "keep_both" | "keep_existing" | "adopt_new";
+type ConflictChoice = "keep_both" | "keep_existing" | "use_new";
+
+const BATCH_PAGE_SIZE = 50;
 
 function computeCascadedSkipSet(
   items: BatchItem[],
   manualSkips: Set<string>,
+  conflictChoices: Record<string, ConflictChoice>,
 ): { effectiveSkips: Set<string>; cascadedBy: Map<string, string> } {
   const effectiveSkips = new Set<string>(manualSkips);
   const cascadedBy = new Map<string, string>();
+  // keep_existing on an item with before also skips & cascades
+  for (const it of items) {
+    if (it.before && conflictChoices[it.id] === "keep_existing") {
+      effectiveSkips.add(it.id);
+    }
+  }
   let changed = true;
   while (changed) {
     changed = false;
@@ -64,18 +77,9 @@ function isCompensationBatch(batch: Batch): boolean {
   return items.length > 0 && items[0].kind === "compensation";
 }
 
-function isConflictItem(it: BatchItem): boolean {
-  return Boolean(
-    it.current &&
-      (it.title.includes("冲突") ||
-        it.body.includes("冲突") ||
-        Object.values(it.values ?? {}).some((v) => v?.layer === "conflict")),
-  );
-}
-
 function batchTitle(batch: Batch): string {
   if (isCompensationBatch(batch)) {
-    return "补偿撤销草案 · 保护手动修改";
+    return "补偿撤销草案 · 需核对并确认";
   }
   const items = batch.items ?? [];
   if (items.some((i) => i.kind === "knowledge_type" || i.kind === "knowledge_record")) {
@@ -84,15 +88,15 @@ function batchTitle(batch: Batch): string {
   return `Agent 暂存提案 · ${items.length} 项`;
 }
 
-function stateBadge(batch: Batch): { label: string; cls: string } {
-  if (isCompensationBatch(batch) && (batch.state === "draft" || batch.state === "pending")) {
+function stateBadge(state: string, isComp: boolean): { label: string; cls: string } {
+  if (isComp && (state === "draft" || state === "pending")) {
     return { label: "补偿草案 · 待确认", cls: "cd-badge--warn" };
   }
-  switch (batch.state) {
+  switch (state) {
     case "pending":
       return { label: "待审批", cls: "cd-badge--accent" };
     case "conflicted":
-      return { label: "存在冲突", cls: "cd-badge--warn" };
+      return { label: "存在冲突 · 未生效", cls: "cd-badge--warn" };
     case "applied":
       return { label: "已生效", cls: "cd-badge--ok" };
     case "reverted":
@@ -104,6 +108,60 @@ function stateBadge(batch: Batch): { label: string; cls: string } {
   }
 }
 
+function formatRestoreJson(raw: string): string {
+  if (!raw) return "（空）";
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (parsed && parsed.deleted === true) {
+      return "将删除此新建项（{\"deleted\":true}）";
+    }
+    const parts: string[] = [];
+    if (typeof parsed.title === "string" && parsed.title) {
+      parts.push(`标题：${parsed.title}`);
+    }
+    if (typeof parsed.body === "string" && parsed.body) {
+      parts.push(`正文：${parsed.body}`);
+    }
+    if (typeof parsed.alias === "string" && parsed.alias) {
+      parts.push(`别名：${parsed.alias}`);
+    }
+    if (typeof parsed.folder === "string" && parsed.folder) {
+      parts.push(`目录：${parsed.folder}`);
+    }
+    if (parts.length > 0) return parts.join(" · ");
+    return JSON.stringify(parsed);
+  } catch {
+    return raw;
+  }
+}
+
+function labelResolutionChoice(choice: string): string {
+  switch (choice) {
+    case "keep_both":
+      return "保留双方并新增风险/推理项";
+    case "keep_existing":
+      return "保留已有记录";
+    case "use_new":
+      return "采用新资料内容";
+    default:
+      return choice;
+  }
+}
+
+function extractValueCitations(
+  values: { [k: string]: Value | undefined } | null | undefined,
+  citationsMap: { [k: string]: Citation | undefined } | null | undefined,
+): Array<{ fieldKey: string; value: Value; citation?: Citation }> {
+  if (!values) return [];
+  const out: Array<{ fieldKey: string; value: Value; citation?: Citation }> = [];
+  for (const [k, v] of Object.entries(values)) {
+    if (!v) continue;
+    const cite = v.chunkId ? citationsMap?.[v.chunkId] : undefined;
+    out.push({ fieldKey: k, value: v, citation: cite });
+  }
+  return out;
+}
+
 export function BatchApprovalPanel({
   workspace,
   focusBatchId,
@@ -112,13 +170,20 @@ export function BatchApprovalPanel({
   onMutated,
   onToast,
 }: BatchApprovalPanelProps) {
-  const [batches, setBatches] = useState<Batch[]>([]);
+  const [summaries, setSummaries] = useState<BatchSummary[]>([]);
+  const [detailsById, setDetailsById] = useState<Record<string, Batch>>({});
+  const [detailLoadingIds, setDetailLoadingIds] = useState<Record<string, boolean>>({});
+  const [detailErrorById, setDetailErrorById] = useState<Record<string, string>>({});
   const [folders, setFolders] = useState<FolderRow[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [loadingList, setLoadingList] = useState(true);
+  const [listError, setListError] = useState("");
+  const [offset, setOffset] = useState(0);
+  const [hasMore, setHasMore] = useState(false);
+
   const [filter, setFilter] = useState<BatchFilter>("pending");
   const [busyBatchId, setBusyBatchId] = useState<string | null>(null);
   const [manualSkipByBatch, setManualSkipByBatch] = useState<Record<string, Set<string>>>({});
-  const [conflictChoiceByItem, setConflictChoiceByItem] = useState<Record<string, ConflictChoice>>({});
+  const [conflictChoiceByKey, setConflictChoiceByKey] = useState<Record<string, ConflictChoice>>({});
   const [editing, setEditing] = useState<{
     batchId: string;
     itemId: string;
@@ -130,35 +195,98 @@ export function BatchApprovalPanel({
   const [techOpenByBatch, setTechOpenByBatch] = useState<Record<string, boolean>>({});
   const [highlightedBatchId, setHighlightedBatchId] = useState<string>(focusBatchId ?? "");
 
-  const loadAll = useCallback(async () => {
-    setLoading(true);
-    try {
-      const [list, folderList] = await Promise.all([
-        workspace.listBatches("", 0).catch(() => []),
-        workspace.listFolders().catch(() => []),
-      ]);
-      setBatches(list);
-      setFolders(folderList);
-    } finally {
-      setLoading(false);
-    }
-  }, [workspace]);
-
-  useEffect(() => {
-    void loadAll();
-  }, [loadAll, refreshTick]);
-
-  useEffect(() => {
-    if (focusBatchId) {
-      setHighlightedBatchId(focusBatchId);
-      const target = batches.find((b) => b.batchId === focusBatchId);
-      if (target) {
-        if (target.state === "applied") setFilter("applied");
-        else if (target.state !== "pending" && target.state !== "draft") setFilter("all");
-        else setFilter("pending");
+  const fetchBatchDetail = useCallback(
+    async (batchId: string) => {
+      setDetailLoadingIds((prev) => ({ ...prev, [batchId]: true }));
+      setDetailErrorById((prev) => {
+        const next = { ...prev };
+        delete next[batchId];
+        return next;
+      });
+      try {
+        const detail = await workspace.showBatch(batchId);
+        setDetailsById((prev) => ({ ...prev, [batchId]: detail }));
+        setSummaries((prev) => {
+          const exists = prev.some((s) => s.batchId === detail.batchId);
+          const nextSummary: BatchSummary = {
+            batchId: detail.batchId,
+            rev: detail.rev,
+            task: detail.task,
+            state: detail.state,
+            digest: detail.digest,
+            itemCount: (detail.items ?? []).length,
+          };
+          if (exists) {
+            return prev.map((s) => (s.batchId === detail.batchId ? nextSummary : s));
+          }
+          return [nextSummary, ...prev];
+        });
+        return detail;
+      } catch (err) {
+        setDetailErrorById((prev) => ({
+          ...prev,
+          [batchId]: errorMessage(err),
+        }));
+        return null;
+      } finally {
+        setDetailLoadingIds((prev) => {
+          const next = { ...prev };
+          delete next[batchId];
+          return next;
+        });
       }
-    }
-  }, [focusBatchId, batches]);
+    },
+    [workspace],
+  );
+
+  const loadSummaries = useCallback(
+    async (nextOffset = 0, append = false) => {
+      setLoadingList(true);
+      setListError("");
+      try {
+        const [page, folderList] = await Promise.all([
+          workspace.listBatches("", nextOffset),
+          workspace.listFolders().catch(() => []),
+        ]);
+        setFolders(folderList);
+        setHasMore(page.length >= BATCH_PAGE_SIZE);
+        setOffset(nextOffset);
+        setSummaries((prev) => {
+          if (!append) return page;
+          const seen = new Set(prev.map((s) => s.batchId));
+          return [...prev, ...page.filter((s) => !seen.has(s.batchId))];
+        });
+        // Load real details via ShowBatch(id) for every summary on this page
+        await Promise.all(page.map((s) => fetchBatchDetail(s.batchId)));
+      } catch (err) {
+        setListError(errorMessage(err));
+      } finally {
+        setLoadingList(false);
+      }
+    },
+    [workspace, fetchBatchDetail],
+  );
+
+  useEffect(() => {
+    void loadSummaries(0, false);
+  }, [loadSummaries, refreshTick]);
+
+  // Deep-link ?batch=<id>: always ensure ShowBatch(focusBatchId) is loaded even if not on page 1
+  useEffect(() => {
+    if (!focusBatchId) return;
+    setHighlightedBatchId(focusBatchId);
+    void (async () => {
+      const detail = await fetchBatchDetail(focusBatchId);
+      if (detail) {
+        if (detail.state === "applied") setFilter("applied");
+        else if (detail.state !== "pending" && detail.state !== "draft" && detail.state !== "conflicted") {
+          setFilter("all");
+        } else {
+          setFilter("pending");
+        }
+      }
+    })();
+  }, [focusBatchId, fetchBatchDetail]);
 
   const folderNameById = useMemo(() => {
     const m = new Map<string, string>();
@@ -168,37 +296,46 @@ export function BatchApprovalPanel({
 
   const pendingCount = useMemo(
     () =>
-      batches.filter(
-        (b) => b.state === "pending" || b.state === "conflicted" || (b.state === "draft" && isCompensationBatch(b)),
+      summaries.filter(
+        (b) => b.state === "pending" || b.state === "conflicted" || b.state === "draft",
       ).length,
-    [batches],
+    [summaries],
   );
   const appliedCount = useMemo(
-    () => batches.filter((b) => b.state === "applied").length,
-    [batches],
+    () => summaries.filter((b) => b.state === "applied").length,
+    [summaries],
   );
 
-  const visibleBatches = useMemo(() => {
+  const visibleSummaries = useMemo(() => {
     if (filter === "pending") {
-      return batches.filter(
-        (b) => b.state === "pending" || b.state === "conflicted" || (b.state === "draft" && isCompensationBatch(b)),
+      return summaries.filter(
+        (b) => b.state === "pending" || b.state === "conflicted" || b.state === "draft",
       );
     }
     if (filter === "applied") {
-      return batches.filter((b) => b.state === "applied");
+      return summaries.filter((b) => b.state === "applied");
     }
-    return batches;
-  }, [batches, filter]);
+    return summaries;
+  }, [summaries, filter]);
 
-  const replaceBatch = (updated: Batch) => {
-    setBatches((prev) => {
-      const idx = prev.findIndex((b) => b.batchId === updated.batchId);
+  const syncBatchDetail = (updated: Batch) => {
+    setDetailsById((prev) => ({ ...prev, [updated.batchId]: updated }));
+    setSummaries((prev) => {
+      const nextSummary: BatchSummary = {
+        batchId: updated.batchId,
+        rev: updated.rev,
+        task: updated.task,
+        state: updated.state,
+        digest: updated.digest,
+        itemCount: (updated.items ?? []).length,
+      };
+      const idx = prev.findIndex((s) => s.batchId === updated.batchId);
       if (idx >= 0) {
         const next = [...prev];
-        next[idx] = updated;
+        next[idx] = nextSummary;
         return next;
       }
-      return [updated, ...prev];
+      return [nextSummary, ...prev];
     });
   };
 
@@ -209,6 +346,17 @@ export function BatchApprovalPanel({
       else cur.add(itemId);
       return { ...prev, [batchId]: cur };
     });
+  };
+
+  const getBatchConflictChoices = (batch: Batch): Record<string, ConflictChoice> => {
+    const out: Record<string, ConflictChoice> = {};
+    for (const it of batch.items ?? []) {
+      if (it.before) {
+        const chosen = conflictChoiceByKey[`${batch.batchId}:${it.id}`];
+        if (chosen) out[it.id] = chosen;
+      }
+    }
+    return out;
   };
 
   const handleSaveEdit = async (batch: Batch) => {
@@ -225,7 +373,7 @@ export function BatchApprovalPanel({
         body: editing.body,
         text: Object.keys(editing.values).length > 0 ? editing.values : undefined,
       });
-      replaceBatch(updated);
+      syncBatchDetail(updated);
       setEditing(null);
       onToast?.({ title: "已更新批次项，原审批指纹已刷新", tone: "ok" });
       onMutated();
@@ -244,19 +392,43 @@ export function BatchApprovalPanel({
     setBusyBatchId(batch.batchId);
     try {
       let target = batch;
-      if (isCompensationBatch(batch) && batch.state === "draft") {
+      const isComp = isCompensationBatch(batch);
+      if (isComp && batch.state === "draft") {
         target = await workspace.stage("proposal submit", {
           task: batch.task,
           operationId: createOperationId("sub"),
           batchId: batch.batchId,
           rev: batch.rev,
         });
-        replaceBatch(target);
+        syncBatchDetail(target);
       }
+
       const items = target.items ?? [];
       const manualSkips = manualSkipByBatch[target.batchId] ?? new Set<string>();
-      const { effectiveSkips } = computeCascadedSkipSet(items, manualSkips);
-      const skipList = isCompensationBatch(target) ? [] : [...effectiveSkips];
+      const conflictChoices = getBatchConflictChoices(target);
+      const { effectiveSkips } = computeCascadedSkipSet(items, manualSkips, {});
+
+      // Build strict resolutions map: ONLY non-skipped items with `before`
+      const resolutions: Record<string, string> = {};
+      if (!isComp) {
+        for (const it of items) {
+          if (effectiveSkips.has(it.id)) continue;
+          if (it.before) {
+            const choice = conflictChoices[it.id];
+            if (!choice) {
+              onToast?.({
+                title: `请先为「${it.title}」选择冲突处置方式`,
+                tone: "warn",
+              });
+              setBusyBatchId(null);
+              return;
+            }
+            resolutions[it.id] = choice;
+          }
+        }
+      }
+
+      const skipList = isComp ? [] : [...effectiveSkips];
       const reviewed = await workspace.reviewBatch({
         operationId: createOperationId("rev"),
         batchId: target.batchId,
@@ -264,16 +436,40 @@ export function BatchApprovalPanel({
         digest: target.digest,
         action: "apply",
         skip: skipList,
+        ...(Object.keys(resolutions).length > 0 ? { resolutions } : {}),
       });
-      replaceBatch(reviewed);
-      onToast?.({
-        title: isCompensationBatch(target)
-          ? "补偿撤销已生效，手动修改已保留"
-          : "批次变更已生效",
-        tone: "ok",
-      });
+      // Always re-read full ShowBatch after review to capture latest/citations/resolutions
+      const refreshed = (await fetchBatchDetail(reviewed.batchId)) ?? reviewed;
+      syncBatchDetail(refreshed);
+
+      if (refreshed.state === "conflicted") {
+        onToast?.({
+          title: "检测到并发变更，整批未生效",
+          detail: "底层对象已被修改，已刷新最新值供对照核查。",
+          tone: "warn",
+        });
+      } else if (refreshed.state === "applied") {
+        if (isComp) {
+          const hadModified = Object.values(target.restores ?? {}).some((r) => r?.modified);
+          onToast?.({
+            title: hadModified
+              ? "补偿撤销已生效，已按草案恢复原版本"
+              : "补偿撤销已生效",
+            tone: "ok",
+          });
+        } else {
+          const skippedCnt = (refreshed.skipped ?? []).length;
+          onToast?.({
+            title:
+              skippedCnt > 0
+                ? `批次已生效（跳过 ${skippedCnt} 项）`
+                : "批次变更已生效",
+            tone: "ok",
+          });
+        }
+      }
       onMutated();
-      await loadAll();
+      await loadSummaries(0, false);
     } catch (err) {
       onToast?.({
         title: "审批批次失败",
@@ -296,7 +492,7 @@ export function BatchApprovalPanel({
         action: "reject",
         skip: [],
       });
-      replaceBatch(reviewed);
+      syncBatchDetail(reviewed);
       onToast?.({ title: "已放弃该批次提案", tone: "neutral" });
       onMutated();
     } catch (err) {
@@ -323,18 +519,20 @@ export function BatchApprovalPanel({
         action: "revert",
         skip: [],
       });
-      replaceBatch(result);
+      syncBatchDetail(result);
       setRevertConfirmBatch(null);
       if (result.compensation) {
+        await fetchBatchDetail(result.compensation);
         onToast?.({
-          title: "已保护您的手动修改，已生成补偿撤销草案",
+          title: "检测到后续手动修改，已生成补偿撤销草案",
+          detail: "请查看现值与拟恢复值后单独确认。",
           tone: "warn",
         });
-      } else {
+      } else if (result.state === "reverted") {
         onToast?.({ title: "已整批撤销该批次变更", tone: "ok" });
       }
       onMutated();
-      await loadAll();
+      await loadSummaries(0, false);
     } catch (err) {
       onToast?.({
         title: "撤销批次失败",
@@ -349,80 +547,184 @@ export function BatchApprovalPanel({
   return (
     <div className="cd-batch-panel">
       {/* Lightweight state filter */}
-      <div className="cd-segmented" role="tablist" aria-label="批次审批状态筛选" style={{ alignSelf: "flex-start" }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+        <div className="cd-segmented" role="tablist" aria-label="批次审批状态筛选">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={filter === "pending"}
+            className={`cd-segmented-btn cd-tabular ${filter === "pending" ? "is-active" : ""}`}
+            onClick={() => setFilter("pending")}
+          >
+            待处理 ({pendingCount})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={filter === "applied"}
+            className={`cd-segmented-btn cd-tabular ${filter === "applied" ? "is-active" : ""}`}
+            onClick={() => setFilter("applied")}
+          >
+            已生效 ({appliedCount})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={filter === "all"}
+            className={`cd-segmented-btn cd-tabular ${filter === "all" ? "is-active" : ""}`}
+            onClick={() => setFilter("all")}
+          >
+            全部 ({summaries.length})
+          </button>
+        </div>
+
         <button
           type="button"
-          role="tab"
-          aria-selected={filter === "pending"}
-          className={`cd-segmented-btn cd-tabular ${filter === "pending" ? "is-active" : ""}`}
-          onClick={() => setFilter("pending")}
+          className="cd-btn cd-btn--ghost cd-btn--sm"
+          disabled={loadingList}
+          onClick={() => void loadSummaries(0, false)}
         >
-          待处理 ({pendingCount})
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={filter === "applied"}
-          className={`cd-segmented-btn cd-tabular ${filter === "applied" ? "is-active" : ""}`}
-          onClick={() => setFilter("applied")}
-        >
-          已生效 ({appliedCount})
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={filter === "all"}
-          className={`cd-segmented-btn cd-tabular ${filter === "all" ? "is-active" : ""}`}
-          onClick={() => setFilter("all")}
-        >
-          全部 ({batches.length})
+          刷新批次
         </button>
       </div>
 
-      {loading ? (
+      {listError && (
+        <div className="cd-notice cd-notice--error" role="alert">
+          <span>加载批次列表失败：{listError}</span>
+          <button
+            type="button"
+            className="cd-btn cd-btn--ghost cd-btn--sm"
+            onClick={() => void loadSummaries(0, false)}
+          >
+            重试
+          </button>
+        </div>
+      )}
+
+      {loadingList && summaries.length === 0 ? (
         <div className="cd-batch-card">
           <div className="cd-skeleton" style={{ height: 24, width: "40%" }} />
           <div className="cd-skeleton" style={{ height: 64 }} />
         </div>
-      ) : visibleBatches.length === 0 ? (
+      ) : visibleSummaries.length === 0 ? (
         <div className="cd-empty-state">
-          <h3 className="cd-empty-title">暂无{filter === "pending" ? "待审批" : filter === "applied" ? "已生效" : ""}批次</h3>
+          <h3 className="cd-empty-title">
+            暂无{filter === "pending" ? "待审批" : filter === "applied" ? "已生效" : ""}批次
+          </h3>
           <p className="cd-empty-desc">
             在文档页批量导入资料并发起跨文档整理，或向 Personal Agent 提出整理需求后，待审批批次会显示在这里。
           </p>
         </div>
       ) : (
-        visibleBatches.map((batch) => {
+        visibleSummaries.map((summary) => {
+          const batch = detailsById[summary.batchId];
+          const isLoadingDetail = Boolean(detailLoadingIds[summary.batchId]);
+          const detailErr = detailErrorById[summary.batchId];
+
+          if (!batch) {
+            return (
+              <article
+                key={summary.batchId}
+                className={`cd-batch-card ${highlightedBatchId === summary.batchId ? "is-highlighted" : ""}`}
+              >
+                <div className="cd-batch-card-head">
+                  <div>
+                    <h3 style={{ margin: 0, fontSize: 15, fontWeight: 640 }}>
+                      批次提案 · {summary.itemCount} 项
+                    </h3>
+                    <div style={{ fontSize: 12.5, color: "var(--cd-text-secondary)", marginTop: 4 }}>
+                      {isLoadingDetail ? "正在加载批次明细…" : "未能加载批次明细，已禁用审批操作"}
+                    </div>
+                  </div>
+                  <div style={{ display: "flex", gap: 8 }}>
+                    <button
+                      type="button"
+                      className="cd-btn cd-btn--ghost cd-btn--sm"
+                      disabled={isLoadingDetail}
+                      onClick={() => void fetchBatchDetail(summary.batchId)}
+                    >
+                      重试加载
+                    </button>
+                  </div>
+                </div>
+                {detailErr && (
+                  <div className="cd-notice cd-notice--error" role="alert">
+                    加载详情失败：{detailErr}
+                  </div>
+                )}
+              </article>
+            );
+          }
+
           const items = batch.items ?? [];
           const manualSkips = manualSkipByBatch[batch.batchId] ?? new Set<string>();
-          const { effectiveSkips, cascadedBy } = computeCascadedSkipSet(items, manualSkips);
-          const badge = stateBadge(batch);
-          const isEditable = batch.state === "pending";
+          const conflictChoices = getBatchConflictChoices(batch);
+          const { effectiveSkips, cascadedBy } = computeCascadedSkipSet(
+            items,
+            manualSkips,
+            conflictChoices,
+          );
           const isComp = isCompensationBatch(batch);
+          const badge = stateBadge(batch.state, isComp);
+          const isEditable = batch.state === "pending";
           const selectedCount = items.length - effectiveSkips.size;
-          const isBusy = busyBatchId === batch.batchId;
+          const isBusy = busyBatchId === batch.batchId || isLoadingDetail;
+
+          // Items with `before` require explicit resolution if not skipped
+          const unresolvedConflicts = isEditable && !isComp
+            ? items.filter((it) => Boolean(it.before) && !effectiveSkips.has(it.id) && !conflictChoices[it.id])
+            : [];
+
+          // Compensation stale guard
+          const restoreEntries = Object.entries(batch.restores ?? {}).filter(
+            ([, r]) => Boolean(r),
+          ) as Array<[string, RestorePreview]>;
+          const hasStaleRestore = isComp && restoreEntries.some(([, r]) => r.stale);
 
           const mountItems = items.filter((i) => i.kind === "entry");
+          const conflictItems = items.filter((i) => Boolean(i.before) && i.kind !== "compensation");
           const createItems = items.filter(
             (i) =>
               (i.kind === "knowledge_type" ||
                 i.kind === "knowledge_record" ||
                 i.kind === "object_link") &&
-              !i.current,
-          );
-          const conflictItems = items.filter((i) => isConflictItem(i));
-          const updateItems = items.filter(
-            (i) => Boolean(i.current) && i.kind !== "compensation" && !isConflictItem(i),
+              !i.before,
           );
 
           const itemTitleById = new Map<string, string>();
           for (const it of items) itemTitleById.set(it.id, it.title);
 
-          // Summarize cascade warnings per cancelled root
           const cascadeCounts = new Map<string, number>();
           for (const rootId of cascadedBy.values()) {
             cascadeCounts.set(rootId, (cascadeCounts.get(rootId) ?? 0) + 1);
           }
+
+          const renderCitationBlock = (
+            fieldEntries: Array<{ fieldKey: string; value: Value; citation?: Citation }>,
+          ) => {
+            if (fieldEntries.length === 0) return null;
+            return (
+              <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 6 }}>
+                {fieldEntries.map(({ fieldKey, value, citation }) => (
+                  <div key={`${fieldKey}-${value.chunkId}`} className="cd-evidence-quote" style={{ fontSize: 12.5 }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                      <strong>{fieldKey}：</strong>
+                      <span>{value.text}</span>
+                      <span className={`cd-badge ${value.layer === "inference" ? "cd-badge--review" : "cd-badge--ok"}`}>
+                        {value.layer === "inference" ? "推理" : "事实"}
+                      </span>
+                    </div>
+                    {citation && (
+                      <div style={{ fontSize: 12, color: "var(--cd-text-secondary)", marginTop: 2 }}>
+                        <div>{citation.section || citation.doc}</div>
+                        <div style={{ overflowWrap: "anywhere" }}>{citation.body}</div>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            );
+          };
 
           const renderItemRow = (it: BatchItem, indented = false) => {
             const isManualSkipped = manualSkips.has(it.id);
@@ -431,13 +733,14 @@ export function BatchApprovalPanel({
             const checked = !effectiveSkips.has(it.id);
             const isEditingThis =
               editing?.batchId === batch.batchId && editing.itemId === it.id;
-            const values = Object.entries(it.values ?? {}).filter(([, v]) => Boolean(v));
-            const hasInference = values.some(([, v]) => v?.layer === "inference");
+            const fieldEntries = extractValueCitations(it.values, batch.citations);
+            const hasInference = fieldEntries.some((e) => e.value.layer === "inference");
+            const wasSkippedInResult = (batch.skipped ?? []).includes(it.id);
 
             return (
               <div
                 key={it.id}
-                className={`cd-batch-item ${isCascaded ? "is-cascaded" : ""}`}
+                className={`cd-batch-item ${isCascaded || wasSkippedInResult ? "is-cascaded" : ""}`}
                 style={indented ? { marginInlineStart: 16 } : undefined}
               >
                 <div className="cd-batch-item-head">
@@ -479,6 +782,9 @@ export function BatchApprovalPanel({
                       <span className="cd-badge cd-badge--warn">
                         已随「{itemTitleById.get(cascadeRootId) || cascadeRootId}」级联剔除
                       </span>
+                    )}
+                    {wasSkippedInResult && batch.state !== "pending" && (
+                      <span className="cd-badge cd-badge--neutral">已跳过</span>
                     )}
                     {isEditable && !isComp && !isCascaded && !isManualSkipped && !isEditingThis && (
                       <button
@@ -574,21 +880,17 @@ export function BatchApprovalPanel({
                         ))}
                       </div>
                     )}
-                    {values.length > 0 && (
-                      <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-                        {values.map(([k, v]) => (
-                          <span key={k} style={{ fontSize: 12.5, color: "var(--cd-text)" }}>
-                            <strong style={{ fontWeight: 560 }}>{k}：</strong>
-                            {v!.text}
-                          </span>
-                        ))}
-                      </div>
-                    )}
+                    {renderCitationBlock(fieldEntries)}
                   </>
                 )}
               </div>
             );
           };
+
+          const primaryDisabled =
+            isBusy ||
+            hasStaleRestore ||
+            (!isComp && (selectedCount === 0 || unresolvedConflicts.length > 0));
 
           return (
             <article
@@ -611,8 +913,7 @@ export function BatchApprovalPanel({
                   <div className="cd-tabular" style={{ fontSize: 12.5, color: "var(--cd-text-secondary)", marginTop: 4 }}>
                     {mountItems.length > 0 ? `归档 ${mountItems.length} · ` : ""}
                     {createItems.length > 0 ? `新建 ${createItems.length} · ` : ""}
-                    {updateItems.length > 0 ? `更新 ${updateItems.length} · ` : ""}
-                    {conflictItems.length > 0 ? `冲突 ${conflictItems.length} · ` : ""}
+                    {conflictItems.length > 0 ? `冲突对照 ${conflictItems.length} · ` : ""}
                     共 {items.length} 项
                   </div>
                 </div>
@@ -621,9 +922,19 @@ export function BatchApprovalPanel({
                 <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0, flexWrap: "wrap" }}>
                   {(batch.state === "pending" || (isComp && batch.state === "draft")) && (
                     <>
+                      {!isComp && unresolvedConflicts.length > 0 && (
+                        <span style={{ fontSize: 12, color: "var(--cd-warn-text)" }}>
+                          请先选择 {unresolvedConflicts.length} 处冲突的处置方式
+                        </span>
+                      )}
                       {!isComp && selectedCount === 0 && (
                         <span style={{ fontSize: 12, color: "var(--cd-text-muted)" }}>
                           请至少勾选 1 项变更
+                        </span>
+                      )}
+                      {hasStaleRestore && (
+                        <span style={{ fontSize: 12, color: "var(--cd-error-text)" }}>
+                          目标已再次变更，禁止继续确认
                         </span>
                       )}
                       {batch.state === "pending" && !isComp && (
@@ -639,7 +950,7 @@ export function BatchApprovalPanel({
                       <button
                         type="button"
                         className="cd-btn cd-btn--primary cd-btn--sm"
-                        disabled={isBusy || (!isComp && selectedCount === 0)}
+                        disabled={primaryDisabled}
                         onClick={() => void handleApproveBatch(batch)}
                       >
                         {isBusy
@@ -687,6 +998,20 @@ export function BatchApprovalPanel({
                 </div>
               </div>
 
+              {/* Conflicted terminal state notice */}
+              {batch.state === "conflicted" && (
+                <div className="cd-notice cd-notice--error" role="alert">
+                  <span>整批未生效：审批期间已有记录发生并发修改，请对照下方最新值重新发起整理。</span>
+                  <button
+                    type="button"
+                    className="cd-btn cd-btn--ghost cd-btn--sm"
+                    onClick={() => void fetchBatchDetail(batch.batchId)}
+                  >
+                    刷新最新值
+                  </button>
+                </div>
+              )}
+
               {/* Group 1: Logical Folder Mounts */}
               {mountItems.length > 0 && (
                 <section className="cd-batch-group">
@@ -717,81 +1042,117 @@ export function BatchApprovalPanel({
                 </section>
               )}
 
-              {/* Group 3: Updates */}
-              {updateItems.length > 0 && (
-                <section className="cd-batch-group">
-                  <div className="cd-batch-group-title">
-                    更新已有对象 · {updateItems.length} 项
-                  </div>
-                  {updateItems.map((it) => renderItemRow(it))}
-                </section>
-              )}
-
-              {/* Group 4: Side-by-side Conflict Compare */}
+              {/* Group 3: Real Evidence-Backed Conflict Compare (item.before vs item.values + batch.citations) */}
               {conflictItems.length > 0 && (
                 <section className="cd-batch-group">
                   <div className="cd-batch-group-title">
                     新旧内容冲突 · {conflictItems.length} 项
                   </div>
                   <div className="cd-notice cd-notice--warn" role="status">
-                    检测到多份资料描述不一致，默认不覆盖旧值，请对照原文后决定
+                    检测到与已有已批准记录冲突，默认不覆盖旧值，请对照双侧原文引文后选择处置方式
                   </div>
                   {conflictItems.map((it) => {
-                    const choice = conflictChoiceByItem[it.id] ?? "keep_both";
+                    const before = it.before!;
+                    const latest = batch.latest?.[it.id];
+                    const choice =
+                      batch.state === "pending"
+                        ? conflictChoices[it.id]
+                        : (batch.resolutions?.[it.id] as ConflictChoice | undefined);
+                    const beforeFields = extractValueCitations(before.values, batch.citations);
+                    const newFields = extractValueCitations(it.values, batch.citations);
+                    const checked = !effectiveSkips.has(it.id);
+
                     return (
                       <div key={it.id} className="cd-batch-item">
-                        <strong style={{ fontSize: 13.5 }}>{it.title}</strong>
+                        <div className="cd-batch-item-head">
+                          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                            {isEditable && (
+                              <input
+                                type="checkbox"
+                                aria-label={`选择变更项 ${it.title}`}
+                                checked={checked}
+                                disabled={isBusy}
+                                onChange={() => toggleItemChecked(batch.batchId, it.id)}
+                                style={{ width: 16, height: 16 }}
+                              />
+                            )}
+                            <strong style={{ fontSize: 13.5 }}>{it.title}</strong>
+                            <span className="cd-badge cd-badge--neutral cd-tabular">
+                              基线 v{before.rev}
+                            </span>
+                          </div>
+                          {choice && batch.state !== "pending" && (
+                            <span className="cd-badge cd-badge--accent">
+                              处置：{labelResolutionChoice(choice)}
+                            </span>
+                          )}
+                        </div>
+
                         <div className="cd-conflict-grid">
                           <div className="cd-conflict-card">
                             <div style={{ fontSize: 12, fontWeight: 600, color: "var(--cd-text-secondary)" }}>
-                              已有记录 · 原文依据
+                              已有记录 · 原文依据（v{before.rev}）
                             </div>
                             <p style={{ margin: "6px 0 0", fontSize: 13, overflowWrap: "anywhere" }}>
-                              {it.current}
+                              {before.body || before.title}
                             </p>
+                            {renderCitationBlock(beforeFields)}
                           </div>
                           <div className="cd-conflict-card cd-conflict-card--new">
                             <div style={{ fontSize: 12, fontWeight: 600, color: "var(--cd-warn-text)" }}>
                               新入库资料 · 原文依据
                             </div>
                             <p style={{ margin: "6px 0 0", fontSize: 13, overflowWrap: "anywhere" }}>
-                              {it.body}
+                              {it.body || it.title}
                             </p>
+                            {renderCitationBlock(newFields)}
                           </div>
                         </div>
-                        <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }} role="radiogroup" aria-label="冲突处置方式">
-                          {(
-                            [
-                              ["keep_both", "保留双方并新增风险项"],
-                              ["keep_existing", "保留已有记录"],
-                              ["adopt_new", "采用新资料内容"],
-                            ] as const
-                          ).map(([val, label]) => (
-                            <button
-                              key={val}
-                              type="button"
-                              className={`cd-chip-btn ${choice === val ? "is-active" : ""}`}
-                              aria-pressed={choice === val}
-                              onClick={() =>
-                                setConflictChoiceByItem((prev) => ({
-                                  ...prev,
-                                  [it.id]: val,
-                                }))
-                              }
-                            >
-                              {label}
-                            </button>
-                          ))}
-                        </div>
+
+                        {latest && latest.rev !== before.rev && (
+                          <div className="cd-notice cd-notice--error" role="status">
+                            并发最新值（v{latest.rev}）：{latest.body || latest.title}
+                          </div>
+                        )}
+
+                        {isEditable && checked && (
+                          <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }} role="radiogroup" aria-label={`冲突处置方式 ${it.title}`}>
+                            {(
+                              [
+                                ["keep_both", "保留双方并新增风险项"],
+                                ["keep_existing", "保留已有记录"],
+                                ["use_new", "采用新资料内容"],
+                              ] as const
+                            ).map(([val, label]) => (
+                              <button
+                                key={val}
+                                type="button"
+                                className={`cd-chip-btn ${choice === val ? "is-active" : ""}`}
+                                aria-pressed={choice === val}
+                                onClick={() =>
+                                  setConflictChoiceByKey((prev) => ({
+                                    ...prev,
+                                    [`${batch.batchId}:${it.id}`]: val,
+                                  }))
+                                }
+                              >
+                                {label}
+                              </button>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     );
                   })}
                 </section>
               )}
 
-              {/* Compensation batch items */}
+              {/* Compensation batch dual-value projection (restores) */}
               {isComp && (
                 <section className="cd-batch-group">
+                  <div className="cd-batch-group-title">
+                    补偿撤销对照（确认后将按拟恢复值写入）
+                  </div>
                   {items.map((it) => (
                     <div key={it.id} className="cd-batch-item">
                       <strong style={{ fontSize: 13.5 }}>{it.title}</strong>
@@ -800,18 +1161,51 @@ export function BatchApprovalPanel({
                       </p>
                     </div>
                   ))}
+                  {restoreEntries.map(([itemId, r]) => (
+                    <div key={itemId} className="cd-batch-item">
+                      <div className="cd-batch-item-head">
+                        <strong style={{ fontSize: 13 }}>{itemId}</strong>
+                        <div style={{ display: "flex", gap: 6 }}>
+                          {r.modified && (
+                            <span className="cd-badge cd-badge--warn">相对原批次已手动修改</span>
+                          )}
+                          {r.stale && (
+                            <span className="cd-badge cd-badge--error">已过期 · 禁止继续确认</span>
+                          )}
+                        </div>
+                      </div>
+                      <div className="cd-conflict-grid">
+                        <div className="cd-conflict-card">
+                          <div style={{ fontSize: 12, fontWeight: 600, color: "var(--cd-text-secondary)" }}>
+                            当前现值
+                          </div>
+                          <p style={{ margin: "6px 0 0", fontSize: 12.5, overflowWrap: "anywhere" }}>
+                            {formatRestoreJson(r.current)}
+                          </p>
+                        </div>
+                        <div className="cd-conflict-card cd-conflict-card--new">
+                          <div style={{ fontSize: 12, fontWeight: 600, color: "var(--cd-warn-text)" }}>
+                            拟恢复值
+                          </div>
+                          <p style={{ margin: "6px 0 0", fontSize: 12.5, overflowWrap: "anywhere" }}>
+                            {formatRestoreJson(r.proposed)}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
                 </section>
               )}
 
-              {/* Manual-Edit Protection Banner */}
+              {/* Manual-Edit Protection Banner (original batch pointing to compensation draft) */}
               {batch.compensation && (
                 <div className="cd-batch-protection-box" role="status">
                   <div>
                     <div style={{ fontSize: 13.5, fontWeight: 620, color: "var(--cd-warn-text)" }}>
-                      已保护您的手动修改，未直接覆盖
+                      已暂缓直接覆盖，已生成补偿撤销草案
                     </div>
                     <p style={{ margin: "4px 0 0", fontSize: 12.5, color: "var(--cd-text-secondary)" }}>
-                      该批次生效后已有对象被手动编辑。系统已生成一份补偿撤销草案，仅回滚未改动项并保留您的修改供逐项确认。
+                      该批次生效后已有对象被手动编辑。请打开补偿草案核对「当前现值」与「拟恢复值」后再决定是否确认。
                     </p>
                   </div>
                   <button
@@ -820,6 +1214,7 @@ export function BatchApprovalPanel({
                     onClick={() => {
                       setFilter("pending");
                       setHighlightedBatchId(batch.compensation!);
+                      void fetchBatchDetail(batch.compensation!);
                     }}
                   >
                     打开补偿草案
@@ -827,11 +1222,11 @@ export function BatchApprovalPanel({
                 </div>
               )}
 
-              {/* Technical Details Drawer (collapsed by default) */}
+              {/* Technical Details Drawer (reuses m4.css .cd-tech-box per Iris P3) */}
               <div className="cd-tech-drawer-wrap">
                 <button
                   type="button"
-                  className="cd-btn cd-btn--ghost cd-btn--sm"
+                  className="cd-tech-toggle"
                   onClick={() =>
                     setTechOpenByBatch((prev) => ({
                       ...prev,
@@ -842,17 +1237,29 @@ export function BatchApprovalPanel({
                   {techOpenByBatch[batch.batchId] ? "收起技术明细" : "查看技术明细"}
                 </button>
                 {techOpenByBatch[batch.batchId] && (
-                  <div className="cd-tech-drawer-body" style={{ fontFamily: "var(--cd-font-mono)", fontSize: 11.5, marginTop: 8 }}>
-                    <div>batchId: {batch.batchId}</div>
-                    <div>rev: {batch.rev}</div>
-                    <div>digest: {batch.digest}</div>
-                    <div>task: {batch.task}</div>
+                  <div className="cd-tech-box" style={{ fontFamily: "var(--cd-font-mono)", overflowWrap: "anywhere" }}>
+                    <div className="cd-tech-line">batchId: {batch.batchId}</div>
+                    <div className="cd-tech-line">rev: {batch.rev}</div>
+                    <div className="cd-tech-line">digest: {batch.digest}</div>
+                    <div className="cd-tech-line">task: {batch.task}</div>
                   </div>
                 )}
               </div>
             </article>
           );
         })
+      )}
+
+      {hasMore && (
+        <button
+          type="button"
+          className="cd-btn cd-btn--ghost cd-btn--sm"
+          style={{ alignSelf: "center" }}
+          disabled={loadingList}
+          onClick={() => void loadSummaries(offset + BATCH_PAGE_SIZE, true)}
+        >
+          加载更多批次
+        </button>
       )}
 
       {/* Revert Confirmation Modal */}

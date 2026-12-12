@@ -17,6 +17,7 @@ import type {
   Batch,
   BatchEdit,
   BatchItem,
+  BatchSummary,
   ChatAnswer,
   ChatRequest,
   Citation,
@@ -114,7 +115,8 @@ export interface WorkspaceClient {
   embed(req: EmbedRequest): Promise<Retrieval>;
   window(id: string): Promise<EvidenceWindow>;
   source(id: string): Promise<Citation>;
-  listBatches(state: string, offset: number): Promise<Batch[]>;
+  listBatches(state: string, offset: number): Promise<BatchSummary[]>;
+  batchesByTask(task: string): Promise<BatchSummary[]>;
   showBatch(id: string): Promise<Batch>;
   stage(action: string, q: StageRequest): Promise<Batch>;
   editBatch(q: BatchEdit): Promise<Batch>;
@@ -377,6 +379,18 @@ export function normalizeModelStatus(status: ModelStatus): ModelStatus {
   return next;
 }
 
+export function normalizeBatch(b: Batch): Batch {
+  return {
+    ...b,
+    items: b.items ?? [],
+    skipped: b.skipped ?? [],
+    citations: b.citations ?? {},
+    restores: b.restores ?? {},
+    resolutions: b.resolutions ?? {},
+    latest: b.latest ?? {},
+  };
+}
+
 export function createOperationId(prefix = "op"): string {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 }
@@ -429,13 +443,7 @@ export const wailsWorkspaceClient: WorkspaceClient = {
         citations: ans.evidence?.citations ?? [],
         objects: ans.evidence?.objects ?? [],
       },
-      batch: ans.batch
-        ? {
-            ...ans.batch,
-            items: ans.batch.items ?? [],
-            skipped: ans.batch.skipped ?? [],
-          }
-        : null,
+      batch: ans.batch ? normalizeBatch(ans.batch) : null,
     };
   },
   cancelChat: (task) => AgentApi.CancelChat(task),
@@ -465,27 +473,12 @@ export const wailsWorkspaceClient: WorkspaceClient = {
   },
   source: (id) => ServiceApi.Source(id),
   listBatches: async (state, offset) =>
-    ((await ServiceApi.ListBatches(state, offset)) ?? []).map((b) => ({
-      ...b,
-      items: b.items ?? [],
-      skipped: b.skipped ?? [],
-    })),
-  showBatch: async (id) => {
-    const b = await ServiceApi.ShowBatch(id);
-    return { ...b, items: b.items ?? [], skipped: b.skipped ?? [] };
-  },
-  stage: async (action, q) => {
-    const b = await ServiceApi.Stage(action, q);
-    return { ...b, items: b.items ?? [], skipped: b.skipped ?? [] };
-  },
-  editBatch: async (q) => {
-    const b = await ServiceApi.EditBatch(q);
-    return { ...b, items: b.items ?? [], skipped: b.skipped ?? [] };
-  },
-  reviewBatch: async (q) => {
-    const b = await ServiceApi.ReviewBatch(q);
-    return { ...b, items: b.items ?? [], skipped: b.skipped ?? [] };
-  },
+    (await ServiceApi.ListBatches(state, offset)) ?? [],
+  batchesByTask: async (task) => (await ServiceApi.BatchesByTask(task)) ?? [],
+  showBatch: async (id) => normalizeBatch(await ServiceApi.ShowBatch(id)),
+  stage: async (action, q) => normalizeBatch(await ServiceApi.Stage(action, q)),
+  editBatch: async (q) => normalizeBatch(await ServiceApi.EditBatch(q)),
+  reviewBatch: async (q) => normalizeBatch(await ServiceApi.ReviewBatch(q)),
   listFolders: async () => (await ServiceApi.ListFolders()) ?? [],
   folder: (id, parent, name, rev) => ServiceApi.Folder(id, parent, name, rev),
   listEntries: async (folder) => (await ServiceApi.ListEntries(folder)) ?? [],

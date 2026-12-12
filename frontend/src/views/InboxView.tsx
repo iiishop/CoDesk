@@ -173,7 +173,7 @@ export function InboxView({
           (b) =>
             b.state === "pending" ||
             b.state === "conflicted" ||
-            (b.state === "draft" && (b.items?.[0]?.kind === "compensation")),
+            b.state === "draft",
         ).length;
         setPendingBatchCount(cnt);
       })

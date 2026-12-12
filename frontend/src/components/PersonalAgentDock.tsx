@@ -10,6 +10,7 @@ import type { Status } from "../../bindings/github.com/iiishop/CoDesk/internal/d
 import type {
   AgentRun,
   Batch,
+  BatchSummary,
   ChatAnswer,
   Citation,
   ContextSnapshot,
@@ -61,6 +62,8 @@ interface ChatMessage {
   statusNote?: string;
   canRetry?: boolean;
   retryQuestion?: string;
+  reconcileTaskId?: string;
+  reconciledBatches?: BatchSummary[] | null;
 }
 
 function summarizeBatchCounts(batch: Batch): string {
@@ -399,6 +402,9 @@ export function PersonalAgentDock({
   const [chatSheetOpen, setChatSheetOpen] = useState(false);
   const [expandedCiteMsgIds, setExpandedCiteMsgIds] = useState<Record<string, boolean>>({});
   const [staleChunkIds, setStaleChunkIds] = useState<Record<string, boolean>>({});
+  const [grantedConsentKey, setGrantedConsentKey] = useState<string>("");
+  const [pendingConsentQuestion, setPendingConsentQuestion] = useState<string>("");
+  const [reconcilingMsgId, setReconcilingMsgId] = useState<string | null>(null);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const abortFlagRef = useRef(false);
@@ -475,34 +481,101 @@ export function PersonalAgentDock({
   const hasPageObject = Boolean(contextSnapshot?.ref.kind);
   const attachPageContext = hasPageObject && !contextDetached;
 
-  const handleCancelActive = useCallback(() => {
-    abortFlagRef.current = true;
+  const currentConsentKey = useMemo(() => {
+    const scopePart = attachPageContext
+      ? `page:${contextSnapshot?.ref.kind ?? ""}:${contextSnapshot?.ref.id ?? ""}`
+      : "workspace";
+    return `${modelStatus?.provider ?? ""}|${modelStatus?.baseUrl ?? ""}|${modelStatus?.model ?? ""}|${scopePart}`;
+  }, [modelStatus, attachPageContext, contextSnapshot]);
+
+  // Invalidate prior consent automatically whenever model target or scope changes
+  useEffect(() => {
+    if (grantedConsentKey && grantedConsentKey !== currentConsentKey) {
+      setGrantedConsentKey("");
+    }
+  }, [currentConsentKey, grantedConsentKey]);
+
+  const handleReconcileTask = useCallback(
+    async (msgId: string, taskId: string) => {
+      setReconcilingMsgId(msgId);
+      try {
+        const list = await workspace.batchesByTask(taskId);
+        setChatMessages((prev) =>
+          prev.map((m) =>
+            m.id === msgId
+              ? {
+                  ...m,
+                  reconciledBatches: list,
+                  statusNote:
+                    list.length > 0
+                      ? `已查到 ${list.length} 个关联批次，请先查看后再决定是否重试`
+                      : "未查到关联批次（取消状态仍未确认，无法据此判定后台已停止，请确认后再重试）",
+                }
+              : m,
+          ),
+        );
+      } catch (err) {
+        setChatMessages((prev) =>
+          prev.map((m) =>
+            m.id === msgId
+              ? {
+                  ...m,
+                  statusNote: `按任务核查批次失败：${errorMessage(err)}`,
+                }
+              : m,
+          ),
+        );
+      } finally {
+        setReconcilingMsgId(null);
+      }
+    },
+    [workspace],
+  );
+
+  const handleCancelActive = useCallback(async () => {
     const taskId = activeTaskRef.current;
-    activeTaskRef.current = null;
-    if (taskId) {
-      void workspace.cancelChat(taskId).catch(() => undefined);
+    if (!taskId) {
+      abortFlagRef.current = true;
+      setThinking(false);
+      setQueue([]);
+      return;
     }
-    setThinking(false);
+    abortFlagRef.current = true;
     setQueue([]);
-    if (taskId) {
-      setChatMessages((prev) => [
-        ...prev,
-        {
-          id: createOperationId("msg"),
-          sender: "assistant",
-          text: "",
-          statusNote: "已停止本次回答",
-          canRetry: true,
-          retryQuestion:
-            [...prev].reverse().find((m) => m.sender === "user")?.text ?? "",
-        },
-      ]);
-      setChatSheetOpen(true);
+    let confirmedCancelled = false;
+    try {
+      confirmedCancelled = await workspace.cancelChat(taskId);
+    } catch {
+      confirmedCancelled = false;
     }
+    // Only update active state if user has not already started a newer task B
+    if (activeTaskRef.current === taskId) {
+      activeTaskRef.current = null;
+      setThinking(false);
+    }
+    setChatMessages((prev) => [
+      ...prev,
+      {
+        id: createOperationId("msg"),
+        sender: "assistant",
+        text: "",
+        task: taskId,
+        statusNote: confirmedCancelled
+          ? "已停止本次回答"
+          : "取消未确认（后台任务可能仍在运行），请先按任务核查批次状态后再重试",
+        canRetry: true,
+        retryQuestion:
+          [...prev].reverse().find((m) => m.sender === "user" && m.task === taskId)?.text ??
+          [...prev].reverse().find((m) => m.sender === "user")?.text ??
+          "",
+        ...(confirmedCancelled ? {} : { reconcileTaskId: taskId }),
+      },
+    ]);
+    setChatSheetOpen(true);
   }, [workspace]);
 
   const runGlobalChat = useCallback(
-    async (question: string) => {
+    async (question: string, explicitConsent = false) => {
       if (!nodeReady || !hasModelKey) {
         setOfflineGuideOpen(true);
         setNetworkError("");
@@ -511,6 +584,12 @@ export function PersonalAgentDock({
       const trimmed = question.trim();
       if (!trimmed) return;
 
+      if (!explicitConsent && grantedConsentKey !== currentConsentKey) {
+        setPendingConsentQuestion(trimmed);
+        setChatSheetOpen(true);
+        return;
+      }
+
       const taskId = createOperationId("chat");
       const scopeLabel = attachPageContext
         ? `参考：${contextSnapshot?.label || contextSnapshot?.ref.kind || "当前对象"}`
@@ -518,6 +597,7 @@ export function PersonalAgentDock({
 
       abortFlagRef.current = false;
       activeTaskRef.current = taskId;
+      setPendingConsentQuestion("");
       setOfflineGuideOpen(false);
       setNetworkError("");
       setChatSheetOpen(true);
@@ -540,7 +620,8 @@ export function PersonalAgentDock({
           baseUrl: modelStatus?.baseUrl ?? "",
           model: modelStatus?.model ?? "",
         });
-        if (abortFlagRef.current || activeTaskRef.current !== taskId) return;
+        // Strict taskId isolation: drop stale responses after cancel or newer request B
+        if (activeTaskRef.current !== taskId) return;
         setChatMessages((prev) => [
           ...prev,
           {
@@ -561,7 +642,8 @@ export function PersonalAgentDock({
           onMutated();
         }
       } catch (err) {
-        if (abortFlagRef.current) return;
+        // Strict taskId isolation: never leak late rejection from task A into task B
+        if (activeTaskRef.current !== taskId) return;
         const msg = errorMessage(err);
         const isCancelled = /cancel|abort/i.test(msg);
         const isBudget = /budget|limit|timeout|deadline/i.test(msg);
@@ -580,6 +662,7 @@ export function PersonalAgentDock({
                 : `无法连接模型接口，请检查网络或配置。（${msg}）`,
             canRetry: true,
             retryQuestion: trimmed,
+            ...(!isCancelled ? { reconcileTaskId: taskId } : {}),
           },
         ]);
       } finally {
@@ -592,6 +675,8 @@ export function PersonalAgentDock({
     [
       nodeReady,
       hasModelKey,
+      grantedConsentKey,
+      currentConsentKey,
       attachPageContext,
       contextSnapshot,
       workspace,
@@ -925,6 +1010,7 @@ export function PersonalAgentDock({
   const isExpanded =
     mode === "search" ||
     chatSheetOpen ||
+    Boolean(pendingConsentQuestion) ||
     proposals.length > 0 ||
     offlineGuideOpen ||
     Boolean(networkError);
@@ -938,7 +1024,7 @@ export function PersonalAgentDock({
       {thinking && (
         <ThinkingPixelPill
           label={thinkingLabel}
-          onAbort={handleCancelActive}
+          onAbort={() => void handleCancelActive()}
         />
       )}
 
@@ -1672,8 +1758,70 @@ export function PersonalAgentDock({
         </div>
       )}
 
+      {/* Explicit Remote Model & Workspace Scope Consent Card (DEA-726 Decision 3) */}
+      {mode === "agent" && pendingConsentQuestion && (
+        <div className="cd-dock-sheet" role="dialog" aria-label="确认远端模型与检索范围授权">
+          <div className="cd-dock-sheet-head">
+            <div className="cd-island-header" style={{ width: "100%" }}>
+              <strong style={{ fontSize: 14.5, fontWeight: 640 }}>
+                确认向远端模型发送工作空间检索请求
+              </strong>
+              <button
+                type="button"
+                className="cd-icon-btn"
+                style={{ width: 28, height: 28 }}
+                aria-label="取消授权"
+                onClick={() => setPendingConsentQuestion("")}
+              >
+                <CloseIcon size={14} />
+              </button>
+            </div>
+          </div>
+          <div className="cd-dock-sheet-body" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            <div className="cd-tint-box" style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 13 }}>
+              <div>
+                <strong>目标模型：</strong>
+                {modelStatus?.model || "未命名模型"}（{modelStatus?.provider || "未知提供方"}）
+              </div>
+              <div style={{ fontFamily: "var(--cd-font-mono)", fontSize: 12, color: "var(--cd-text-secondary)", overflowWrap: "anywhere" }}>
+                API Base URL：{modelStatus?.baseUrl || "未配置"}
+              </div>
+              <div>
+                <strong>授权范围：</strong>
+                {attachPageContext ? `参考「${attachedLabel}」+ 全库工作空间检索` : "全库工作空间检索"}
+              </div>
+            </div>
+            <div style={{ fontSize: 12.5, color: "var(--cd-text-secondary)" }}>
+              本次提问：{pendingConsentQuestion}（模型或范围变更时将重新要求授权）
+            </div>
+          </div>
+          <div className="cd-dock-sheet-foot">
+            <div className="cd-actions" style={{ justifyContent: "flex-end" }}>
+              <button
+                type="button"
+                className="cd-btn cd-btn--ghost cd-btn--sm"
+                onClick={() => setPendingConsentQuestion("")}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="cd-btn cd-btn--primary cd-btn--sm"
+                onClick={() => {
+                  const q = pendingConsentQuestion;
+                  setGrantedConsentKey(currentConsentKey);
+                  void runGlobalChat(q, true);
+                }}
+              >
+                确认授权并发送
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Global Free-Chat Sheet (v0.1.2) */}
-      {mode === "agent" && chatSheetOpen && chatMessages.length > 0 && (
+      {mode === "agent" && !pendingConsentQuestion && chatSheetOpen && chatMessages.length > 0 && (
         <div
           className="cd-dock-sheet"
           role="region"
@@ -1816,18 +1964,54 @@ export function PersonalAgentDock({
                   )}
 
                   {msg.statusNote && (
-                    <div className="cd-notice cd-notice--warn" role="status">
+                    <div className="cd-notice cd-notice--warn" role="status" style={{ flexWrap: "wrap" }}>
                       <span>{msg.statusNote}</span>
-                      {msg.canRetry && msg.retryQuestion && (
-                        <button
-                          type="button"
-                          className="cd-btn cd-btn--ghost cd-btn--sm"
-                          style={{ flexShrink: 0 }}
-                          onClick={() => void runGlobalChat(msg.retryQuestion!)}
-                        >
-                          重试
-                        </button>
-                      )}
+                      <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+                        {msg.reconcileTaskId && (
+                          <button
+                            type="button"
+                            className="cd-btn cd-btn--ghost cd-btn--sm"
+                            disabled={reconcilingMsgId === msg.id}
+                            onClick={() => void handleReconcileTask(msg.id, msg.reconcileTaskId!)}
+                          >
+                            {reconcilingMsgId === msg.id ? "核查中…" : "核查批次状态"}
+                          </button>
+                        )}
+                        {msg.canRetry && msg.retryQuestion && (
+                          <button
+                            type="button"
+                            className="cd-btn cd-btn--ghost cd-btn--sm"
+                            onClick={() => void runGlobalChat(msg.retryQuestion!)}
+                          >
+                            重试
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {msg.reconciledBatches && msg.reconciledBatches.length > 0 && (
+                    <div className="cd-dock-batch-widget">
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: 13, fontWeight: 600 }}>
+                          已查到关联批次（{msg.reconciledBatches.length} 个）
+                        </div>
+                        <div style={{ fontSize: 12, color: "var(--cd-text-muted)" }}>
+                          状态：{msg.reconciledBatches.map((b) => b.state).join(" / ")}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="cd-btn cd-btn--primary cd-btn--sm"
+                        onClick={() => {
+                          setChatSheetOpen(false);
+                          onNavigate("inbox", {
+                            params: { tab: "batches", batch: msg.reconciledBatches![0].batchId },
+                          });
+                        }}
+                      >
+                        前往审批
+                      </button>
                     </div>
                   )}
                 </article>
@@ -1938,7 +2122,7 @@ export function PersonalAgentDock({
                 className="cd-dock-send-btn cd-dock-stop-btn"
                 aria-label="停止本次回答"
                 title="停止本次回答"
-                onClick={handleCancelActive}
+                onClick={() => void handleCancelActive()}
               >
                 <span className="cd-dock-stop-square" aria-hidden="true" />
               </button>

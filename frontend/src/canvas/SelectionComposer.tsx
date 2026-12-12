@@ -454,7 +454,6 @@ export function SelectionComposer({
             flexDirection: "row",
             alignItems: "center",
             gap: 8,
-            maxHeight: 52,
             padding: "8px 10px",
           }}
         >

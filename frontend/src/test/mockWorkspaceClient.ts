@@ -14,6 +14,7 @@ import type {
   Batch,
   BatchEdit,
   BatchItem,
+  BatchSummary,
   ChatAnswer,
   ChatRequest,
   Citation,
@@ -95,6 +96,8 @@ export interface MockWorkspaceSeed {
   recordHistories?: Record<string, string[]>;
   evidenceMode?: "hybrid" | "keyword";
   onChat?: (req: ChatRequest) => Promise<ChatAnswer> | ChatAnswer;
+  cancelChatResult?: boolean;
+  embedError?: string;
 }
 
 const DEFAULT_CONNECTORS: ConnectorMetadata[] = [
@@ -262,8 +265,21 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
     connectorNextSnapshots: { ...(seed.connectorNextSnapshots ?? {}) },
     evidenceMode: seed.evidenceMode ?? ("hybrid" as "hybrid" | "keyword"),
     onChat: seed.onChat,
+    cancelChatResult: seed.cancelChatResult as boolean | undefined,
+    embedError: seed.embedError ?? "",
     manuallyEditedRecordIds,
+    conflictBatchIds: new Set<string>(),
+    staleCompensationIds: new Set<string>(),
   };
+
+  const toBatchSummary = (b: Batch): BatchSummary => ({
+    batchId: b.batchId,
+    rev: b.rev,
+    task: b.task,
+    state: b.state,
+    digest: b.digest,
+    itemCount: (b.items ?? []).length,
+  });
   let nextSeq = 100;
 
   const findConnector = (providerId: string): ConnectorMetadata => {
@@ -1520,10 +1536,13 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
       }
     }),
     cancelChat: vi.fn(async (task: string): Promise<boolean> => {
+      if (mockControls.cancelChatResult === false) {
+        return false;
+      }
       cancelledChatTasks.add(task);
       const existed = activeChatTasks.has(task);
       activeChatTasks.delete(task);
-      return existed || Boolean(task);
+      return mockControls.cancelChatResult ?? (existed || Boolean(task));
     }),
     agentEvidence: vi.fn(async (query: string): Promise<AgentEvidence> => {
       const q = query.trim().toLowerCase();
@@ -1629,6 +1648,9 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
     }),
     embed: vi.fn(async (req: EmbedRequest): Promise<Retrieval> => {
       if (!req.confirmed) throw new Error("consent_required");
+      if (mockControls.embedError) {
+        throw new Error(mockControls.embedError);
+      }
       const hits = chunks.filter((c) => !req.chunks || req.chunks.includes(c.chunkId));
       return {
         mode: "hybrid",
@@ -1653,14 +1675,25 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
       if (!found) throw new Error("source_not_found");
       return structuredClone(found);
     }),
-    listBatches: vi.fn(async (state: string, offset: number): Promise<Batch[]> => {
+    listBatches: vi.fn(async (state: string, offset: number): Promise<BatchSummary[]> => {
       const filtered = state ? batches.filter((b) => b.state === state) : batches;
-      return structuredClone(filtered.slice(offset, offset + 50));
+      return filtered.slice(offset, offset + 50).map(toBatchSummary);
+    }),
+    batchesByTask: vi.fn(async (task: string): Promise<BatchSummary[]> => {
+      return batches
+        .filter((b) => b.task === task || b.task === `revert:${task}`)
+        .map(toBatchSummary);
     }),
     showBatch: vi.fn(async (id: string): Promise<Batch> => {
       const found = batches.find((b) => b.batchId === id);
       if (!found) throw new Error("batch_not_found");
-      return structuredClone(found);
+      const out = structuredClone(found);
+      if (out.restores && mockControls.staleCompensationIds.has(out.batchId)) {
+        for (const k of Object.keys(out.restores)) {
+          if (out.restores[k]) out.restores[k]!.stale = true;
+        }
+      }
+      return out;
     }),
     stage: vi.fn(async (action: string, q: StageRequest): Promise<Batch> => {
       const found = batches.find((b) => b.batchId === q.batchId);
@@ -1712,6 +1745,9 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
         throw new Error("revision_conflict");
       }
       if (q.action === "revert" && found.state === "applied") {
+        if (q.resolutions && Object.keys(q.resolutions).length > 0) {
+          throw new Error("resolutions_not_allowed");
+        }
         const touchedEdited = (found.items ?? []).some(
           (it) => it.kind === "knowledge_record" && manuallyEditedRecordIds.has(it.id),
         );
@@ -1722,18 +1758,38 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
               id: `comp_item_${nextSeq}`,
               kind: "compensation",
               title: `补偿撤销 · ${found.batchId}`,
-              body: "保留已手动编辑的对象，仅回滚未改动项。",
+              body: "检测到对象在批次生效后存在手动修改，请核对现值与拟恢复值后再确认。",
               current: found.batchId,
             },
           ];
+          const restores: NonNullable<Batch["restores"]> = {};
+          for (const it of found.items ?? []) {
+            if (it.kind === "knowledge_record") {
+              const isMod = manuallyEditedRecordIds.has(it.id);
+              const curRec = records.find((r) => r.id === it.id);
+              restores[it.id] = {
+                current: JSON.stringify({
+                  title: curRec?.title ?? it.title,
+                  body: curRec?.body ?? it.body,
+                  modifiedByUser: isMod,
+                }),
+                proposed: it.before
+                  ? JSON.stringify({ title: it.before.title, body: it.before.body })
+                  : JSON.stringify({ deleted: true }),
+                modified: isMod,
+                stale: mockControls.staleCompensationIds.has(compId),
+              };
+            }
+          }
           const compBatch: Batch = {
             batchId: compId,
             rev: 1,
-            task: `revert:${found.batchId}`,
+            task: found.task,
             state: "draft",
             digest: computeBatchDigest(compItems),
             items: compItems,
             skipped: [],
+            restores,
           };
           batches.unshift(compBatch);
           found.compensation = compId;
@@ -1752,6 +1808,9 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
         throw new Error("revision_conflict");
       }
       if (q.action === "reject") {
+        if (q.resolutions && Object.keys(q.resolutions).length > 0) {
+          throw new Error("resolutions_not_allowed");
+        }
         found.state = "rejected";
         found.rev += 1;
         return structuredClone(found);
@@ -1759,6 +1818,10 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
       if (q.action === "apply") {
         const items = found.items ?? [];
         if (items.length > 0 && items[0].kind === "compensation") {
+          const hasStale = Object.values(found.restores ?? {}).some((r) => r?.stale);
+          if (hasStale || mockControls.staleCompensationIds.has(found.batchId)) {
+            throw new Error("revision_conflict");
+          }
           const originId = items[0].current;
           const origin = batches.find((b) => b.batchId === originId);
           if (origin && origin.state === "applied") {
@@ -1770,12 +1833,72 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
           return structuredClone(found);
         }
         const skipSet = new Set<string>(q.skip ?? []);
+        const resolutions = q.resolutions ?? {};
+        // Strict Go contract: every non-skipped item with before MUST have a valid resolution; skipped items MUST NOT
+        let changed = true;
+        while (changed) {
+          changed = false;
+          for (const it of items) {
+            if (skipSet.has(it.id)) continue;
+            for (const dep of it.depends ?? []) {
+              if (skipSet.has(dep)) {
+                skipSet.add(it.id);
+                changed = true;
+                break;
+              }
+            }
+          }
+        }
+        for (const [id, choice] of Object.entries(resolutions)) {
+          if (skipSet.has(id)) {
+            throw new Error("resolution_for_skipped_item");
+          }
+          if (choice !== "keep_both" && choice !== "keep_existing" && choice !== "use_new") {
+            throw new Error("invalid_resolution");
+          }
+        }
         for (const it of items) {
-          for (const dep of it.depends ?? []) {
-            if (skipSet.has(dep)) {
+          if (skipSet.has(it.id)) continue;
+          if (it.before) {
+            const choice = resolutions[it.id];
+            if (!choice) {
+              throw new Error("resolution_required");
+            }
+            if (choice === "keep_existing") {
               skipSet.add(it.id);
             }
           }
+        }
+        // Re-propagate cascades if keep_existing skipped any item
+        changed = true;
+        while (changed) {
+          changed = false;
+          for (const it of items) {
+            if (skipSet.has(it.id)) continue;
+            for (const dep of it.depends ?? []) {
+              if (skipSet.has(dep)) {
+                skipSet.add(it.id);
+                changed = true;
+                break;
+              }
+            }
+          }
+        }
+        // Concurrent conflict simulation (TestBatch/conflict)
+        if (mockControls.conflictBatchIds.has(found.batchId)) {
+          found.state = "conflicted";
+          found.rev += 1;
+          found.latest = found.latest ?? {};
+          for (const it of items) {
+            if (it.before) {
+              found.latest[it.id] = {
+                ...it.before,
+                rev: it.before.rev + 1,
+                body: `${it.before.body}（并发修改后的最新值）`,
+              };
+            }
+          }
+          return structuredClone(found);
         }
         for (const it of items) {
           if (skipSet.has(it.id)) continue;
@@ -1785,7 +1908,19 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
             else types.push(structuredClone(it));
           } else if (it.kind === "knowledge_record") {
             const resolvedType = it.type?.startsWith("@") ? it.type.slice(1) : it.type;
-            const rec: BatchItem = { ...structuredClone(it), type: resolvedType, baseRev: (it.baseRev ?? 0) + 1 };
+            const choice = it.before ? resolutions[it.id] : undefined;
+            const targetId =
+              choice === "use_new" && it.before
+                ? it.before.id
+                : choice === "keep_both"
+                  ? `${it.id}_counter_${++nextSeq}`
+                  : it.id;
+            const rec: BatchItem = {
+              ...structuredClone(it),
+              id: targetId,
+              type: resolvedType,
+              baseRev: (it.before?.rev ?? it.baseRev ?? 0) + 1,
+            };
             const existingIdx = records.findIndex((r) => r.id === rec.id);
             if (existingIdx >= 0) records[existingIdx] = rec;
             else records.push(rec);
@@ -1802,6 +1937,7 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
           }
         }
         found.skipped = [...skipSet];
+        found.resolutions = { ...resolutions };
         found.state = "applied";
         found.rev += 1;
         return structuredClone(found);
