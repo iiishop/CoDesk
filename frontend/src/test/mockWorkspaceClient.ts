@@ -16,6 +16,8 @@ import type {
   BatchItem,
   BatchSummary,
   ChatAnswer,
+  ChatHistory,
+  ChatMessage as PersistedChatMessage,
   ChatRequest,
   Citation,
   Claim,
@@ -97,6 +99,7 @@ export interface MockWorkspaceSeed {
   evidenceMode?: "hybrid" | "keyword";
   onChat?: (req: ChatRequest) => Promise<ChatAnswer> | ChatAnswer;
   cancelChatResult?: boolean;
+  chatHistory?: ChatHistory;
   embedMode?: "hybrid" | "keyword" | "keyword_provider_unavailable" | "keyword_budget_exceeded";
   enforceEmbedRateLimitMs?: number;
 }
@@ -240,6 +243,11 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
   const manuallyEditedRecordIds = new Set<string>();
   const activeChatTasks = new Set<string>();
   const cancelledChatTasks = new Set<string>();
+  let chatSessionSeq = 1;
+  let chatSessionId = seed.chatHistory?.sessionId || `chat_session_${chatSessionSeq}`;
+  let chatHistoryMessages: PersistedChatMessage[] = structuredClone(
+    seed.chatHistory?.messages ?? [],
+  );
   let lastEmbedCallAt = 0;
 
   const computeBatchDigest = (items: BatchItem[] | null | undefined): string => {
@@ -1550,6 +1558,56 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
       const existed = activeChatTasks.has(task);
       activeChatTasks.delete(task);
       return mockControls.cancelChatResult ?? (existed || Boolean(task));
+    }),
+    getChatHistory: vi.fn(async (): Promise<ChatHistory> => ({
+      sessionId: chatSessionId,
+      messages: structuredClone(chatHistoryMessages),
+    })),
+    appendChatMessage: vi.fn(
+      async (sessionId: string, message: PersistedChatMessage): Promise<void> => {
+        if (!sessionId || sessionId !== chatSessionId) {
+          throw new Error("revision_conflict");
+        }
+        if (message.sender !== "user" && message.sender !== "assistant") {
+          throw new Error("invalid chat sender");
+        }
+        if (
+          !message.text.trim() &&
+          !(message.sender === "assistant" && (message.statusNote ?? "").trim())
+        ) {
+          throw new Error("empty chat message");
+        }
+        const existing = chatHistoryMessages.find((m) => m.id === message.id);
+        if (existing) {
+          const same =
+            existing.sender === message.sender &&
+            existing.text === message.text &&
+            (existing.task ?? "") === (message.task ?? "") &&
+            (existing.scopeLabel ?? "") === (message.scopeLabel ?? "") &&
+            (existing.statusNote ?? "") === (message.statusNote ?? "");
+          if (!same) {
+            throw new Error("revision_conflict");
+          }
+          return;
+        }
+        chatHistoryMessages.push({
+          id: message.id,
+          sender: message.sender,
+          text: message.text,
+          ...(message.task ? { task: message.task } : {}),
+          ...(message.scopeLabel ? { scopeLabel: message.scopeLabel } : {}),
+          ...(message.statusNote ? { statusNote: message.statusNote } : {}),
+        });
+      },
+    ),
+    clearChatHistory: vi.fn(async (sessionId: string): Promise<string> => {
+      if (!sessionId || sessionId !== chatSessionId) {
+        throw new Error("revision_conflict");
+      }
+      chatHistoryMessages = [];
+      chatSessionSeq += 1;
+      chatSessionId = `chat_session_${chatSessionSeq}`;
+      return chatSessionId;
     }),
     agentEvidence: vi.fn(async (query: string): Promise<AgentEvidence> => {
       const q = query.trim().toLowerCase();

@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -61,6 +62,11 @@ func TestToolSession(t *testing.T) {
 			finish = "tool_calls"
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
+		if i == 3 {
+			fmt.Fprint(w, ": keep-alive\r\n\r\ndata: \n\n", strings.Repeat("data: "+`{"id":"a","choices":[{"index":0,"delta":{"reasoning_content":"想"}}],"padding":"`+strings.Repeat("p", 300)+`"}`+"\n\n", 900))
+			fmt.Fprint(w, "data: "+`{"choices":[{"index":0,"delta":{"content":"answer"},"finish_reason":"stop"}]}`+"\n\ndata: [DONE]\n\n")
+			return
+		}
 		fmt.Fprintf(w, "data: {\"id\":\"a\",\"choices\":[{\"index\":0,\"delta\":%s,\"finish_reason\":\"%s\"}],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":50,\"total_tokens\":150}}\n\ndata: [DONE]\n\n", delta, finish)
 	}))
 	defer api.Close()
@@ -75,6 +81,27 @@ func TestToolSession(t *testing.T) {
 	})
 	if e != nil || answer != "answer" || n != 3 {
 		t.Fatal(e, answer, n)
+	}
+	for _, tc := range []struct {
+		body, code string
+		status     int
+	}{
+		{"sensitive", "model_http_error: HTTP 401", 401},
+		{`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"shell"}}]}}]}`, "capability_denied", 200},
+		{"data: invalid", "sse_parse_error", 200},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(tc.status)
+			fmt.Fprint(w, tc.body)
+		}))
+		_, err := b.Tools(t.Context(), "error", ModelConfig{BaseURL: server.URL, Model: "fixture", APIKey: "private"}, Prompt{"system", "question"}, func() bool { return true }, func(context.Context, string, json.RawMessage) (any, error) {
+			t.Error("unexpected tool execution")
+			return nil, errDenied
+		})
+		server.Close()
+		if err == nil || err.Error() != tc.code {
+			t.Fatalf("expected %s got %v", tc.code, err)
+		}
 	}
 }
 
@@ -92,8 +119,12 @@ func TestToolGuards(t *testing.T) {
 		bad := p
 		mutate(&bad)
 		bad.CallID = bad.Name
-		if e := w.respond(b, frame{Method: f.Method, Params: &bad}); e == nil {
-			t.Fatal(bad)
+		want := ErrStaleRevision
+		if bad.Name != p.Name {
+			want = errDenied
+		}
+		if e := w.respond(b, frame{Method: f.Method, Params: &bad}); e != want {
+			t.Fatal(bad, e)
 		}
 	}
 	w.seen = map[string]bool{}
@@ -150,5 +181,47 @@ func TestGatewayRejectsExcessParallelCalls(t *testing.T) {
 	}
 	if _, e := w.request([]byte(`{"model":"codesk","max_tokens":2048,"stream":true}`)); e != errBudget {
 		t.Fatal("allowed more than twelve calls", e)
+	}
+}
+
+func TestGatewayStream(t *testing.T) {
+	const valid = "data: " + `{"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}` + "\n\n"
+	const usage = "data: " + `{"choices":[],"usage":{"prompt_tokens":15,"completion_tokens":3,"total_tokens":18}}` + "\n\n"
+	for _, tc := range []struct {
+		name, body, code string
+		status           int
+	}{
+		{"tail", ": keep-alive\n\ndata:\n\n" + valid + usage, "", 200},
+		{"missing", valid, "", 200},
+		{"invalid", "data: {", "sse_parse_error", 200},
+		{"empty", usage, "sse_parse_error", 200},
+		{"exact", valid + ":" + strings.Repeat("x", (1<<20)-len(valid)-1), "", 200},
+		{"length", strings.Replace(valid, "stop", "length", 1), "model_output_limit", 200},
+		{"oversize", strings.Repeat("x", (1<<20)+1), "model_output_limit", 200},
+		{"key", valid + "\n: hidden-key", "model_response_blocked", 200},
+		{"splitKey", strings.Replace(valid, "ok", "hidden-", 1) + strings.Replace(valid, "ok", "key", 1), "model_response_blocked", 200},
+		{"illegal", `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"shell"}}]}}]}`, "capability_denied", 200},
+		{"budget", valid + strings.Replace(usage, "18", "19", 1), "budget_exceeded", 200},
+		{"http400", "hidden-key", "model_http_error: HTTP 400", 400},
+		{"http401", "hidden-key", "model_http_error: HTTP 401", 401},
+		{"http404", "hidden-key", "model_http_error: HTTP 404", 404},
+		{"http429", "hidden-key", "model_http_error: HTTP 429", 429},
+		{"http503", "hidden-key", "model_http_error: HTTP 503", 503},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(tc.status); fmt.Fprint(w, tc.body) }))
+			defer api.Close()
+			w := toolRun{ctx: t.Context(), model: ModelConfig{BaseURL: api.URL, Model: "fixture", APIKey: "hidden-key"}, check: func() bool { return true }}
+			data, e := w.request([]byte(`{"model":"codesk","max_tokens":2048,"stream":true}`))
+			if tc.code != "" {
+				if e == nil || e.Error() != tc.code || len(data) != 0 {
+					t.Fatalf("expected %s, got %v", tc.code, e)
+				}
+				return
+			}
+			if e != nil || w.spent <= 0 || tc.name == "tail" && w.spent != 18 || !strings.Contains(string(data), "ok") {
+				t.Fatal(w.spent, e)
+			}
+		})
 	}
 }

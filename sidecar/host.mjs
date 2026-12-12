@@ -26,10 +26,11 @@ function authority(params, method = "revision.check") {
       pending.delete(id);
       reject(new Error("Go did not confirm revision"));
     }, method === "model.request" ? 90000 : 5000);
-    pending.set(id, (result) => {
+    const done = (result) => {
       clearTimeout(timer);
       resolve(result);
-    });
+    };
+    pending.set(id, { method, done });
     send({ id, method, params });
   });
 }
@@ -139,13 +140,14 @@ let queue = Promise.resolve();
 function dispatch(line) {
   const request = JSON.parse(line);
   const { id, method, params, result } = request;
-  if (method !== "canvas.run.v1" && Buffer.byteLength(line) > 262144) throw new Error("oversize frame");
+  const modelReply = !method && pending.get(id)?.method === "model.request";
+  if (method !== "canvas.run.v1" && !modelReply && Buffer.byteLength(line) > 262144) throw new Error("oversize frame");
   if (request.jsonrpc !== "2.0") throw new Error("invalid JSON-RPC version");
   if (!method) {
-    const done = pending.get(id);
-    if (done) {
+    const callback = pending.get(id);
+    if (callback) {
       pending.delete(id);
-      done(result);
+      callback.done(result);
     }
     return;
   }
@@ -180,7 +182,7 @@ try {
 
 async function controlled({ session: id, revision, epoch, task, prompt }) {
   const ref = { session: id, revision, epoch, task };
-  if (!await authority(ref)) throw new Error("stale revision");
+  if (!await authority(ref)) throw Object.assign(new Error("stale revision"), { code: -32001 });
   const schemas = {
     codesk_search: ["Search local evidence and approved objects by keyword", "query", "string"],
     codesk_read: ["Read a returned citation by chunkId", "chunkId", "string"],
@@ -225,12 +227,12 @@ async function controlled({ session: id, revision, epoch, task, prompt }) {
   try {
     const verify = async () => {
       if (session.getActiveToolNames().sort().join() !== tools.join() || !await authority(ref))
-        throw new Error("stale revision");
+        throw Object.assign(new Error("stale revision"), { code: -32001 });
     };
     const gateway = async (_, init) => {
       await verify();
       const data = await authority({ ...ref, args: JSON.parse(init.body) }, "model.request");
-      return new Response(data, { headers: { "Content-Type": "text/event-stream" } });
+      return new Response(Buffer.from(data, "base64"), { headers: { "Content-Type": "text/event-stream" } });
     };
     // Use the session's SDK agent loop directly. No slash command expansion,
     // shell input, session summaries, cache warming or automatic compaction.
@@ -246,8 +248,10 @@ async function controlled({ session: id, revision, epoch, task, prompt }) {
     await verify();
     const last = session.agent.state.messages.at(-1);
     const text = session.getLastAssistantText()?.trim();
-    if (last?.role !== "assistant" || last.stopReason !== "stop" || !text || Buffer.byteLength(text) > 32000)
-      throw new Error("model response was empty or invalid");
+    if (last?.stopReason === "length" || (text && Buffer.byteLength(text) > 32000))
+      throw Object.assign(new Error("model response exceeded the output limit"), { code: -32002 });
+    if (last?.role !== "assistant" || last.stopReason !== "stop" || !text)
+      throw Object.assign(new Error("model response was empty or invalid"), { code: -32003 });
     return text;
   } finally {
     await session.abort();
