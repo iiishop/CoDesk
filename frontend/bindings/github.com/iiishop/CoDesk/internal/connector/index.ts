@@ -7,6 +7,7 @@ export type {
     Config,
     Dispatch,
     Execution,
+    Metadata,
     PR,
     Run,
     Snapshot

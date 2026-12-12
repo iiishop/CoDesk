@@ -54,3 +54,7 @@ export function Timeline(f: events$0.Filter): $CancellablePromise<events$0.Event
 export function Trace(id: string): $CancellablePromise<events$0.Chain> {
     return $Call.ByID(1740145364, id);
 }
+
+export function WorkItemEvents(id: string): $CancellablePromise<events$0.Event[] | null> {
+    return $Call.ByID(4176493904, id);
+}

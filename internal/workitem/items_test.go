@@ -9,6 +9,7 @@ import (
 	"io"
 	"testing"
 
+	"github.com/iiishop/CoDesk/internal/events"
 	"github.com/iiishop/CoDesk/internal/store"
 	"github.com/iiishop/CoDesk/internal/workspace"
 )
@@ -142,7 +143,7 @@ func (f failingConn) QueryContext(context.Context, string, []driver.NamedValue) 
 
 type failingRows struct{ c failingConnector }
 
-func (r *failingRows) Columns() []string { return make([]string, 13) }
+func (r *failingRows) Columns() []string { return make([]string, 14) }
 func (r *failingRows) Close() error      { return r.c.closeErr }
 func (r *failingRows) Next(values []driver.Value) error {
 	if !r.c.scanFailure {
@@ -153,7 +154,7 @@ func (r *failingRows) Next(values []driver.Value) error {
 		values[i] = ""
 	}
 	values[1] = int64(1)
-	values[11] = "{}" // cannot decode an object into the dependency slice
+	values[12] = "{}" // cannot decode an object into the dependency slice
 	return nil
 }
 func TestListCloseError(t *testing.T) {
@@ -178,5 +179,58 @@ func TestListCloseError(t *testing.T) {
 				t.Errorf("unexpected decode error state: %v", err)
 			}
 		})
+	}
+}
+
+func TestOfflineTrace(t *testing.T) {
+	ctx := t.Context()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	db, err := store.Open(ctx, ":memory:")
+	check(err)
+	defer func() { check(db.Close()) }()
+	w := New(ctx, db)
+	engine := events.New(db)
+	save := func(d Draft) Item { v, e := w.Save(d); check(e); return v }
+	a := save(Draft{Title: "A", Status: "todo", Priority: "low"})
+	b := save(Draft{Title: "B", Status: "todo", Priority: "low"})
+	check(engine.Scan())
+	box, err := engine.Inbox()
+	check(err)
+	if len(box.Items) != 1 || box.Items[0].Count != 2 {
+		t.Fatal("expected merged creations", box)
+	}
+	list, err := engine.Timeline(events.Filter{TargetType: "summary", TargetID: box.Items[0].ID})
+	check(err)
+	if len(list) != 2 {
+		t.Fatal(list)
+	}
+	a.Title = "rename"
+	a = save(a.Draft)
+	a.BlockedBy = []workspace.Ref{b.Ref}
+	a = save(a.Draft)
+	check(workspace.New(ctx, db).DeleteObject(b.Ref))
+	a, err = w.Get(a.Ref.ID)
+	check(err)
+	for _, status := range []string{"blocked", "todo", "cancelled"} {
+		a.Status = status
+		a = save(a.Draft)
+	}
+	check(engine.Scan())
+	list, err = engine.Timeline(events.Filter{SubjectType: "work_item", SubjectID: a.Ref.ID})
+	check(err)
+	if len(list) != 6 || list[0].Outcome != "skipped" || list[3].Snapshot != list[5].Snapshot || list[4].Snapshot == list[3].Snapshot {
+		t.Fatal(list)
+	}
+	for _, ev := range list {
+		c, e := engine.Trace(ev.ID)
+		check(e)
+		if ev.Snapshot == "" || len(c.Edges) == 0 || c.Edges[0].RuleVersion != 1 || c.Edges[0].RuleID != "change" {
+			t.Fatal(c)
+		}
 	}
 }

@@ -54,7 +54,7 @@ func TestVersionOneMigrationPreservesSettings(t *testing.T) {
 		t.Fatalf("settings changed: %q %v", value, err)
 	}
 	var version, foreignKeys int
-	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 4 {
+	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 5 {
 		t.Fatalf("schema version = %d %v", version, err)
 	}
 	if err = db.QueryRow("PRAGMA foreign_keys").Scan(&foreignKeys); err != nil || foreignKeys != 1 {
@@ -117,6 +117,9 @@ func TestEventMigrationReentry(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
+	if err = migrateConnectors(t.Context(), tx); err != nil {
+		t.Fatal(err)
+	}
 	if err = migrateEvents(t.Context(), tx); err != nil {
 		t.Fatal(err)
 	}
@@ -129,8 +132,8 @@ func TestEventMigrationReentry(t *testing.T) {
 	}
 }
 
-func TestWorkspaceUpgradeToV4(t *testing.T) {
-	for _, from := range []string{"v2", "v3"} {
+func TestWorkspaceUpgradeToV5(t *testing.T) {
+	for _, from := range []string{"v2", "v3", "v4"} {
 		t.Run(from, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), Filename)
 			legacy, err := sql.Open("sqlite", path)
@@ -140,12 +143,16 @@ func TestWorkspaceUpgradeToV4(t *testing.T) {
 			schema := initial + workspace + `
    INSERT INTO exchange(id,revision,title,body,occurred_at,context) VALUES ('e',1,'legacy','body','','');
    PRAGMA user_version=2;`
-			if from == "v3" {
+			if from != "v2" {
 				schema += work + `
     INSERT INTO work_item(id,revision,title,goal,acceptance,status,priority,created_at,updated_at)
     VALUES ('i',1,'keep','','','todo','medium','','');
     INSERT INTO external_execution(item,operation_id,request,phase) VALUES ('i','op','{}','submission_unknown');
     PRAGMA user_version=3;`
+				schema += `INSERT INTO settings VALUES ('multica.config','{"path":"keep"}');`
+				if from == "v4" {
+					schema += `ALTER TABLE exchange ADD COLUMN pending_revision INTEGER NOT NULL DEFAULT 0; ALTER TABLE exchange ADD COLUMN organized_revision INTEGER NOT NULL DEFAULT 0;` + eventSchema + "PRAGMA user_version=4;"
+				}
 			}
 			_, err = legacy.Exec(schema)
 			if err = errors.Join(err, legacy.Close()); err != nil {
@@ -157,7 +164,7 @@ func TestWorkspaceUpgradeToV4(t *testing.T) {
 					t.Fatal(err)
 				}
 				var version int
-				if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 4 {
+				if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 5 {
 					t.Fatalf("version %d: %v", version, err)
 				}
 				var pending, organized, events, items int
@@ -166,9 +173,12 @@ func TestWorkspaceUpgradeToV4(t *testing.T) {
 				if err != nil || pending != 0 || organized != 0 || events != 0 {
 					t.Fatalf("legacy exchange %d/%d events %d: %v", pending, organized, events, err)
 				}
-				if from == "v3" {
+				if from != "v2" {
 					var phase string
-					err = db.QueryRow(`SELECT phase FROM external_execution JOIN search_projection ON kind='work_item' AND id=item WHERE operation_id='op' AND title='keep'`).Scan(&phase)
+					if c, e := db.Get(t.Context(), "multica.config"); e != nil || c != `{"path":"keep"}` {
+						t.Fatal(c, e)
+					}
+					err = db.QueryRow(`SELECT phase FROM external_execution JOIN search_projection ON kind='work_item' AND id=item WHERE external_provider='multica' AND operation_id='op' AND title='keep'`).Scan(&phase)
 					if err != nil || items != 1 || phase != "submission_unknown" {
 						t.Fatalf("M3 state %d %q: %v", items, phase, err)
 					}

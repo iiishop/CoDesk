@@ -11,10 +11,13 @@ import (
 // Snapshot is a trusted connector observation, never a frontend binding.
 // Observed orders authoritative refreshes, not remote edits.
 type Snapshot struct {
+	WorkItemID                                           string
 	ProviderID, Account, SourceType, ID, Upstream, State string
 	Observed                                             time.Time
 	Authorized                                           bool
 }
+
+func (s Snapshot) SubjectID() string { return key(s.ProviderID, s.Account, s.SourceType, s.ID) }
 
 func (e *Engine) Accept(s Snapshot) error {
 	err := e.write(func(tx *sql.Tx) error { return AcceptTx(tx, s) })
@@ -29,12 +32,12 @@ func AcceptTx(tx *sql.Tx, s Snapshot) error {
 	if s.Account == "" || s.ID == "" || s.Observed.IsZero() || s.ProviderID == "" || s.ProviderID == "local" || s.SourceType == "" || (s.Authorized && s.State == "") {
 		return invalid
 	}
-	for _, v := range []string{s.ProviderID, s.SourceType, s.Account, s.ID, s.Upstream, s.State} {
+	for _, v := range []string{s.WorkItemID, s.ProviderID, s.SourceType, s.Account, s.ID, s.Upstream, s.State} {
 		if len(v) > 512 || !utf8.ValidString(v) {
 			return invalid
 		}
 	}
-	id := key(s.ProviderID, s.Account, s.SourceType, s.ID)
+	id := s.SubjectID()
 	var prev string
 	var seq, at int64
 	var allowed bool
@@ -72,7 +75,13 @@ func AcceptTx(tx *sql.Tx, s Snapshot) error {
 	if s.Authorized && allowed && s.State != prev {
 		seq++
 		point := fmt.Sprint(seq)
-		if _, err = tx.Exec(`INSERT INTO schedule(provider_id,source_type,source_key,rule_id,subject_type,subject_id,revision,snapshot,slot,next_fire_at) VALUES(?,?,?,'change','external',?,?,?,?,?)`, s.ProviderID, s.SourceType, key(id, point, s.Upstream), id, seq, s.State, point, s.Observed.Unix()); err != nil {
+		source := key(id, point, s.Upstream)
+		if s.WorkItemID != "" {
+			if _, err = tx.Exec("INSERT INTO event_work VALUES(?,?)", source, s.WorkItemID); err != nil {
+				return err
+			}
+		}
+		if _, err = tx.Exec(`INSERT INTO schedule(provider_id,source_type,source_key,rule_id,subject_type,subject_id,revision,snapshot,slot,next_fire_at) VALUES(?,?,?,'change','external',?,?,?,?,?)`, s.ProviderID, s.SourceType, source, id, seq, s.State, point, s.Observed.Unix()); err != nil {
 			return err
 		}
 	} else if allowed != s.Authorized {
