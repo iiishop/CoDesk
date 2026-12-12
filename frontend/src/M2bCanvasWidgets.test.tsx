@@ -1,13 +1,21 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import { encodeSolidPng } from "./canvas/frameCapture";
 import { WidgetLiveManager, widgetQueryKey } from "./canvas/widgetLiveStore";
 import {
   BUILTIN_WIDGET_PRESETS,
   validateWidgetTree,
 } from "./canvas/widgetTypes";
-import { uploadImageBytes } from "./services/canvasClient";
-import { createMockCanvasClient } from "./test/mockCanvasClient";
+import {
+  base64ToBytes,
+  sanitizeDiagnosticError,
+  uploadImageBytes,
+} from "./services/canvasClient";
+import {
+  createMockCanvasClient,
+  decodeImageFull,
+} from "./test/mockCanvasClient";
 import { createMockWorkspaceClient } from "./test/mockWorkspaceClient";
 import { CanvasView } from "./views/CanvasView";
 
@@ -293,7 +301,10 @@ describe("M2b WidgetLiveManager State Machine", () => {
           resolveSub = r;
         }),
     ) as typeof mock.client.subscribe;
-    mock.client.unsubscribe = vi.fn().mockRejectedValueOnce(new Error("unsubscribe_io_fail"));
+    mock.client.unsubscribe = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("unsubscribe_io_fail"))
+      .mockResolvedValue(undefined);
 
     const diags: Array<{ op: string; detail: string }> = [];
     const mgr = new WidgetLiveManager(mock.client, (d) => diags.push(d));
@@ -315,7 +326,6 @@ describe("M2b WidgetLiveManager State Machine", () => {
       rows: [],
       revoked: true,
     });
-    expect(mgr.getSnapshot().byKey.get(qKey)?.status).toBe("revoked");
 
     // Late Subscribe response arrives with rows -> MUST NOT resurrect live or rows
     resolveSub({
@@ -335,8 +345,133 @@ describe("M2b WidgetLiveManager State Machine", () => {
     expect(mgr.getSnapshot().byKey.get(qKey)?.status).toBe("revoked");
     expect(mgr.getSnapshot().byKey.get(qKey)?.rows.length).toBe(0);
 
-    // Restore subscribe for Case B: in-flight Snapshot resolves after revocation
+    // Case B: Legal rollback to new revision (v4) MUST succeed independently even after old sub revoked
     mock.client.subscribe = origSub;
+    const revNew = await mock.client.placeWidget({
+      opId: "op_rev_rollback",
+      canvasId: "board_rev",
+      baseRevision: rev,
+      widgetId: "wgt_rev",
+      bounds: { x: 40, y: 40, w: 360, h: 320 },
+      tree: "",
+      restoreRev: rev,
+      confirmed: true,
+    });
+    mgr.syncSubscriptions([
+      { widgetId: "wgt_rev", widgetRev: revNew, queryId: "openWork" },
+    ]);
+    const qKeyNew = widgetQueryKey("wgt_rev", revNew, "openWork");
+    await waitFor(() => {
+      const st = mgr.getSnapshot().byKey.get(qKeyNew);
+      expect(st?.status).toBe("live");
+      expect(st?.rows.length).toBeGreaterThanOrEqual(2);
+    });
+    const activeSubId = mgr.getSnapshot().byKey.get(qKeyNew)!.subscriptionId;
+
+    // Late revocation for the OLD subscriptionId MUST NOT kill the new revision's subscription
+    mock.emitRawWidgetEvent({
+      canvasId: "board_rev",
+      elementId: "wgt_rev",
+      subscriptionId: "sub_early_1",
+      epoch,
+      seq: 2,
+      dataRev: 2,
+      rows: [],
+      revoked: true,
+    });
+    expect(mgr.getSnapshot().byKey.get(qKeyNew)?.status).toBe("live");
+
+    // Case C: In-flight Snapshot resolves AFTER revocation -> MUST NOT resurrect live or rows
+    let resolveSnap!: (s: Awaited<ReturnType<typeof mock.client.snapshot>>) => void;
+    mock.client.snapshot = vi.fn(
+      () =>
+        new Promise((r) => {
+          resolveSnap = r;
+        }),
+    ) as typeof mock.client.snapshot;
+    const refreshPromise = mgr.refreshWidget("wgt_rev", revNew);
+    mock.revokeSubscription(activeSubId);
+    expect(mgr.getSnapshot().byKey.get(qKeyNew)?.status).toBe("revoked");
+    resolveSnap({
+      canvasId: "board_rev",
+      elementId: "wgt_rev",
+      subscriptionId: activeSubId,
+      epoch,
+      seq: 3,
+      dataRev: 3,
+      rows: [{ ref: { kind: "work_item", id: "wi_m2b_1", revision: 1 }, title: "幽灵行", status: "todo" }],
+      revoked: false,
+    });
+    await refreshPromise;
+    expect(mgr.getSnapshot().byKey.get(qKeyNew)?.status).toBe("revoked");
+    expect(mgr.getSnapshot().byKey.get(qKeyNew)?.rows.length).toBe(0);
+
+    mgr.dispose();
+  });
+
+  it("recovers via automatic Snapshot refetch when seq2 delta arrives before Subscribe seq1 resolves", async () => {
+    const ws = makeSeedWorkspace();
+    const mock = createMockCanvasClient({
+      workItems: ws.workItems,
+      entities: ws.entities,
+      commitments: ws.commitments,
+      documents: ws.documents,
+    });
+
+    await mock.client.apply({
+      opId: "op_race_b",
+      canvasId: "board_race",
+      baseRevision: 0,
+      action: "create",
+      title: "首包竞态画布",
+    });
+    const rev = await mock.client.placeWidget({
+      opId: "op_race_w",
+      canvasId: "board_race",
+      baseRevision: 1,
+      widgetId: "wgt_race",
+      bounds: { x: 40, y: 40, w: 360, h: 320 },
+      tree: JSON.stringify(BUILTIN_WIDGET_PRESETS[0].tree),
+      restoreRev: 0,
+      confirmed: true,
+    });
+    const epoch = await mock.client.activate("board_race");
+
+    // Capture real Subscribe result, hold it, mutate data & emit seq2 first, then release seq1
+    const origSub = mock.client.subscribe;
+    let releaseSub!: () => void;
+    let realSnap1!: Awaited<ReturnType<typeof mock.client.subscribe>>;
+    mock.client.subscribe = vi.fn(async (q) => {
+      realSnap1 = await origSub(q);
+      await new Promise<void>((r) => {
+        releaseSub = r;
+      });
+      return realSnap1;
+    }) as typeof mock.client.subscribe;
+
+    const mgr = new WidgetLiveManager(mock.client);
+    mgr.resetSession("board_race", epoch);
+    mgr.syncSubscriptions([
+      { widgetId: "wgt_race", widgetRev: rev, queryId: "openWork" },
+    ]);
+
+    await waitFor(() => {
+      expect(realSnap1).toBeDefined();
+    });
+
+    // Mutate source data and deliver seq2 delta BEFORE Subscribe seq1 resolves
+    ws.workItems[0].title = "首包竞态新增标题";
+    ws.workItems[0].ref.revision += 1;
+    mock.notifyDataChanged();
+
+    // Now release Subscribe seq1 -> manager MUST detect pending seq2 > seq1 and refetch Snapshot
+    releaseSub();
+    const qKey = widgetQueryKey("wgt_race", rev, "openWork");
+    await waitFor(() => {
+      expect(mock.client.snapshot).toHaveBeenCalledWith(realSnap1.subscriptionId, epoch);
+      expect(mgr.getSnapshot().byKey.get(qKey)?.rows[0].title).toBe("首包竞态新增标题");
+    });
+
     mgr.dispose();
   });
 });
@@ -461,39 +596,77 @@ describe("M2b Go-Parity Mock Geometry, Mask Baking & Duplicate Key Guards", () =
       }),
     ).rejects.toThrow("invalid_canvas_input");
 
-    // 3. Masked image preview is genuinely re-encoded (differs from raw uploaded bytes)
-    const imgPreview = await mock.client.prepare({
-      version: "selection.v1",
-      workspace: "local",
+    // 3. Real 1x1 red PNG pixel parity: no mask -> red, full mask -> black, 10% wide mask -> black (outward rounding)
+    const red1x1 = encodeSolidPng(1, 1, [255, 0, 0]);
+    const redAsset = await uploadImageBytes(mock.client, red1x1);
+    await mock.client.apply({
+      opId: "op_red_img",
       canvasId: "board_geo",
-      epoch,
       baseRevision: 2,
-      frameId: "img_masked",
-      requestId: "req_img_mask_1",
-      intent: "annotate",
-      question: "核对截图",
-      camera: { x: 0, y: 0, zoom: 1 },
-      path: [
-        { x: 510, y: 110 },
-        { x: 690, y: 110 },
-        { x: 690, y: 290 },
-        { x: 510, y: 290 },
+      action: "edit",
+      put: [
+        {
+          id: "img_red_1x1",
+          kind: "image",
+          bounds: { x: 800, y: 100, w: 100, h: 100 },
+          z: 1,
+          hash: redAsset.hash,
+          label: "红点图",
+        },
       ],
-      width: 12,
-      closed: true,
-      masks: [{ x: 0.1, y: 0.1, w: 0.4, h: 0.4 }],
     });
-    const rawOriginal = await mock.client.readImage("board_geo", "img_masked", true);
-    expect(imgPreview.png).toMatch(/^data:image\/png;base64,/);
-    expect(imgPreview.png).not.toBe(rawOriginal);
-    expect(imgPreview.cropDigest).toMatch(/^[0-9a-f]{64}$/);
+    const prepRed = (masks: Array<{ x: number; y: number; w: number; h: number }>, reqId: string) =>
+      mock.client.prepare({
+        version: "selection.v1",
+        workspace: "local",
+        canvasId: "board_geo",
+        epoch,
+        baseRevision: 3,
+        frameId: "img_red_1x1",
+        requestId: reqId,
+        intent: "annotate",
+        question: "像素校验",
+        camera: { x: 0, y: 0, zoom: 1 },
+        path: [
+          { x: 805, y: 105 },
+          { x: 895, y: 105 },
+          { x: 895, y: 195 },
+          { x: 805, y: 195 },
+        ],
+        width: 12,
+        closed: true,
+        masks,
+      });
+    const decodeFirstPixel = async (dataUrl: string) => {
+      const b64 = dataUrl.replace(/^data:image\/png;base64,/, "");
+      const dec = await decodeImageFull(base64ToBytes(b64));
+      return [dec.rgba[0], dec.rgba[1], dec.rgba[2], dec.rgba[3]];
+    };
+    const pNone = await prepRed([], "req_red_none");
+    const pFull = await prepRed([{ x: 0, y: 0, w: 1, h: 1 }], "req_red_full");
+    const p10 = await prepRed([{ x: 0, y: 0, w: 0.1, h: 1 }], "req_red_10");
+    expect(await decodeFirstPixel(pNone.png)).toEqual([255, 0, 0, 255]);
+    expect(await decodeFirstPixel(pFull.png)).toEqual([0, 0, 0, 255]);
+    expect(await decodeFirstPixel(p10.png)).toEqual([0, 0, 0, 255]);
+    expect(p10.cropDigest).toMatch(/^[0-9a-f]{64}$/);
 
-    // 4. Direct Apply with reserved agent_proposal_ ID is rejected
+    // 4. Diagnostic sanitization strips unprefixed Go tickets & standalone PNG base64
+    const unprefixedGoTicket = "ABCDEFGH23456789ABCDEFGH23";
+    const standalonePngB64 =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    const sanitized = sanitizeDiagnosticError(
+      new Error(`failed for ${unprefixedGoTicket} payload ${standalonePngB64}`),
+    );
+    expect(sanitized).not.toContain(unprefixedGoTicket);
+    expect(sanitized).not.toContain(standalonePngB64);
+    expect(sanitizeDiagnosticError(new Error("revision_conflict"))).toBe("revision_conflict");
+
+    // 5. Direct Apply with reserved agent_proposal_ ID is rejected
     await expect(
       mock.client.apply({
         opId: "op_bypass",
         canvasId: "board_geo",
-        baseRevision: 2,
+        baseRevision: 3,
         action: "edit",
         put: [
           {
@@ -963,6 +1136,137 @@ describe("M2b CanvasView End-to-End Flows", () => {
       expect(screen.getByText("当前使用")).toBeInTheDocument();
     });
     await user.click(screen.getByRole("button", { name: "取消" }));
+  });
+
+  it("closes open ActionConfirmModal on revocation and drops late Ask results after cancel", async () => {
+    const ws = makeSeedWorkspace();
+    const firstWi = ws.workItems[0];
+    const mock = createMockCanvasClient({
+      workItems: ws.workItems,
+      entities: ws.entities,
+      commitments: ws.commitments,
+      documents: ws.documents,
+    });
+
+    await mock.client.apply({
+      opId: "op_guard_b",
+      canvasId: "board_guard",
+      baseRevision: 0,
+      action: "create",
+      title: "防护画布",
+    });
+    await mock.client.placeWidget({
+      opId: "op_guard_w",
+      canvasId: "board_guard",
+      baseRevision: 1,
+      widgetId: "wgt_guard",
+      bounds: { x: 40, y: 40, w: 360, h: 320 },
+      tree: JSON.stringify(BUILTIN_WIDGET_PRESETS[0].tree),
+      restoreRev: 0,
+      confirmed: true,
+    });
+    await mock.client.apply({
+      opId: "op_guard_f",
+      canvasId: "board_guard",
+      baseRevision: 2,
+      action: "edit",
+      put: [
+        {
+          id: "frame_guard",
+          kind: "frame",
+          bounds: { x: 440, y: 40, w: 320, h: 200 },
+          z: 1,
+          label: "取消测试帧",
+          frame: {
+            mode: "projection",
+            source: { ...firstWi.ref },
+            viewport: { x: 0, y: 0, w: 320, h: 200 },
+            scroll: 0,
+            layoutRev: "v1",
+            themeRev: "v2b",
+            pixelRatio: 1,
+            hits: [
+              {
+                elementKey: "hg_title",
+                entityRef: { ...firstWi.ref },
+                role: "title",
+                localBounds: { x: 10, y: 10, w: 280, h: 40 },
+                rects: [{ x: 10, y: 10, w: 280, h: 40 }],
+                z: 1,
+                clip: { x: 0, y: 0, w: 320, h: 200 },
+                excerpt: firstWi.title,
+              },
+            ],
+          },
+        },
+      ],
+    });
+
+    // Track subscribed ID so we can revoke it while ActionConfirmModal is open
+    const origSub = mock.client.subscribe;
+    let capturedSubId = "";
+    mock.client.subscribe = vi.fn(async (q) => {
+      const snap = await origSub(q);
+      capturedSubId = snap.subscriptionId;
+      return snap;
+    }) as typeof mock.client.subscribe;
+
+    // Delay Ask so user can click "取消圈选" before Ask resolves
+    const origAsk = mock.client.ask;
+    let releaseAsk!: () => void;
+    mock.client.ask = vi.fn(async (req) => {
+      const ans = await origAsk(req);
+      await new Promise<void>((r) => {
+        releaseAsk = r;
+      });
+      return ans;
+    }) as typeof mock.client.ask;
+
+    const user = userEvent.setup();
+    render(
+      <CanvasView
+        canvasClient={mock.client}
+        workspaceClient={ws.client}
+        params={new URLSearchParams("id=board_guard")}
+        onNavigate={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(firstWi.title)).toBeInTheDocument();
+      expect(capturedSubId).not.toBe("");
+    });
+
+    // 1. Open ActionConfirmModal, then revoke widget subscription -> modal closes immediately
+    await user.click(screen.getAllByRole("button", { name: "标记完成" })[0]);
+    await waitFor(() => {
+      expect(screen.getByText("将工作事项标记为已完成？")).toBeInTheDocument();
+    });
+    act(() => {
+      mock.revokeSubscription(capturedSubId);
+    });
+    await waitFor(() => {
+      expect(screen.queryByText("将工作事项标记为已完成？")).not.toBeInTheDocument();
+    });
+    expect(firstWi.status).not.toBe("done");
+
+    // 2. QA cancel delayed Ask: trigger Ask, click "取消圈选", then release Ask -> review bar MUST NOT appear
+    await user.click(screen.getByText("取消测试帧"));
+    await user.click(await screen.findByRole("button", { name: /向 Agent 提问/ }));
+    await user.type(await screen.findByLabelText("向 Agent 提问"), "延迟取消测试");
+    await user.click(screen.getByRole("button", { name: "发送提问" }));
+
+    await waitFor(() => {
+      expect(releaseAsk).toBeDefined();
+    });
+    await user.click(screen.getByRole("button", { name: "取消圈选" }));
+    expect(mock.client.discard).toHaveBeenCalled();
+
+    // Release delayed Ask -> must NOT mount temporary annotations or "接受为持久注释"
+    releaseAsk();
+    await new Promise((r) => setTimeout(r, 40));
+    expect(screen.queryByRole("button", { name: "接受为持久注释" })).not.toBeInTheDocument();
   });
 
   it("renders persisted Tier 1 widget offline with p95 <= 1000ms", async () => {

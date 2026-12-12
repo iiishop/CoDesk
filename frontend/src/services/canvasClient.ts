@@ -164,16 +164,37 @@ function extractWidgetEventPayload(data: unknown): Snapshot | null {
   });
 }
 
+const KNOWN_SAFE_ERROR_CODES = new Set([
+  "invalid_canvas_input",
+  "revision_conflict",
+  "operation_id_reused",
+  "canvas_not_found",
+  "canvas_image_missing",
+  "canvas_history_missing",
+  "object_not_found",
+  "permission_denied",
+  "unsubscribe_io_fail",
+]);
+
 /**
- * Formats an error for structured diagnostics while stripping any sensitive
- * payloads (Data URLs, base64 image strings, or ephemeral tickets).
+ * Formats an error for structured diagnostics while strictly stripping any
+ * potentially sensitive payloads: Data URLs, standalone base64 blobs,
+ * unprefixed random Go tickets, and file paths.
  */
 export function sanitizeDiagnosticError(err: unknown): string {
-  const raw = err instanceof Error ? err.message : String(err);
+  const raw = (err instanceof Error ? err.message : String(err)).trim();
+  if (!raw) return "unknown_error";
+  if (KNOWN_SAFE_ERROR_CODES.has(raw)) return raw;
+  for (const code of KNOWN_SAFE_ERROR_CODES) {
+    if (raw.startsWith(`${code}:`) || raw.startsWith(`${code} `)) {
+      return code;
+    }
+  }
   return raw
-    .replace(/data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]+/g, "[redacted-image]")
-    .replace(/\b(?:tkt|act|accept)_[a-zA-Z0-9_-]+\b/g, "[redacted-ticket]")
-    .slice(0, 240);
+    .replace(/data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]+/g, "[redacted]")
+    .replace(/(?:file:\/\/|\/(?:home|Users|tmp|var|etc)\/)\S+/g, "[redacted-path]")
+    .replace(/\b[A-Za-z0-9+/=_-]{20,}\b/g, "[redacted-token]")
+    .slice(0, 120);
 }
 
 export const wailsCanvasClient: CanvasClient = {

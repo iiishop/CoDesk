@@ -90,7 +90,7 @@ export class WidgetLiveManager {
   private entries = new Map<string, ActiveEntry>();
   private bySubId = new Map<string, ActiveEntry>();
   private revokedSubIds = new Set<string>();
-  private revokedElements = new Set<string>();
+  private pendingEventSubIds = new Map<string, number>();
   private listeners = new Set<Listener>();
   private offEvent: (() => void) | null = null;
   private disposed = false;
@@ -151,20 +151,8 @@ export class WidgetLiveManager {
     for (const l of this.listeners) l(snap);
   }
 
-  private elementTombstoneKey(canvasId: string, elementId: string): string {
-    return `${canvasId}:${elementId}`;
-  }
-
-  private isRevokedTombstone(
-    canvasId: string,
-    elementId: string,
-    subscriptionId: string,
-  ): boolean {
-    if (subscriptionId && this.revokedSubIds.has(subscriptionId)) return true;
-    if (canvasId && elementId && this.revokedElements.has(this.elementTombstoneKey(canvasId, elementId))) {
-      return true;
-    }
-    return false;
+  private isRevokedSubscription(subscriptionId: string): boolean {
+    return Boolean(subscriptionId && this.revokedSubIds.has(subscriptionId));
   }
 
   private safeUnsubscribe(subId: string, op: string): void {
@@ -187,7 +175,7 @@ export class WidgetLiveManager {
     this.entries.clear();
     this.bySubId.clear();
     this.revokedSubIds.clear();
-    this.revokedElements.clear();
+    this.pendingEventSubIds.clear();
     this.canvasId = canvasId;
     this.epoch = epoch;
     this.emit();
@@ -234,7 +222,6 @@ export class WidgetLiveManager {
     for (const d of desired) {
       const key = widgetQueryKey(d.widgetId, d.widgetRev, d.queryId);
       if (this.entries.has(key)) continue;
-      const alreadyRevoked = this.isRevokedTombstone(currentCanvas, d.widgetId, "");
       const entry: ActiveEntry = {
         key,
         widgetId: d.widgetId,
@@ -245,7 +232,7 @@ export class WidgetLiveManager {
         epoch: currentEpoch,
         seq: 0,
         dataRev: 0,
-        status: alreadyRevoked ? "revoked" : "loading",
+        status: "loading",
         rows: [],
         changedRowIds: new Set(),
         justUpdatedAt: 0,
@@ -255,9 +242,7 @@ export class WidgetLiveManager {
       };
       this.entries.set(key, entry);
       changed = true;
-      if (!alreadyRevoked) {
-        void this.startSubscription(entry, currentCanvas, currentEpoch, gen);
-      }
+      void this.startSubscription(entry, currentCanvas, currentEpoch, gen);
     }
 
     if (changed) this.emit();
@@ -275,7 +260,7 @@ export class WidgetLiveManager {
         entry.widgetRev === widgetRev &&
         entry.subscriptionId &&
         entry.status !== "revoked" &&
-        !this.isRevokedTombstone(this.canvasId, entry.widgetId, entry.subscriptionId)
+        !this.isRevokedSubscription(entry.subscriptionId)
       ) {
         tasks.push(this.refetchFullSnapshot(entry, gen, false));
       }
@@ -313,10 +298,11 @@ export class WidgetLiveManager {
       if (
         snap.revoked ||
         entry.status === "revoked" ||
-        this.isRevokedTombstone(canvasId, entry.widgetId, snap.subscriptionId)
+        this.isRevokedSubscription(snap.subscriptionId)
       ) {
         if (snap.subscriptionId) {
           this.revokedSubIds.add(snap.subscriptionId);
+          this.pendingEventSubIds.delete(snap.subscriptionId);
           this.safeUnsubscribe(snap.subscriptionId, "unsubscribe_after_early_revoke");
         }
         this.markRevoked(entry);
@@ -331,6 +317,13 @@ export class WidgetLiveManager {
       this.bySubId.set(snap.subscriptionId, entry);
       this.startLeaseRenewal(entry, gen);
       this.emit();
+
+      // If an incremental delta arrived before Subscribe resolved, auto-refetch authoritative Snapshot
+      const pendingSeq = this.pendingEventSubIds.get(snap.subscriptionId);
+      this.pendingEventSubIds.delete(snap.subscriptionId);
+      if (pendingSeq !== undefined && pendingSeq > snap.seq) {
+        void this.refetchFullSnapshot(entry, gen, true);
+      }
     } catch (err) {
       if (this.disposed || this.generation !== gen || this.entries.get(entry.key) !== entry) {
         return;
@@ -349,7 +342,7 @@ export class WidgetLiveManager {
         this.entries.get(entry.key) !== entry ||
         !entry.subscriptionId ||
         entry.status === "revoked" ||
-        this.isRevokedTombstone(this.canvasId, entry.widgetId, entry.subscriptionId)
+        this.isRevokedSubscription(entry.subscriptionId)
       ) {
         this.clearTimers(entry);
         return;
@@ -363,32 +356,34 @@ export class WidgetLiveManager {
     if (ev.canvasId && ev.canvasId !== this.canvasId) return;
 
     if (ev.revoked) {
-      if (ev.subscriptionId) this.revokedSubIds.add(ev.subscriptionId);
-      if (ev.canvasId && ev.elementId) {
-        this.revokedElements.add(this.elementTombstoneKey(ev.canvasId, ev.elementId));
+      if (ev.subscriptionId) {
+        this.revokedSubIds.add(ev.subscriptionId);
+        this.pendingEventSubIds.delete(ev.subscriptionId);
       }
       const direct = this.bySubId.get(ev.subscriptionId);
       if (direct) {
         this.markRevoked(direct);
       }
-      // Also terminate any pending/in-flight entries matching the revoked element
-      if (ev.elementId) {
-        for (const entry of this.entries.values()) {
-          if (entry.widgetId === ev.elementId && entry.status !== "revoked") {
-            this.markRevoked(entry);
-          }
-        }
-      }
+      return;
+    }
+
+    if (this.isRevokedSubscription(ev.subscriptionId)) {
       return;
     }
 
     const entry = this.bySubId.get(ev.subscriptionId);
-    if (!entry || entry.epoch !== this.epoch || entry.status === "revoked") return;
-    if (ev.elementId && ev.elementId !== entry.widgetId) return;
-    if (this.isRevokedTombstone(this.canvasId, entry.widgetId, ev.subscriptionId)) {
-      this.markRevoked(entry);
+    if (!entry) {
+      // Delta arrived before Subscribe initial packet resolved -> record highest seq for auto-refetch
+      if (ev.subscriptionId && ev.seq > 0) {
+        const prev = this.pendingEventSubIds.get(ev.subscriptionId) ?? 0;
+        if (ev.seq > prev) {
+          this.pendingEventSubIds.set(ev.subscriptionId, ev.seq);
+        }
+      }
       return;
     }
+    if (entry.epoch !== this.epoch || entry.status === "revoked") return;
+    if (ev.elementId && ev.elementId !== entry.widgetId) return;
 
     // Duplicate or out-of-order stale packet -> drop
     if (ev.seq <= entry.seq) {
@@ -449,7 +444,7 @@ export class WidgetLiveManager {
       entry.refetching ||
       !entry.subscriptionId ||
       entry.status === "revoked" ||
-      this.isRevokedTombstone(this.canvasId, entry.widgetId, entry.subscriptionId)
+      this.isRevokedSubscription(entry.subscriptionId)
     ) {
       return;
     }
@@ -472,7 +467,7 @@ export class WidgetLiveManager {
       if (
         snap.revoked ||
         (entry.status as QueryLiveStatus) === "revoked" ||
-        this.isRevokedTombstone(this.canvasId, entry.widgetId, subId)
+        this.isRevokedSubscription(subId)
       ) {
         this.revokedSubIds.add(subId);
         this.markRevoked(entry);

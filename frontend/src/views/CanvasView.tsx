@@ -31,6 +31,7 @@ import {
 import { WidgetFrame } from "../canvas/WidgetFrame";
 import {
   WidgetLiveManager,
+  widgetQueryKey,
   type WidgetLiveSnapshot,
 } from "../canvas/widgetLiveStore";
 import {
@@ -508,6 +509,8 @@ export function CanvasView({
     setHoveredId(null);
     setFrameMenuId(null);
     setSourceInfoElement(null);
+    askGenRef.current += 1;
+    actionProposalGenRef.current += 1;
     setDraftLassoPts([]);
     setSelectionState(null);
     setCropConfirmOpen(null);
@@ -524,8 +527,14 @@ export function CanvasView({
   const activateSeqRef = useRef<number>(0);
   const activateChainRef = useRef<Promise<void>>(Promise.resolve());
   const actionProposalGenRef = useRef<number>(0);
+  const askGenRef = useRef<number>(0);
   const [activeEpoch, setActiveEpoch] = useState<string>("");
   const liveManagerRef = useRef<WidgetLiveManager | null>(null);
+  const liveSnapshotRef = useRef<WidgetLiveSnapshot>({
+    canvasId: "",
+    epoch: "",
+    byKey: new Map(),
+  });
   const [liveSnapshot, setLiveSnapshot] = useState<WidgetLiveSnapshot>({
     canvasId: "",
     epoch: "",
@@ -622,8 +631,11 @@ export function CanvasView({
       console.warn(`[CoDesk][widgetLive] ${diag.op}: ${diag.detail}`);
     });
     liveManagerRef.current = mgr;
-    setLiveSnapshot(mgr.getSnapshot());
+    const initSnap = mgr.getSnapshot();
+    liveSnapshotRef.current = initSnap;
+    setLiveSnapshot(initSnap);
     const unsub = mgr.subscribeListener((snap) => {
+      liveSnapshotRef.current = snap;
       setLiveSnapshot(snap);
     });
     return () => {
@@ -680,6 +692,22 @@ export function CanvasView({
       cancelled = true;
     };
   }, [canvasClient, reportCanvasDiagnostic, visibleBoardId]);
+
+  // Close any open ActionConfirmModal & invalidate in-flight proposals if its subscription is revoked or replaced
+  useEffect(() => {
+    if (!actionConfirm) return;
+    const st = liveSnapshot.byKey.get(
+      widgetQueryKey(actionConfirm.widgetId, actionConfirm.widgetRev, "openWork"),
+    );
+    if (!st || st.status !== "live" || st.subscriptionId !== actionConfirm.subscriptionId) {
+      actionProposalGenRef.current += 1;
+      const tkt = actionConfirm.difference.ticket;
+      setActionConfirm(null);
+      void canvasClient.confirmAction(tkt, false).catch((err) => {
+        reportCanvasDiagnostic("cancel_revoked_action_modal", err);
+      });
+    }
+  }, [actionConfirm, canvasClient, liveSnapshot, reportCanvasDiagnostic]);
 
   // Mark pending temporary annotations or crop confirm modal stale if board revision advances
   const visibleBoardRev = board?.canvas.revision ?? 0;
@@ -1198,6 +1226,7 @@ export function CanvasView({
         setSourceInfoElement(null);
         setDraftLassoPts([]);
         if (selectionState) {
+          askGenRef.current += 1;
           for (const it of selectionState.items) {
             safeDiscardTicket(it.preview.ticket, "discard_on_escape_selection");
           }
@@ -1665,6 +1694,7 @@ export function CanvasView({
     if (tool === "lasso") {
       if (!gestureOrigin) return;
       trySetPointerCapture(e.currentTarget, e.pointerId);
+      askGenRef.current += 1;
       setSelectionState(null);
       setDraftLassoPts([screenPt]);
       dragRef.current = {
@@ -2507,6 +2537,14 @@ export function CanvasView({
       supplement = "",
     ) => {
       if (!board) return;
+      const myAskGen = ++askGenRef.current;
+      const myEpoch = activeEpochRef.current;
+      const myBoardId = board.canvas.id;
+      const isCancelled = () =>
+        myAskGen !== askGenRef.current ||
+        myEpoch !== activeEpochRef.current ||
+        myBoardId !== visibleBoardIdRef.current;
+
       const allElements: CanvasElement[] = [];
       const allTickets: string[] = [];
       const ticketByElementId: Record<string, string> = {};
@@ -2514,6 +2552,12 @@ export function CanvasView({
       let generatedTree = "";
 
       for (const it of itemsToAsk) {
+        if (isCancelled()) {
+          for (const tkt of allTickets) {
+            safeDiscardTicket(tkt, "discard_cancelled_ask_loop");
+          }
+          return;
+        }
         if (!it.preview.ticket) continue;
         const keys = it.frameKind === "image" ? [] : it.selectedKeys;
         const modeForFrame: "image" | "text_only" =
@@ -2533,6 +2577,13 @@ export function CanvasView({
           cropDigest: it.preview.cropDigest,
           ...(trimmedSup ? { supplement: trimmedSup } : {}),
         });
+        if (isCancelled()) {
+          safeDiscardTicket(it.preview.ticket, "discard_late_ask_result");
+          for (const tkt of allTickets) {
+            safeDiscardTicket(tkt, "discard_late_ask_batch");
+          }
+          return;
+        }
         if (intent === "widget" && ans.tree) {
           generatedTree = ans.tree;
           break;
@@ -2545,6 +2596,13 @@ export function CanvasView({
             ticketByElementId[el.id] = it.preview.ticket;
           }
         }
+      }
+
+      if (isCancelled()) {
+        for (const tkt of allTickets) {
+          safeDiscardTicket(tkt, "discard_late_ask_final");
+        }
+        return;
       }
 
       if (intent === "widget" && generatedTree) {
@@ -2571,7 +2629,7 @@ export function CanvasView({
       if (allElements.length > 0) {
         setTempBatch({
           opId: createCanvasKey("accept"),
-          canvasId: board.canvas.id,
+          canvasId: myBoardId,
           hostEpoch: batchHostEpoch,
           baseRevision,
           allTickets,
@@ -2588,7 +2646,7 @@ export function CanvasView({
         );
       }
     },
-    [board, camera, canvasClient, stageSize],
+    [board, camera, canvasClient, safeDiscardTicket, stageSize],
   );
 
   const handleSubmitSelection = useCallback(async () => {
@@ -2946,8 +3004,17 @@ export function CanvasView({
           requestId,
           params: { status: "done" },
         });
-        // Discard stale/late ProposeAction response if board, epoch, session, or cancel changed
+        // Discard stale/late ProposeAction response if board, epoch, session, subscription, or cancel changed
+        const currentSub = liveSnapshotRef.current.byKey.get(
+          widgetQueryKey(widgetId, widgetRev, "openWork"),
+        );
+        const subStillValid = Boolean(
+          currentSub &&
+            currentSub.status === "live" &&
+            currentSub.subscriptionId === subscriptionId,
+        );
         if (
+          !subStillValid ||
           reqGen !== actionProposalGenRef.current ||
           epoch !== activeEpochRef.current ||
           reqCanvasId !== visibleBoardIdRef.current ||
@@ -3949,12 +4016,14 @@ export function CanvasView({
           }}
           onSubmit={() => void handleSubmitSelection()}
           onCancel={() => {
+            askGenRef.current += 1;
             for (const it of selectionState.items) {
               safeDiscardTicket(it.preview.ticket, "discard_on_cancel_selection");
             }
             setSelectionState(null);
           }}
           onAbort={() => {
+            askGenRef.current += 1;
             for (const it of selectionState.items) {
               safeDiscardTicket(it.preview.ticket, "discard_on_abort_selection");
             }
@@ -5150,7 +5219,10 @@ export function CanvasView({
             setCropConfirmOpen(null);
             onNavigate("system", "system-model");
           }}
-          onClose={() => setCropConfirmOpen(null)}
+          onClose={() => {
+            askGenRef.current += 1;
+            setCropConfirmOpen(null);
+          }}
         />
       )}
 

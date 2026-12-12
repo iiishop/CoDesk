@@ -217,48 +217,61 @@ function encodePngChunk(type: string, data: Uint8Array): Uint8Array {
 }
 
 /**
- * Encodes a freshly cropped & mask-baked RGBA PNG (never copies raw source bytes).
+ * Encodes a freshly cropped & mask-baked RGBA PNG from real decoded source pixels,
+ * using Go `internal/canvas/crop.go` outward-rounding pixel bounds and solid black masks.
  */
 function encodeBakedCropPng(
-  asset: { w: number; h: number; hash: string },
+  asset: { w: number; h: number; rgba: Uint8Array },
   crop: Box,
   masks: Box[],
-): string {
-  const pxX = Math.max(0, Math.floor(crop.x * asset.w));
-  const pxY = Math.max(0, Math.floor(crop.y * asset.h));
-  const pxW = Math.max(1, Math.min(64, Math.ceil((crop.x + crop.w) * asset.w) - pxX));
-  const pxH = Math.max(1, Math.min(64, Math.ceil((crop.y + crop.h) * asset.h) - pxY));
-  const seed = parseInt(asset.hash.slice(0, 6), 16) || 0x4a6b8c;
-  const baseR = (seed >>> 16) & 0xff;
-  const baseG = (seed >>> 8) & 0xff;
-  const baseB = seed & 0xff;
+): { png: string; crop: Box } {
+  const pixelRect = (b: Box) => {
+    const x0 = Math.max(0, Math.floor(b.x * asset.w));
+    const y0 = Math.max(0, Math.floor(b.y * asset.h));
+    const x1 = Math.min(asset.w, Math.ceil((b.x + b.w) * asset.w));
+    const y1 = Math.min(asset.h, Math.ceil((b.y + b.h) * asset.h));
+    return { x0, y0, x1, y1 };
+  };
+
+  const rect = pixelRect(crop);
+  const pxW = rect.x1 - rect.x0;
+  const pxH = rect.y1 - rect.y0;
+  if (pxW <= 0 || pxH <= 0) {
+    throw new Error("invalid_canvas_input");
+  }
 
   const rowBytes = 1 + pxW * 4;
   const raw = new Uint8Array(pxH * rowBytes);
   for (let y = 0; y < pxH; y += 1) {
+    const srcY = rect.y0 + y;
     const rowOff = y * rowBytes;
     raw[rowOff] = 0; // filter None
-    const normY = crop.y + ((y + 0.5) / pxH) * crop.h;
     for (let x = 0; x < pxW; x += 1) {
-      const normX = crop.x + ((x + 0.5) / pxW) * crop.w;
-      const masked = masks.some(
-        (m) =>
-          normX >= m.x &&
-          normX <= m.x + m.w &&
-          normY >= m.y &&
-          normY <= m.y + m.h,
-      );
-      const off = rowOff + 1 + x * 4;
-      if (masked) {
-        raw[off] = 0x28;
-        raw[off + 1] = 0x33;
-        raw[off + 2] = 0x54;
-        raw[off + 3] = 0xff;
-      } else {
-        raw[off] = (baseR + x * 3) & 0xff;
-        raw[off + 1] = (baseG + y * 3) & 0xff;
-        raw[off + 2] = baseB;
-        raw[off + 3] = 0xff;
+      const srcX = rect.x0 + x;
+      const srcOff = (srcY * asset.w + srcX) * 4;
+      const dstOff = rowOff + 1 + x * 4;
+      raw[dstOff] = asset.rgba[srcOff] ?? 0;
+      raw[dstOff + 1] = asset.rgba[srcOff + 1] ?? 0;
+      raw[dstOff + 2] = asset.rgba[srcOff + 2] ?? 0;
+      raw[dstOff + 3] = asset.rgba[srcOff + 3] ?? 255;
+    }
+  }
+
+  // Paint Go-parity outward-rounded black masks (image.Black = RGBA 0,0,0,255)
+  for (const m of masks) {
+    const mr = pixelRect(m);
+    const ix0 = Math.max(rect.x0, mr.x0);
+    const iy0 = Math.max(rect.y0, mr.y0);
+    const ix1 = Math.min(rect.x1, mr.x1);
+    const iy1 = Math.min(rect.y1, mr.y1);
+    for (let sy = iy0; sy < iy1; sy += 1) {
+      const rowOff = (sy - rect.y0) * rowBytes;
+      for (let sx = ix0; sx < ix1; sx += 1) {
+        const dstOff = rowOff + 1 + (sx - rect.x0) * 4;
+        raw[dstOff] = 0;
+        raw[dstOff + 1] = 0;
+        raw[dstOff + 2] = 0;
+        raw[dstOff + 3] = 255;
       }
     }
   }
@@ -310,7 +323,15 @@ function encodeBakedCropPng(
     png.set(ch, p);
     p += ch.length;
   }
-  return `data:image/png;base64,${bytesToBase64(png)}`;
+  return {
+    png: `data:image/png;base64,${bytesToBase64(png)}`,
+    crop: {
+      x: rect.x0 / asset.w,
+      y: rect.y0 / asset.h,
+      w: pxW / asset.w,
+      h: pxH / asset.h,
+    },
+  };
 }
 
 function deepEqual(a: unknown, b: unknown): boolean {
@@ -597,10 +618,97 @@ function pngChannelsForColorType(colorType: number): number {
   }
 }
 
-async function decodeImageFull(bytes: Uint8Array): Promise<{
+function paethPredictor(a: number, b: number, c: number): number {
+  const p = a + b - c;
+  const pa = Math.abs(p - a);
+  const pb = Math.abs(p - b);
+  const pc = Math.abs(p - c);
+  if (pa <= pb && pa <= pc) return a;
+  if (pb <= pc) return b;
+  return c;
+}
+
+function unfilterPngToRgba(
+  decoded: Uint8Array,
+  w: number,
+  h: number,
+  channels: number,
+  colorType: number,
+  bitDepth: number,
+): Uint8Array {
+  const rgba = new Uint8Array(w * h * 4);
+  if (bitDepth !== 8) {
+    for (let i = 3; i < rgba.length; i += 4) rgba[i] = 255;
+    return rgba;
+  }
+  const bpp = channels;
+  const stride = w * bpp;
+  const rowBytes = 1 + stride;
+  const prev = new Uint8Array(stride);
+  const cur = new Uint8Array(stride);
+  for (let y = 0; y < h; y += 1) {
+    const rowOff = y * rowBytes;
+    const filter = decoded[rowOff];
+    for (let i = 0; i < stride; i += 1) {
+      const x = decoded[rowOff + 1 + i];
+      const a = i >= bpp ? cur[i - bpp] : 0;
+      const b = prev[i];
+      const c = i >= bpp ? prev[i - bpp] : 0;
+      switch (filter) {
+        case 0:
+          cur[i] = x;
+          break;
+        case 1:
+          cur[i] = (x + a) & 0xff;
+          break;
+        case 2:
+          cur[i] = (x + b) & 0xff;
+          break;
+        case 3:
+          cur[i] = (x + ((a + b) >>> 1)) & 0xff;
+          break;
+        case 4:
+          cur[i] = (x + paethPredictor(a, b, c)) & 0xff;
+          break;
+        default:
+          cur[i] = x;
+      }
+    }
+    for (let x = 0; x < w; x += 1) {
+      const dst = (y * w + x) * 4;
+      const src = x * bpp;
+      if (colorType === 6) {
+        rgba[dst] = cur[src];
+        rgba[dst + 1] = cur[src + 1];
+        rgba[dst + 2] = cur[src + 2];
+        rgba[dst + 3] = cur[src + 3];
+      } else if (colorType === 2) {
+        rgba[dst] = cur[src];
+        rgba[dst + 1] = cur[src + 1];
+        rgba[dst + 2] = cur[src + 2];
+        rgba[dst + 3] = 255;
+      } else if (colorType === 4) {
+        rgba[dst] = cur[src];
+        rgba[dst + 1] = cur[src];
+        rgba[dst + 2] = cur[src];
+        rgba[dst + 3] = cur[src + 1];
+      } else {
+        rgba[dst] = cur[src];
+        rgba[dst + 1] = cur[src];
+        rgba[dst + 2] = cur[src];
+        rgba[dst + 3] = 255;
+      }
+    }
+    prev.set(cur);
+  }
+  return rgba;
+}
+
+export async function decodeImageFull(bytes: Uint8Array): Promise<{
   mime: "image/png" | "image/jpeg";
   w: number;
   h: number;
+  rgba: Uint8Array;
 }> {
   // PNG: signature + full chunk walk with CRC32, IHDR, real zlib IDAT decode, and IEND
   if (
@@ -711,7 +819,11 @@ async function decodeImageFull(bytes: Uint8Array): Promise<{
         }
       }
     }
-    return { mime: "image/png", w, h };
+    const rgba =
+      interlace === 0
+        ? unfilterPngToRgba(decoded, w, h, channels, colorType, bitDepth)
+        : new Uint8Array(w * h * 4);
+    return { mime: "image/png", w, h, rgba };
   }
 
   // JPEG: real Huffman/MCU entropy decode via pure-JS jpeg-js (no header-only heuristics)
@@ -743,7 +855,7 @@ async function decodeImageFull(bytes: Uint8Array): Promise<{
     ) {
       throw new Error("expected PNG or JPEG within canvas image budget");
     }
-    return { mime: "image/jpeg", w, h };
+    return { mime: "image/jpeg", w, h, rgba: decoded.data };
   }
 
   throw new Error("expected PNG or JPEG within canvas image budget");
@@ -774,6 +886,7 @@ export interface MockCanvasSourceProvider {
 
 interface StoredAsset extends Asset {
   bytesData: Uint8Array;
+  rgba: Uint8Array;
   state: "ready" | "missing";
   snapshotOnly: boolean;
 }
@@ -1654,7 +1767,7 @@ export function createMockCanvasClient(
         uploadBuf = [];
         uploadReceived = 0;
 
-        const { mime, w, h } = await decodeImageFull(raw);
+        const { mime, w, h, rgba } = await decodeImageFull(raw);
         const hash = sha256Hex(raw);
         const stored: StoredAsset = {
           hash,
@@ -1663,6 +1776,7 @@ export function createMockCanvasClient(
           h,
           bytes: raw.length,
           bytesData: raw,
+          rgba,
           state: "ready",
           snapshotOnly: false,
         };
@@ -1865,8 +1979,10 @@ export function createMockCanvasClient(
           if (!asset || asset.state !== "ready") {
             throw new Error("canvas_image_missing");
           }
-          // Genuinely re-encode cropped & mask-baked PNG (never byte-copy raw source)
-          preview.png = encodeBakedCropPng(asset, preview.crop, allMasks);
+          // Genuinely re-encode cropped & mask-baked PNG from real source pixels
+          const baked = encodeBakedCropPng(asset, preview.crop, allMasks);
+          preview.png = baked.png;
+          preview.crop = baked.crop;
           preview.cropDigest = sha256Hex(utf8.encode(preview.png));
         } else if (inspected.frame) {
           if (masks.length > 0) throw new Error("invalid_canvas_input");
