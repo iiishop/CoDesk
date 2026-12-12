@@ -1,10 +1,16 @@
 package workitem
 
 import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
+	"encoding/json"
 	"errors"
+	"io"
+	"testing"
+
 	"github.com/iiishop/CoDesk/internal/store"
 	"github.com/iiishop/CoDesk/internal/workspace"
-	"testing"
 )
 
 func TestOffline(t *testing.T) {
@@ -110,5 +116,67 @@ func TestOffline(t *testing.T) {
 	check(e)
 	if len(l) != 0 {
 		t.Fatal(l)
+	}
+}
+
+// Exercise database/sql's implicit close at EOF and explicit close on scan failure.
+type failingConnector struct {
+	driver.Connector
+	scanFailure bool
+	closeErr    error
+}
+
+func (c failingConnector) Connect(context.Context) (driver.Conn, error) {
+	return failingConn{c: c}, nil
+}
+
+type failingConn struct {
+	driver.Conn
+	c failingConnector
+}
+
+func (f failingConn) Close() error { return nil }
+func (f failingConn) QueryContext(context.Context, string, []driver.NamedValue) (driver.Rows, error) {
+	return &failingRows{c: f.c}, nil
+}
+
+type failingRows struct{ c failingConnector }
+
+func (r *failingRows) Columns() []string { return make([]string, 13) }
+func (r *failingRows) Close() error      { return r.c.closeErr }
+func (r *failingRows) Next(values []driver.Value) error {
+	if !r.c.scanFailure {
+		return io.EOF
+	}
+	r.c.scanFailure = false
+	for i := range values {
+		values[i] = ""
+	}
+	values[1] = int64(1)
+	values[11] = "{}" // cannot decode an object into the dependency slice
+	return nil
+}
+func TestListCloseError(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		bad  bool
+	}{{"EOF", false}, {"decode", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			closeErr := errors.New("close failed")
+			db := sql.OpenDB(failingConnector{scanFailure: tc.bad, closeErr: closeErr})
+			defer func() {
+				if err := db.Close(); err != nil {
+					t.Error(err)
+				}
+			}()
+			_, err := New(t.Context(), &store.DB{DB: db}).List()
+			if !errors.Is(err, closeErr) {
+				t.Errorf("missing close error: %v", err)
+			}
+			var decode *json.UnmarshalTypeError
+			if errors.As(err, &decode) != tc.bad {
+				t.Errorf("unexpected decode error state: %v", err)
+			}
+		})
 	}
 }

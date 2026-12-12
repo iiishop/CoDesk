@@ -61,13 +61,17 @@ func read(row interface{ Scan(...any) error }) (x Item, err error) {
 func (s *Service) Get(id string) (Item, error) {
 	return read(s.db.QueryRowContext(s.ctx, projection+" AND w.id=?", id))
 }
-func (s *Service) List() ([]Item, error) {
+func (s *Service) List() (out []Item, err error) {
 	rows, err := s.db.QueryContext(s.ctx, projection+" ORDER BY updated_at DESC,w.id")
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := []Item{}
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil {
+			err = errors.Join(err, closeErr)
+		}
+	}()
+	out = []Item{}
 	for rows.Next() {
 		x, err := read(rows)
 		if err != nil {
