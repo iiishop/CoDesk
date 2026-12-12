@@ -36,7 +36,13 @@ import {
   WORK_ITEM_PRIORITIES,
   WORK_ITEM_STATUSES,
 } from "../services/workItemContract";
-import { emptyRef, type WorkspaceClient } from "../services/workspaceClient";
+import {
+  emptyRef,
+  normalizeModelSettings,
+  normalizeModelStatus,
+  validateModelApiKey,
+  type WorkspaceClient,
+} from "../services/workspaceClient";
 
 export interface MockWorkspaceSeed {
   entities?: Entity[];
@@ -102,13 +108,16 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
   }
   const links: ObjectLink[] = [...(seed.links ?? [])];
   const evidenceMap: Record<string, Evidence> = { ...(seed.evidence ?? {}) };
-  let modelStatus: ModelStatus = seed.modelStatus ?? {
-    provider: "openai-compatible",
-    baseUrl: "https://api.deepseek.com/v1",
-    model: "",
-    hasKey: false,
-    state: "needs_model",
-  };
+  let modelStatus: ModelStatus = normalizeModelStatus(
+    seed.modelStatus ?? {
+      provider: "openai-compatible",
+      baseUrl: "https://api.deepseek.com/v1",
+      model: "",
+      hasKey: false,
+      state: "needs_model",
+    },
+  );
+  let storedModelApiKey = modelStatus.hasKey ? "mock-saved-key" : "";
   let generation = 0;
   let lastContext: ContextSnapshot = {
     schemaVersion: 1,
@@ -933,21 +942,61 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
       return result;
     }),
 
-    getModelConfig: vi.fn(async () => modelStatus),
+    getModelConfig: vi.fn(async () => normalizeModelStatus(modelStatus)),
     setModelConfig: vi.fn(async (input) => {
-      const hasKey = input.clearKey
-        ? false
-        : Boolean(input.apiKey) || modelStatus.hasKey;
-      modelStatus = {
-        provider: input.provider || modelStatus.provider,
-        baseUrl: input.baseUrl || modelStatus.baseUrl,
-        model: input.model || modelStatus.model,
+      const normalized = normalizeModelSettings(input);
+      if (normalized.clearKey) {
+        storedModelApiKey = "";
+      } else if (normalized.apiKey === "") {
+        if (!storedModelApiKey) {
+          throw new Error("enter a valid API key");
+        }
+        if (
+          modelStatus.baseUrl !== normalized.baseUrl ||
+          modelStatus.provider !== normalized.provider
+        ) {
+          throw new Error(
+            "re-enter the API key when changing providers or endpoints",
+          );
+        }
+      } else {
+        storedModelApiKey = validateModelApiKey(normalized.apiKey);
+      }
+      const hasKey = storedModelApiKey.length > 0;
+      modelStatus = normalizeModelStatus({
+        provider: normalized.provider,
+        baseUrl: normalized.baseUrl,
+        model: normalized.model,
+        ...(normalized.supportsVision !== undefined
+          ? { supportsVision: normalized.supportsVision }
+          : {}),
         hasKey,
         state: hasKey ? "ready" : "needs_model",
-      };
-      return modelStatus;
+      });
+      return normalizeModelStatus(modelStatus);
     }),
-    testModelConfig: vi.fn(async () => undefined),
+    testModelConfig: vi.fn(async (input) => {
+      if (input.clearKey) {
+        throw new Error("enter an API key to test the connection");
+      }
+      const normalized = normalizeModelSettings(input);
+      if (normalized.apiKey === "") {
+        if (!storedModelApiKey) {
+          throw new Error("enter a valid API key");
+        }
+        if (
+          modelStatus.baseUrl !== normalized.baseUrl ||
+          modelStatus.provider !== normalized.provider
+        ) {
+          throw new Error(
+            "re-enter the API key when changing providers or endpoints",
+          );
+        }
+      } else {
+        validateModelApiKey(normalized.apiKey);
+      }
+      return undefined;
+    }),
 
     listWorkItems: vi.fn(async () =>
       [...workItems]
