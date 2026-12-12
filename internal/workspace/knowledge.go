@@ -119,18 +119,7 @@ func createType(tx *sql.Tx, id string, i BatchItem) error {
 	return nil
 }
 func createRecord(tx *sql.Tx, id string, i BatchItem) error {
-	rows, e := tx.Query("SELECT f.key,f.kind,f.required,f.enum_values FROM field_def f JOIN knowledge_type t ON t.id=f.type_id WHERE t.state='active' AND t.id=? AND f.v=1", i.Type)
-	if e != nil {
-		return e
-	}
-	fields, e := collect(rows, func(r *sql.Rows) (f Field, e error) {
-		var raw string
-		e = r.Scan(&f.Key, &f.Kind, &f.Required, &raw)
-		if e == nil {
-			e = json.Unmarshal([]byte(raw), &f.Options)
-		}
-		return
-	})
+	fields, e := typeFields(tx, i.Type)
 	if e != nil {
 		return e
 	}
@@ -417,4 +406,23 @@ func undo(tx *sql.Tx, b Batch, review *Batch) (Batch, error) {
 		return loadBatch(tx, review.ID)
 	}
 	return loadBatch(tx, b.ID)
+}
+
+func typeFields(tx *sql.Tx, id string) ([]Field, error) {
+	rows, e := tx.Query("SELECT f.key,f.kind,f.required,f.enum_values FROM field_def f JOIN knowledge_type t ON t.id=f.type_id WHERE t.state='active' AND t.id=? AND f.v=1", id)
+	if e != nil {
+		return nil, e
+	}
+	fields, e := collect(rows, func(r *sql.Rows) (f Field, e error) {
+		var raw string
+		e = r.Scan(&f.Key, &f.Kind, &f.Required, &raw)
+		if e == nil {
+			e = json.Unmarshal([]byte(raw), &f.Options)
+		}
+		return
+	})
+	if e != nil {
+		return nil, e
+	}
+	return fields, nil
 }

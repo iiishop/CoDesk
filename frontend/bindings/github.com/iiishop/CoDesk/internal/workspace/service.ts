@@ -9,6 +9,10 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 // @ts-ignore: Unused imports
 import * as $models from "./models.js";
 
+export function AgentEvidence(query: string): $CancellablePromise<$models.AgentEvidence> {
+    return $Call.ByID(4199382424, query);
+}
+
 export function Archive($in: $models.ImportFile): $CancellablePromise<$models.Receipt> {
     return $Call.ByID(283992566, $in);
 }
@@ -31,6 +35,14 @@ export function DeleteObject(ref: $models.Ref): $CancellablePromise<void> {
 
 export function DocumentHistory(id: string): $CancellablePromise<$models.Document[] | null> {
     return $Call.ByID(2640806579, id);
+}
+
+/**
+ * The desktop may change prose and scalar values, never identities, evidence,
+ * dependency edges or the stored inverse. A new digest requires fresh review.
+ */
+export function EditBatch(q: $models.BatchEdit): $CancellablePromise<$models.Batch> {
+    return $Call.ByID(2969806356, q);
 }
 
 export function ExportMarkdown(id: string, revision: number): $CancellablePromise<$models.MarkdownFile> {
@@ -65,6 +77,14 @@ export function LinkObjects(link: $models.LinkDraft): $CancellablePromise<$model
     return $Call.ByID(1482721636, link);
 }
 
+export function ListBatches(state: string, offset: number): $CancellablePromise<$models.Batch[] | null> {
+    return $Call.ByID(764182780, state, offset);
+}
+
+export function ListChunks(doc: string, offset: number): $CancellablePromise<$models.Citation[] | null> {
+    return $Call.ByID(70553290, doc, offset);
+}
+
 export function ListCommitments(q: $models.CommitmentQuery): $CancellablePromise<$models.Commitment[] | null> {
     return $Call.ByID(3518519650, q);
 }
@@ -77,12 +97,28 @@ export function ListEntities(kind: string): $CancellablePromise<$models.Entity[]
     return $Call.ByID(3509187259, kind);
 }
 
+export function ListEntries(folder: string): $CancellablePromise<$models.EntryRow[] | null> {
+    return $Call.ByID(2600947968, folder);
+}
+
 export function ListExchanges(personID: string): $CancellablePromise<$models.ExchangeDraft[] | null> {
     return $Call.ByID(1151700650, personID);
 }
 
+export function ListFolders(): $CancellablePromise<$models.FolderRow[] | null> {
+    return $Call.ByID(3420016373);
+}
+
 export function ListLinks(kind: string, id: string): $CancellablePromise<$models.ObjectLink[] | null> {
     return $Call.ByID(300895129, kind, id);
+}
+
+export function ListRecords(f: $models.RecordFilter): $CancellablePromise<$models.BatchItem[] | null> {
+    return $Call.ByID(1082258530, f);
+}
+
+export function ListTypes(): $CancellablePromise<$models.BatchItem[] | null> {
+    return $Call.ByID(2458328865);
 }
 
 export function MergeEntities(source: $models.Ref, target: $models.Ref): $CancellablePromise<$models.Entity> {

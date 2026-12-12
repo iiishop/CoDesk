@@ -13,6 +13,7 @@ import (
 )
 
 type Agent struct {
+	chats     sync.Map
 	embedding sync.Mutex
 	nextEmbed time.Time
 	s         *Service

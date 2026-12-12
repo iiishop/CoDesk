@@ -19,23 +19,27 @@ async function vision({model: id, supportsVision}) {
 let sequence = 0;
 const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
 
-function authority(params) {
+function authority(params, method = "revision.check") {
   return new Promise((resolve, reject) => {
     const id = "node-" + (++sequence);
     const timer = setTimeout(() => {
       pending.delete(id);
       reject(new Error("Go did not confirm revision"));
-    }, 4000);
+    }, method === "model.request" ? 90000 : 5000);
     pending.set(id, (result) => {
       clearTimeout(timer);
       resolve(result);
     });
-    send({ id, method: "revision.check", params });
+    send({ id, method, params });
   });
 }
 
 async function handle(method, params) {
-  if (method === "ping") return { protocol: 2, sdk: "pi" };
+  if (method === "ping") return { protocol: 2, sdk: "pi", toolsV1: true };
+  if (process.argv[2] === "--tools") {
+    if (method !== "tools.run.v1") throw new Error("unsupported worker request");
+    return await controlled(params);
+  }
   if (method === "model.test") return await runModel(ModelRuntime, params?.model, null, true);
   if (method === "canvas.vision.v1") return vision(params.model);
   if (method === "model.run" || method === "canvas.run.v1") {
@@ -149,7 +153,7 @@ function dispatch(line) {
     try {
       send({ id, result: await handle(method, params) });
     } catch (error) {
-      send({ id, error: { code: error.code ?? -32000, message: (method.startsWith("model.") || method.startsWith("canvas.")) ? safeModelError(error) : String(error.message) } });
+      send({ id, error: { code: error.code ?? -32000, message: (method.startsWith("tools.") || method.startsWith("model.") || method.startsWith("canvas.")) ? safeModelError(error) : String(error.message) } });
     }
   };
   if (method === "ping") void run();
@@ -172,4 +176,81 @@ try {
   await queue;
   for (const { session } of sessions.values()) session.dispose();
   await rm(cwd, { recursive: true, force: true });
+}
+
+async function controlled({ session: id, revision, epoch, task, prompt }) {
+  const ref = { session: id, revision, epoch, task };
+  if (!await authority(ref)) throw new Error("stale revision");
+  const schemas = {
+    codesk_search: ["Search local evidence and approved objects by keyword", "query", "string"],
+    codesk_read: ["Read a returned citation by chunkId", "chunkId", "string"],
+    codesk_stage: ["Propose one item for human review", "item", "object"],
+  };
+  const tools = Object.keys(schemas).sort();
+  const customTools = tools.map(name => {
+    const [description, key, type] = schemas[name];
+    return {
+      name, label: name, description,
+      parameters: { type: "object", properties: { [key]: { type } }, required: [key], additionalProperties: false },
+      async execute(toolCallId, args, signal) {
+        signal?.throwIfAborted();
+        const result = await authority({ ...ref, name, toolCallId, args }, "tool.call");
+        return { content: [{ type: "text", text: JSON.stringify(result) }], details: {} };
+      },
+    };
+  });
+  const agentDir = join(cwd, "agent");
+  await mkdir(agentDir);
+  const settingsManager = SettingsManager.inMemory({ retry: { enabled: false }, compaction: { enabled: false } });
+  const resourceLoader = new DefaultResourceLoader({
+    cwd, agentDir, settingsManager, noExtensions: true, noSkills: true,
+    disabledBuiltinExtensions: ["mcp"], noPromptTemplates: true, noThemes: true, noContextFiles: true,
+  });
+  // Stop SDK ancestor discovery at the isolated directory.
+  await mkdir(join(cwd, ".git"));
+  await resourceLoader.reload();
+  const runtime = await ModelRuntime.create({ modelsPath: null, allowModelNetwork: false, refreshOnCreate: false });
+  runtime.registerProvider("local-gateway", {
+    api: "openai-completions", baseUrl: "https://gateway.invalid/v1",
+    models: [{ id: "codesk", name: "codesk", input: ["text"], reasoning: false,
+      contextWindow: 32768, maxTokens: 2048, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      compat: { supportsDeveloperRole: false, maxTokensField: "max_tokens", supportsStore: false } }],
+  });
+  const model = runtime.getModel("local-gateway", "codesk");
+  if (!model) throw new Error("missing model");
+  const { session } = await createAgentSession({
+    cwd, agentDir, settingsManager, resourceLoader, model, modelRuntime: runtime, thinkingLevel: "off",
+    sessionManager: SessionManager.inMemory(cwd), noTools: "builtin", tools, customTools,
+  });
+  try {
+    const verify = async () => {
+      if (session.getActiveToolNames().sort().join() !== tools.join() || !await authority(ref))
+        throw new Error("stale revision");
+    };
+    const gateway = async (_, init) => {
+      await verify();
+      const data = await authority({ ...ref, args: JSON.parse(init.body) }, "model.request");
+      return new Response(data, { headers: { "Content-Type": "text/event-stream" } });
+    };
+    // Use the session's SDK agent loop directly. No slash command expansion,
+    // shell input, session summaries, cache warming or automatic compaction.
+    session.agent.streamFunction = async (_, context, options) => {
+      await verify();
+      return runtime.streamSimple(model, { ...context, systemPrompt: prompt.system }, {
+        apiKey: "gateway", fetch: gateway, signal: options.signal,
+        maxTokens: 2048, maxRetries: 0, cacheRetention: "none",
+      });
+    };
+    await verify();
+    await session.agent.prompt(prompt.input);
+    await verify();
+    const last = session.agent.state.messages.at(-1);
+    const text = session.getLastAssistantText()?.trim();
+    if (last?.role !== "assistant" || last.stopReason !== "stop" || !text || Buffer.byteLength(text) > 32000)
+      throw new Error("model response was empty or invalid");
+    return text;
+  } finally {
+    await session.abort();
+    session.dispose();
+  }
 }

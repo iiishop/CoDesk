@@ -128,102 +128,105 @@ func (s *Service) command(principal, op string, request any, fn func(*sql.Tx) (B
 }
 func (s *Service) Stage(action string, q StageRequest) (Batch, error) {
 	return s.command("local-stage", q.Operation, []any{action, q}, func(tx *sql.Tx) (Batch, error) {
-		var b Batch
-		if !required(q.Task, 128) {
-			return b, errors.New("task required")
+		return stage(tx, action, q)
+	})
+}
+func stage(tx *sql.Tx, action string, q StageRequest) (Batch, error) {
+	var b Batch
+	if !required(q.Task, 128) {
+		return b, errors.New("task required")
+	}
+	if action == "draft save" {
+		if !required(q.Body, 32000) {
+			return b, errors.New("invalid draft")
 		}
-		if action == "draft save" {
-			if !required(q.Body, 32000) {
-				return b, errors.New("invalid draft")
-			}
-			b.Task = q.Task
-			b.State = "draft"
-			e := tx.QueryRow(`INSERT INTO local_draft VALUES(?,1,?) ON CONFLICT(task) DO UPDATE SET rev=rev+1,body=excluded.body WHERE rev=? RETURNING rev`, q.Task, q.Body, q.Rev).Scan(&b.Rev)
-			if errors.Is(e, sql.ErrNoRows) || e == nil && b.Rev != q.Rev+1 {
-				return b, ErrConflict
-			}
-			return b, e
-		}
-		if action == "proposal begin" && q.Rev == 0 && q.ID == "" {
-			id := rand.Text()
-			if _, e := tx.Exec("INSERT INTO proposal_batch VALUES(?,?,'local-stage',1,'draft','',NULL)", id, q.Task); e != nil {
-				return b, e
-			}
-			return loadBatch(tx, id)
-		}
-		b, e := loadBatch(tx, q.ID)
-		if e != nil {
-			return b, e
-		}
-		if b.Rev != q.Rev || b.Task != q.Task || b.State != "draft" {
+		b.Task = q.Task
+		b.State = "draft"
+		e := tx.QueryRow(`INSERT INTO local_draft VALUES(?,1,?) ON CONFLICT(task) DO UPDATE SET rev=rev+1,body=excluded.body WHERE rev=? RETURNING rev`, q.Task, q.Body, q.Rev).Scan(&b.Rev)
+		if errors.Is(e, sql.ErrNoRows) || e == nil && b.Rev != q.Rev+1 {
 			return b, ErrConflict
 		}
-		switch action {
-		case "proposal stage":
-			if q.Item == nil || !logical(q.Item.ID) || !logical(q.Item.Title) || len(b.Items) >= 64 {
-				return b, errors.New("invalid item")
-			}
-			local := *q.Item
-			i := &local
-			if i.Kind != "knowledge_type" && i.Kind != "knowledge_record" && i.Kind != "entry" && i.Kind != "object_link" {
-				return b, errors.New("unsupported item")
-			}
-			if i.Current != "" || len(b.Items) > 0 && b.Items[0].Kind == "compensation" {
-				return b, ErrConflict
-			}
-			i.Depends = append([]string(nil), i.Depends...)
-			add := func(id string) {
-				if strings.HasPrefix(id, "@") {
-					i.Depends = append(i.Depends, id[1:])
-				}
-			}
-			add(i.Type)
-			if i.Link != nil {
-				add(i.Link.Source.ID)
-				add(i.Link.Target.ID)
-			}
-			for _, v := range i.Values {
-				if v.Ref != nil {
-					add(v.Ref.ID)
-				}
-			}
-			sort.Strings(i.Depends)
-			for _, dep := range i.Depends {
-				found := false
-				for _, it := range b.Items {
-					if it.ID == dep {
-						found = true
-					}
-				}
-				if !found {
-					return b, errors.New("stage dependencies first")
-				}
-			}
-			raw, e := json.Marshal(i)
-			if e != nil {
-				return b, e
-			}
-			if _, e = tx.Exec("INSERT INTO proposal_item VALUES(?,?,?,?,'pending')", q.ID, i.ID, len(b.Items), string(raw)); e != nil {
-				return b, e
-			}
-			b.Items = append(b.Items, *i)
-		case "proposal submit":
-			if len(b.Items) == 0 {
-				return b, errors.New("empty batch")
-			}
-			b.State = "pending"
-		default:
-			return b, errors.New("command denied")
+		return b, e
+	}
+	if action == "proposal begin" && q.Rev == 0 && q.ID == "" {
+		id := rand.Text()
+		if _, e := tx.Exec("INSERT INTO proposal_batch VALUES(?,?,'local-stage',1,'draft','',NULL)", id, q.Task); e != nil {
+			return b, e
 		}
-		raw, e := json.Marshal(b.Items)
+		return loadBatch(tx, id)
+	}
+	b, e := loadBatch(tx, q.ID)
+	if e != nil {
+		return b, e
+	}
+	if b.Rev != q.Rev || b.Task != q.Task || b.State != "draft" {
+		return b, ErrConflict
+	}
+	switch action {
+	case "proposal stage":
+		if q.Item == nil || !logical(q.Item.ID) || !logical(q.Item.Title) || len(b.Items) >= 64 {
+			return b, errors.New("invalid item")
+		}
+		local := *q.Item
+		i := &local
+		if i.Kind != "knowledge_type" && i.Kind != "knowledge_record" && i.Kind != "entry" && i.Kind != "object_link" {
+			return b, errors.New("unsupported item")
+		}
+		if i.Current != "" || len(b.Items) > 0 && b.Items[0].Kind == "compensation" {
+			return b, ErrConflict
+		}
+		i.Depends = append([]string(nil), i.Depends...)
+		add := func(id string) {
+			if strings.HasPrefix(id, "@") {
+				i.Depends = append(i.Depends, id[1:])
+			}
+		}
+		add(i.Type)
+		if i.Link != nil {
+			add(i.Link.Source.ID)
+			add(i.Link.Target.ID)
+		}
+		for _, v := range i.Values {
+			if v.Ref != nil {
+				add(v.Ref.ID)
+			}
+		}
+		sort.Strings(i.Depends)
+		for _, dep := range i.Depends {
+			found := false
+			for _, it := range b.Items {
+				if it.ID == dep {
+					found = true
+				}
+			}
+			if !found {
+				return b, errors.New("stage dependencies first")
+			}
+		}
+		raw, e := json.Marshal(i)
 		if e != nil {
 			return b, e
 		}
-		if _, e = tx.Exec("UPDATE proposal_batch SET rev=rev+1,state=?,digest=? WHERE id=?", b.State, sum(raw), b.ID); e != nil {
+		if _, e = tx.Exec("INSERT INTO proposal_item VALUES(?,?,?,?,'pending')", q.ID, i.ID, len(b.Items), string(raw)); e != nil {
 			return b, e
 		}
-		return loadBatch(tx, b.ID)
-	})
+		b.Items = append(b.Items, *i)
+	case "proposal submit":
+		if len(b.Items) == 0 {
+			return b, errors.New("empty batch")
+		}
+		b.State = "pending"
+	default:
+		return b, errors.New("command denied")
+	}
+	raw, e := json.Marshal(b.Items)
+	if e != nil {
+		return b, e
+	}
+	if _, e = tx.Exec("UPDATE proposal_batch SET rev=rev+1,state=?,digest=? WHERE id=?", b.State, sum(raw), b.ID); e != nil {
+		return b, e
+	}
+	return loadBatch(tx, b.ID)
 }
 func (s *Service) ReviewBatch(q Review) (Batch, error) {
 	return s.command("desktop", q.Operation, q, func(tx *sql.Tx) (Batch, error) {

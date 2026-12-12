@@ -47,10 +47,10 @@ func TestOffice(t *testing.T) {
 	}
 }
 
-func TestPageRows(t *testing.T) {
+func pdfFixture(text string) []byte {
 	var b bytes.Buffer
 	b.WriteString("%PDF-1.4\n")
-	stream := "BT /F1 12 Tf 50 100 Td (Budget) Tj ET"
+	stream := "BT /F1 12 Tf 50 100 Td (" + text + ") Tj ET"
 	objects := []string{"<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Count 1 /Kids [3 0 R] >>", "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>", "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>", fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(stream), stream)}
 	var offsets []int
 	for i, v := range objects {
@@ -63,7 +63,10 @@ func TestPageRows(t *testing.T) {
 		fmt.Fprintf(&b, "%010d 00000 n \n", off)
 	}
 	fmt.Fprintf(&b, "trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", xref)
-	text, _, e := extract(t.Context(), ".pdf", b.Bytes())
+	return b.Bytes()
+}
+func TestPageRows(t *testing.T) {
+	text, _, e := extract(t.Context(), ".pdf", pdfFixture("Budget"))
 	must(t, e)
 	if !strings.Contains(text, "Budget") || !strings.Contains(text, "[p1 x") {
 		t.Fatal(text)

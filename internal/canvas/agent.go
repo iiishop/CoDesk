@@ -11,6 +11,7 @@ import (
 
 	"github.com/iiishop/CoDesk/internal/modelconfig"
 	"github.com/iiishop/CoDesk/internal/pi"
+	"github.com/iiishop/CoDesk/internal/workspace"
 )
 
 type agentState struct {
@@ -104,7 +105,16 @@ func (s *Service) Prepare(q Selection) (Preview, error) {
 	if v.State == "ready" {
 		v.Ticket = rand.Text()
 		v.HostEpoch = b.Epoch()
-		s.turns[v.Ticket] = &turn{q: q, preview: v, frame: e, target: target, hostEpoch: v.HostEpoch, until: time.Now().Add(lifetime)}
+		// The binding caller must not hold mutable slices of authorized content.
+		frozen, err := json.Marshal(v)
+		if err != nil {
+			return Preview{}, err
+		}
+		var snapshot Preview
+		if err = json.Unmarshal(frozen, &snapshot); err != nil {
+			return Preview{}, err
+		}
+		s.turns[v.Ticket] = &turn{q: q, preview: snapshot, frame: e, target: target, hostEpoch: v.HostEpoch, until: time.Now().Add(lifetime)}
 	}
 	return v, nil
 }
@@ -218,6 +228,9 @@ func (s *Service) Ask(r AskRequest) (Answer, error) {
 		if ctx.Err() != nil || !s.current(t) {
 			return false
 		}
+		if v.Evidence != nil && workspace.CheckEvidence(workspace.New(ctx, s.db), *v.Evidence) != nil {
+			return false
+		}
 		return s.transaction(func(tx *sql.Tx) error { return verify(tx, q, t.frame) }) == nil
 	}
 	if r.Mode == "image" {
@@ -249,9 +262,12 @@ func (s *Service) Ask(r AskRequest) (Answer, error) {
 		h := chosen[key]
 		selected = append(selected, map[string]any{"elementKey": key, "entityRef": h.EntityRef, "role": h.Role, "excerpt": h.Excerpt, "textRange": h.TextRange, "localBounds": h.LocalBounds})
 	}
-	input, err := json.Marshal(map[string]any{"requestId": q.RequestID, "baseRevision": q.BaseRevision, "frameId": q.FrameID, "question": q.Question, "supplement": r.Supplement, "selected": selected, "paths": v.Paths, "crop": v.Crop})
+	input, err := json.Marshal(map[string]any{"requestId": q.RequestID, "baseRevision": q.BaseRevision, "frameId": q.FrameID, "question": q.Question, "supplement": r.Supplement, "drawing": v.Drawing, "evidence": v.Evidence, "selected": selected, "paths": v.Paths, "crop": v.Crop})
 	if err != nil {
 		return Answer{}, err
+	}
+	if q.FrameID == "" && q.Intent == "annotate" {
+		system += " For this free canvas use empty frameId and anchor crop. Position shapes within the region."
 	}
 	raw, err := b.Canvas(ctx, ticket, q.BaseRevision, model, pi.Prompt{System: untrusted + system, Input: string(input)}, crop, check)
 	if err != nil {
