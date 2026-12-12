@@ -34,6 +34,7 @@ export type {
     EvidenceWindow,
     ExchangeDraft,
     Field,
+    FileOutcome,
     ImageConsent,
     ImportFile,
     LinkDraft,

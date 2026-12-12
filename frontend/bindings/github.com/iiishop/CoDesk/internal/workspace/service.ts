@@ -13,6 +13,14 @@ export function Archive($in: $models.ImportFile): $CancellablePromise<$models.Re
     return $Call.ByID(283992566, $in);
 }
 
+/**
+ * Each file has an independent receipt. Pin the historical cut before the first
+ * publication so concurrent arrivals and siblings cannot enter the recall set.
+ */
+export function ArchiveBatch(files: $models.ImportFile[] | null): $CancellablePromise<$models.FileOutcome[] | null> {
+    return $Call.ByID(3258874754, files);
+}
+
 export function ClaimTimeline(q: $models.ClaimQuery): $CancellablePromise<$models.Claim[] | null> {
     return $Call.ByID(3486438647, q);
 }

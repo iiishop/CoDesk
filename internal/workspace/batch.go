@@ -209,7 +209,11 @@ func (s *Service) ReviewBatch(q Review) (Batch, error) {
 		if e != nil {
 			return b, e
 		}
-		if b.Rev != q.Rev || b.Digest != q.Digest {
+		payload, e := json.Marshal(b.Items)
+		if e != nil {
+			return b, e
+		}
+		if b.Rev != q.Rev || b.Digest != q.Digest || sum(payload) != b.Digest {
 			return b, ErrConflict
 		}
 		if q.Action == "revert" && b.State == "applied" {
@@ -220,6 +224,16 @@ func (s *Service) ReviewBatch(q Review) (Batch, error) {
 		}
 		skip := map[string]bool{}
 		for _, id := range q.Skip {
+			found := false
+			for _, it := range b.Items {
+				if it.ID == id {
+					found = true
+					break
+				}
+			}
+			if !found || skip[id] || q.Action != "apply" {
+				return b, ErrConflict
+			}
 			skip[id] = true
 		}
 		state := "applied"

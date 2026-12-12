@@ -141,7 +141,61 @@ func publish(root string, input io.Reader) (hash string, err error) {
 	}
 	return hash, nil
 }
-func (s *Service) Archive(in ImportFile) (out Receipt, err error) {
+
+type FileOutcome struct {
+	Operation string   `json:"operationId"`
+	Result    *Receipt `json:"result,omitempty"`
+	Error     string   `json:"error,omitempty"`
+}
+
+// Each file has an independent receipt. Pin the historical cut before the first
+// publication so concurrent arrivals and siblings cannot enter the recall set.
+func (s *Service) ArchiveBatch(files []ImportFile) ([]FileOutcome, error) {
+	if len(files) == 0 || len(files) > 64 || s.db == nil {
+		return nil, errors.New("invalid import batch")
+	}
+	var total int64
+	seen := map[string]bool{}
+	for _, f := range files {
+		total += int64(len(f.Data))
+		if total > maxOriginal || seen[f.Operation] || !required(f.Operation, 128) {
+			return nil, errors.New("invalid batch size or operation")
+		}
+		seen[f.Operation] = true
+	}
+	s.archive.Lock()
+	defer s.archive.Unlock()
+	var h int64
+	if e := s.db.QueryRow("SELECT coalesce(max(seq),0) FROM chunk").Scan(&h); e != nil {
+		return nil, e
+	}
+	result := make([]FileOutcome, 0, len(files))
+	for _, f := range files {
+		v, err := s.importFile(f, h)
+		o := FileOutcome{Operation: f.Operation}
+		if err != nil {
+			o.Error = err.Error()
+		} else {
+			o.Result = &v
+		}
+		result = append(result, o)
+	}
+	return result, nil
+}
+func (s *Service) Archive(in ImportFile) (Receipt, error) {
+	if s.db == nil {
+		return Receipt{}, errors.New("archive unavailable")
+	}
+	s.archive.Lock()
+	defer s.archive.Unlock()
+	var h int64
+	if e := s.db.QueryRow("SELECT coalesce(max(seq),0) FROM chunk").Scan(&h); e != nil {
+		return Receipt{}, e
+	}
+	return s.importFile(in, h)
+}
+func (s *Service) importFile(in ImportFile, watermark int64) (out Receipt, err error) {
+	out.Watermark = watermark
 	if !logical(in.Name) || !required(in.Operation, 128) || len(in.Data) > maxOriginal || in.Folder == "" {
 		return out, errors.New("invalid import")
 	}
@@ -149,8 +203,6 @@ func (s *Service) Archive(in ImportFile) (out Receipt, err error) {
 	if err != nil {
 		return out, err
 	}
-	s.archive.Lock()
-	defer s.archive.Unlock()
 	out.Hash, err = publish(root, bytes.NewReader(in.Data))
 	if err != nil {
 		return out, err
@@ -179,7 +231,11 @@ func (s *Service) Archive(in ImportFile) (out Receipt, err error) {
 	if err != nil {
 		return out, err
 	}
-	body, state, err := extract(s.ctx, ext, data)
+	var body, state string
+	err = s.db.QueryRow(`SELECT d.markdown,r.state FROM revision r JOIN document_revision d ON d.document_id=r.doc AND d.revision=r.rev WHERE r.hash=? AND r.parser_rev=? LIMIT 1`, out.Hash, ext+":1").Scan(&body, &state)
+	if errors.Is(err, sql.ErrNoRows) {
+		body, state, err = extract(s.ctx, ext, data)
+	}
 	if err != nil {
 		return out, err
 	}
@@ -188,9 +244,6 @@ func (s *Service) Archive(in ImportFile) (out Receipt, err error) {
 	}
 	out.State = state
 	err = s.transaction(func(tx *sql.Tx) error {
-		if e := tx.QueryRow("SELECT coalesce(max(seq),0) FROM chunk").Scan(&out.Watermark); e != nil {
-			return e
-		}
 		if in.Base == (Ref{}) {
 			e := tx.QueryRow(`SELECT d.id,d.revision,r.watermark,r.state FROM revision r JOIN document d ON d.id=r.doc AND d.revision=r.rev WHERE r.hash=? AND d.deleted=0 AND r.parser_rev=? ORDER BY d.id LIMIT 1`, out.Hash, ext+":1").Scan(&out.Ref.ID, &out.Ref.Revision, &out.Watermark, &out.State)
 			if e == nil {
@@ -247,8 +300,14 @@ func indexChunks(tx *sql.Tx, d Document) error {
 		if _, err := tx.Exec("INSERT INTO chunk_pair(rowid,pairs) VALUES(?,?)", seq, store.HanPairs(body)); err != nil {
 			return err
 		}
-		if _, err := tx.Exec("INSERT OR IGNORE INTO index_job VALUES(?,?,?,'','embed')", d.Ref.ID, d.Ref.Revision, hash); err != nil {
+		var unchanged bool
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM chunk WHERE doc=? AND rev=? AND quote_hash=?)", d.Ref.ID, d.Ref.Revision-1, hash).Scan(&unchanged); err != nil {
 			return err
+		}
+		if !unchanged {
+			if _, err := tx.Exec("INSERT OR IGNORE INTO index_job VALUES(?,?,?,'','embed')", d.Ref.ID, d.Ref.Revision, hash); err != nil {
+				return err
+			}
 		}
 		if end == len(d.Markdown) {
 			break

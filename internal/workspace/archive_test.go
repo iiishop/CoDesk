@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
 	"unicode/utf8"
 )
 
@@ -121,6 +122,28 @@ func TestIncrementalRecall(t *testing.T) {
 		seen[c.Doc]++
 		if c.Doc == w.New.Doc || seen[c.Doc] > 2 {
 			t.Fatal(c)
+		}
+	}
+}
+
+func TestBatchFiles(t *testing.T) {
+	s := testWorkspace(t)
+	files := []ImportFile{{Operation: "1", Folder: "root", Name: "a.txt", Data: []byte("入职风险")}, {Operation: "2", Folder: "root", Name: "bad.txt", Data: []byte{255}}, {Operation: "3", Folder: "root", Name: "b.txt", Data: []byte("财务风险")}}
+	out, e := s.ArchiveBatch(files)
+	must(t, e)
+	if len(out) != 3 || out[1].Error == "" || out[0].Result == nil || out[2].Result == nil || out[2].Result.Watermark != 0 {
+		t.Fatal(out)
+	}
+	hits, e := s.Recall("风险")
+	must(t, e)
+	if len(hits) != 2 {
+		t.Fatal(hits)
+	}
+	for _, h := range hits {
+		w, e := s.Window(h.ID)
+		must(t, e)
+		if len(w.History) != 0 {
+			t.Fatal("sibling recalled")
 		}
 	}
 }

@@ -96,3 +96,17 @@ func TestBatch(t *testing.T) {
 		})
 	}
 }
+func TestReviewBindsStoredContent(t *testing.T) {
+	s := testWorkspace(t)
+	b, e := s.Stage("proposal begin", StageRequest{Task: "fixture", Operation: "a"})
+	must(t, e)
+	b, e = s.Stage("proposal stage", StageRequest{Task: "fixture", Operation: "b", ID: b.ID, Rev: b.Rev, Item: &BatchItem{Kind: "knowledge_type", ID: "t", Title: "风险", Body: "风险定义", Fields: []Field{{"金额", "number", true}}}})
+	must(t, e)
+	b, e = s.Stage("proposal submit", StageRequest{Task: "fixture", Operation: "c", ID: b.ID, Rev: b.Rev})
+	must(t, e)
+	_, e = s.db.Exec("UPDATE proposal_item SET payload=json_set(payload,'$.title','另一类型') WHERE batch=?", b.ID)
+	must(t, e)
+	if _, e = s.ReviewBatch(Review{Action: "apply", ID: b.ID, Operation: "review", Rev: b.Rev, Digest: b.Digest}); e == nil {
+		t.Fatal("applied altered payload")
+	}
+}

@@ -234,6 +234,12 @@ export interface Field {
     "required": boolean;
 }
 
+export interface FileOutcome {
+    "operationId": string;
+    "result"?: Receipt | null;
+    "error"?: string;
+}
+
 export interface ImageConsent {
     "ref": Ref;
     "hash": string;

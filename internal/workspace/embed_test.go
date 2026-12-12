@@ -2,10 +2,12 @@ package workspace
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/iiishop/CoDesk/internal/pi"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 )
 
@@ -75,5 +77,30 @@ func BenchmarkScan10K(b *testing.B) {
 		if total != 10000 {
 			b.Fatal(total)
 		}
+	}
+}
+
+func TestRevokedEmbeddingRetry(t *testing.T) {
+	s := testWorkspace(t)
+	a, e := NewAgent(s, t.TempDir(), func() *pi.Bridge { return nil })
+	must(t, e)
+	var calls atomic.Int32
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			_, e := a.SetModelConfig(ModelSettings{Provider: "openai-compatible", BaseURL: "http://127.0.0.1", Model: "other", ClearKey: true})
+			if e != nil {
+				t.Error(e)
+			}
+			w.WriteHeader(429)
+			return
+		}
+		w.WriteHeader(403)
+	}))
+	defer api.Close()
+	_, e = a.SetModelConfig(ModelSettings{Provider: "openai-compatible", BaseURL: api.URL, Model: "chat", APIKey: "fixture"})
+	must(t, e)
+	_, e = a.Embed(EmbedRequest{Confirmed: true, BaseURL: api.URL, Model: "embed", Version: "1", Budget: 500, Query: "风险"})
+	if calls.Load() != 1 || !errors.Is(e, ErrConflict) {
+		t.Fatal("request after revocation", calls.Load(), e)
 	}
 }

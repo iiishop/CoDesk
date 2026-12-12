@@ -29,7 +29,7 @@ type Retrieval struct {
 	Hits  []Citation `json:"hits"`
 }
 
-func fetchVectors(ctx context.Context, req EmbedRequest, key string, input []string) ([][]byte, error) {
+func fetchVectors(ctx context.Context, req EmbedRequest, key string, input []string, authorize func() error) ([][]byte, error) {
 	payload, e := json.Marshal(map[string]any{"model": req.Model, "encoding_format": "float", "input": input})
 	if e != nil {
 		return nil, e
@@ -49,6 +49,9 @@ func fetchVectors(ctx context.Context, req EmbedRequest, key string, input []str
 		}
 		r.Header.Set("Content-Type", "application/json")
 		r.Header.Set("Authorization", "Bearer "+key)
+		if e = authorize(); e != nil {
+			return nil, e
+		}
 		resp, e := client.Do(r)
 		if e != nil {
 			return nil, errors.New("embedding delivery unknown")
@@ -102,7 +105,7 @@ func fetchVectors(ctx context.Context, req EmbedRequest, key string, input []str
 
 // Embed authorizes one bounded batch only. Never infer consent from a chat credential.
 func (a *Agent) Embed(req EmbedRequest) (out Retrieval, err error) {
-	if len(req.Chunks) > 32 || len(req.Query) > 600 || len(req.Chunks) == 0 && req.Query == "" {
+	if len(req.Chunks) > 32 || len(req.Chunks) == 32 && req.Query != "" || len(req.Query) > 600 || len(req.Chunks) == 0 && req.Query == "" {
 		return out, errors.New("invalid embedding scope")
 	}
 	out.Mode = "keyword"
@@ -158,7 +161,28 @@ func (a *Agent) Embed(req EmbedRequest) (out Retrieval, err error) {
 		return out, store.ErrBusy
 	}
 	a.nextEmbed = time.Now().Add(time.Second)
-	vectors, e := fetchVectors(ctx, req, cfg.APIKey, inputs)
+	authorize := func() error {
+		return a.s.transaction(func(tx *sql.Tx) error {
+			_, has, current, e := modelconfig.TargetTx(tx)
+			if e != nil {
+				return e
+			}
+			if !has || current != target {
+				return ErrConflict
+			}
+			for _, c := range chunks {
+				var hash string
+				if e = tx.QueryRow("SELECT quote_hash FROM current_chunk WHERE id=?", c.ID).Scan(&hash); e != nil || hash != c.QuoteHash {
+					return ErrConflict
+				}
+			}
+			return nil
+		})
+	}
+	vectors, e := fetchVectors(ctx, req, cfg.APIKey, inputs, authorize)
+	if errors.Is(e, ErrConflict) {
+		return out, e
+	}
 	if e != nil {
 		out.Mode = "keyword_provider_unavailable"
 		return out, nil
