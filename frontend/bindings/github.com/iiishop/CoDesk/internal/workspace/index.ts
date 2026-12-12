@@ -9,9 +9,11 @@ export {
 };
 
 export type {
+    Affiliation,
     AgentEvidence,
     AgentRun,
     Alias,
+    Attribute,
     Batch,
     BatchEdit,
     BatchItem,
@@ -28,6 +30,7 @@ export type {
     Commitment,
     CommitmentDraft,
     CommitmentQuery,
+    Contact,
     ContextSnapshot,
     ConversationMessage,
     Document,
@@ -51,6 +54,8 @@ export type {
     ModelSettings,
     ModelStatus,
     ObjectLink,
+    OrganizationRelation,
+    OrganizationRelationDraft,
     PageContext,
     Proposal,
     ProposalContent,

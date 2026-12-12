@@ -1,10 +1,26 @@
 {
   "enums": {
+    "chatReference": [
+      "entity",
+      "document",
+      "exchange",
+      "commitment",
+      "work_item"
+    ],
     "commitment": [
       "tentative",
       "agreed",
       "fulfilled",
       "cancelled"
+    ],
+    "contact": [
+      "phone",
+      "email",
+      "wechat",
+      "dingtalk",
+      "feishu",
+      "url",
+      "other"
     ],
     "direction": [
       "",
@@ -13,6 +29,7 @@
     ],
     "entity": [
       "person",
+      "organization",
       "team",
       "project",
       "topic"

@@ -15,10 +15,17 @@ type Alias struct {
 }
 
 type EntityDraft struct {
-	Ref     Ref     `json:"ref"`
-	Kind    string  `json:"kind"`
-	Name    string  `json:"name"`
-	Aliases []Alias `json:"aliases"`
+	Ref              Ref           `json:"ref"`
+	Kind             string        `json:"kind"`
+	Name             string        `json:"name"`
+	Aliases          []Alias       `json:"aliases"`
+	Bio              string        `json:"bio"`
+	Tags             []string      `json:"tags"`
+	OrganizationID   string        `json:"organizationId"`
+	OrganizationName string        `json:"organizationName"`
+	Affiliations     []Affiliation `json:"affiliations"`
+	Contacts         []Contact     `json:"contacts"`
+	Attributes       []Attribute   `json:"attributes"`
 }
 
 type Entity struct {
@@ -48,9 +55,16 @@ func (s *Service) entity(tx *sql.Tx, id string) (Entity, error) {
 		" FROM entity WHERE id=(SELECT canonical FROM canonical WHERE original=?)", id))
 }
 
+// Existing merges keep aliases on the original IDs. Read and replace the
+// same logical profile, including every earlier step in a redirect chain.
+const aliasOwnersCTE = `WITH RECURSIVE originals(id) AS (
+ SELECT ? UNION ALL SELECT e.id FROM entity e JOIN originals o ON e.redirect_to=o.id WHERE e.deleted=0
+)`
+
 func (s *Service) aliases(tx *sql.Tx, id string) ([]Alias, error) {
-	rows, err := tx.QueryContext(s.ctx, canonicalCTE+` SELECT alias,scope,source,valid_from,valid_to
-		FROM entity_alias JOIN canonical c ON c.original=entity_id WHERE c.canonical=? ORDER BY alias,scope,entity_id`, id)
+	rows, err := tx.QueryContext(s.ctx, aliasOwnersCTE+`
+ SELECT DISTINCT alias,scope,source,valid_from,valid_to
+ FROM entity_alias JOIN originals ON originals.id=entity_id ORDER BY alias,scope,source,valid_from,valid_to`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -66,8 +80,7 @@ func (s *Service) ResolveEntity(id string) (out Entity, err error) {
 		if err != nil {
 			return err
 		}
-		out.Aliases, err = s.aliases(tx, out.Ref.ID)
-		return err
+		return s.loadProfile(tx, &out)
 	})
 	return
 }
@@ -79,82 +92,126 @@ func (s *Service) ListEntities(kind string) (out []Entity, err error) {
 			return err
 		}
 		out, err = collect(rows, func(row *sql.Rows) (Entity, error) { return scanEntity(row) })
-		return err
+		if err != nil {
+			return err
+		}
+		for i := range out {
+			if err = s.loadProfile(tx, &out[i]); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	return
 }
 
 func (s *Service) SaveEntity(draft EntityDraft) (out Entity, err error) {
 	err = s.transaction(func(tx *sql.Tx) error {
-		if !required(draft.Name, 512) || len(draft.Aliases) > 100 {
-			return errors.New("invalid entity name or aliases")
-		}
-		switch draft.Kind {
-		case "person", "team", "project", "topic":
-		default:
-			return errors.New("invalid entity kind")
-		}
-		ref, err := s.next(tx, draft.Ref, "entity")
-		if err != nil {
-			return err
-		}
-		draft.Name = strings.TrimSpace(draft.Name)
-		var former string
-		if ref.Revision > 1 {
-			e, err := s.entity(tx, ref.ID)
-			if err != nil {
-				return err
-			}
-			if e.Ref.ID != ref.ID || e.Kind != draft.Kind {
-				return errors.New("entity was merged or its kind changed")
-			}
-			former = e.Name
-		}
-		_, err = tx.ExecContext(s.ctx, `INSERT INTO entity(id,revision,kind,name) VALUES (?,?,?,?)
-			ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,name=excluded.name`, ref.ID, ref.Revision, draft.Kind, draft.Name)
-		if err != nil {
-			return err
-		}
-		if draft.Aliases != nil {
-			if _, err = tx.ExecContext(s.ctx, "DELETE FROM entity_alias WHERE entity_id=? AND scope<>'former_name'", ref.ID); err != nil {
-				return err
-			}
-		}
-		if former != "" && former != draft.Name {
-			if _, err = tx.ExecContext(s.ctx, "INSERT OR IGNORE INTO entity_alias VALUES (?,?,?,'former_name','rename','','')", ref.ID, former, strings.ToLower(former)); err != nil {
-				return err
-			}
-		}
-		for _, a := range draft.Aliases {
-			if a.Scope == "former_name" {
-				continue
-			}
-			if !required(a.Text, 512) {
-				return errors.New("invalid alias")
-			}
-			a.Text = strings.TrimSpace(a.Text)
-			a.ValidFrom, err = date(a.ValidFrom, "")
-			if err != nil {
-				return err
-			}
-			a.ValidTo, err = date(a.ValidTo, "")
-			if err != nil || (a.ValidTo != "" && a.ValidTo <= a.ValidFrom) {
-				return errors.New("invalid alias interval")
-			}
-			_, err = tx.ExecContext(s.ctx, "INSERT INTO entity_alias VALUES (?,?,?,?,?,?,?)", ref.ID, a.Text, strings.ToLower(a.Text), a.Scope, a.Source, a.ValidFrom, a.ValidTo)
-			if err != nil {
-				return err
-			}
-		}
-		draft.Ref = ref
-		draft.Aliases, err = s.aliases(tx, ref.ID)
-		if err != nil {
-			return err
-		}
-		out = Entity{EntityDraft: draft}
-		return s.refreshIndex(tx, ref)
+		var saveErr error
+		out, saveErr = s.saveEntity(tx, draft)
+		return saveErr
 	})
-	return
+	if err != nil {
+		return Entity{}, err
+	}
+	return out, nil
+}
+
+// saveEntity joins the caller's transaction so a later failed write can roll
+// back the draft, auto-created links, version changes and both search indexes.
+func (s *Service) saveEntity(tx *sql.Tx, draft EntityDraft) (Entity, error) {
+	if !required(draft.Name, 512) || strings.ContainsRune(draft.Name, 0) {
+		return Entity{}, errors.New("invalid entity name")
+	}
+	switch draft.Kind {
+	case "person", "organization", "team", "project", "topic":
+	default:
+		return Entity{}, errors.New("invalid entity kind")
+	}
+	ref, err := s.next(tx, draft.Ref, "entity")
+	if err != nil {
+		return Entity{}, err
+	}
+	draft.Name = strings.TrimSpace(draft.Name)
+	var former string
+	if ref.Revision > 1 {
+		e, err := s.entity(tx, ref.ID)
+		if err != nil {
+			return Entity{}, err
+		}
+		if e.Ref.ID != ref.ID || e.Kind != draft.Kind {
+			return Entity{}, errors.New("entity was merged or its kind changed")
+		}
+		former = e.Name
+	}
+	if draft.OrganizationID != "" || strings.TrimSpace(draft.OrganizationName) != "" {
+		if draft.Kind != "team" {
+			return Entity{}, errors.New("only a team has a parent organization")
+		}
+		draft.OrganizationID, err = s.profileLink(tx, "organization", draft.OrganizationID, draft.OrganizationName, "")
+		if err != nil {
+			return Entity{}, err
+		}
+	}
+	if draft.Kind == "team" && ref.Revision > 1 {
+		var conflict bool
+		if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM entity_affiliation a JOIN entity e ON e.id=a.entity_id WHERE a.department_id=? AND a.organization_id<>? AND e.deleted=0 AND e.redirect_to IS NULL)", ref.ID, draft.OrganizationID).Scan(&conflict); err != nil {
+			return Entity{}, err
+		}
+		if conflict {
+			return Entity{}, errors.New("team organization conflicts with existing affiliations")
+		}
+	}
+	_, err = tx.ExecContext(s.ctx, `INSERT INTO entity(id,revision,kind,name,bio,organization_id) VALUES (?,?,?,?,?,nullif(?,''))
+        ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,name=excluded.name,
+            bio=excluded.bio,organization_id=excluded.organization_id`, ref.ID, ref.Revision, draft.Kind, draft.Name, draft.Bio, draft.OrganizationID)
+	if err != nil {
+		return Entity{}, err
+	}
+	if draft.Aliases != nil {
+		if _, err = tx.ExecContext(s.ctx, aliasOwnersCTE+`
+        DELETE FROM entity_alias WHERE entity_id IN originals AND scope<>'former_name'`, ref.ID); err != nil {
+			return Entity{}, err
+		}
+	}
+	if former != "" && former != draft.Name {
+		if err = s.updateDependents(tx, draft.Kind, ref.ID, ref.ID); err != nil {
+			return Entity{}, err
+		}
+		if _, err = tx.ExecContext(s.ctx, "INSERT OR IGNORE INTO entity_alias VALUES (?,?,?,'former_name','rename','','')", ref.ID, former, strings.ToLower(former)); err != nil {
+			return Entity{}, err
+		}
+	}
+	for _, a := range draft.Aliases {
+		if a.Scope == "former_name" {
+			continue
+		}
+		if !required(a.Text, 512) {
+			return Entity{}, errors.New("invalid alias")
+		}
+		a.Text = strings.TrimSpace(a.Text)
+		a.ValidFrom, err = date(a.ValidFrom, "")
+		if err != nil {
+			return Entity{}, err
+		}
+		a.ValidTo, err = date(a.ValidTo, "")
+		if err != nil || (a.ValidTo != "" && a.ValidTo <= a.ValidFrom) {
+			return Entity{}, errors.New("invalid alias interval")
+		}
+		_, err = tx.ExecContext(s.ctx, "INSERT INTO entity_alias VALUES (?,?,?,?,?,?,?) ON CONFLICT DO NOTHING", ref.ID, a.Text, strings.ToLower(a.Text), a.Scope, a.Source, a.ValidFrom, a.ValidTo)
+		if err != nil {
+			return Entity{}, err
+		}
+	}
+	draft.Ref = ref
+	if err = s.replaceProfile(tx, draft); err != nil {
+		return Entity{}, err
+	}
+	out := Entity{EntityDraft: draft}
+	if err = s.loadProfile(tx, &out); err != nil {
+		return Entity{}, err
+	}
+	return out, s.refreshIndex(tx, ref)
 }
 
 func (s *Service) MergeEntities(source, target Ref) (out Entity, err error) {
@@ -183,6 +240,9 @@ func (s *Service) MergeEntities(source, target Ref) (out Entity, err error) {
 				return err
 			}
 		}
+		if err = s.mergeProfile(tx, origin, dest); err != nil {
+			return err
+		}
 		if _, err = tx.ExecContext(s.ctx, "UPDATE entity SET redirect_to=?,revision=revision+1 WHERE id=?", target.ID, source.ID); err != nil {
 			return err
 		}
@@ -199,8 +259,15 @@ func (s *Service) MergeEntities(source, target Ref) (out Entity, err error) {
 		if err != nil {
 			return err
 		}
-		out.Aliases, err = s.aliases(tx, target.ID)
-		return err
+		if out.Kind == "organization" {
+			if err = mergeOrganizationRelations(tx, source.ID, out); err != nil {
+				return err
+			}
+		}
+		if err = s.loadProfile(tx, &out); err != nil {
+			return err
+		}
+		return s.refreshIndex(tx, out.Ref)
 	})
 	return
 }

@@ -4,41 +4,49 @@ import { CheckStrokeIcon, CopyIcon } from "./Icons";
 interface CopyButtonProps {
   value: string;
   label: string;
+  target?: React.RefObject<HTMLElement | null>;
 }
 
-export function CopyButton({ value, label }: CopyButtonProps) {
-  const [copied, setCopied] = useState(false);
+export function CopyButton({ value, label, target }: CopyButtonProps) {
+  const [message, setMessage] = useState("");
+  const copied = message === "已复制";
+  const sequence = useRef(0);
   const timerRef = useRef<number | undefined>(undefined);
 
   useEffect(() => {
+    setMessage("");
     return () => {
+      sequence.current++;
       if (timerRef.current !== undefined) {
         window.clearTimeout(timerRef.current);
       }
     };
-  }, []);
+  }, [value]);
 
-  const handleCopy = () => {
-    if (timerRef.current !== undefined) {
-      window.clearTimeout(timerRef.current);
+  const handleCopy = async () => {
+    const request = ++sequence.current;
+    window.clearTimeout(timerRef.current);
+    setMessage("");
+    try {
+      await navigator.clipboard.writeText(value);
+      if (request !== sequence.current) return;
+      setMessage("已复制");
+    } catch {
+      if (request !== sequence.current) return;
+      if (target?.current)
+        window.getSelection()?.selectAllChildren(target.current);
+      setMessage("请手动复制");
     }
-    if (navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(value).catch(() => undefined);
-    }
-    setCopied(true);
-    timerRef.current = window.setTimeout(() => {
-      setCopied(false);
-      timerRef.current = undefined;
-    }, 1500);
+    timerRef.current = window.setTimeout(() => setMessage(""), 1500);
   };
 
   return (
     <span className="cd-copy-wrap">
       <span
-        className={`cd-copy-tip ${copied ? "cd-copy-tip--visible" : ""}`}
+        className={`cd-copy-tip ${message ? "cd-copy-tip--visible" : ""}`}
         aria-live="polite"
       >
-        {copied ? "已复制" : ""}
+        {message}
       </span>
       <button
         type="button"

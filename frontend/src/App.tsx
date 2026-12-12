@@ -58,7 +58,8 @@ export function App({
   activePollMs,
   idlePollMs,
 }: AppProps) {
-  const { route, params, navigate } = useHashRoute();
+  const [category, setCategory] = useState("person");
+  const { route, params, navigate, guard } = useHashRoute();
   const controller = useDesktopStatus({ client, activePollMs, idlePollMs });
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [modelStatus, setModelStatus] = useState<ModelStatus | null>(null);
@@ -367,6 +368,7 @@ export function App({
   return (
     <ErrorBoundary>
       <ShellLayout
+        category={category}
         route={route}
         onNavigate={navigate}
         status={controller.status}
@@ -429,6 +431,8 @@ export function App({
           />
         ) : route === "organization" ? (
           <OrganizationView
+            guard={guard}
+            onCategory={setCategory}
             workspace={workspaceClient}
             canvasClient={canvasClient}
             eventClient={eventClient}

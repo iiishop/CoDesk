@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Item as WorkItem } from "../../bindings/github.com/iiishop/CoDesk/internal/workitem/models";
 import type {
-  Alias,
+  EntityDraft,
   Commitment,
   DocumentSummary,
   Entity,
@@ -9,7 +9,6 @@ import type {
   ExchangeDraft,
   ObjectLink,
   Ref,
-  SearchHit,
 } from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
 import { CopyButton } from "../components/CopyButton";
 import { SendToCanvasPopover } from "../components/SendToCanvasPopover";
@@ -20,10 +19,7 @@ import {
   MergeIcon,
   MoreIcon,
   PlusIcon,
-  ProjectIcon,
   SparklesIcon,
-  TeamIcon,
-  TopicIcon,
   TrashIcon,
   WorkItemsIcon,
 } from "../components/Icons";
@@ -40,6 +36,7 @@ import {
 import type { EventClient } from "../services/eventClient";
 import type {
   AppRoute,
+  NavigationGuard,
   NavigateOptions,
   SystemSectionId,
 } from "../state/router";
@@ -54,9 +51,18 @@ import {
 } from "./organization/ExchangesPanel";
 import { labelEntityKind } from "./organization/orgLabels";
 
-export type OrgTab = "timeline" | "exchanges" | "commitments" | "documents";
+import { OrganizationRelations } from "./organization/OrganizationRelations";
+import { ProfileDetails } from "./organization/ProfileDetails";
+import { ProfileEditor, type Mode } from "./organization/ProfileEditor";
+import { useProfileEdit } from "./organization/useProfileEdit";
+import { categoryOf } from "./organization/directoryModel";
+import { Directory, renderEntityAvatar } from "./organization/Directory";
+export type OrgTab =
+  "profile" | "timeline" | "exchanges" | "commitments" | "documents";
 
 interface OrganizationViewProps {
+  guard?: NavigationGuard;
+  onCategory?: (category: string) => void;
   workspace: WorkspaceClient;
   canvasClient?: CanvasClient;
   eventClient?: EventClient;
@@ -81,46 +87,9 @@ interface OrganizationViewProps {
   }) => void;
 }
 
-const ENTITY_KINDS = [
-  { id: "", label: "全部" },
-  { id: "person", label: "人物" },
-  { id: "team", label: "团队" },
-  { id: "project", label: "项目" },
-  { id: "topic", label: "主题" },
-] as const;
-
-function renderEntityAvatar(entity: Entity, size: "sm" | "lg" = "sm") {
-  const cls = `cd-avatar ${size === "lg" ? "cd-avatar--lg" : ""}`;
-  if (entity.kind === "team") {
-    return (
-      <span className={cls} aria-hidden="true">
-        <TeamIcon size={size === "lg" ? 20 : 15} />
-      </span>
-    );
-  }
-  if (entity.kind === "project") {
-    return (
-      <span className={cls} aria-hidden="true">
-        <ProjectIcon size={size === "lg" ? 20 : 15} />
-      </span>
-    );
-  }
-  if (entity.kind === "topic") {
-    return (
-      <span className={cls} aria-hidden="true">
-        <TopicIcon size={size === "lg" ? 20 : 15} />
-      </span>
-    );
-  }
-  const initial = (entity.name || "?").trim().slice(0, 1);
-  return (
-    <span className={cls} aria-hidden="true">
-      {initial}
-    </span>
-  );
-}
-
 export function OrganizationView({
+  guard,
+  onCategory,
   workspace,
   canvasClient = wailsCanvasClient,
   eventClient,
@@ -142,9 +111,17 @@ export function OrganizationView({
   const [allDocuments, setAllDocuments] = useState<DocumentSummary[]>([]);
   const [loadingList, setLoadingList] = useState(true);
 
-  const [kindFilter, setKindFilter] = useState("");
-  const [searchQuery, setSearchQuery] = useState("");
-  const [searchHits, setSearchHits] = useState<SearchHit[] | null>(null);
+  const [category, setCategory] = useState(() =>
+    categoryOf(params.get("category")),
+  );
+  const recent = useRef(new Map<string, string>());
+  const [source, setSource] = useState<Entity | null>(null);
+  const [directoryKey, resetDirectory] = useState(0);
+  const [reload, refresh] = useState(0);
+  const [resolveError, setResolveError] = useState("");
+  const [listError, setListError] = useState("");
+  const drawerButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => onCategory?.(category), [category, onCategory]);
   const [drawerOpen, setDrawerOpen] = useState(false);
 
   const [selectedId, setSelectedId] = useState<string>(
@@ -163,7 +140,7 @@ export function OrganizationView({
       return t;
     }
     if (params.get("compose") === "exchange") return "exchanges";
-    return "timeline";
+    return "profile";
   });
 
   const [exchanges, setExchanges] = useState<ExchangeDraft[]>([]);
@@ -174,19 +151,19 @@ export function OrganizationView({
   const [commitmentHighlight, setCommitmentHighlight] =
     useState<CommitmentHighlight | null>(null);
 
-  // Create entity inline card
-  const [creatingEntity, setCreatingEntity] = useState(false);
-  const [newName, setNewName] = useState("");
-  const [newKind, setNewKind] = useState("person");
-  const [newAlias, setNewAlias] = useState("");
-  const [savingEntity, setSavingEntity] = useState(false);
-
-  // Inline rename & add alias
-  const [editingName, setEditingName] = useState(false);
-  const [nameDraft, setNameDraft] = useState("");
-  const [addingAlias, setAddingAlias] = useState(false);
-  const [aliasDraft, setAliasDraft] = useState("");
-
+  const {
+    mode,
+    generation,
+    setMode,
+    session,
+    leave,
+    cancel,
+    dialog,
+    pending,
+    setPending,
+  } = useProfileEdit(guard);
+  const [defaults, setDefaults] = useState<Partial<EntityDraft>>({});
+  const creatingEntity = mode === "new";
   // Overflow menu & modals
   const [menuOpen, setMenuOpen] = useState(false);
   const [mergeModalOpen, setMergeModalOpen] = useState(false);
@@ -203,8 +180,29 @@ export function OrganizationView({
   const paramsKey = params.toString();
   useEffect(() => {
     const parsed = new URLSearchParams(paramsKey);
+    if (parsed.has("category")) resetDirectory((n) => n + 1);
     const paramEntity = parsed.get("entity");
+    const nextCategory = categoryOf(parsed.get("category"));
+    setSource(null);
+    if (!paramEntity) setCategory(nextCategory);
+    setCommitmentHighlight(null);
+    setAnchorHighlight(null);
+    setMenuOpen(false);
+    setMergeModalOpen(false);
+    setDeleteModalOpen(false);
+
+    setDrawerOpen(
+      parsed.has("category") && !paramEntity && window.innerWidth <= 1080,
+    );
+    setRedirectBanner("");
+    setTab("profile");
+    focusedExchangeRef.current = null;
+    if (!paramEntity) {
+      setSelectedId("");
+      setResolvedEntity(null);
+    }
     if (paramEntity) {
+      setResolvedEntity((prev) => (prev?.ref.id === paramEntity ? prev : null));
       setSelectedId(paramEntity);
     }
     const paramTab = parsed.get("tab");
@@ -236,7 +234,7 @@ export function OrganizationView({
         nonce: Date.now(),
       });
     }
-  }, [paramsKey]);
+  }, [paramsKey, params]);
 
   useEffect(() => {
     if (externalAnchor) {
@@ -250,7 +248,7 @@ export function OrganizationView({
     let active = true;
     setLoadingList(true);
     Promise.all([
-      workspace.listEntities("").catch(() => []),
+      workspace.listEntities(""),
       workspace
         .listCommitments({
           personId: "",
@@ -260,41 +258,39 @@ export function OrganizationView({
         })
         .catch(() => []),
       workspace.listDocuments().catch(() => []),
-    ]).then(([ents, comms, docs]) => {
-      if (!active) return;
-      setEntities(ents);
-      setOpenCommitments(comms);
-      setAllDocuments(docs);
-      setLoadingList(false);
-      if (!selectedId && ents.length > 0) {
-        setSelectedId(ents[0].ref.id);
-      }
-    });
+    ])
+      .then(([ents, comms, docs]) => {
+        if (!active) return;
+        setListError("");
+        setEntities([...ents]);
+        setOpenCommitments(comms);
+        setAllDocuments(docs);
+        setLoadingList(false);
+        const candidates = ents.filter((e) => categoryOf(e.kind) === category);
+        const first =
+          candidates.find((e) => e.ref.id === recent.current.get(category)) ??
+          candidates.find((e) => e.kind === category) ??
+          candidates[0];
+        if (!selectedId && first) setSelectedId(first.ref.id);
+      })
+      .catch((err) => {
+        if (active) {
+          setLoadingList(false);
+          setListError(errorMessage(err));
+        }
+      });
     return () => {
       active = false;
     };
-  }, [workspace, refreshTick, selectedId]);
-
-  // Debounced offline FTS5 + alias search (180ms)
-  useEffect(() => {
-    const q = searchQuery.trim();
-    if (!q) {
-      setSearchHits(null);
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      workspace
-        .search(q)
-        .then((hits) =>
-          setSearchHits(hits.filter((h) => h.ref.kind === "entity")),
-        )
-        .catch(() => setSearchHits([]));
-    }, 180);
-    return () => window.clearTimeout(timer);
-  }, [workspace, searchQuery]);
+  }, [workspace, refreshTick, selectedId, category, reload]);
 
   // Resolve selected entity (handles redirect_to transparently!)
   useEffect(() => {
+    setResolveError("");
+    if (creatingEntity) {
+      onContextChange(emptyRef());
+      return;
+    }
     if (!selectedId) {
       setResolvedEntity(null);
       setExchanges([]);
@@ -308,6 +304,8 @@ export function OrganizationView({
       .then((resolved) => {
         if (!active) return;
         setResolvedEntity(resolved);
+        setCategory(categoryOf(resolved.kind));
+        recent.current.set(categoryOf(resolved.kind), resolved.ref.id);
         if (resolved.ref.id !== selectedId) {
           setRedirectBanner(
             `已从历史引用「${selectedId}」自动解析至当前档案「${resolved.name}」，既有文档与交流链接均保持有效。`,
@@ -331,28 +329,67 @@ export function OrganizationView({
         setLinks(res[1]);
         setAllWorkItems(res[2]);
       })
-      .catch(() => {
-        if (active) setResolvedEntity(null);
+      .catch((err) => {
+        if (active) {
+          setResolveError(errorMessage(err));
+          onContextChange(emptyRef());
+        }
       });
 
     return () => {
       active = false;
     };
-  }, [workspace, selectedId, refreshTick, onContextChange, tab]);
+  }, [
+    workspace,
+    selectedId,
+    refreshTick,
+    onContextChange,
+    tab,
+    creatingEntity,
+    reload,
+  ]);
 
+  useEffect(() => {
+    function resize() {
+      if (window.innerWidth > 1080) setDrawerOpen(false);
+    }
+    window.addEventListener("resize", resize);
+    return () => window.removeEventListener("resize", resize);
+  }, []);
+  useEffect(() => {
+    const stage = document.querySelector(".cd-org-stage");
+    if (stage) stage.scrollTop = 0;
+  }, [selectedId, creatingEntity, tab]);
   // Escape closes modals / menus / drawer
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && !e.isComposing) {
+        if (pending) {
+          setPending(undefined);
+          return;
+        }
         if (menuOpen) setMenuOpen(false);
         else if (mergeModalOpen) setMergeModalOpen(false);
         else if (deleteModalOpen) setDeleteModalOpen(false);
-        else if (drawerOpen) setDrawerOpen(false);
+        else if (drawerOpen) {
+          setDrawerOpen(false);
+          requestAnimationFrame(() => drawerButton.current?.focus());
+        } else if (mode) leave(cancel);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [menuOpen, mergeModalOpen, deleteModalOpen, drawerOpen]);
+  }, [
+    menuOpen,
+    mergeModalOpen,
+    deleteModalOpen,
+    drawerOpen,
+    pending,
+    setPending,
+    mode,
+    leave,
+    cancel,
+  ]);
 
   const agreedCountByEntity = useMemo(() => {
     const counts = new Map<string, number>();
@@ -363,22 +400,6 @@ export function OrganizationView({
     }
     return counts;
   }, [openCommitments]);
-
-  const filteredEntities = useMemo(() => {
-    const base = kindFilter
-      ? entities.filter((e) => e.kind === kindFilter)
-      : entities;
-    if (!searchQuery.trim()) return base;
-    if (searchHits === null) return base;
-    const hitIds = new Set(searchHits.map((h) => h.ref.id));
-    const lower = searchQuery.trim().toLowerCase();
-    return base.filter(
-      (e) =>
-        hitIds.has(e.ref.id) ||
-        e.name.toLowerCase().includes(lower) ||
-        e.aliases?.some((a) => a.text.toLowerCase().includes(lower)),
-    );
-  }, [entities, kindFilter, searchQuery, searchHits]);
 
   const linkedDocuments = useMemo(() => {
     const docIds = new Set<string>();
@@ -401,116 +422,89 @@ export function OrganizationView({
   }, [links, allWorkItems, resolvedEntity?.ref.id]);
 
   const handleSelectEntity = useCallback(
-    (id: string) => {
-      focusedExchangeRef.current = null;
-      setRedirectBanner("");
-      setEditingName(false);
-      setAddingAlias(false);
-      setMenuOpen(false);
-      setDrawerOpen(false);
-      setSelectedId(id);
-    },
-    [],
+    (id: string, origin?: Entity, reset = false) =>
+      leave(() => {
+        setSource(origin ?? null);
+        if (
+          reset ||
+          origin ||
+          categoryOf(entities.find((e) => e.ref.id === id)?.kind) !== category
+        )
+          resetDirectory((n) => n + 1);
+        focusedExchangeRef.current = null;
+        setRedirectBanner("");
+        setMenuOpen(false);
+        setDrawerOpen(false);
+        if (id !== selectedId) {
+          setResolvedEntity(null);
+          setLinks([]);
+          setExchanges([]);
+        }
+        setSelectedId(id);
+        setTab("profile");
+        setAnchorHighlight(null);
+        setCommitmentHighlight(null);
+      }),
+    [leave, selectedId, entities, category],
   );
-
-  const handleCreateEntity = async () => {
-    if (!newName.trim()) return;
-    setSavingEntity(true);
-    try {
-      const aliases: Alias[] | null = newAlias.trim()
-        ? [
-            {
-              text: newAlias.trim(),
-              scope: "日常称谓",
-              source: "user",
-              validFrom: "",
-              validTo: "",
-            },
-          ]
-        : null;
-      const saved = await workspace.saveEntity({
-        ref: emptyRef(),
-        kind: newKind,
-        name: newName.trim(),
-        aliases,
+  function edit(next: Mode) {
+    leave(() => {
+      setTab("profile");
+      setMode(next);
+    });
+  }
+  useEffect(() => {
+    if (!mode || mode === "new") return;
+    const form = document.querySelector(".pf-editor");
+    const field = form?.querySelector<HTMLElement>("input,textarea,select");
+    field?.focus();
+  }, [mode]);
+  function create(kind: string, org?: Entity) {
+    leave(() => {
+      setDefaults({
+        kind,
+        organizationId: org?.ref.id ?? "",
+        organizationName: org?.name ?? "",
       });
-      setNewName("");
-      setNewAlias("");
-      setCreatingEntity(false);
-      setSelectedId(saved.ref.id);
-      onToast?.({ title: `已创建${labelEntityKind(saved.kind)}「${saved.name}」`, tone: "ok" });
-      onMutated();
-    } catch (err) {
-      onToast?.({
-        title: "创建实体失败",
-        detail: errorMessage(err),
-        tone: "error",
-      });
-    } finally {
-      setSavingEntity(false);
-    }
-  };
-
-  const handleSaveRename = async () => {
-    if (!resolvedEntity || !nameDraft.trim()) return;
-    try {
-      const updated = await workspace.saveEntity({
-        ref: resolvedEntity.ref,
-        kind: resolvedEntity.kind,
-        name: nameDraft.trim(),
-        aliases: null, // preserve user aliases; Go automatically records former_name
-      });
-      setResolvedEntity(updated);
-      setEditingName(false);
-      onToast?.({
-        title: "已更新展示名（稳定 ID 与旧引用保持不变）",
-        tone: "ok",
-      });
-      onMutated();
-    } catch (err) {
-      onToast?.({
-        title: "修改名称失败",
-        detail: errorMessage(err),
-        tone: "error",
-      });
-    }
-  };
-
-  const handleAddAlias = async () => {
-    if (!resolvedEntity || !aliasDraft.trim()) return;
-    const existing = (resolvedEntity.aliases ?? []).filter(
-      (a) => a.scope !== "former_name",
-    );
-    const nextAliases: Alias[] = [
-      ...existing,
-      {
-        text: aliasDraft.trim(),
-        scope: "日常称谓",
-        source: "user",
-        validFrom: "",
-        validTo: "",
-      },
-    ];
-    try {
-      const updated = await workspace.saveEntity({
-        ref: resolvedEntity.ref,
-        kind: resolvedEntity.kind,
-        name: resolvedEntity.name,
-        aliases: nextAliases,
-      });
-      setResolvedEntity(updated);
-      setAliasDraft("");
-      setAddingAlias(false);
-      onToast?.({ title: "已添加别名", tone: "ok" });
-      onMutated();
-    } catch (err) {
-      onToast?.({
-        title: "添加别名失败",
-        detail: errorMessage(err),
-        tone: "error",
-      });
-    }
-  };
+      setDrawerOpen(false);
+      setMenuOpen(false);
+      setMode("new");
+      focusedExchangeRef.current = null;
+    });
+  }
+  const editor = mode && (
+    <ProfileEditor
+      key={generation}
+      defaults={defaults}
+      mode={mode}
+      session={session}
+      entities={entities}
+      entity={resolvedEntity}
+      workspace={workspace}
+      onCancel={cancel}
+      onConflict={() => refresh((n) => n + 1)}
+      onSaved={(saved) => {
+        if (creatingEntity) {
+          setLinks([]);
+          setExchanges([]);
+          setSource(null);
+          resetDirectory((n) => n + 1);
+          setTab("profile");
+          setRedirectBanner("");
+        }
+        setSelectedId(saved.ref.id);
+        setResolvedEntity(saved);
+        setCategory(categoryOf(saved.kind));
+        cancel();
+        refresh((n) => n + 1);
+        onMutated();
+        onToast?.({
+          title: creatingEntity ? "已创建" + saved.name : "已保存档案",
+          tone: "ok",
+        });
+      }}
+    />
+  );
 
   const handleConfirmMerge = async () => {
     if (!resolvedEntity || !mergeTargetId) {
@@ -535,6 +529,10 @@ export function OrganizationView({
         `已将「${resolvedEntity.name}」合并重定向至「${merged.name}」，原别名与历史引用均自动解析。`,
       );
       setSelectedId(merged.ref.id);
+      setResolvedEntity(merged);
+      setLinks([]);
+      setSource(null);
+      resetDirectory((n) => n + 1);
       onToast?.({ title: "实体合并重定向已完成", tone: "ok" });
       onMutated();
     } catch (err) {
@@ -560,9 +558,13 @@ export function OrganizationView({
     try {
       await workspace.deleteObject(resolvedEntity.ref);
       setDeleteModalOpen(false);
+      setSource(null);
       setSelectedId("");
       setResolvedEntity(null);
-      onToast?.({ title: `已删除实体「${resolvedEntity.name}」`, tone: "neutral" });
+      onToast?.({
+        title: `已删除实体「${resolvedEntity.name}」`,
+        tone: "neutral",
+      });
       onMutated();
     } catch (err) {
       onToast?.({
@@ -611,207 +613,41 @@ export function OrganizationView({
 
   return (
     <div className="cd-org-layout">
-      {/* Compact viewport drawer trigger (<1080px) */}
-      <div className="cd-mobile-rail-bar">
-        <button
-          type="button"
-          className="cd-btn cd-btn--sm"
-          onClick={() => setDrawerOpen((prev) => !prev)}
-        >
-          {resolvedEntity ? `当前：${resolvedEntity.name}` : "选择人物/实体"}
-        </button>
-        <button
-          type="button"
-          className="cd-btn cd-btn--sm cd-btn--has-icon"
-          onClick={() => {
-            setDrawerOpen(true);
-            setCreatingEntity(true);
-          }}
-        >
-          <PlusIcon size={13} />
-          <span>新建实体</span>
-        </button>
-      </div>
-
-      {/* Left Entity Directory Rail */}
-      <aside
-        className={`cd-org-rail ${drawerOpen ? "is-drawer-open" : ""}`}
-        aria-label="实体目录"
-      >
-        <input
-          type="search"
-          aria-label="搜索实体姓名、别名或关键词"
-          className="cd-recessed-input"
-          style={{ height: 36, fontSize: 13.5 }}
-          value={searchQuery}
-          onChange={(e) => setSearchQuery(e.target.value)}
-          placeholder="搜索姓名、别名或关键词…"
-        />
-
-        <div className="cd-kind-chips" role="group" aria-label="按类型筛选实体">
-          {ENTITY_KINDS.map((k) => (
-            <button
-              key={k.id || "all"}
-              type="button"
-              className={`cd-kind-chip ${kindFilter === k.id ? "is-active" : ""}`}
-              onClick={() => setKindFilter(k.id)}
-            >
-              {k.label}
-            </button>
-          ))}
-        </div>
-
-        <div className="cd-rail-meta">
-          <span className="cd-tabular">共 {filteredEntities.length} 个实体</span>
-          <button
-            type="button"
-            className="cd-btn cd-btn--sm cd-btn--ghost"
-            onClick={() => setCreatingEntity((prev) => !prev)}
-          >
-            + 新建实体
-          </button>
-        </div>
-
-        <div className={`cd-expand ${creatingEntity ? "cd-expand--open" : ""}`}>
-          <div className="cd-expand-inner">
-            {creatingEntity && (
-              <div className="cd-expand-content">
-                <div className="cd-inline-card" style={{ padding: 10 }}>
-                  <div className="cd-field">
-                    <label htmlFor="new-entity-name">名称</label>
-                    <input
-                      id="new-entity-name"
-                      type="text"
-                      className="cd-recessed-input"
-                      value={newName}
-                      onChange={(e) => setNewName(e.target.value)}
-                      placeholder="例如：张伟 / 工业定位预研"
-                    />
-                  </div>
-                  <div className="cd-field">
-                    <label htmlFor="new-entity-kind">类型</label>
-                    <select
-                      id="new-entity-kind"
-                      className="cd-select"
-                      value={newKind}
-                      onChange={(e) => setNewKind(e.target.value)}
-                    >
-                      <option value="person">人物</option>
-                      <option value="team">团队</option>
-                      <option value="project">项目</option>
-                      <option value="topic">主题</option>
-                    </select>
-                  </div>
-                  <div className="cd-field">
-                    <label htmlFor="new-entity-alias">常用别名（可选）</label>
-                    <input
-                      id="new-entity-alias"
-                      type="text"
-                      className="cd-recessed-input"
-                      value={newAlias}
-                      onChange={(e) => setNewAlias(e.target.value)}
-                      placeholder="例如：张工"
-                    />
-                  </div>
-                  <div className="cd-actions">
-                    <button
-                      type="button"
-                      className="cd-btn cd-btn--primary cd-btn--sm"
-                      disabled={savingEntity || !newName.trim()}
-                      onClick={() => void handleCreateEntity()}
-                    >
-                      {savingEntity ? "创建中…" : "创建"}
-                    </button>
-                    <button
-                      type="button"
-                      className="cd-btn cd-btn--ghost cd-btn--sm"
-                      onClick={() => setCreatingEntity(false)}
-                    >
-                      取消
-                    </button>
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-
-        <div className="cd-org-rail-list">
-          {loadingList ? (
-            <>
-              <div className="cd-skeleton" style={{ height: 48 }} />
-              <div className="cd-skeleton" style={{ height: 48 }} />
-            </>
-          ) : filteredEntities.length === 0 ? (
-            <div style={{ padding: "12px 8px" }}>
-              <p className="cd-hint">
-                {searchQuery.trim()
-                  ? `未找到与「${searchQuery.trim()}」匹配的记录`
-                  : "暂无实体，点击上方「+ 新建实体」开始。"}
-              </p>
-              {searchQuery.trim() && (
-                <button
-                  type="button"
-                  className="cd-btn cd-btn--sm cd-btn--ghost"
-                  onClick={() => {
-                    setSearchQuery("");
-                    setKindFilter("");
-                  }}
-                >
-                  清空筛选
-                </button>
-              )}
-            </div>
-          ) : (
-            filteredEntities.map((ent) => {
-              const isSelected = resolvedEntity?.ref.id === ent.ref.id;
-              const openCount = agreedCountByEntity.get(ent.ref.id) ?? 0;
-              const matchedAlias = searchQuery.trim()
-                ? ent.aliases?.find((a) =>
-                    a.text
-                      .toLowerCase()
-                      .includes(searchQuery.trim().toLowerCase()),
-                  )
-                : null;
-              return (
-                <button
-                  key={ent.ref.id}
-                  type="button"
-                  className={`cd-entity-row ${isSelected ? "is-selected" : ""} ${
-                    ent.redirectTo ? "is-redirected" : ""
-                  }`}
-                  onClick={() => handleSelectEntity(ent.ref.id)}
-                >
-                  {renderEntityAvatar(ent, "sm")}
-                  <span className="cd-ws-row-main">
-                    <span className="cd-ws-row-title">{ent.name}</span>
-                    <span className="cd-ws-row-sub">
-                      {matchedAlias
-                        ? `别名命中：${matchedAlias.text}`
-                        : labelEntityKind(ent.kind)}
-                    </span>
-                  </span>
-                  {openCount > 0 && (
-                    <span
-                      className="cd-count-pill"
-                      title={`${openCount} 条未完成正式约定`}
-                    >
-                      {openCount}
-                    </span>
-                  )}
-                </button>
-              );
-            })
-          )}
-        </div>
-      </aside>
-
+      {dialog}
+      <Directory
+        key={paramsKey + directoryKey}
+        {...{
+          entities,
+          category,
+          drawerButton,
+          drawerOpen,
+          setDrawerOpen,
+          create,
+          workspace,
+          loadingList,
+          listError,
+          agreedCountByEntity,
+        }}
+        selected={creatingEntity ? null : resolvedEntity}
+        select={handleSelectEntity}
+        retry={() => refresh((n) => n + 1)}
+      />
       {/* Right Stage */}
-      <div className="cd-org-stage">
-        {!resolvedEntity ? (
+      <div className="cd-org-stage" inert={drawerOpen || !!pending}>
+        {resolveError && (
+          <div role="alert" className="cd-notice">
+            {resolveError}
+            <button className="pf-action" onClick={() => refresh((n) => n + 1)}>
+              重新加载档案
+            </button>
+          </div>
+        )}
+        {creatingEntity ? (
+          <section className="cd-island">{editor}</section>
+        ) : !resolvedEntity ? (
           <section className="cd-island">
             <div className="cd-empty-state">
-              <h2 className="cd-empty-title">还没有组织与人物档案</h2>
+              <h2 className="cd-empty-title">档案库暂无档案</h2>
               <p className="cd-empty-desc">
                 从记录一次工作交流开始，或先创建一位常联系的同事。
               </p>
@@ -819,17 +655,14 @@ export function OrganizationView({
                 <button
                   type="button"
                   className="cd-btn cd-btn--primary cd-btn--sm"
-                  onClick={() => {
-                    setDrawerOpen(true);
-                    setCreatingEntity(true);
-                  }}
+                  onClick={() => create(category)}
                 >
-                  创建人物档案
+                  创建{labelEntityKind(category)}档案
                 </button>
                 <button
                   type="button"
                   className="cd-btn cd-btn--sm"
-                  onClick={() => setTab("exchanges")}
+                  onClick={() => leave(() => setTab("exchanges"))}
                 >
                   记录交流
                 </button>
@@ -840,6 +673,17 @@ export function OrganizationView({
           <>
             {/* Profile Header Island */}
             <section className="cd-island cd-profile-head">
+              {source && (
+                <button
+                  className="pf-action"
+                  onClick={() => handleSelectEntity(source.ref.id)}
+                >
+                  ← 返回
+                  {[source.organizationName, source.name]
+                    .filter(Boolean)
+                    .join(" / ")}
+                </button>
+              )}
               {redirectBanner && (
                 <div className="cd-notice cd-notice--ok" role="status">
                   <span>{redirectBanner}</span>
@@ -854,242 +698,168 @@ export function OrganizationView({
                 </div>
               )}
 
-              <div className="cd-profile-top">
-                <div className="cd-profile-id">
-                  {renderEntityAvatar(resolvedEntity, "lg")}
-                  <div style={{ minWidth: 0, flex: 1 }}>
-                    <div
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        gap: 8,
-                        flexWrap: "wrap",
-                      }}
-                    >
-                      {editingName ? (
-                        <div
-                          style={{
-                            display: "flex",
-                            alignItems: "center",
-                            gap: 6,
-                            flexWrap: "wrap",
-                          }}
-                        >
-                          <input
-                            type="text"
-                            aria-label="编辑实体展示名"
-                            className="cd-recessed-input"
-                            style={{ width: 200, height: 34 }}
-                            value={nameDraft}
-                            onChange={(e) => setNameDraft(e.target.value)}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter") void handleSaveRename();
-                              if (e.key === "Escape") setEditingName(false);
-                            }}
-                            autoFocus
-                          />
-                          <button
-                            type="button"
-                            className="cd-btn cd-btn--primary cd-btn--sm"
-                            onClick={() => void handleSaveRename()}
-                          >
-                            保存名称
-                          </button>
-                          <button
-                            type="button"
-                            className="cd-btn cd-btn--ghost cd-btn--sm"
-                            onClick={() => setEditingName(false)}
-                          >
-                            取消
-                          </button>
-                          <span className="cd-hint">修改展示名不改变稳定 ID</span>
-                        </div>
-                      ) : (
-                        <>
-                          <h2 className="cd-profile-name">
-                            {resolvedEntity.name}
-                          </h2>
-                          <button
-                            type="button"
-                            className="cd-icon-btn"
-                            aria-label="修改展示名"
-                            title="修改展示名（不改变稳定 ID）"
-                            onClick={() => {
-                              setNameDraft(resolvedEntity.name);
-                              setEditingName(true);
-                            }}
-                          >
-                            <EditIcon size={14} />
-                          </button>
-                        </>
-                      )}
-
-                      <span className="cd-badge cd-badge--neutral">
-                        {labelEntityKind(resolvedEntity.kind)}
-                      </span>
-                      <span
-                        className="cd-alias-chip cd-mono"
-                        title="稳定实体 ID"
+              {mode === "name" ? (
+                editor
+              ) : (
+                <div className="cd-profile-top">
+                  <div className="cd-profile-id">
+                    {renderEntityAvatar(resolvedEntity, "lg")}
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 8,
+                          flexWrap: "wrap",
+                        }}
                       >
-                        {resolvedEntity.ref.id}
-                      </span>
-                      <CopyButton
-                        value={resolvedEntity.ref.id}
-                        label="复制实体稳定 ID"
-                      />
+                        <h2 className="cd-profile-name">
+                          {resolvedEntity.name}
+                        </h2>
+                        <button
+                          type="button"
+                          className="cd-icon-btn"
+                          aria-label="修改展示名"
+                          title="修改展示名（不改变稳定 ID）"
+                          data-edit="name"
+                          onClick={() => edit("name")}
+                        >
+                          <EditIcon size={14} />
+                        </button>
+
+                        <span className="cd-badge cd-badge--neutral">
+                          {labelEntityKind(resolvedEntity.kind)}
+                        </span>
+                      </div>
+                      <div className="pf-flex">
+                        <span className="pf-id cd-mono" title="稳定实体 ID">
+                          {resolvedEntity.ref.id}
+                        </span>
+                        <CopyButton
+                          value={resolvedEntity.ref.id}
+                          label="复制实体稳定 ID"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="cd-actions" style={{ gap: 8 }}>
+                    <SendToCanvasPopover
+                      canvasClient={canvasClient}
+                      getPayload={() => ({
+                        kind: "entity",
+                        entity: resolvedEntity,
+                        relatedCommitments: openCommitments,
+                      })}
+                      onNavigate={onNavigate}
+                      onToast={onToast}
+                    />
+                    {resolvedEntity.kind === "person" && (
+                      <button
+                        type="button"
+                        className="cd-btn cd-btn--primary cd-btn--sm cd-btn--has-icon"
+                        title={
+                          canRunAgent
+                            ? "汇总近期交流、双向承诺与关联文档生成会前简报"
+                            : "当前离线或未配置模型 API，点击将打开离线引导"
+                        }
+                        onClick={() => onTriggerBriefing(resolvedEntity)}
+                      >
+                        <SparklesIcon size={14} />
+                        <span>会前准备简报</span>
+                      </button>
+                    )}
+
+                    <div className="cd-popover-wrap">
+                      <button
+                        type="button"
+                        className="cd-icon-btn"
+                        aria-label="更多实体操作"
+                        aria-expanded={menuOpen}
+                        onClick={() => setMenuOpen((prev) => !prev)}
+                      >
+                        <MoreIcon size={16} />
+                      </button>
+                      {menuOpen && (
+                        <div className="cd-popover-menu" role="menu">
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="cd-menu-item"
+                            onClick={() => {
+                              setMenuOpen(false);
+                              edit("aliases");
+                            }}
+                          >
+                            <PlusIcon size={14} />
+                            <span>管理别名</span>
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="cd-menu-item"
+                            onClick={() => {
+                              setMenuOpen(false);
+                              setMergeError("");
+                              setMergeTargetId(
+                                sameKindTargets[0]?.ref.id ?? "",
+                              );
+                              leave(() => setMergeModalOpen(true));
+                            }}
+                          >
+                            <MergeIcon size={14} />
+                            <span>合并至其他实体</span>
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="cd-menu-item cd-menu-item--danger"
+                            onClick={() => {
+                              setMenuOpen(false);
+                              leave(() => setDeleteModalOpen(true));
+                            }}
+                          >
+                            <TrashIcon size={14} />
+                            <span>删除实体</span>
+                          </button>
+                        </div>
+                      )}
                     </div>
                   </div>
                 </div>
-
-                <div className="cd-actions" style={{ gap: 8 }}>
-                  <SendToCanvasPopover
-                    canvasClient={canvasClient}
-                    getPayload={() => ({
-                      kind: "entity",
-                      entity: resolvedEntity,
-                      relatedCommitments: openCommitments,
-                    })}
-                    onNavigate={onNavigate}
-                    onToast={onToast}
-                  />
-                  {resolvedEntity.kind === "person" && (
-                    <button
-                      type="button"
-                      className="cd-btn cd-btn--primary cd-btn--sm cd-btn--has-icon"
-                      title={
-                        canRunAgent
-                          ? "汇总近期交流、双向承诺与关联文档生成会前简报"
-                          : "当前离线或未配置模型 API，点击将打开离线引导"
-                      }
-                      onClick={() => onTriggerBriefing(resolvedEntity)}
-                    >
-                      <SparklesIcon size={14} />
-                      <span>会前准备简报</span>
-                    </button>
-                  )}
-
-                  <div className="cd-popover-wrap">
-                    <button
-                      type="button"
-                      className="cd-icon-btn"
-                      aria-label="更多实体操作"
-                      aria-expanded={menuOpen}
-                      onClick={() => setMenuOpen((prev) => !prev)}
-                    >
-                      <MoreIcon size={16} />
-                    </button>
-                    {menuOpen && (
-                      <div className="cd-popover-menu" role="menu">
-                        <button
-                          type="button"
-                          role="menuitem"
-                          className="cd-menu-item"
-                          onClick={() => {
-                            setMenuOpen(false);
-                            setAddingAlias(true);
-                          }}
-                        >
-                          <PlusIcon size={14} />
-                          <span>管理别名</span>
-                        </button>
-                        <button
-                          type="button"
-                          role="menuitem"
-                          className="cd-menu-item"
-                          onClick={() => {
-                            setMenuOpen(false);
-                            setMergeError("");
-                            setMergeTargetId(sameKindTargets[0]?.ref.id ?? "");
-                            setMergeModalOpen(true);
-                          }}
-                        >
-                          <MergeIcon size={14} />
-                          <span>合并至其他实体</span>
-                        </button>
-                        <button
-                          type="button"
-                          role="menuitem"
-                          className="cd-menu-item cd-menu-item--danger"
-                          onClick={() => {
-                            setMenuOpen(false);
-                            setDeleteModalOpen(true);
-                          }}
-                        >
-                          <TrashIcon size={14} />
-                          <span>删除实体</span>
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              {/* Alias strip */}
-              <div className="cd-alias-bar">
-                {(resolvedEntity.aliases ?? []).map((a, idx) => (
-                  <span key={`${a.text}-${idx}`} className="cd-alias-chip">
-                    <span>{a.text}</span>
-                    {a.scope && (
-                      <span style={{ opacity: 0.65 }}>
-                        · {a.scope === "former_name" ? "曾用名" : a.scope}
-                      </span>
-                    )}
-                  </span>
-                ))}
-
-                {addingAlias ? (
-                  <span
-                    style={{
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: 6,
-                    }}
-                  >
-                    <input
-                      type="text"
-                      aria-label="输入新别名"
-                      className="cd-recessed-input"
-                      style={{ width: 140, height: 28, fontSize: 12.5 }}
-                      value={aliasDraft}
-                      onChange={(e) => setAliasDraft(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") void handleAddAlias();
-                        if (e.key === "Escape") setAddingAlias(false);
-                      }}
-                      placeholder="回车添加别名…"
-                      autoFocus
-                    />
-                    <button
-                      type="button"
-                      className="cd-btn cd-btn--sm"
-                      onClick={() => void handleAddAlias()}
-                    >
-                      添加
-                    </button>
-                  </span>
-                ) : (
-                  <button
-                    type="button"
-                    className="cd-alias-chip cd-alias-chip--dashed"
-                    onClick={() => setAddingAlias(true)}
-                  >
-                    + 添加别名
-                  </button>
-                )}
-              </div>
-
-              {/* 4-Tab Segmented Control (#4) */}
-              <div className="cd-segmented" role="tablist" aria-label="档案视图切换">
+              )}
+              <div
+                className="cd-segmented"
+                role="tablist"
+                aria-label="档案视图切换"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  className="cd-segmented-btn"
+                  aria-selected={tab === "profile"}
+                  onClick={() =>
+                    leave(() => {
+                      focusedExchangeRef.current = null;
+                      setTab("profile");
+                      onContextChange(resolvedEntity.ref);
+                    })
+                  }
+                >
+                  档案资料
+                </button>
                 <button
                   type="button"
                   role="tab"
                   aria-selected={tab === "timeline"}
                   className="cd-segmented-btn"
-                  onClick={() => {
-                    focusedExchangeRef.current = null;
-                    setTab("timeline");
-                    onContextChange(resolvedEntity.ref);
-                  }}
+                  onClick={() =>
+                    leave(() => {
+                      focusedExchangeRef.current = null;
+                      setTab("timeline");
+                      onContextChange(resolvedEntity.ref);
+                    })
+                  }
                 >
                   双时间线关系
                 </button>
@@ -1098,7 +868,7 @@ export function OrganizationView({
                   role="tab"
                   aria-selected={tab === "exchanges"}
                   className="cd-segmented-btn cd-tabular"
-                  onClick={() => setTab("exchanges")}
+                  onClick={() => leave(() => setTab("exchanges"))}
                 >
                   交流与证据 ({exchanges.length})
                 </button>
@@ -1107,11 +877,13 @@ export function OrganizationView({
                   role="tab"
                   aria-selected={tab === "commitments"}
                   className="cd-segmented-btn cd-tabular"
-                  onClick={() => {
-                    focusedExchangeRef.current = null;
-                    setTab("commitments");
-                    onContextChange(resolvedEntity.ref);
-                  }}
+                  onClick={() =>
+                    leave(() => {
+                      focusedExchangeRef.current = null;
+                      setTab("commitments");
+                      onContextChange(resolvedEntity.ref);
+                    })
+                  }
                 >
                   双向承诺 ({entityCommitmentCount})
                 </button>
@@ -1120,173 +892,207 @@ export function OrganizationView({
                   role="tab"
                   aria-selected={tab === "documents"}
                   className="cd-segmented-btn cd-tabular"
-                  onClick={() => {
-                    focusedExchangeRef.current = null;
-                    setTab("documents");
-                    onContextChange(resolvedEntity.ref);
-                  }}
+                  onClick={() =>
+                    leave(() => {
+                      focusedExchangeRef.current = null;
+                      setTab("documents");
+                      onContextChange(resolvedEntity.ref);
+                    })
+                  }
                 >
                   关联文档 ({linkedDocuments.length})
                 </button>
               </div>
+              {tab === "profile" && (
+                <ProfileDetails
+                  relations={resolvedEntity.kind === "organization" && (
+                    <OrganizationRelations key={resolvedEntity.ref.id} current={resolvedEntity}
+                      entities={entities} workspace={workspace} refresh={refreshTick}
+                      navigate={(id) => handleSelectEntity(id, undefined, true)} />
+                  )}
+                  entities={entities}
+                  links={links}
+                  selectPerson={(id) => handleSelectEntity(id, resolvedEntity)}
+                  createTeam={() => create("team", resolvedEntity)}
+                  documents={() => leave(() => setTab("documents"))}
+                  entity={resolvedEntity}
+                  mode={mode}
+                  edit={edit}
+                  editor={editor}
+                />
+              )}
             </section>
 
             {/* Tab Content Island */}
-            <section className="cd-island">
-              {tab === "timeline" && (
-                <DualTimelinePanel
-                  entity={resolvedEntity}
-                  entities={entities}
-                  exchanges={exchanges}
-                  workspace={workspace}
-                  refreshTick={refreshTick}
-                  onSelectEntity={handleSelectEntity}
-                  onLocateEvidence={handleLocateEvidence}
-                  onMutated={onMutated}
-                  onToast={onToast}
-                />
-              )}
+            {tab !== "profile" && tab !== "exchanges" && (
+              <section className="cd-island">
+                {tab === "timeline" && (
+                  <DualTimelinePanel
+                    entity={resolvedEntity}
+                    entities={entities}
+                    exchanges={exchanges}
+                    workspace={workspace}
+                    refreshTick={refreshTick}
+                    onSelectEntity={handleSelectEntity}
+                    onLocateEvidence={handleLocateEvidence}
+                    onMutated={onMutated}
+                    onToast={onToast}
+                  />
+                )}
 
-              {tab === "exchanges" && (
-                <ExchangesPanel
-                  entity={resolvedEntity}
-                  entities={entities}
-                  exchanges={exchanges}
-                  workspace={workspace}
-                  eventClient={eventClient}
-                  eventsTick={eventsTick}
-                  initialCompose={params.get("compose") === "exchange"}
-                  highlightAnchor={anchorHighlight}
-                  canRunAgent={canRunAgent}
-                  onSelectEntity={handleSelectEntity}
-                  onFocusExchange={(ex) => {
-                    focusedExchangeRef.current = ex;
-                    onContextChange(ex.ref);
-                  }}
-                  onExtractProposals={onTriggerExtract}
-                  onOpenTimeline={(exchangeId) =>
-                    onNavigate("inbox", {
-                      params: {
-                        tab: "timeline",
-                        subjectType: "exchange",
-                        subjectId: exchangeId,
-                      },
-                    })
-                  }
-                  onMutated={onMutated}
-                  onEventsMutated={onEventsMutated}
-                  onToast={onToast}
-                />
-              )}
+                {tab === "commitments" && (
+                  <CommitmentsPanel
+                    entity={resolvedEntity}
+                    entities={entities}
+                    exchanges={exchanges}
+                    workspace={workspace}
+                    canvasClient={canvasClient}
+                    refreshTick={refreshTick}
+                    highlightCommitment={commitmentHighlight}
+                    onLocateEvidence={handleLocateEvidence}
+                    onNavigate={onNavigate}
+                    onOpenTimeline={(commitmentId) =>
+                      onNavigate("inbox", {
+                        params: {
+                          tab: "timeline",
+                          subjectType: "commitment",
+                          subjectId: commitmentId,
+                        },
+                      })
+                    }
+                    onMutated={onMutated}
+                    onToast={onToast}
+                  />
+                )}
 
-              {tab === "commitments" && (
-                <CommitmentsPanel
-                  entity={resolvedEntity}
-                  entities={entities}
-                  exchanges={exchanges}
-                  workspace={workspace}
-                  canvasClient={canvasClient}
-                  refreshTick={refreshTick}
-                  highlightCommitment={commitmentHighlight}
-                  onLocateEvidence={handleLocateEvidence}
-                  onNavigate={onNavigate}
-                  onOpenTimeline={(commitmentId) =>
-                    onNavigate("inbox", {
-                      params: {
-                        tab: "timeline",
-                        subjectType: "commitment",
-                        subjectId: commitmentId,
-                      },
-                    })
-                  }
-                  onMutated={onMutated}
-                  onToast={onToast}
-                />
-              )}
-
-              {tab === "documents" && (
-                <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                  <div className="cd-island-header">
-                    <span className="cd-hint cd-tabular">
-                      已关联 {linkedDocuments.length} 篇 Markdown 文档
-                    </span>
-                    <button
-                      type="button"
-                      className="cd-btn cd-btn--sm"
-                      onClick={() =>
-                        onNavigate("documents", { params: { new: "1" } })
-                      }
-                    >
-                      新建文档
-                    </button>
-                  </div>
-                  {linkedDocuments.length === 0 ? (
-                    <p className="cd-hint">
-                      尚无关联文档。在文档中通过 @ 引用该实体，或保存会前准备简报后将自动建立双向链接。
-                    </p>
-                  ) : (
-                    linkedDocuments.map((doc) => (
+                {tab === "documents" && (
+                  <div
+                    style={{
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 10,
+                    }}
+                  >
+                    <div className="cd-island-header">
+                      <span className="cd-hint cd-tabular">
+                        已关联 {linkedDocuments.length} 篇 Markdown 文档
+                      </span>
                       <button
-                        key={doc.ref.id}
                         type="button"
-                        className="cd-ws-row"
+                        className="cd-btn cd-btn--sm"
                         onClick={() =>
-                          onNavigate("documents", {
-                            params: { doc: doc.ref.id },
-                          })
+                          onNavigate("documents", { params: { new: "1" } })
                         }
                       >
-                        <span className="cd-ws-row-main">
-                          <span className="cd-ws-row-title">
-                            {doc.title || "未命名文档"}
-                          </span>
-                          <span className="cd-ws-row-sub cd-tabular">
-                            v{doc.ref.revision} ·{" "}
-                            {formatShortDate(doc.recordedAt)}
-                          </span>
-                        </span>
+                        新建文档
                       </button>
-                    ))
-                  )}
-
-                  {linkedWorkItems.length > 0 && (
-                    <div
-                      style={{
-                        display: "flex",
-                        flexDirection: "column",
-                        gap: 8,
-                        marginTop: 8,
-                      }}
-                    >
-                      <span className="cd-hint cd-tabular">
-                        关联工作事项（{linkedWorkItems.length}）
-                      </span>
-                      {linkedWorkItems.map((wi) => (
+                    </div>
+                    {linkedDocuments.length === 0 ? (
+                      <p className="cd-hint">
+                        尚无关联文档。在文档中通过 @
+                        引用该实体，或保存会前准备简报后将自动建立双向链接。
+                      </p>
+                    ) : (
+                      linkedDocuments.map((doc) => (
                         <button
-                          key={wi.ref.id}
+                          key={doc.ref.id}
                           type="button"
-                          className="cd-wi-backlink-row"
+                          className="cd-ws-row"
                           onClick={() =>
-                            onNavigate("workitems", {
-                              params: { item: wi.ref.id },
+                            onNavigate("documents", {
+                              params: { doc: doc.ref.id },
                             })
                           }
                         >
-                          <WorkItemsIcon size={14} />
-                          <span className="cd-wi-backlink-title">{wi.title}</span>
-                          <span
-                            className={`cd-wi-badge ${workItemStatusBadgeClass(wi.status)}`}
-                          >
-                            {labelWorkItemStatus(wi.status)}
+                          <span className="cd-ws-row-main">
+                            <span className="cd-ws-row-title">
+                              {doc.title || "未命名文档"}
+                            </span>
+                            <span className="cd-ws-row-sub cd-tabular">
+                              v{doc.ref.revision} ·{" "}
+                              {formatShortDate(doc.recordedAt)}
+                            </span>
                           </span>
                         </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-            </section>
+                      ))
+                    )}
+
+                    {linkedWorkItems.length > 0 && (
+                      <div
+                        style={{
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: 8,
+                          marginTop: 8,
+                        }}
+                      >
+                        <span className="cd-hint cd-tabular">
+                          关联工作事项（{linkedWorkItems.length}）
+                        </span>
+                        {linkedWorkItems.map((wi) => (
+                          <button
+                            key={wi.ref.id}
+                            type="button"
+                            className="cd-wi-backlink-row"
+                            onClick={() =>
+                              onNavigate("workitems", {
+                                params: { item: wi.ref.id },
+                              })
+                            }
+                          >
+                            <WorkItemsIcon size={14} />
+                            <span className="cd-wi-backlink-title">
+                              {wi.title}
+                            </span>
+                            <span
+                              className={`cd-wi-badge ${workItemStatusBadgeClass(wi.status)}`}
+                            >
+                              {labelWorkItemStatus(wi.status)}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </section>
+            )}
           </>
+        )}
+        {!creatingEntity && tab === "exchanges" && (
+          <section className="cd-island">
+            <ExchangesPanel
+              entity={resolvedEntity}
+              entities={entities}
+              exchanges={exchanges}
+              workspace={workspace}
+              eventClient={eventClient}
+              eventsTick={eventsTick}
+              initialCompose={
+                !resolvedEntity || params.get("compose") === "exchange"
+              }
+              highlightAnchor={anchorHighlight}
+              canRunAgent={canRunAgent}
+              onSelectEntity={handleSelectEntity}
+              onFocusExchange={(ex) => {
+                focusedExchangeRef.current = ex;
+                onContextChange(ex.ref);
+              }}
+              onExtractProposals={onTriggerExtract}
+              onOpenTimeline={(exchangeId) =>
+                onNavigate("inbox", {
+                  params: {
+                    tab: "timeline",
+                    subjectType: "exchange",
+                    subjectId: exchangeId,
+                  },
+                })
+              }
+              onMutated={onMutated}
+              onEventsMutated={onEventsMutated}
+              onToast={onToast}
+            />
+          </section>
         )}
       </div>
 
@@ -1335,7 +1141,8 @@ export function OrganizationView({
             </div>
 
             <div className="cd-tint-box" style={{ fontSize: 13 }}>
-              保留旧 ID 指向目标实体、原别名自动合并、既有文档与交流引用自动解析至目标档案。
+              保留旧 ID
+              指向目标实体、原别名自动合并、既有文档与交流引用自动解析至目标档案。
             </div>
 
             <div className="cd-actions">
@@ -1371,7 +1178,13 @@ export function OrganizationView({
             <h3 id="del-entity-title" className="cd-island-title">
               删除实体「{resolvedEntity.name}」？
             </h3>
-            <p style={{ margin: 0, fontSize: 13.5, color: "var(--cd-text-secondary)" }}>
+            <p
+              style={{
+                margin: 0,
+                fontSize: 13.5,
+                color: "var(--cd-text-secondary)",
+              }}
+            >
               将逻辑删除该实体并同步清理本地全文检索索引与对象链接，已删内容不会在检索中泄露。
             </p>
             <div className="cd-actions">

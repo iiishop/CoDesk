@@ -2,8 +2,10 @@ export function labelEntityKind(kind: string): string {
   switch (kind) {
     case "person":
       return "人物";
+    case "organization":
+      return "组织";
     case "team":
-      return "团队";
+      return "部门团队";
     case "project":
       return "项目";
     case "topic":

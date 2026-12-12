@@ -97,9 +97,10 @@ describe("CoDesk v0.1 Workspace First shell", () => {
       await screen.findByRole("heading", { name: "把资料摆到同一张桌面上", level: 2 }),
     ).toBeInTheDocument();
 
-    await user.click(screen.getByRole("link", { name: /组织与人/ }));
+    await user.click(screen.getByRole("button", { name: "档案库" }));
+    await user.click(screen.getByRole("button", { name: "人物" }));
     expect(
-      await screen.findByRole("heading", { name: "还没有组织与人物档案", level: 2 }),
+      await screen.findByRole("heading", { name: "档案库暂无档案", level: 2 }),
     ).toBeInTheDocument();
 
     await user.click(screen.getByRole("link", { name: /^文档/ }));

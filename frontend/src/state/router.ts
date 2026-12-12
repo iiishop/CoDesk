@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useRef } from "react";
 
 export type AppRoute =
   | "workspace"
@@ -28,7 +28,7 @@ export const APP_ROUTES: readonly RouteMeta[] = [
   { id: "workspace", label: "工作台", hash: "#/workspace" },
   { id: "inbox", label: "收件箱", hash: "#/inbox" },
   { id: "workitems", label: "工作事项", hash: "#/workitems" },
-  { id: "organization", label: "组织与人", hash: "#/organization" },
+  { id: "organization", label: "档案库", hash: "#/organization" },
   { id: "documents", label: "文档", hash: "#/documents" },
   { id: "canvas", label: "画布", hash: "#/canvas" },
   { id: "system", label: "设置", hash: "#/system" },
@@ -87,7 +87,11 @@ export function buildHashUrl(
   return `#/${next}${qs ? `?${qs}` : ""}${anchor}`;
 }
 
+export type NavigationGuard = React.MutableRefObject<
+  ((proceed: () => void) => void) | null
+>;
 export function useHashRoute(): {
+  guard: NavigationGuard;
   route: AppRoute;
   params: URLSearchParams;
   sectionId?: SystemSectionId;
@@ -96,13 +100,30 @@ export function useHashRoute(): {
     options?: NavigateOptions | SystemSectionId,
   ) => void;
 } {
+  const guard: NavigationGuard = useRef(null);
+  const accepted = useRef(window.location.hash);
   const [loc, setLoc] = useState<ParsedHashLocation>(() =>
     parseHashLocation(window.location.hash),
   );
 
   useEffect(() => {
     const onHashChange = () => {
-      const parsed = parseHashLocation(window.location.hash);
+      const hash = window.location.hash;
+      // navigate() already applied this location synchronously.
+      if (hash === accepted.current) return;
+      if (guard.current) {
+        window.history.replaceState(
+          null,
+          "",
+          accepted.current || window.location.pathname + window.location.search,
+        );
+        guard.current(() => {
+          window.location.hash = hash;
+        });
+        return;
+      }
+      accepted.current = hash;
+      const parsed = parseHashLocation(hash);
       setLoc(parsed);
       if (parsed.sectionId) {
         window.requestAnimationFrame(() => {
@@ -123,24 +144,30 @@ export function useHashRoute(): {
       const targetHash = buildHashUrl(next, options);
       const sectionId =
         typeof options === "string" ? options : options?.sectionId;
-      if (window.location.hash !== targetHash) {
-        window.location.hash = targetHash;
-      }
-      setLoc(parseHashLocation(targetHash));
-      if (sectionId) {
-        window.requestAnimationFrame(() => {
-          const target = document.getElementById(sectionId);
-          if (target) {
-            target.scrollIntoView?.({ behavior: "smooth", block: "start" });
-            target.focus?.({ preventScroll: true });
-          }
-        });
-      }
+      const proceed = () => {
+        accepted.current = targetHash;
+        if (window.location.hash !== targetHash) {
+          window.location.hash = targetHash;
+        }
+        setLoc(parseHashLocation(targetHash));
+        if (sectionId) {
+          window.requestAnimationFrame(() => {
+            const target = document.getElementById(sectionId);
+            if (target) {
+              target.scrollIntoView?.({ behavior: "smooth", block: "start" });
+              target.focus?.({ preventScroll: true });
+            }
+          });
+        }
+      };
+      if (guard.current) guard.current(proceed);
+      else proceed();
     },
     [],
   );
 
   return {
+    guard,
     route: loc.route,
     params: loc.params,
     sectionId: loc.sectionId,

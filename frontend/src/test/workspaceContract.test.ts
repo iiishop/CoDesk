@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+import { emptyProfile } from "./profileFixture";
 import { createElement } from "react";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -23,6 +24,7 @@ const person = {
   ref: { ...ref, kind: "entity", id: first.subjectId },
   kind: "person",
   name: "Ada",
+  ...emptyProfile(),
   aliases: null,
   redirectTo: "",
 };
@@ -377,7 +379,7 @@ it.each(enums.entity)(
         onMutated: vi.fn(),
       }),
     );
-    await user.click(screen.getByText("+ 新建实体"));
+    await user.click(screen.getByText("+ 新建人物"));
     const select = screen.getByLabelText("类型") as HTMLSelectElement;
     expect(Array.from(select.options, (o) => o.value).sort()).toEqual(
       [...enums.entity].sort(),

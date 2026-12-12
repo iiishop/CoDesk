@@ -1,3 +1,4 @@
+import { emptyProfile } from "./test/profileFixture";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import jpeg from "jpeg-js";
@@ -664,6 +665,7 @@ describe("CoDesk M2a UI flows: 4 internal captures, #26 highlighter, office shap
       ref: { kind: "entity", id: "ent_ada", revision: 1 },
       kind: "person",
       name: "林清",
+      ...emptyProfile(),
       aliases: null,
       redirectTo: "",
     };
@@ -671,6 +673,7 @@ describe("CoDesk M2a UI flows: 4 internal captures, #26 highlighter, office shap
       ref: { kind: "entity", id: "ent_bob", revision: 1 },
       kind: "person",
       name: "周远",
+      ...emptyProfile(),
       aliases: null,
       redirectTo: "",
     };

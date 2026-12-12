@@ -131,11 +131,14 @@ func (s *Service) DeleteObject(ref Ref) error {
 		}
 		if ref.Kind == "entity" {
 			var used bool
-			err := tx.QueryRowContext(s.ctx, `SELECT EXISTS(SELECT 1 FROM entity WHERE redirect_to=? AND deleted=0
-				UNION ALL SELECT 1 FROM exchange_participant p JOIN exchange e ON e.id=p.exchange_id WHERE p.entity_id=? AND e.deleted=0
-				UNION ALL SELECT 1 FROM claim WHERE deleted=0 AND (subject_id=? OR object_id=? OR project_id=?)
-				UNION ALL SELECT 1 FROM commitment WHERE deleted=0 AND (promisor_id=? OR promisee_id=?))`,
-				ref.ID, ref.ID, ref.ID, ref.ID, ref.ID, ref.ID, ref.ID).Scan(&used)
+			err := tx.QueryRowContext(s.ctx, `SELECT EXISTS(
+                SELECT 1 FROM entity WHERE deleted=0 AND (redirect_to=?1 OR organization_id=?1 OR (id=?1 AND redirect_to IS NOT NULL))
+                UNION ALL SELECT 1 FROM active_organization_relation WHERE source_id=?1 OR target_id=?1
+                UNION ALL SELECT 1 FROM entity_affiliation a JOIN entity e ON e.id=a.entity_id
+                    WHERE (a.organization_id=?1 OR a.department_id=?1) AND e.deleted=0 AND e.redirect_to IS NULL
+				UNION ALL SELECT 1 FROM exchange_participant p JOIN exchange e ON e.id=p.exchange_id WHERE p.entity_id=?1 AND e.deleted=0
+				UNION ALL SELECT 1 FROM claim WHERE deleted=0 AND (subject_id=?1 OR object_id=?1 OR project_id=?1)
+				UNION ALL SELECT 1 FROM commitment WHERE deleted=0 AND (promisor_id=?1 OR promisee_id=?1))`, ref.ID).Scan(&used)
 			if err != nil {
 				return err
 			}

@@ -1,3 +1,4 @@
+import { emptyProfile } from "./test/profileFixture";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -92,6 +93,7 @@ describe("M3 strict contract mock parity with Go backend", () => {
           ref: { kind: "entity", id: "p_alice", revision: 1 },
           kind: "person",
           name: "林知遥",
+          ...emptyProfile(),
           aliases: [],
           redirectTo: "",
         },
@@ -354,6 +356,7 @@ describe("CoDesk M3 Work Items & Multica UI", () => {
           ref: { kind: "entity", id: "p_1", revision: 1 },
           kind: "person",
           name: "林知遥",
+          ...emptyProfile(),
           aliases: [],
           redirectTo: "",
         },

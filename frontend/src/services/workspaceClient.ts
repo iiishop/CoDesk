@@ -36,6 +36,7 @@ import type {
   DocumentSummary,
   EmbedRequest,
   Entity,
+  OrganizationRelation, OrganizationRelationDraft,
   EntityDraft,
   EntryRow,
   Evidence,
@@ -67,6 +68,10 @@ export interface WorkspaceClient {
   listEntities(kind: string): Promise<Entity[]>;
   resolveEntity(id: string): Promise<Entity>;
   saveEntity(draft: EntityDraft): Promise<Entity>;
+  listOrganizationRelations(id: string): Promise<OrganizationRelation[]>;
+  organizationRelationHistory(id: string): Promise<OrganizationRelation[]>;
+  saveOrganizationRelation(draft: OrganizationRelationDraft): Promise<OrganizationRelation>;
+  endOrganizationRelation(id: string, revision: number): Promise<OrganizationRelation>;
   mergeEntities(source: Ref, target: Ref): Promise<Entity>;
 
   // Exchanges & evidence
@@ -194,6 +199,7 @@ export interface ClassifiedAgentError {
 export function classifyAgentError(err: unknown): ClassifiedAgentError {
   const raw = errorMessage(err).trim();
   const lower = raw.toLowerCase();
+  if (lower.includes("invalid_reference:")) return { message: "引用已失效。请移除后重新选择。", showSettings: false, needsReconcile: false, isCancelled: false };
 
   if (/cancel|abort/i.test(raw)) {
     return {
@@ -561,6 +567,10 @@ export const wailsWorkspaceClient: WorkspaceClient = {
   listEntities: async (kind) => (await ServiceApi.ListEntities(kind)) ?? [],
   resolveEntity: (id) => ServiceApi.ResolveEntity(id),
   saveEntity: (draft) => ServiceApi.SaveEntity(draft),
+  listOrganizationRelations: async (id) => (await ServiceApi.ListOrganizationRelations(id)) ?? [],
+  organizationRelationHistory: async (id) => (await ServiceApi.OrganizationRelationHistory(id)) ?? [],
+  saveOrganizationRelation: (draft) => ServiceApi.SaveOrganizationRelation(draft),
+  endOrganizationRelation: (id, revision) => ServiceApi.EndOrganizationRelation(id, revision),
   mergeEntities: (source, target) => ServiceApi.MergeEntities(source, target),
 
   listExchanges: async (personId) =>

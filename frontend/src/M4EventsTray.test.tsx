@@ -1,3 +1,4 @@
+import { emptyProfile } from "./test/profileFixture";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Events } from "@wailsio/runtime";
@@ -386,7 +387,7 @@ describe("M4 Inbox, Recovery Digest, Event Timeline & Progressive Disclosure", (
 
     // Sidebar badge shows unread count (2 top-level unread items), topbar has NO 5th pill
     const nav = await screen.findByRole("navigation", { name: "主导航" });
-    expect(within(nav).getByLabelText("2 条未读提醒")).toHaveTextContent("2");
+    expect(await within(nav).findByLabelText("2 条未读提醒")).toHaveTextContent("2");
     const statusStrip = screen.getByLabelText("系统状态摘要");
     expect(within(statusStrip).queryByText(/托盘|提醒|通知/)).not.toBeInTheDocument();
 
@@ -460,6 +461,7 @@ describe("M4 Inbox, Recovery Digest, Event Timeline & Progressive Disclosure", (
           ref: { kind: "entity", id: "p-1", revision: 1 },
           kind: "person",
           name: "林澜",
+          ...emptyProfile(),
           aliases: null,
           redirectTo: "",
         },
@@ -467,6 +469,7 @@ describe("M4 Inbox, Recovery Digest, Event Timeline & Progressive Disclosure", (
           ref: { kind: "entity", id: "p-2", revision: 1 },
           kind: "person",
           name: "陈默",
+          ...emptyProfile(),
           aliases: null,
           redirectTo: "",
         },
@@ -568,7 +571,7 @@ describe("M4 Inbox, Recovery Digest, Event Timeline & Progressive Disclosure", (
     expect(screen.queryByRole("button", { name: /测试通知|发送通知/ })).not.toBeInTheDocument();
 
     // Tray unavailable: resident toggle disabled, raw diagnostic hidden until clicked
-    const residentToggle = screen.getByLabelText("关闭主窗口时驻留系统托盘");
+    const residentToggle = await screen.findByLabelText("关闭主窗口时驻留系统托盘");
     expect(residentToggle).toBeDisabled();
     expect(screen.queryByText("tray=unavailable")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "查看诊断信息" }));
