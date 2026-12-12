@@ -406,4 +406,171 @@ describe("DEA-727 v0.1.1 frontend hotfix regressions", () => {
     });
     expect(onDismiss).not.toHaveBeenCalled();
   });
+
+  it("prevents stale loadAll, save readback, or out-of-order codesk:tray reads from overwriting newer tray channels (ready/lost)", async () => {
+    const user = userEvent.setup();
+    const mockEvents = createMockEventClient({
+      channels: { tray: "unavailable", native: "off" },
+    });
+
+    // 1) Initial loadAll race: channels() resolves unavailable early while getSettings() is delayed;
+    //    meanwhile codesk:tray broadcasts ready. Resolving initial loadAll must not overwrite ready.
+    let releaseInitialSettings!: () => void;
+    const initialSettingsGate = new Promise<void>((resolve) => {
+      releaseInitialSettings = resolve;
+    });
+    const baseGetSettings = mockEvents.client.getSettings;
+    let getSettingsCall = 0;
+    let releaseSaveReadbackSettings: (() => void) | null = null;
+    mockEvents.client.getSettings = vi.fn(async () => {
+      getSettingsCall += 1;
+      if (getSettingsCall === 1) {
+        await initialSettingsGate;
+      } else if (releaseSaveReadbackSettings === null && getSettingsCall === 2) {
+        await new Promise<void>((resolve) => {
+          releaseSaveReadbackSettings = resolve;
+        });
+      }
+      return baseGetSettings();
+    });
+
+    const { client } = createDesktopClient(createStatus());
+    const { client: wsClient } = createMockWorkspaceClient();
+    const { client: cvClient } = createMockCanvasClient();
+
+    render(
+      <App
+        client={client}
+        workspaceClient={wsClient}
+        canvasClient={cvClient}
+        eventClient={mockEvents.client}
+        activePollMs={60_000}
+        idlePollMs={60_000}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(mockEvents.client.channels).toHaveBeenCalledTimes(2);
+    });
+
+    // Tray becomes ready while initial loadAll is still waiting on getSettings()
+    mockEvents.setChannelsState({ tray: "ready" });
+    act(() => {
+      mockEvents.emitTray();
+    });
+    await waitFor(() => {
+      expect(mockEvents.client.channels).toHaveBeenCalledTimes(3);
+    });
+
+    // Release delayed initial loadAll -> must keep ready, not revert to unavailable
+    releaseInitialSettings();
+    const residentToggle = await screen.findByLabelText("关闭主窗口时驻留系统托盘");
+    expect(residentToggle).not.toBeDisabled();
+    expect(screen.queryByText(/当前环境不支持系统托盘/)).not.toBeInTheDocument();
+
+    // 2) Save readback race (ready -> lost) + duplicate out-of-order codesk:tray events
+    let releaseSlowTrayRead!: () => void;
+    const slowTrayReadGate = new Promise<void>((resolve) => {
+      releaseSlowTrayRead = resolve;
+    });
+    const baseChannels = mockEvents.client.channels;
+    let slowNextTrayRead = false;
+    mockEvents.client.channels = vi.fn(async () => {
+      if (slowNextTrayRead) {
+        slowNextTrayRead = false;
+        await slowTrayReadGate;
+        return { tray: "ready", native: "off" };
+      }
+      return baseChannels();
+    });
+
+    // Toggle quiet hours to trigger saveSettings + delayed readback getSettings (call #2)
+    await user.click(screen.getByLabelText("启用静默时段"));
+    await waitFor(() => {
+      expect(releaseSaveReadbackSettings).not.toBeNull();
+    });
+
+    // Emit duplicate codesk:tray events while save readback is pending:
+    // first read is slow (stale ready), second read is fast (lost -> unavailable)
+    slowNextTrayRead = true;
+    act(() => {
+      mockEvents.emitTray();
+    });
+    mockEvents.setChannelsState({ tray: "unavailable" });
+    act(() => {
+      mockEvents.emitTray();
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText(/当前环境不支持系统托盘/)).toBeInTheDocument();
+      expect(residentToggle).toBeDisabled();
+    });
+
+    // Release both slow duplicate tray read and delayed save readback -> must stay unavailable
+    releaseSlowTrayRead();
+    releaseSaveReadbackSettings!();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.getByText(/当前环境不支持系统托盘/)).toBeInTheDocument();
+    expect(residentToggle).toBeDisabled();
+  });
+
+  it("resets hover state when closing the last toast while hovered so subsequent toasts auto-dismiss, while keeping non-empty hover pause", () => {
+    vi.useFakeTimers();
+    const onDismiss = vi.fn();
+    const lastToast: ToastMessage = { id: "t-last", title: "最后一条", tone: "ok" };
+
+    const { rerender } = render(
+      <ToastStack toasts={[lastToast]} onDismiss={onDismiss} />,
+    );
+
+    const list = screen.getByLabelText("系统状态通知").querySelector(".cd-toast-list")!;
+    fireEvent.mouseEnter(list);
+    fireEvent.click(screen.getByRole("button", { name: "关闭通知" }));
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+    expect(onDismiss).toHaveBeenCalledWith("t-last");
+
+    // Empty list unmounts .cd-toast-list without mouseLeave
+    rerender(<ToastStack toasts={[]} onDismiss={onDismiss} />);
+
+    // Next toast arrives without any mouse movement -> must auto-dismiss on schedule
+    const nextToast: ToastMessage = { id: "t-next", title: "新成功通知", tone: "ok" };
+    rerender(<ToastStack toasts={[nextToast]} onDismiss={onDismiss} />);
+    act(() => {
+      vi.advanceTimersByTime(TOAST_DURATION_MS.ok);
+    });
+    expect(onDismiss).toHaveBeenCalledTimes(2);
+    expect(onDismiss).toHaveBeenLastCalledWith("t-next");
+
+    // Non-empty list: closing one toast while hovered keeps remaining toast paused until mouseLeave
+    onDismiss.mockClear();
+    const first: ToastMessage = { id: "t-1", title: "通知 1", tone: "ok" };
+    const second: ToastMessage = { id: "t-2", title: "通知 2", tone: "ok" };
+    rerender(<ToastStack toasts={[first, second]} onDismiss={onDismiss} />);
+    const nonEmptyList = screen.getByLabelText("系统状态通知").querySelector(".cd-toast-list")!;
+    act(() => {
+      vi.advanceTimersByTime(1500);
+    });
+    fireEvent.mouseEnter(nonEmptyList);
+    fireEvent.click(screen.getAllByRole("button", { name: "关闭通知" })[0]);
+    expect(onDismiss).toHaveBeenCalledWith("t-1");
+    rerender(<ToastStack toasts={[second]} onDismiss={onDismiss} />);
+
+    act(() => {
+      vi.advanceTimersByTime(10_000);
+    });
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+
+    fireEvent.mouseLeave(nonEmptyList);
+    act(() => {
+      vi.advanceTimersByTime(TOAST_DURATION_MS.ok - 1500 - 1);
+    });
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(onDismiss).toHaveBeenCalledTimes(2);
+    expect(onDismiss).toHaveBeenLastCalledWith("t-2");
+  });
 });

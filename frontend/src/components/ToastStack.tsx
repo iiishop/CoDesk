@@ -71,6 +71,13 @@ export function ToastStack({ toasts, onDismiss }: ToastStackProps) {
 
   const visible = toasts.slice(0, 3);
   const visibleIdsKey = visible.map((item) => item.id).join("\0");
+  const effectiveHovered = hovered && visible.length > 0;
+
+  useEffect(() => {
+    if (visible.length === 0 && hovered) {
+      setHovered(false);
+    }
+  }, [visible.length, hovered]);
 
   useEffect(() => {
     const timers = timersRef.current;
@@ -85,7 +92,7 @@ export function ToastStack({ toasts, onDismiss }: ToastStackProps) {
       }
     });
 
-    if (hovered) {
+    if (effectiveHovered) {
       const now = Date.now();
       timers.forEach((entry) => {
         if (entry.handle !== undefined) {
@@ -116,7 +123,7 @@ export function ToastStack({ toasts, onDismiss }: ToastStackProps) {
         }, delay);
       }
     }
-  }, [visibleIdsKey, hovered]);
+  }, [visibleIdsKey, effectiveHovered]);
 
   useEffect(() => {
     const timers = timersRef.current;

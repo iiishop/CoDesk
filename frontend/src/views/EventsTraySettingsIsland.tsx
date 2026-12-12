@@ -120,10 +120,16 @@ export function EventsTraySettingsIsland({
     }
   }, []);
 
+  const applyChannelsIfLatest = useCallback((seq: number, ch: Channels) => {
+    if (!mountedRef.current || seq !== channelsSeqRef.current) return;
+    setChannels(ch);
+  }, []);
+
   const loadAll = useCallback(async () => {
     const myReadSeq = ++readSeqRef.current;
     const startWriteEpoch = writeEpochRef.current;
     const startedWhileWriting = pendingWritesRef.current > 0;
+    const myChannelsSeq = startedWhileWriting ? -1 : ++channelsSeqRef.current;
     const isFreshRead = () =>
       mountedRef.current &&
       !startedWhileWriting &&
@@ -145,8 +151,7 @@ export function EventsTraySettingsIsland({
       latestSettingsRef.current = s;
       settingsSyncStaleRef.current = false;
       setSettings(s);
-      channelsSeqRef.current += 1;
-      setChannels(ch);
+      applyChannelsIfLatest(myChannelsSeq, ch);
       setHasExternalSources(
         events.some((ev) => ev.providerId !== "" && ev.providerId !== "local"),
       );
@@ -171,18 +176,17 @@ export function EventsTraySettingsIsland({
         setLoading(false);
       }
     }
-  }, [eventClient]);
+  }, [eventClient, applyChannelsIfLatest]);
 
   const refreshChannels = useCallback(async () => {
     const seq = ++channelsSeqRef.current;
     try {
       const ch = await eventClient.channels();
-      if (!mountedRef.current || seq !== channelsSeqRef.current) return;
-      setChannels(ch);
+      applyChannelsIfLatest(seq, ch);
     } catch {
       // Keep last known channel snapshot on transient refresh failure.
     }
-  }, [eventClient]);
+  }, [eventClient, applyChannelsIfLatest]);
 
   useEffect(() => {
     void loadAll();
@@ -240,6 +244,7 @@ export function EventsTraySettingsIsland({
             setSettings(next);
           }
           try {
+            const myChannelsSeq = ++channelsSeqRef.current;
             const [freshSettings, freshChannels] = await Promise.all([
               eventClient.getSettings(),
               eventClient.channels(),
@@ -249,8 +254,7 @@ export function EventsTraySettingsIsland({
             if (!mountedRef.current) return;
             setLoadError("");
             setSettings(freshSettings);
-            channelsSeqRef.current += 1;
-            setChannels(freshChannels);
+            applyChannelsIfLatest(myChannelsSeq, freshChannels);
             onEventsMutated();
             if (options?.onDone) {
               options.onDone({ saved: freshSettings, channels: freshChannels });
@@ -277,7 +281,7 @@ export function EventsTraySettingsIsland({
       });
       return task;
     },
-    [eventClient, onEventsMutated, onToast],
+    [eventClient, applyChannelsIfLatest, onEventsMutated, onToast],
   );
 
   const quietEnabled = Boolean(
