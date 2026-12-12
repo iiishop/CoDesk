@@ -300,7 +300,7 @@ func (s *Service) RecordHistory(id string) (out []string, err error) {
 func (s *Service) undo(tx *sql.Tx, b Batch, review *Batch) (Batch, error) {
 	type delta struct {
 		event, item, kind, id, inverse string
-		rev                            int64
+		appliedRev, rev                int64
 	}
 	var compensation bool
 	if e := tx.QueryRow("SELECT caused_by IS NOT NULL FROM proposal_batch WHERE id=?", b.ID).Scan(&compensation); e != nil {
@@ -314,7 +314,7 @@ func (s *Service) undo(tx *sql.Tx, b Batch, review *Batch) (Batch, error) {
 		return b, e
 	}
 	changes, e := collect(rows, func(r *sql.Rows) (d delta, e error) {
-		e = r.Scan(&d.event, &d.item, &d.kind, &d.id, &d.inverse, &d.rev)
+		e = r.Scan(&d.event, &d.item, &d.kind, &d.id, &d.inverse, &d.appliedRev)
 		return
 	})
 	if e != nil {
@@ -323,7 +323,8 @@ func (s *Service) undo(tx *sql.Tx, b Batch, review *Batch) (Batch, error) {
 	if review != nil && len(review.Items) != len(changes) {
 		return b, ErrConflict
 	}
-	if _, ok := captureSource(b); ok && len(changes) > 0 {
+	_, capture := captureSource(b)
+	if capture && len(changes) > 0 {
 		b.BlockedBy, e = captureDependencies(tx, changes[0].event)
 		if e != nil {
 			return b, e
@@ -377,19 +378,25 @@ func (s *Service) undo(tx *sql.Tx, b Batch, review *Batch) (Batch, error) {
 			dependency = dependency || e == nil && !released[occupant]
 			released[d.id] = true
 		}
+		d.rev = rev
 		if review != nil {
 			item := review.Items[idx]
-			if deleted || dependency || item.ID != d.item || item.Title != d.id || item.Base != rev || item.Current != current || item.Body != d.inverse || item.Type != d.kind || rev != d.rev && d.kind != "entry" {
+			if deleted || dependency || item.Kind != "compensation" || item.ID != d.item || item.Title != d.id ||
+				item.Base != rev || item.Current != current || item.Body != d.inverse || item.Type != d.kind {
 				return b, ErrConflict
 			}
-			if rev != d.rev {
+			if rev != d.appliedRev {
+				// Only a reviewed, complete snapshot can replace a newer manual edit.
+				allowed := d.kind == "entry" || capture && matchesCaptureHead(Ref{d.kind, d.id, rev}, current)
+				if rev < d.appliedRev || !allowed {
+					return b, ErrConflict
+				}
 				if _, e = tx.Exec("INSERT INTO object_version VALUES(?,?,?,?,?,'manual',unixepoch(),?,?)", d.kind, d.id, rev, review.ID, d.item, current, sum([]byte(current))); e != nil {
 					return b, e
 				}
-				d.rev = rev
 			}
 		} else {
-			modified = modified || rev != d.rev || deleted
+			modified = modified || rev != d.appliedRev || deleted
 			needsReview = needsReview || modified || dependency
 			reason := ""
 			if dependency {
@@ -444,7 +451,7 @@ func (s *Service) undo(tx *sql.Tx, b Batch, review *Batch) (Batch, error) {
 		snapshot := `{"deleted":true}`
 		switch d.kind {
 		case "entity", "exchange", "document", "claim", "commitment":
-			e = s.restoreCore(tx, Ref{d.kind, d.id, d.rev}, d.inverse)
+			e = s.restoreCore(tx, Ref{d.kind, d.id, d.rev}, d.appliedRev, d.inverse)
 			if d.inverse != "{}" {
 				snapshot = d.inverse
 			}

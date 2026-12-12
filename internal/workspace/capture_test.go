@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -499,5 +500,180 @@ func TestCaptureNoFalsePromise(t *testing.T) {
  {"id":"p","kind":"commitment","title":"发送","body":"周五发给李梅","promisorId":"@a","promiseeId":"@b"}]}}`))
 	if e == nil || len(c.items) != 0 {
 		t.Fatal("negated promise staged")
+	}
+}
+
+func prepareCompensation(t *testing.T, s *Service, mode string) (Batch, Review, Ref) {
+	t.Helper()
+	if mode == "reuse" {
+		_, err := s.SaveEntity(EntityDraft{Kind: "person", Name: "孙逸超", Bio: "采纳前简介", Tags: []string{"保留"}})
+		must(t, err)
+	}
+	b := captureBatch(t, s, interview, proposal)
+	if mode == "document" {
+		var err error
+		b, err = s.EditBatch(BatchEdit{Operation: "switch", ID: b.ID, Rev: b.Rev, Digest: b.Digest, Item: "original", Title: "面试", Body: interview, Carrier: "document"})
+		must(t, err)
+	}
+	b = reviewCapture(t, s, b, "apply")
+	key := "original"
+	var edited Ref
+	switch mode {
+	case "document":
+		d, err := s.SaveDocument(DocumentDraft{Ref: b.Applied[key], Title: "人工改动", Markdown: interview})
+		must(t, err)
+		edited = d.Ref
+	case "exchange":
+		x, err := s.SaveExchange(ExchangeDraft{Ref: b.Applied[key], Title: "人工改动", Body: interview, Participants: []string{b.Applied["person"].ID}})
+		must(t, err)
+		edited = x.Ref
+	case "person", "reuse":
+		key = "person"
+		p, err := s.ResolveEntity(b.Applied[key].ID)
+		must(t, err)
+		p.Bio = "人工改动"
+		p, err = s.SaveEntity(p.EntityDraft)
+		must(t, err)
+		edited = p.Ref
+	default:
+		t.Fatal(mode)
+	}
+	b = reviewCapture(t, s, b, "revert")
+	if b.State != "applied" || b.Compensation == "" || len(b.BlockedBy) != 0 {
+		t.Fatal(b.State, b.Compensation, b.BlockedBy)
+	}
+	d, err := s.ShowBatch(b.Compensation)
+	must(t, err)
+	preview := d.Restores[key]
+	if d.State != "draft" || !preview.Modified || preview.Stale || !strings.Contains(preview.Current, "人工改动") {
+		t.Fatal(d.State, preview)
+	}
+	d, err = s.Stage("proposal submit", StageRequest{Task: d.Task, ID: d.ID, Rev: d.Rev, Operation: "submit-compensation"})
+	must(t, err)
+	if d.State != "pending" {
+		t.Fatal(d.State)
+	}
+	return b, Review{ID: d.ID, Rev: d.Rev, Digest: d.Digest, Action: "apply", Operation: "confirm-compensation"}, edited
+}
+
+func compensationCount(t *testing.T, s *Service, want int, query string, args ...any) {
+	t.Helper()
+	var n int
+	must(t, s.db.QueryRow(query, args...).Scan(&n))
+	if n != want {
+		t.Fatalf("%s: got %d, want %d", query, n, want)
+	}
+}
+
+func TestCaptureCompensation(t *testing.T) {
+	for _, mode := range []string{"exchange", "document", "person", "reuse"} {
+		t.Run(mode, func(t *testing.T) {
+			s := testWorkspace(t)
+			b, q, edited := prepareCompensation(t, s, mode)
+			out, err := s.ReviewBatch(q)
+			must(t, err)
+			replay, err := s.ReviewBatch(q)
+			must(t, err)
+			originalJSON, err := json.Marshal(out)
+			must(t, err)
+			replayJSON, err := json.Marshal(replay)
+			must(t, err)
+			if string(originalJSON) != string(replayJSON) || out.State != "applied" {
+				t.Fatal(out.State, replay.State)
+			}
+			q.Operation = "duplicate-confirmation"
+			if _, err = s.ReviewBatch(q); !errors.Is(err, ErrConflict) {
+				t.Fatal("duplicate approval", err)
+			}
+			orig, err := s.ShowBatch(b.ID)
+			must(t, err)
+			if orig.State != "reverted" {
+				t.Fatal(orig.State)
+			}
+			compensationCount(t, s, 1, "SELECT count(*) FROM local_event WHERE subject_id=? AND outcome='reverted'", b.ID)
+			compensationCount(t, s, 1, "SELECT count(*) FROM local_event WHERE subject_id=? AND outcome='applied'", out.ID)
+			compensationCount(t, s, 1, "SELECT count(*) FROM object_version WHERE object=? AND rev=? AND actor='manual' AND instr(snapshot,'人工改动')>0", edited.ID, edited.Revision)
+			compensationCount(t, s, 1, "SELECT count(*) FROM change_set WHERE object=? AND from_rev=? AND to_rev=? AND caused_by IS NOT NULL AND instr(inverse,'人工改动')>0", edited.ID, edited.Revision, edited.Revision+1)
+			compensationCount(t, s, 0, "SELECT count(*) FROM object_link")
+			compensationCount(t, s, 0, "SELECT count(*) FROM claim WHERE deleted=0")
+			remaining := 0
+			if mode == "reuse" {
+				remaining = 1
+				p, err := s.ResolveEntity(edited.ID)
+				must(t, err)
+				if p.Ref.Revision != edited.Revision+1 || p.Bio != "采纳前简介" || len(p.Affiliations) != 0 || !reflect.DeepEqual(p.Tags, []string{"保留"}) {
+					t.Fatal(p)
+				}
+				hits, err := s.Search("采纳前简介")
+				must(t, err)
+				if len(hits) != 1 || hits[0].Ref != p.Ref {
+					t.Fatal(hits)
+				}
+			}
+			for _, table := range []string{"search_projection", "business_fts", "business_pair"} {
+				compensationCount(t, s, remaining, "SELECT count(*) FROM "+table)
+			}
+			hits, err := s.Search("人工改动")
+			must(t, err)
+			if len(hits) != 0 {
+				t.Fatal(hits)
+			}
+		})
+	}
+}
+
+func TestCaptureCompensationRejected(t *testing.T) {
+	for _, mode := range []string{"edited-again", "deleted", "reference", "late-failure"} {
+		t.Run(mode, func(t *testing.T) {
+			s := testWorkspace(t)
+			b, q, edited := prepareCompensation(t, s, "exchange")
+			switch mode {
+			case "edited-again":
+				_, err := s.SaveExchange(ExchangeDraft{Ref: edited, Title: "二次改动", Participants: []string{b.Applied["person"].ID}})
+				must(t, err)
+			case "deleted":
+				must(t, s.DeleteObject(edited))
+			case "reference":
+				_, err := s.SaveExchange(ExchangeDraft{Title: "后续交流", Participants: []string{b.Applied["person"].ID}})
+				must(t, err)
+			case "late-failure":
+				_, err := s.db.Exec("CREATE TRIGGER stop_compensation BEFORE UPDATE OF deleted ON entity BEGIN SELECT RAISE(ABORT,'late compensation failure'); END")
+				must(t, err)
+			}
+			snapshot := func() string {
+				var state string
+				must(t, s.db.QueryRow(`SELECT json_array(
+ (SELECT json_group_array(json_array(kind,id,head_rev,deleted)) FROM object_ref),
+ (SELECT json_group_array(json_array(id,title,body)) FROM business_fts),
+ (SELECT count(*) FROM business_pair),(SELECT count(*) FROM object_link),
+ (SELECT count(*) FROM change_set),(SELECT count(*) FROM local_event),
+ (SELECT count(*) FROM event_trace),(SELECT count(*) FROM object_version),
+ (SELECT count(*) FROM command_receipt),
+ (SELECT json_group_array(json_array(id,state,rev)) FROM proposal_batch),
+ (SELECT json_group_array(decision) FROM proposal_item))`).Scan(&state))
+				return state
+			}
+			before := snapshot()
+			_, err := s.ReviewBatch(q)
+			if mode == "late-failure" {
+				if err == nil || !strings.Contains(err.Error(), "late compensation failure") {
+					t.Fatal(err)
+				}
+			} else if !errors.Is(err, ErrConflict) {
+				t.Fatal("expected conflict", err)
+			}
+			if snapshot() != before {
+				t.Fatal("partial compensation")
+			}
+			if mode == "late-failure" {
+				_, err = s.db.Exec("DROP TRIGGER stop_compensation")
+				must(t, err)
+				result, err := s.ReviewBatch(q)
+				must(t, err)
+				if result.State != "applied" {
+					t.Fatal(result.State)
+				}
+			}
+		})
 	}
 }

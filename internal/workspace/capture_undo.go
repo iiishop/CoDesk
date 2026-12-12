@@ -36,7 +36,23 @@ func captureDependencies(tx *sql.Tx, event string) ([]Ref, error) {
 	return collect(rows, func(r *sql.Rows) (v Ref, e error) { e = r.Scan(&v.Kind, &v.ID, &v.Revision); return })
 }
 
-func (s *Service) restoreCore(tx *sql.Tx, r Ref, inverse string) error {
+func matchesCaptureHead(head Ref, current string) bool {
+	switch head.Kind {
+	case "entity", "exchange", "document", "commitment":
+		// A merged profile can resolve to another ID. Never undo that redirect.
+		var snapshot struct {
+			Ref Ref `json:"ref"`
+		}
+		return json.Unmarshal([]byte(current), &snapshot) == nil && snapshot.Ref == head
+	}
+	return false
+}
+
+// The inverse belongs to the original change. The write targets the checked head.
+func (s *Service) restoreCore(tx *sql.Tx, r Ref, appliedRev int64, inverse string) error {
+	if (inverse == "{}") != (appliedRev == 1) {
+		return ErrConflict
+	}
 	if inverse != "{}" {
 		switch r.Kind {
 		case "entity":
@@ -44,7 +60,7 @@ func (s *Service) restoreCore(tx *sql.Tx, r Ref, inverse string) error {
 			if err := json.Unmarshal([]byte(inverse), &old); err != nil {
 				return err
 			}
-			if old.Ref.ID != r.ID || old.Ref.Revision+1 != r.Revision {
+			if old.Ref.Kind != r.Kind || old.Ref.ID != r.ID || old.Ref.Revision+1 != appliedRev {
 				return ErrConflict
 			}
 			old.Ref = r
