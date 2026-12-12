@@ -8,19 +8,36 @@ import type {
   Ref,
 } from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
 import {
+  BUILTIN_WIDGET_PRESETS,
+  validateWidgetTree,
+  type WidgetQueryId,
+} from "../canvas/widgetTypes";
+import {
   base64ToBytes,
   bytesToBase64,
   CANVAS_MAX_IMAGE_BYTES,
   CANVAS_MAX_IMAGE_DIM,
   CANVAS_MAX_IMAGE_PIXELS,
   CANVAS_STROKE_ALGORITHM,
+  type Action,
+  type Answer,
   type Asset,
   type Board,
   type Box,
   type CanvasClient,
   type CanvasElement,
   type Command,
+  type Difference,
+  type Hit,
+  type Placement,
+  type Point,
+  type Preview,
+  type Row,
+  type Selection,
+  type Snapshot,
+  type Subscription,
   type Summary,
+  type WidgetVersion,
 } from "../services/canvasClient";
 
 const KEY_RE = /^[a-zA-Z0-9_-]{1,128}$/;
@@ -186,12 +203,24 @@ function canonicalEnd(e: { nodeId?: string; portId?: string; x: number; y: numbe
 
 function canonicalElement(e: CanvasElement): Record<string, unknown> {
   // Matches Go's internal/canvas/types.go Element JSON field order & omitempty tags.
-  const out: Record<string, unknown> = {
-    id: e.id,
-    kind: e.kind,
-    bounds: { x: e.bounds.x, y: e.bounds.y, w: e.bounds.w, h: e.bounds.h },
-    z: e.z,
-  };
+  const out: Record<string, unknown> = {};
+  if (e.anchor) {
+    out.anchor = {
+      frameId: e.anchor.frameId,
+      ref: {
+        kind: e.anchor.ref.kind,
+        id: e.anchor.ref.id,
+        revision: e.anchor.ref.revision,
+      },
+      elementKey: e.anchor.elementKey,
+      region: { ...e.anchor.region },
+    };
+  }
+  if (e.widgetRev) out.widgetRev = e.widgetRev;
+  out.id = e.id;
+  out.kind = e.kind;
+  out.bounds = { x: e.bounds.x, y: e.bounds.y, w: e.bounds.w, h: e.bounds.h };
+  out.z = e.z;
   if (e.parentId) out.parentId = e.parentId;
   if (e.label) out.label = e.label;
   if (e.token) out.token = e.token;
@@ -496,11 +525,25 @@ async function decodeImageFull(bytes: Uint8Array): Promise<{
   throw new Error("expected PNG or JPEG within canvas image budget");
 }
 
+export interface MockAgentConfig {
+  state?: "ready" | "needs_model" | "needs_runtime";
+  model?: string;
+  provider?: string;
+  baseUrl?: string;
+  vision?: boolean;
+}
+
 export interface MockCanvasSourceProvider {
   entities?: Entity[];
   documents?: WorkspaceDocument[];
   commitments?: Commitment[];
   workItems?: WorkItem[];
+  agent?: MockAgentConfig;
+  onAsk?: (
+    q: Selection,
+    keys: string[],
+    preview: Preview,
+  ) => Answer | Promise<Answer>;
 }
 
 interface StoredAsset extends Asset {
@@ -542,6 +585,225 @@ export function createMockCanvasClient(
   let uploadTotal = 0;
   let uploadBuf: Uint8Array[] = [];
   let uploadReceived = 0;
+
+  // M2b session, turns, widget history, live subscriptions & action proposals
+  const agentConfig: MockAgentConfig = { ...(sources.agent ?? {}) };
+  let activeBoard = "";
+  let activeEpoch = "";
+  let epochSeq = 0;
+  const turns = new Map<
+    string,
+    {
+      q: Selection;
+      frame: CanvasElement | null;
+      preview: Preview;
+      until: number;
+      used: boolean;
+      result: CanvasElement[];
+    }
+  >();
+  const widgetHistoryStore = new Map<string, WidgetVersion[]>();
+  interface StoredLease {
+    q: Subscription;
+    current: Snapshot;
+    until: number;
+  }
+  const subscriptions = new Map<string, StoredLease>();
+  const proposals = new Map<
+    string,
+    { action: Action; diff: Difference; until: number }
+  >();
+  const actionReceiptsByReq = new Set<string>();
+  const actionReceiptsByTicket = new Map<string, string>();
+  const widgetListeners = new Set<(snap: Snapshot) => void>();
+
+  function dropSubscription(id: string): void {
+    subscriptions.delete(id);
+    for (const [k, p] of proposals.entries()) {
+      if (p.action.subscriptionId === id) {
+        proposals.delete(k);
+      }
+    }
+  }
+
+  function evaluateQuery(queryId: WidgetQueryId): Row[] {
+    const out: Row[] = [];
+    switch (queryId) {
+      case "openWork":
+        for (const w of sources.workItems ?? []) {
+          if (w.status !== "done" && w.status !== "cancelled") {
+            out.push({
+              ref: { ...w.ref },
+              title: w.title,
+              status: w.status,
+            });
+          }
+        }
+        break;
+      case "people":
+        for (const e of sources.entities ?? []) {
+          if (!e.redirectTo) {
+            out.push({
+              ref: { ...e.ref },
+              title: e.name,
+              status: e.kind,
+            });
+          }
+        }
+        break;
+      case "documents":
+        for (const d of sources.documents ?? []) {
+          out.push({
+            ref: { ...d.ref },
+            title: d.title,
+            status: "",
+          });
+        }
+        break;
+      case "openCommitments":
+        for (const c of sources.commitments ?? []) {
+          if (c.status === "tentative" || c.status === "agreed") {
+            out.push({
+              ref: { ...c.ref },
+              title: c.body,
+              status: c.status,
+            });
+          }
+        }
+        break;
+      case "dueCommitments": {
+        const now = Date.now();
+        for (const c of sources.commitments ?? []) {
+          if (
+            (c.status === "tentative" || c.status === "agreed") &&
+            c.dueAt &&
+            Date.parse(c.dueAt) <= now
+          ) {
+            out.push({
+              ref: { ...c.ref },
+              title: c.body,
+              status: c.status,
+            });
+          }
+        }
+        break;
+      }
+    }
+    return out.slice(0, 20);
+  }
+
+  function readLeaseRows(lease: StoredLease): Row[] {
+    if (
+      lease.q.workspace !== "local" ||
+      lease.q.canvasId !== activeBoard ||
+      activeBoard === "" ||
+      lease.q.epoch !== activeEpoch ||
+      Date.now() > lease.until
+    ) {
+      throw new Error("invalid_canvas_input");
+    }
+    const b = boards.get(activeBoard);
+    const el = b?.elements.get(lease.q.widgetId);
+    if (!el || el.kind !== "widget" || el.widgetRev !== lease.q.widgetRev) {
+      throw new Error("object_not_found");
+    }
+    const versions =
+      widgetHistoryStore.get(`${activeBoard}:${lease.q.widgetId}`) ?? [];
+    const matched = versions.find((v) => v.widgetRev === lease.q.widgetRev);
+    if (!matched) throw new Error("object_not_found");
+    const validated = validateWidgetTree(matched.tree);
+    if (
+      !validated ||
+      !validated.queries.includes(lease.q.queryId as WidgetQueryId)
+    ) {
+      throw new Error("invalid_canvas_input");
+    }
+    return evaluateQuery(lease.q.queryId as WidgetQueryId);
+  }
+
+  function refreshLease(lease: StoredLease): Snapshot {
+    const nextRows = readLeaseRows(lease);
+    if (
+      lease.current.seq === 0 ||
+      !deepEqual(lease.current.rows ?? [], nextRows)
+    ) {
+      lease.current = {
+        ...lease.current,
+        seq: lease.current.seq + 1,
+        dataRev: lease.current.dataRev + 1,
+        rows: nextRows,
+      };
+    }
+    return structuredClone(lease.current);
+  }
+
+  function buildDelta(before: Snapshot, after: Snapshot): Snapshot {
+    const prevRows = before.rows ?? [];
+    const nextRows = after.rows ?? [];
+    const order = nextRows.map((r) => r.ref.id);
+    const changed = nextRows.filter(
+      (r) => !prevRows.some((p) => deepEqual(p, r)),
+    );
+    return {
+      ...after,
+      rows: changed,
+      order,
+    };
+  }
+
+  function notifyDataChanged(): void {
+    for (const [id, lease] of Array.from(subscriptions.entries())) {
+      const old = structuredClone(lease.current);
+      try {
+        const next = refreshLease(lease);
+        if (next.seq !== old.seq) {
+          const ev = buildDelta(old, next);
+          for (const listener of widgetListeners) {
+            listener(structuredClone(ev));
+          }
+        }
+      } catch {
+        dropSubscription(id);
+        const revEvent: Snapshot = {
+          subscriptionId: id,
+          epoch: lease.q.epoch,
+          seq: old.seq + 1,
+          dataRev: old.dataRev + 1,
+          rows: [],
+          revoked: true,
+        };
+        for (const listener of widgetListeners) {
+          listener(structuredClone(revEvent));
+        }
+      }
+    }
+  }
+
+  function resolveActionTarget(a: Action): Row {
+    const lease = subscriptions.get(a.subscriptionId);
+    if (
+      !lease ||
+      lease.q.queryId !== "openWork" ||
+      a.epoch !== activeEpoch ||
+      a.actionId !== "complete" ||
+      a.params.status !== "done" ||
+      !KEY_RE.test(a.requestId) ||
+      a.expectedRevision !== a.targetRef.revision
+    ) {
+      throw new Error("invalid_canvas_input");
+    }
+    const rows = readLeaseRows(lease);
+    const versions =
+      widgetHistoryStore.get(`${activeBoard}:${lease.q.widgetId}`) ?? [];
+    const matched = versions.find((v) => v.widgetRev === lease.q.widgetRev);
+    const validated = matched ? validateWidgetTree(matched.tree) : null;
+    if (!validated || !validated.canComplete) {
+      throw new Error("invalid_canvas_input");
+    }
+    const found = rows.find((r) => deepEqual(r.ref, a.targetRef));
+    if (!found) throw new Error("revision_conflict");
+    return found;
+  }
 
   function lookupSource(ref: Ref): {
     revision: number;
@@ -874,6 +1136,11 @@ export function createMockCanvasClient(
         }
         break;
       }
+      case "widget":
+        if (!e.widgetRev || e.widgetRev < 1) {
+          throw new Error("invalid_canvas_input");
+        }
+        break;
       default:
         throw new Error("invalid_canvas_input");
     }
@@ -1178,6 +1445,571 @@ export function createMockCanvasClient(
         return `data:${mime};base64,${bytesToBase64(asset.bytesData)}`;
       },
     ),
+
+    activate: vi.fn(async (boardId: string): Promise<string> => {
+      turns.clear();
+      subscriptions.clear();
+      proposals.clear();
+      activeBoard = "";
+      epochSeq += 1;
+      activeEpoch = `epoch_${epochSeq}_${Math.random().toString(36).slice(2, 8)}`;
+      if (boardId !== "") {
+        if (!boards.has(boardId)) {
+          throw new Error("canvas_not_found");
+        }
+        activeBoard = boardId;
+      }
+      return activeEpoch;
+    }),
+
+    prepare: vi.fn(async (q: Selection): Promise<Preview> => {
+      if (
+        !activeEpoch ||
+        q.epoch !== activeEpoch ||
+        q.canvasId !== activeBoard ||
+        q.version !== "selection.v1" ||
+        q.workspace !== "local" ||
+        !KEY_RE.test(q.requestId) ||
+        !textValid(q.question, 4096) ||
+        q.baseRevision < 1
+      ) {
+        throw new Error("invalid_canvas_input");
+      }
+      const b = boards.get(q.canvasId);
+      if (!b) throw new Error("canvas_not_found");
+      if (b.revision !== q.baseRevision) {
+        throw new Error("revision_conflict");
+      }
+
+      const preview: Preview = {
+        ticket: "",
+        state: "ready",
+        message: "",
+        model: agentConfig.model ?? "gpt-4.1-mini",
+        provider: agentConfig.provider ?? "openai",
+        baseUrl: agentConfig.baseUrl ?? "https://api.openai.com/v1",
+        vision: false,
+        candidates: [],
+        paths: [],
+        crop: { x: 0, y: 0, w: 1, h: 1 },
+        png: "",
+      };
+
+      const path = q.path ?? [];
+      const masks = q.masks ?? [];
+      let targetEl: CanvasElement | null = null;
+
+      const isFramelessWidget =
+        q.frameId === "" &&
+        q.intent === "widget" &&
+        path.length === 0 &&
+        masks.length === 0;
+
+      if (!isFramelessWidget) {
+        const c = q.camera;
+        if (
+          (q.intent !== "annotate" && q.intent !== "widget") ||
+          !xyValid(c.x, c.y) ||
+          !(c.zoom > 0 && c.zoom <= 1024) ||
+          !(q.width > 0 && q.width <= 512) ||
+          path.length < 2 ||
+          (q.closed && path.length < 3) ||
+          path.length > 1024 ||
+          masks.length > 64
+        ) {
+          throw new Error("invalid_canvas_input");
+        }
+
+        const rawEl = b.elements.get(q.frameId);
+        if (!rawEl) throw new Error("invalid_canvas_input");
+        const inspected = inspectElement(rawEl);
+        if (
+          inspected.hidden ||
+          inspected.stale ||
+          inspected.missing ||
+          (inspected.kind !== "image" && inspected.kind !== "frame")
+        ) {
+          throw new Error("invalid_canvas_input");
+        }
+        targetEl = inspected;
+
+        const worldPts: Point[] = path.map((p) => {
+          const wx = (p.x - c.x) / c.zoom;
+          const wy = (p.y - c.y) / c.zoom;
+          if (!xyValid(wx, wy)) throw new Error("invalid_canvas_input");
+          return { x: wx, y: wy };
+        });
+
+        // Compute normalized path & crop inside targetEl.bounds
+        let minX = 1;
+        let minY = 1;
+        let maxX = 0;
+        let maxY = 0;
+        const normLine: Point[] = worldPts.map((pt) => {
+          const ux = Math.max(0, Math.min(1, (pt.x - inspected.bounds.x) / inspected.bounds.w));
+          const uy = Math.max(0, Math.min(1, (pt.y - inspected.bounds.y) / inspected.bounds.h));
+          minX = Math.min(minX, ux);
+          minY = Math.min(minY, uy);
+          maxX = Math.max(maxX, ux);
+          maxY = Math.max(maxY, uy);
+          return { x: ux, y: uy };
+        });
+        const padX = q.closed ? 0 : q.width / (2 * c.zoom * inspected.bounds.w);
+        const padY = q.closed ? 0 : q.width / (2 * c.zoom * inspected.bounds.h);
+        const cx1 = Math.max(0, minX - padX);
+        const cy1 = Math.max(0, minY - padY);
+        const cx2 = Math.min(1, maxX + padX);
+        const cy2 = Math.min(1, maxY + padY);
+        preview.paths = [normLine];
+        preview.crop = {
+          x: cx1,
+          y: cy1,
+          w: Math.max(0.01, cx2 - cx1),
+          h: Math.max(0.01, cy2 - cy1),
+        };
+
+        // Check world intersection with element bounds
+        const rWorld = q.width / (2 * c.zoom);
+        const eb = inspected.bounds;
+        const hitsBounds = worldPts.some(
+          (pt) =>
+            pt.x >= eb.x - rWorld &&
+            pt.x <= eb.x + eb.w + rWorld &&
+            pt.y >= eb.y - rWorld &&
+            pt.y <= eb.y + eb.h + rWorld,
+        );
+        if (!hitsBounds) {
+          throw new Error("invalid_canvas_input");
+        }
+
+        if (inspected.kind === "image") {
+          for (const m of masks) {
+            if (!boxContains({ x: 0, y: 0, w: 1, h: 1 }, m)) {
+              throw new Error("invalid_canvas_input");
+            }
+          }
+          const asset = inspected.hash ? assets.get(inspected.hash) : undefined;
+          if (!asset || asset.state !== "ready") {
+            throw new Error("canvas_image_missing");
+          }
+          preview.png = `data:image/png;base64,${bytesToBase64(asset.bytesData)}`;
+        } else if (inspected.frame) {
+          if (masks.length > 0) throw new Error("invalid_canvas_input");
+          const allowedRoles = new Set([
+            "title",
+            "heading",
+            "badge",
+            "commitment",
+            "status",
+            "goal",
+            "acceptance",
+          ]);
+          const vp = inspected.frame.viewport;
+          const matched: Hit[] = [];
+          for (const h of inspected.frame.hits ?? []) {
+            if (
+              !allowedRoles.has(h.role) &&
+              !(h.role === "paragraph" && h.entityRef.kind === "document" && h.textRange)
+            ) {
+              continue;
+            }
+            const hb = {
+              x: eb.x + (h.localBounds.x / vp.w) * eb.w,
+              y: eb.y + (h.localBounds.y / vp.h) * eb.h,
+              w: (h.localBounds.w / vp.w) * eb.w,
+              h: (h.localBounds.h / vp.h) * eb.h,
+            };
+            const pMinX = Math.min(...worldPts.map((p) => p.x)) - rWorld;
+            const pMaxX = Math.max(...worldPts.map((p) => p.x)) + rWorld;
+            const pMinY = Math.min(...worldPts.map((p) => p.y)) - rWorld;
+            const pMaxY = Math.max(...worldPts.map((p) => p.y)) + rWorld;
+            const overlaps =
+              pMaxX >= hb.x &&
+              pMinX <= hb.x + hb.w &&
+              pMaxY >= hb.y &&
+              pMinY <= hb.y + hb.h;
+            if (overlaps) {
+              matched.push(structuredClone(h));
+            }
+          }
+          if (matched.length === 0) {
+            throw new Error("invalid_canvas_input");
+          }
+          preview.candidates = matched;
+        }
+      }
+
+      const mode = agentConfig.state ?? "ready";
+      if (mode === "needs_model") {
+        preview.state = "needs_model";
+        preview.message = "请先配置模型，当前仅在本机预览";
+      } else if (mode === "needs_runtime") {
+        preview.state = "needs_runtime";
+        preview.message = "助手暂不可用，仍可在本机预览";
+      } else {
+        preview.state = "ready";
+        if (preview.png !== "") {
+          const officialOpenAI =
+            preview.provider === "openai" &&
+            preview.baseUrl === "https://api.openai.com/v1";
+          preview.vision = officialOpenAI && (agentConfig.vision ?? true);
+          if (!preview.vision) {
+            preview.message = "当前模型看不到截图，请补一句说明或切换视觉模型";
+          }
+        }
+        if (turns.size >= 24) throw new Error("invalid_canvas_input");
+        preview.ticket = `tkt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+        turns.set(preview.ticket, {
+          q: structuredClone(q),
+          frame: targetEl,
+          preview: structuredClone(preview),
+          until: Date.now() + 120_000,
+          used: false,
+          result: [],
+        });
+      }
+
+      return preview;
+    }),
+
+    ask: vi.fn(
+      async (
+        ticket: string,
+        keys: string[] | null,
+        confirmed: boolean,
+      ): Promise<Answer> => {
+        const t = turns.get(ticket);
+        const keyList = keys ?? [];
+        if (
+          !confirmed ||
+          !t ||
+          t.used ||
+          t.q.epoch !== activeEpoch ||
+          Date.now() > t.until ||
+          keyList.length > 20
+        ) {
+          throw new Error("invalid_canvas_input");
+        }
+        const b = boards.get(t.q.canvasId);
+        if (!b || b.revision !== t.q.baseRevision) {
+          throw new Error("revision_conflict");
+        }
+        const candidates = t.preview.candidates ?? [];
+        const chosenMap = new Map<string, Hit>();
+        for (const k of keyList) {
+          const hit = candidates.find((c) => c.elementKey === k);
+          if (!hit) throw new Error("invalid_canvas_input");
+          chosenMap.set(k, hit);
+        }
+        if (candidates.length > 0 && keyList.length === 0) {
+          throw new Error("invalid_canvas_input");
+        }
+        t.used = true;
+
+        if (sources.onAsk) {
+          const custom = await sources.onAsk(t.q, keyList, t.preview);
+          if (t.q.intent === "widget") {
+            if (!validateWidgetTree(custom.tree)) {
+              throw new Error("invalid_canvas_input");
+            }
+            turns.delete(ticket);
+            return { elements: [], tree: custom.tree };
+          }
+          t.result = structuredClone(custom.elements ?? []);
+          return { elements: structuredClone(t.result), tree: "" };
+        }
+
+        if (t.q.intent === "widget") {
+          const treeStr = JSON.stringify(BUILTIN_WIDGET_PRESETS[0].tree);
+          turns.delete(ticket);
+          return { elements: [], tree: treeStr };
+        }
+
+        const frame = t.frame;
+        if (!frame) throw new Error("invalid_canvas_input");
+        const firstHit = keyList.length > 0 ? chosenMap.get(keyList[0]) : undefined;
+        const anchorRegion: Box =
+          firstHit && frame.frame
+            ? {
+                x: firstHit.localBounds.x / frame.frame.viewport.w,
+                y: firstHit.localBounds.y / frame.frame.viewport.h,
+                w: firstHit.localBounds.w / frame.frame.viewport.w,
+                h: firstHit.localBounds.h / frame.frame.viewport.h,
+              }
+            : t.preview.crop;
+        const regionWorld: Box = {
+          x: frame.bounds.x + frame.bounds.w * anchorRegion.x,
+          y: frame.bounds.y + frame.bounds.h * anchorRegion.y,
+          w: frame.bounds.w * anchorRegion.w,
+          h: frame.bounds.h * anchorRegion.h,
+        };
+        const anchor = {
+          frameId: frame.id,
+          ref: firstHit?.entityRef ?? { kind: "", id: "", revision: 0 },
+          elementKey: firstHit?.elementKey ?? "crop",
+          region: anchorRegion,
+        };
+        const baseZ = Math.min(frame.z + 1, 1_000_000);
+        const generated: CanvasElement[] = [
+          {
+            id: `ag_box_${Math.random().toString(36).slice(2, 8)}`,
+            kind: "shape",
+            stencilId: "rect",
+            version: 1,
+            bounds: {
+              x: regionWorld.x + regionWorld.w * 0.05,
+              y: regionWorld.y + regionWorld.h * 0.05,
+              w: Math.max(48, regionWorld.w * 0.9),
+              h: Math.max(32, regionWorld.h * 0.85),
+            },
+            z: baseZ,
+            label: "重点关注区域",
+            anchor,
+          },
+          {
+            id: `ag_arrow_${Math.random().toString(36).slice(2, 8)}`,
+            kind: "edge",
+            bounds: { x: 0, y: 0, w: 0, h: 0 },
+            z: baseZ,
+            label: "需优先复核",
+            anchor,
+            edge: {
+              from: {
+                x: regionWorld.x + regionWorld.w * 0.95,
+                y: regionWorld.y + regionWorld.h * 0.5,
+              },
+              to: {
+                x: regionWorld.x + regionWorld.w + 42,
+                y: regionWorld.y + regionWorld.h * 0.35,
+              },
+              bends: [],
+            },
+          },
+          {
+            id: `ag_note_${Math.random().toString(36).slice(2, 8)}`,
+            kind: "note",
+            bounds: {
+              x: regionWorld.x + regionWorld.w + 46,
+              y: regionWorld.y,
+              w: 220,
+              h: 96,
+            },
+            z: baseZ,
+            label: `针对「${t.q.question.slice(0, 24)}」的建议：请确认当前交付节点与负责人边界。`,
+            anchor,
+          },
+        ];
+        t.result = generated;
+        return { elements: structuredClone(generated), tree: "" };
+      },
+    ),
+
+    accept: vi.fn(async (ticket: string): Promise<number> => {
+      if (!KEY_RE.test(ticket)) throw new Error("invalid_canvas_input");
+      const opId = `accept-${ticket}`;
+      const prevOp = ops.get(opId);
+      const t = turns.get(ticket);
+      if (!t) {
+        if (prevOp) return prevOp.revision;
+        throw new Error("invalid_canvas_input");
+      }
+      if (t.q.epoch !== activeEpoch || Date.now() > t.until || t.result.length === 0) {
+        throw new Error("invalid_canvas_input");
+      }
+      const rev = await client.apply({
+        opId,
+        canvasId: t.q.canvasId,
+        baseRevision: t.q.baseRevision,
+        action: "edit",
+        put: t.result,
+      });
+      turns.delete(ticket);
+      return rev;
+    }),
+
+    discard: vi.fn(async (ticket: string): Promise<void> => {
+      turns.delete(ticket);
+    }),
+
+    design: vi.fn(async (): Promise<string> => {
+      return "# CoDesk v2-b · Tier 1\n";
+    }),
+
+    validateWidget: vi.fn(async (tree: string): Promise<void> => {
+      if (!validateWidgetTree(tree)) {
+        throw new Error("invalid_canvas_input");
+      }
+    }),
+
+    placeWidget: vi.fn(async (p: Placement): Promise<number> => {
+      if (
+        !p.confirmed ||
+        p.restoreRev < 0 ||
+        (p.tree === "") !== (p.restoreRev > 0)
+      ) {
+        throw new Error("invalid_canvas_input");
+      }
+      let tree = p.tree;
+      const histKey = `${p.canvasId}:${p.widgetId}`;
+      const versions = widgetHistoryStore.get(histKey) ?? [];
+      if (p.restoreRev > 0) {
+        const found = versions.find((v) => v.widgetRev === p.restoreRev);
+        if (!found) throw new Error("object_not_found");
+        tree = found.tree;
+      }
+      if (!validateWidgetTree(tree)) {
+        throw new Error("invalid_canvas_input");
+      }
+      const widgetRev = p.baseRevision + 1;
+      const rev = await client.apply({
+        opId: p.opId,
+        canvasId: p.canvasId,
+        baseRevision: p.baseRevision,
+        action: "edit",
+        put: [
+          {
+            id: p.widgetId,
+            kind: "widget",
+            bounds: p.bounds,
+            z: 10,
+            widgetRev,
+          },
+        ],
+      });
+      if (!versions.some((v) => v.widgetRev === widgetRev)) {
+        versions.push({ widgetRev, tree });
+        versions.sort((a, b) => b.widgetRev - a.widgetRev);
+        widgetHistoryStore.set(histKey, versions);
+      }
+      return rev;
+    }),
+
+    widgetHistory: vi.fn(
+      async (boardId: string, id: string): Promise<WidgetVersion[]> => {
+        const versions = widgetHistoryStore.get(`${boardId}:${id}`) ?? [];
+        return structuredClone(versions);
+      },
+    ),
+
+    subscribe: vi.fn(async (q: Subscription): Promise<Snapshot> => {
+      if (
+        !KEY_RE.test(q.requestId) ||
+        q.epoch !== activeEpoch ||
+        q.workspace !== "local" ||
+        q.canvasId !== activeBoard
+      ) {
+        throw new Error("invalid_canvas_input");
+      }
+      for (const l of subscriptions.values()) {
+        if (l.q.requestId === q.requestId) {
+          if (!deepEqual(l.q, q)) throw new Error("invalid_canvas_input");
+          return refreshLease(l);
+        }
+      }
+      if (subscriptions.size >= 128) throw new Error("invalid_canvas_input");
+      const subId = `sub_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+      const lease: StoredLease = {
+        q: structuredClone(q),
+        current: {
+          subscriptionId: subId,
+          epoch: q.epoch,
+          seq: 0,
+          dataRev: 0,
+          rows: [],
+          revoked: false,
+        },
+        until: Date.now() + 120_000,
+      };
+      const snap = refreshLease(lease);
+      subscriptions.set(subId, lease);
+      return snap;
+    }),
+
+    snapshot: vi.fn(async (id: string, epoch: string): Promise<Snapshot> => {
+      const lease = subscriptions.get(id);
+      if (!lease || lease.q.epoch !== epoch) {
+        throw new Error("invalid_canvas_input");
+      }
+      try {
+        const snap = refreshLease(lease);
+        lease.until = Date.now() + 120_000;
+        return snap;
+      } catch (err) {
+        dropSubscription(id);
+        throw err;
+      }
+    }),
+
+    unsubscribe: vi.fn(async (id: string): Promise<void> => {
+      dropSubscription(id);
+    }),
+
+    proposeAction: vi.fn(async (a: Action): Promise<Difference> => {
+      if (actionReceiptsByReq.has(a.requestId)) {
+        throw new Error("invalid_canvas_input");
+      }
+      const targetRow = resolveActionTarget(a);
+      for (const p of proposals.values()) {
+        if (p.action.requestId === a.requestId) {
+          if (!deepEqual(p.action, a) || Date.now() > p.until) {
+            throw new Error("invalid_canvas_input");
+          }
+          return structuredClone(p.diff);
+        }
+      }
+      if (proposals.size >= 64) throw new Error("invalid_canvas_input");
+      const ticket = `act_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+      const diff: Difference = {
+        ticket,
+        before: structuredClone(targetRow),
+        after: "done",
+      };
+      proposals.set(ticket, {
+        action: structuredClone(a),
+        diff,
+        until: Date.now() + 120_000,
+      });
+      return structuredClone(diff);
+    }),
+
+    confirmAction: vi.fn(
+      async (ticket: string, confirmed: boolean): Promise<void> => {
+        const p = proposals.get(ticket);
+        if (!confirmed) {
+          proposals.delete(ticket);
+          return;
+        }
+        if (actionReceiptsByTicket.has(ticket)) {
+          return;
+        }
+        if (!p || Date.now() > p.until) {
+          throw new Error("invalid_canvas_input");
+        }
+        const currentRow = resolveActionTarget(p.action);
+        if (!deepEqual(currentRow, p.diff.before)) {
+          throw new Error("revision_conflict");
+        }
+        const target = (sources.workItems ?? []).find(
+          (w) => w.ref.id === p.action.targetRef.id,
+        );
+        if (!target) throw new Error("object_not_found");
+        target.status = "done";
+        target.ref = { ...target.ref, revision: target.ref.revision + 1 };
+        actionReceiptsByTicket.set(ticket, p.action.requestId);
+        actionReceiptsByReq.add(p.action.requestId);
+        proposals.delete(ticket);
+        notifyDataChanged();
+      },
+    ),
+
+    onWidgetEvent(
+      handler: (snapshot: Snapshot) => void,
+    ): () => void {
+      widgetListeners.add(handler);
+      return () => {
+        widgetListeners.delete(handler);
+      };
+    },
   };
 
   return {
@@ -1187,6 +2019,32 @@ export function createMockCanvasClient(
     markAssetMissing(hash: string) {
       const a = assets.get(hash);
       if (a) a.state = "missing";
+    },
+    setAgentConfig(next: MockAgentConfig) {
+      Object.assign(agentConfig, next);
+    },
+    notifyDataChanged,
+    emitRawWidgetEvent(snap: Snapshot) {
+      for (const listener of widgetListeners) {
+        listener(structuredClone(snap));
+      }
+    },
+    revokeSubscription(subId: string) {
+      const lease = subscriptions.get(subId);
+      if (!lease) return;
+      const prev = lease.current;
+      dropSubscription(subId);
+      const revEvent: Snapshot = {
+        subscriptionId: subId,
+        epoch: lease.q.epoch,
+        seq: prev.seq + 1,
+        dataRev: prev.dataRev + 1,
+        rows: [],
+        revoked: true,
+      };
+      for (const listener of widgetListeners) {
+        listener(structuredClone(revEvent));
+      }
     },
   };
 }

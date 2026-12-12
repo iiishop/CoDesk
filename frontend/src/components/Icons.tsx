@@ -558,3 +558,50 @@ export function BringForwardIcon({ size = 14, ...rest }: IconProps) {
     </svg>
   );
 }
+
+/* ===== M2b Canvas Agent & Widget Icons (strokeWidth=1.5, currentColor) ===== */
+
+export function LassoSparkleIcon({ size = 16, ...rest }: IconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <path
+        d="M6.2 17.4C4.2 15.8 3.5 13 4.4 10.2C5.4 7.1 8.5 5 12 5C15.8 5 18.8 7.5 19.3 10.9"
+        strokeDasharray="3.2 2.4"
+      />
+      <path d="M17.5 14L18.3 16.2L20.5 17L18.3 17.8L17.5 20L16.7 17.8L14.5 17L16.7 16.2L17.5 14Z" />
+      <path d="M9.2 18.6C10.2 18.9 11.4 19 12.6 18.9" strokeDasharray="2.4 2.2" />
+    </svg>
+  );
+}
+
+export function WidgetLayoutIcon({ size = 16, ...rest }: IconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <rect x="3.5" y="4" width="17" height="16" rx="3" />
+      <path d="M3.5 9.5H20.5" />
+      <path d="M11 9.5V20" />
+      <circle cx="6.75" cy="6.75" r="0.8" fill="currentColor" stroke="none" />
+      <path d="M14 13.5H17.5" />
+      <path d="M14 16.5H16.5" />
+    </svg>
+  );
+}
+
+export function HistoryClockIcon({ size = 14, ...rest }: IconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <path d="M4.5 12A7.5 7.5 0 1 0 6.8 6.6L4.5 8.8" />
+      <path d="M4.5 5V8.8H8.3" />
+      <path d="M12 8.2V12.2L14.8 13.8" />
+    </svg>
+  );
+}
+
+export function LockShieldIcon({ size = 16, ...rest }: IconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <rect x="5" y="11" width="14" height="9" rx="2.5" />
+      <path d="M8.5 11V8A3.5 3.5 0 0 1 15.5 8V11" />
+    </svg>
+  );
+}

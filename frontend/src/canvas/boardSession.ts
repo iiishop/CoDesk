@@ -588,4 +588,16 @@ export class BoardSessionController {
       };
     }
   }
+
+  /**
+   * Reloads the current board in-place (preserving `sessionEpoch`) after an out-of-band
+   * Go commit such as `Accept` or `PlaceWidget`.
+   */
+  async reloadCurrentSession(origin: WriteOrigin): Promise<Board | null> {
+    if (!this.isCurrentSession(origin)) return null;
+    const loaded = await this.client.get(origin.canvasId);
+    if (!this.isCurrentSession(origin)) return null;
+    this.applyBoardToCurrentSession(origin, loaded);
+    return loaded;
+  }
 }
