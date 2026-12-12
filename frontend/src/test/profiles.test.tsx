@@ -925,3 +925,111 @@ it("reserves the measured reference height and gap, then releases both on clear"
     vi.unstubAllGlobals();
   }
 });
+
+it("replaces ordinary aliases across a merge chain while preserving former names and unrelated hits", async () => {
+  const { client } = createMockWorkspaceClient();
+  const old = {
+    text: "LinQA",
+    scope: "称谓",
+    source: "朋友",
+    validFrom: date,
+    validTo: "",
+  };
+  const keep = { ...old, text: "KeepQA", source: "同事" };
+  const other = { ...keep, source: "名片" };
+  const create = (name: string, alias: typeof old) =>
+    client.saveEntity({ ...base, name, aliases: [alias] });
+  const a = await create("甲方", old);
+  const b = await create("乙方", keep);
+  const c = await create("丙方", other);
+  const separate = await create("旁人", old);
+  const ab = await client.mergeEntities(a.ref, b.ref);
+  const merged = await client.mergeEntities(ab.ref, c.ref);
+  const former = [a, b].map(({ name }) => ({
+    text: name,
+    scope: "former_name",
+    source: "merge",
+    validFrom: "",
+    validTo: "",
+  }));
+  const preserved = await client.saveEntity({
+    ...merged,
+    aliases: null,
+    bio: "简介",
+  });
+  expect(preserved.aliases).toHaveLength(5);
+  expect(preserved.aliases).toEqual(
+    expect.arrayContaining([old, keep, other, ...former]),
+  );
+  await expect(
+    client.saveEntity({ ...preserved, aliases: [keep, { ...old, text: " " }] }),
+  ).rejects.toThrow();
+  expect(await client.resolveEntity(a.ref.id)).toEqual(preserved);
+  const renamed = { ...old, text: "NewQA" };
+  const edited = await client.saveEntity({
+    ...preserved,
+    aliases: [renamed, keep, other],
+  });
+  expect(edited.aliases).toHaveLength(5);
+  expect(edited.aliases).toEqual(
+    expect.arrayContaining([renamed, keep, other, ...former]),
+  );
+  const hits = async (q: string) =>
+    (await client.search(q)).map((h) => h.ref.id);
+  expect(await hits(old.text)).toEqual([separate.ref.id]);
+  expect(await hits(renamed.text)).toEqual([c.ref.id]);
+  const cleared = await client.saveEntity({ ...edited, aliases: [] });
+  await client.rebuildSearch();
+  for (const id of [a.ref.id, b.ref.id, c.ref.id]) {
+    const resolved = await client.resolveEntity(id);
+    expect(resolved.ref).toEqual(cleared.ref);
+    expect(resolved.aliases).toHaveLength(2);
+    expect(resolved.aliases).toEqual(expect.arrayContaining(former));
+  }
+  expect(await hits(old.text)).toEqual([separate.ref.id]);
+  expect(await hits(renamed.text)).toEqual([]);
+  expect(await hits(keep.text)).toEqual([]);
+  for (const name of [a.name, b.name])
+    expect(await hits(name)).toEqual([c.ref.id]);
+});
+
+it("submits merged alias edits and an explicit empty array without resending the former name", async () => {
+  const ws = createMockWorkspaceClient();
+  const alias = {
+    text: "LinQA",
+    scope: "称谓",
+    source: "朋友",
+    validFrom: date,
+    validTo: "",
+  };
+  const a = await ws.client.saveEntity({
+    ...base,
+    name: "甲",
+    aliases: [alias],
+  });
+  const b = await ws.client.saveEntity({ ...base, name: "乙" });
+  await ws.client.mergeEntities(a.ref, b.ref);
+  const { user, client } = openApp(ws);
+  await screen.findByRole("heading", { name: "乙" });
+  await user.click(button("编辑别名与称谓"));
+  expect(screen.getAllByLabelText("别名")).toHaveLength(1);
+  expect(field("别名")).toHaveValue("LinQA");
+  fill("别名", "NewQA");
+  await user.click(button("保存"));
+  await waitFor(() => expect(button("编辑别名与称谓")).toHaveFocus());
+  expect(vi.mocked(client.saveEntity).mock.lastCall?.[0].aliases).toEqual([
+    { ...alias, text: "NewQA" },
+  ]);
+  await user.click(button("编辑别名与称谓"));
+  expect(screen.getAllByLabelText("别名")).toHaveLength(1);
+  expect(field("别名")).toHaveValue("NewQA");
+  await user.click(button("移除别名 1"));
+  await user.click(button("保存"));
+  await waitFor(() => expect(button("编辑别名与称谓")).toHaveFocus());
+  expect(vi.mocked(client.saveEntity).mock.lastCall?.[0].aliases).toEqual([]);
+  expect((await client.resolveEntity(a.ref.id)).aliases).toEqual([
+    expect.objectContaining({ text: "甲", scope: "former_name" }),
+  ]);
+  expect(await client.search("LinQA")).toEqual([]);
+  expect(await client.search("NewQA")).toEqual([]);
+});

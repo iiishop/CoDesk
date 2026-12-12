@@ -101,7 +101,6 @@ export function saveProfile(
   entities: Entity[],
   draft: EntityDraft,
   nextId: () => string,
-  inherited: NonNullable<Entity["aliases"]> = [],
 ) {
   const old = entities.find((e) => e.ref.id === draft.ref.id);
   const name = required(draft.name, 512);
@@ -157,11 +156,12 @@ export function saveProfile(
     )
   )
     throw Error("department in use");
+  // mergeProfile already materializes source aliases on the canonical entity.
+  // Only system-maintained names survive an explicit replacement.
   const aliases =
     draft.aliases === null
       ? [...(old?.aliases ?? [])]
       : [
-          ...inherited,
           ...(old?.aliases ?? []).filter((a) => a.scope === "former_name"),
           ...draft.aliases
             .filter((a) => a.scope !== "former_name")

@@ -132,7 +132,6 @@ function emptySnapshot(): ConnectorSnapshot {
 }
 
 export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
-  const inheritedAliases = new Map<string, NonNullable<Entity["aliases"]>>();
   const entities: Entity[] = [...(seed.entities ?? [])];
   const redirects: Record<string, string> = { ...(seed.redirects ?? {}) };
   const exchanges: ExchangeDraft[] = [...(seed.exchanges ?? [])];
@@ -569,7 +568,7 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
     }),
     saveEntity: vi.fn(async (draft: EntityDraft) => {
       checkRef(draft.ref, "entity", true);
-      return saveProfile(entities, draft, () => `ent_${++nextSeq}`, inheritedAliases.get(draft.ref.id));
+      return saveProfile(entities, draft, () => `ent_${++nextSeq}`);
     }),
     mergeEntities: vi.fn(async (source: Ref, target: Ref) => {
       checkRef(source, "entity");
@@ -583,10 +582,6 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
         throw new Error("invalid entity merge");
       const merged = mergeProfile(entities, origin, targetEnt);
       if (origin.kind === "organization") relations.merge(source.id, target.id);
-      inheritedAliases.set(target.id, [
-        ...(inheritedAliases.get(target.id) ?? []),
-        ...(origin.aliases ?? []),
-      ]);
       entities[entities.indexOf(targetEnt)] = merged;
       redirects[source.id] = target.id;
       const idx = entities.findIndex((e) => e.ref.id === source.id);
