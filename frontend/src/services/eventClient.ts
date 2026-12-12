@@ -50,6 +50,7 @@ export interface EventClient {
   subscribe(handlers: {
     onEvents?: () => void;
     onInbox?: (deliveryId: string) => void;
+    onTray?: () => void;
     onError?: (err: unknown) => void;
   }): () => void;
 }
@@ -179,7 +180,7 @@ export const wailsEventClient: EventClient = {
   getSettings: () => EventService.GetSettings(),
   saveSettings: (settings) => EventService.SaveSettings(settings),
   channels: () => EventService.Channels(),
-  subscribe: ({ onEvents, onInbox, onError }) => {
+  subscribe: ({ onEvents, onInbox, onTray, onError }) => {
     const cleanups: Array<() => void> = [];
     const report = (err: unknown) => {
       if (onError) {
@@ -200,6 +201,13 @@ export const wailsEventClient: EventClient = {
         cleanups.push(
           Events.On("codesk:inbox", (ev) => {
             onInbox(extractInboxDeliveryId(ev?.data));
+          }),
+        );
+      }
+      if (onTray) {
+        cleanups.push(
+          Events.On("codesk:tray", () => {
+            onTray();
           }),
         );
       }

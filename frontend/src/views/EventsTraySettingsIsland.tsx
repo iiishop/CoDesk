@@ -101,6 +101,7 @@ export function EventsTraySettingsIsland({
   const pendingWritesRef = useRef(0);
   const writeEpochRef = useRef(0);
   const readSeqRef = useRef(0);
+  const channelsSeqRef = useRef(0);
   const settingsSyncStaleRef = useRef(false);
   const writeQueueRef = useRef<Promise<void>>(Promise.resolve());
 
@@ -144,6 +145,7 @@ export function EventsTraySettingsIsland({
       latestSettingsRef.current = s;
       settingsSyncStaleRef.current = false;
       setSettings(s);
+      channelsSeqRef.current += 1;
       setChannels(ch);
       setHasExternalSources(
         events.some((ev) => ev.providerId !== "" && ev.providerId !== "local"),
@@ -171,9 +173,30 @@ export function EventsTraySettingsIsland({
     }
   }, [eventClient]);
 
+  const refreshChannels = useCallback(async () => {
+    const seq = ++channelsSeqRef.current;
+    try {
+      const ch = await eventClient.channels();
+      if (!mountedRef.current || seq !== channelsSeqRef.current) return;
+      setChannels(ch);
+    } catch {
+      // Keep last known channel snapshot on transient refresh failure.
+    }
+  }, [eventClient]);
+
   useEffect(() => {
     void loadAll();
   }, [loadAll, eventsTick]);
+
+  useEffect(() => {
+    const unsubscribe = eventClient.subscribe({
+      onTray: () => {
+        void refreshChannels();
+      },
+    });
+    void refreshChannels();
+    return unsubscribe;
+  }, [eventClient, refreshChannels]);
 
   const triggerQuietShake = () => {
     setQuietShaking(false);
@@ -226,6 +249,7 @@ export function EventsTraySettingsIsland({
             if (!mountedRef.current) return;
             setLoadError("");
             setSettings(freshSettings);
+            channelsSeqRef.current += 1;
             setChannels(freshChannels);
             onEventsMutated();
             if (options?.onDone) {

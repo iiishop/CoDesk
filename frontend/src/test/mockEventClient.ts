@@ -65,12 +65,16 @@ export function createMockEventClient(seed: MockEventSeed = {}) {
 
   const eventListeners = new Set<() => void>();
   const inboxListeners = new Set<(deliveryId: string) => void>();
+  const trayListeners = new Set<() => void>();
 
   const emitEvents = () => {
     for (const cb of eventListeners) cb();
   };
   const emitInbox = (deliveryId: string) => {
     for (const cb of inboxListeners) cb(deliveryId);
+  };
+  const emitTray = () => {
+    for (const cb of trayListeners) cb();
   };
 
   const client: EventClient = {
@@ -293,12 +297,14 @@ export function createMockEventClient(seed: MockEventSeed = {}) {
 
     channels: vi.fn(async (): Promise<Channels> => structuredClone(channels)),
 
-    subscribe: vi.fn(({ onEvents, onInbox }) => {
+    subscribe: vi.fn(({ onEvents, onInbox, onTray }) => {
       if (onEvents) eventListeners.add(onEvents);
       if (onInbox) inboxListeners.add(onInbox);
+      if (onTray) trayListeners.add(onTray);
       return () => {
         if (onEvents) eventListeners.delete(onEvents);
         if (onInbox) inboxListeners.delete(onInbox);
+        if (onTray) trayListeners.delete(onTray);
       };
     }),
   };
@@ -316,5 +322,6 @@ export function createMockEventClient(seed: MockEventSeed = {}) {
     },
     emitEvents,
     emitInbox,
+    emitTray,
   };
 }

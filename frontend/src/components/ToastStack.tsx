@@ -50,44 +50,82 @@ const PIXEL_PATTERNS: Record<HealthTone, readonly number[]> = {
   ],
 };
 
+export const TOAST_DURATION_MS: Record<HealthTone, number> = {
+  ok: 4000,
+  neutral: 4000,
+  warn: 7000,
+  error: 7000,
+};
+
+interface ToastTimerEntry {
+  handle?: number;
+  startedAt: number;
+  remainingMs: number;
+}
+
 export function ToastStack({ toasts, onDismiss }: ToastStackProps) {
   const [hovered, setHovered] = useState(false);
-  const timersRef = useRef<Map<string, number>>(new Map());
+  const timersRef = useRef<Map<string, ToastTimerEntry>>(new Map());
+  const onDismissRef = useRef(onDismiss);
+  onDismissRef.current = onDismiss;
 
   const visible = toasts.slice(0, 3);
+  const visibleIdsKey = visible.map((item) => item.id).join("\0");
 
   useEffect(() => {
     const timers = timersRef.current;
-    if (hovered) {
-      timers.forEach((id) => window.clearTimeout(id));
-      timers.clear();
-      return;
-    }
-
-    for (const toast of visible) {
-      if (toast.persistent || toast.tone === "error") continue;
-      if (!timers.has(toast.id)) {
-        const handle = window.setTimeout(() => {
-          timers.delete(toast.id);
-          onDismiss(toast.id);
-        }, 4500);
-        timers.set(toast.id, handle);
-      }
-    }
-
     const activeIds = new Set(visible.map((item) => item.id));
-    timers.forEach((handle, key) => {
+
+    timers.forEach((entry, key) => {
       if (!activeIds.has(key)) {
-        window.clearTimeout(handle);
+        if (entry.handle !== undefined) {
+          window.clearTimeout(entry.handle);
+        }
         timers.delete(key);
       }
     });
-  }, [visible, hovered, onDismiss]);
+
+    if (hovered) {
+      const now = Date.now();
+      timers.forEach((entry) => {
+        if (entry.handle !== undefined) {
+          window.clearTimeout(entry.handle);
+          entry.handle = undefined;
+          entry.remainingMs = Math.max(0, entry.remainingMs - (now - entry.startedAt));
+        }
+      });
+      return;
+    }
+
+    const now = Date.now();
+    for (const toast of visible) {
+      let entry = timers.get(toast.id);
+      if (!entry) {
+        entry = {
+          startedAt: now,
+          remainingMs: TOAST_DURATION_MS[toast.tone],
+        };
+        timers.set(toast.id, entry);
+      }
+      if (entry.handle === undefined) {
+        entry.startedAt = now;
+        const delay = Math.max(0, entry.remainingMs);
+        entry.handle = window.setTimeout(() => {
+          timers.delete(toast.id);
+          onDismissRef.current(toast.id);
+        }, delay);
+      }
+    }
+  }, [visibleIdsKey, hovered]);
 
   useEffect(() => {
     const timers = timersRef.current;
     return () => {
-      timers.forEach((id) => window.clearTimeout(id));
+      timers.forEach((entry) => {
+        if (entry.handle !== undefined) {
+          window.clearTimeout(entry.handle);
+        }
+      });
       timers.clear();
     };
   }, []);

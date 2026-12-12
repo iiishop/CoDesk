@@ -80,19 +80,47 @@ function isValidEndpointUrl(raw: string): boolean {
 
 export function mapModelError(raw: string, modelName: string): string {
   const lower = raw.toLowerCase();
-  if (lower.includes("401") || lower.includes("403") || lower.includes("unauthorized") || lower.includes("invalid api key")) {
+  if (
+    /\b(?:http\s*)?(?:401|403)\b/.test(lower) ||
+    lower.includes("unauthorized") ||
+    lower.includes("forbidden") ||
+    lower.includes("invalid api key") ||
+    lower.includes("rejected the api key")
+  ) {
     return "API Key 无效或权限不足，请核对密钥后重试。";
   }
-  if (lower.includes("404") || lower.includes("model_not_found") || lower.includes("not found")) {
+  if (
+    /\b(?:http\s*)?404\b/.test(lower) ||
+    lower.includes("model_not_found") ||
+    lower.includes("not found")
+  ) {
     return `当前接口未找到模型「${modelName || "未指定"}」，请检查模型名称或服务地址。`;
   }
-  if (lower.includes("429") || lower.includes("rate limit")) {
-    return "模型接口请求频率受限，请稍后再试。";
+  if (
+    /\b(?:http\s*)?429\b/.test(lower) ||
+    lower.includes("rate limit") ||
+    lower.includes("insufficient quota")
+  ) {
+    return "模型接口请求频率受限或额度不足，请稍后再试。";
   }
-  if (lower.includes("timeout") || lower.includes("deadline") || lower.includes("network") || lower.includes("connect")) {
+  if (
+    lower.includes("timeout") ||
+    lower.includes("timed out") ||
+    lower.includes("deadline") ||
+    lower.includes("network") ||
+    lower.includes("connect")
+  ) {
     return "连接模型接口超时，请检查网络连接或代理配置；本地功能不受影响。";
   }
-  if (lower.includes("node") || lower.includes("runtime") || lower.includes("pi")) {
+  if (
+    lower.includes("sidecar") ||
+    lower.includes("pi sidecar") ||
+    lower.includes("pi runtime") ||
+    lower.includes("pi is not ready") ||
+    lower.includes("node runtime") ||
+    lower.includes("node.js") ||
+    /\bnode\b/.test(lower)
+  ) {
     return "尚未检测到可用的智能助理运行环境，请先在下方「智能助理运行环境」完成安装后再测试连通性。";
   }
   return raw || "连接模型接口失败，请检查配置后重试。";
