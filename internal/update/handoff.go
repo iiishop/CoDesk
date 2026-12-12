@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -91,6 +92,52 @@ func (m *Manager) Install(ctx context.Context) error {
 	return nil
 }
 
+// Split the volume before cleaning so ".." cannot climb above a share root.
+// Use the plan's path syntax even when testing on a different host.
+func windowsCachePath(name string) (volume, rest string) {
+	name = strings.ReplaceAll(name, `\`, "/")
+	if strings.HasPrefix(name, "//") {
+		host, tail, _ := strings.Cut(name[2:], "/")
+		share, suffix, _ := strings.Cut(tail, "/")
+		if host == "" || host == "." || host == "?" || host == ".." || share == "" || share == "." || share == ".." {
+			return "", ""
+		}
+		return "//" + host + "/" + share, "/" + suffix
+	}
+	if len(name) >= 3 && name[1:3] == ":/" && (name[0] >= 'A' && name[0] <= 'Z' || name[0] >= 'a' && name[0] <= 'z') {
+		return name[:2], name[2:]
+	}
+	return "", ""
+}
+
+func validateCachePath(platform, live, archive string) error {
+	invalid := errors.New("update cache must be outside the application")
+	equal := func(a, b string) bool { return a == b }
+	if platform == "windows-x64" {
+		liveVolume, base := windowsCachePath(live)
+		archiveVolume, target := windowsCachePath(archive)
+		if liveVolume == "" || archiveVolume == "" {
+			return invalid
+		}
+		if !strings.EqualFold(liveVolume, archiveVolume) {
+			return nil
+		}
+		live, archive, equal = base, target, strings.EqualFold
+	}
+	if !path.IsAbs(live) || !path.IsAbs(archive) {
+		return invalid
+	}
+	live = path.Clean(live)
+	for dir := path.Clean(archive); ; dir = path.Dir(dir) {
+		if equal(live, dir) {
+			return invalid
+		}
+		if dir == "/" {
+			return nil
+		}
+	}
+}
+
 func prepare(ctx context.Context, plan handoff) (err error) {
 	spec, err := portableLayout(plan.Platform)
 	if err != nil {
@@ -114,8 +161,8 @@ func prepare(ctx context.Context, plan handoff) (err error) {
 	if err := validate(plan.Live, spec, plan.Platform, plan.Current); err != nil {
 		return err
 	}
-	if rel, relErr := filepath.Rel(plan.Live, plan.Archive); relErr != nil || filepath.IsLocal(rel) {
-		return errors.New("update cache must be outside the application")
+	if err := validateCachePath(plan.Platform, plan.Live, plan.Archive); err != nil {
+		return err
 	}
 	if err := transfer.Verify(ctx, plan.Archive, plan.Digest); err != nil {
 		return err
