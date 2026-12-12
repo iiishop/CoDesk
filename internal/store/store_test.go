@@ -88,3 +88,22 @@ func TestReportRollback(t *testing.T) {
 		t.Fatalf("finished transaction: %v", result)
 	}
 }
+
+func TestCanvasMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), Filename)
+	for range 2 {
+		db, err := Open(t.Context(), path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, table := range []string{"canvas", "canvas_element", "canvas_history", "canvas_op", "asset", "asset_ref"} {
+			var count int
+			if err = db.QueryRow("SELECT count(*) FROM " + table).Scan(&count); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err = db.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

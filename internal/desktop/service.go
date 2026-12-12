@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/iiishop/CoDesk/internal/canvas"
 	"github.com/iiishop/CoDesk/internal/multica"
 	"github.com/iiishop/CoDesk/internal/noderuntime"
 	"github.com/iiishop/CoDesk/internal/pi"
@@ -66,7 +67,7 @@ type Service struct {
 	jobs       sync.WaitGroup
 }
 
-func New(ctx context.Context, root, sidecar, version string, quit func(), ready func() error) (*Service, *workspace.Service, *workspace.Agent, func(bool), func()) {
+func New(ctx context.Context, root, sidecar, version string, quit func(), ready func() error) (*Service, *workspace.Service, *workspace.Agent, *canvas.Service, func(bool), func()) {
 	ctx, cancel := context.WithCancel(ctx)
 	client := &http.Client{Timeout: 2 * time.Minute}
 	s := &Service{ctx: ctx, root: root, sidecar: sidecar, http: client, quit: quit, ready: ready,
@@ -91,6 +92,11 @@ func New(ctx context.Context, root, sidecar, version string, quit func(), ready 
 			preview, _ := db.Get(ctx, "updates.preview")
 			s.status.PreviewUpdates = preview == "true"
 		}
+	}
+	boards, canvasErr := canvas.New(ctx, s.db, root)
+	if canvasErr != nil {
+		s.status.StorageError = strings.TrimSpace(s.status.StorageError + "\n" + canvasErr.Error())
+		s.status.SQLiteHealthy = false
 	}
 	local := workspace.New(ctx, s.db)
 	agent, err := workspace.NewAgent(local, root, func() *pi.Bridge {
@@ -137,7 +143,7 @@ func New(ctx context.Context, root, sidecar, version string, quit func(), ready 
 			s.db.Close()
 		}
 	}
-	return s, local, agent, start, closeService
+	return s, local, agent, boards, start, closeService
 }
 
 func (s *Service) GetStatus() Status {
