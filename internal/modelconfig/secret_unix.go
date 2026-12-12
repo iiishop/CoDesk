@@ -36,14 +36,16 @@ func openKey(root string, create bool) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		defer os.Remove(tmp.Name())
+		defer clear(key)
 		_, writeErr := tmp.Write(key)
 		err = errors.Join(writeErr, tmp.Sync(), tmp.Close())
-		if err != nil {
-			return nil, err
+		if err == nil {
+			// Link publishes a fully written key and never overwrites an existing one.
+			if linkErr := os.Link(tmp.Name(), name); !errors.Is(linkErr, os.ErrExist) {
+				err = linkErr
+			}
 		}
-		// Link publishes a fully written key and never overwrites an existing one.
-		if err := os.Link(tmp.Name(), name); err != nil && !errors.Is(err, os.ErrExist) {
+		if err = errors.Join(err, os.Remove(tmp.Name())); err != nil {
 			return nil, err
 		}
 		d, err := os.Open(path)

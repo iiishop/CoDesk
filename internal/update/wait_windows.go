@@ -8,7 +8,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func waitForExit(ctx context.Context, pid int) error {
+func waitForExit(ctx context.Context, pid int) (err error) {
 	if pid <= 0 {
 		return errors.New("invalid process ID")
 	}
@@ -19,7 +19,7 @@ func waitForExit(ctx context.Context, pid int) error {
 	if err != nil {
 		return err
 	}
-	defer windows.CloseHandle(process)
+	defer func() { err = errors.Join(err, windows.CloseHandle(process)) }()
 	for ctx.Err() == nil {
 		state, err := windows.WaitForSingleObject(process, 100)
 		if err != nil {

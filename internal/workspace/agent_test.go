@@ -144,6 +144,26 @@ func TestAgentRealSidecarProposalLoop(t *testing.T) {
 	if _, err = agent.Decide(wrongRevision); !errors.Is(err, ErrConflict) {
 		t.Fatalf("invalid proposal revision: %v", err)
 	}
+	// A refused edit must leave both the proposal and the operation reusable.
+	assertPending := func(p Proposal, want int) {
+		t.Helper()
+		var state string
+		var revision int64
+		var receipts int
+		must(t, s.db.QueryRow("SELECT state,revision,(SELECT count(*) FROM agent_audit WHERE proposal_id=?) FROM agent_proposal WHERE id=?", p.ID, p.ID).Scan(&state, &revision, &receipts))
+		rows, err := s.ListCommitments(CommitmentQuery{})
+		must(t, err)
+		if state != "pending" || revision != p.Revision || receipts != 0 || len(rows) != want {
+			t.Fatalf("refused decision: state=%s revision=%d receipts=%d commitments=%d", state, revision, receipts, len(rows))
+		}
+	}
+	missing := *run.Proposals[0].Commitment
+	missing.Evidence = nil
+	decision.Edit = &ProposalContent{Commitment: &missing}
+	if _, err = agent.Decide(decision); err == nil || !strings.Contains(err.Error(), "evidence-backed commitment") {
+		t.Fatalf("missing proposal evidence: %v", err)
+	}
+	assertPending(run.Proposals[0], 0)
 	edited := *run.Proposals[0].Commitment
 	edited.Body = "Send guide by Friday"
 	decision.Edit = &ProposalContent{Commitment: &edited}
@@ -181,6 +201,13 @@ func TestAgentRealSidecarProposalLoop(t *testing.T) {
 		t.Fatalf("stale source accepted: %v", err)
 	}
 
+	assertPending(stale.Proposals[0], 1)
+	replayed, err = agent.Decide(decision)
+	must(t, err)
+	if replayed.Result != accepted.Result {
+		t.Fatal("source edit invalidated committed receipt")
+	}
+
 	snap, err = agent.SyncContext(PageContext{SchemaVersion: 1, Ref: bo.Ref})
 	must(t, err)
 	brief, err := agent.Generate(snap.Generation, "meeting_brief")
@@ -188,8 +215,33 @@ func TestAgentRealSidecarProposalLoop(t *testing.T) {
 	if len(brief.Proposals) != 1 {
 		t.Fatalf("brief proposals: %#v", brief.Proposals)
 	}
-	saved, err := agent.Decide(ProposalDecision{ID: brief.Proposals[0].ID, Revision: 1, Decision: "accept", OperationID: "save-brief"})
+	beforeDocs, err := s.ListDocuments()
 	must(t, err)
+	type outcome struct {
+		proposal Proposal
+		err      error
+	}
+	results := make(chan outcome, 2)
+	for _, op := range []string{"one", "two"} {
+		go func() {
+			proposal, err := agent.Decide(ProposalDecision{ID: brief.Proposals[0].ID, Revision: 1, Decision: "accept", OperationID: op})
+			results <- outcome{proposal, err}
+		}()
+	}
+	winner, loser := <-results, <-results
+	if winner.err != nil {
+		winner, loser = loser, winner
+	}
+	must(t, winner.err)
+	if !errors.Is(loser.err, ErrConflict) {
+		t.Fatalf("concurrent decision: %v", loser.err)
+	}
+	afterDocs, err := s.ListDocuments()
+	must(t, err)
+	if len(afterDocs) != len(beforeDocs)+1 {
+		t.Fatalf("concurrent decisions added %d documents", len(afterDocs)-len(beforeDocs))
+	}
+	saved := winner.proposal
 	doc, err := s.GetDocument(saved.Result.ID, 0)
 	must(t, err)
 	if !strings.Contains(doc.Markdown, "Send guide") {

@@ -289,9 +289,12 @@ func (a *Agent) Generate(generation int64, kind string) (AgentRun, error) {
 		a.mu.Unlock()
 	}
 	if err != nil {
-		_, _ = a.s.db.ExecContext(a.s.ctx, "UPDATE agent_run SET state='failed' WHERE id=? AND state='running'", run.ID)
+		_, persistErr := a.s.db.ExecContext(a.s.ctx, "UPDATE agent_run SET state='failed' WHERE id=? AND state='running'", run.ID)
 		if errors.Is(err, pi.ErrStaleRevision) {
 			err = ErrConflict
+		}
+		if persistErr != nil {
+			err = errors.Join(err, persistErr)
 		}
 		return AgentRun{}, err
 	}

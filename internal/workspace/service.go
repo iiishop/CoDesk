@@ -44,7 +44,7 @@ func date(raw string, fallback string) (string, error) {
 	return t.UTC().Format(timestamp), nil
 }
 
-func (s *Service) transaction(run func(*sql.Tx) error) error {
+func (s *Service) transaction(run func(*sql.Tx) error) (err error) {
 	if s.db == nil {
 		return errors.New("workspace storage is unavailable")
 	}
@@ -52,7 +52,7 @@ func (s *Service) transaction(run func(*sql.Tx) error) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer store.ReportRollback(tx, &err)
 	if err := run(tx); err != nil {
 		return err
 	}
@@ -106,7 +106,10 @@ func (s *Service) DeleteObject(ref Ref) error {
 		if err := s.check(tx, ref); err != nil {
 			return err
 		}
-		t, _ := table(ref.Kind)
+		t, err := table(ref.Kind)
+		if err != nil {
+			return err
+		}
 		if ref.Kind == "entity" {
 			var used bool
 			err := tx.QueryRowContext(s.ctx, `SELECT EXISTS(SELECT 1 FROM entity WHERE redirect_to=? AND deleted=0
@@ -133,15 +136,19 @@ func (s *Service) DeleteObject(ref Ref) error {
 
 func required(text string, max int) bool { return strings.TrimSpace(text) != "" && len(text) <= max }
 
-func collect[T any](rows *sql.Rows, scan func(*sql.Rows) (T, error)) ([]T, error) {
-	defer rows.Close()
-	result := make([]T, 0)
+func collect[T any](rows *sql.Rows, scan func(*sql.Rows) (T, error)) (items []T, err error) {
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil {
+			err = errors.Join(err, closeErr)
+		}
+	}()
+	items = make([]T, 0)
 	for rows.Next() {
 		item, err := scan(rows)
 		if err != nil {
 			return nil, err
 		}
-		result = append(result, item)
+		items = append(items, item)
 	}
-	return result, rows.Err()
+	return items, rows.Err()
 }

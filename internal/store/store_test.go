@@ -3,7 +3,9 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -57,5 +59,32 @@ func TestVersionOneMigrationPreservesSettings(t *testing.T) {
 	}
 	if err = db.QueryRow("PRAGMA foreign_keys").Scan(&foreignKeys); err != nil || foreignKeys != 1 {
 		t.Fatalf("foreign keys = %d %v", foreignKeys, err)
+	}
+}
+
+func TestReportRollback(t *testing.T) {
+	db, err := Open(context.Background(), ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// End SQLite's transaction behind database/sql so the driver's rollback fails.
+	if _, err = tx.Exec("ROLLBACK"); err != nil {
+		t.Fatal(err)
+	}
+	original := errors.New("write failed")
+	result := original
+	ReportRollback(tx, &result)
+	if !errors.Is(result, original) || !strings.Contains(result.Error(), "rollback:") {
+		t.Fatalf("lost failure: %v", result)
+	}
+	previous := result
+	ReportRollback(tx, &result)
+	if result != previous {
+		t.Fatalf("finished transaction: %v", result)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"context"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -107,5 +108,27 @@ func TestVerifyRejectsChangedBytes(t *testing.T) {
 	}
 	if err := Verify(context.Background(), file, strings.Repeat("a", 64)); !errors.Is(err, ErrChecksum) {
 		t.Fatalf("got %v", err)
+	}
+}
+
+type failedCloseBody struct{ *strings.Reader }
+
+var errClose = errors.New("response close failed")
+
+func (failedCloseBody) Close() error { return errClose }
+
+type failedCloseTransport struct{}
+
+func (failedCloseTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusOK, Body: failedCloseBody{strings.NewReader("ok")}, ContentLength: 2}, nil
+}
+func TestDownloadCloseFailure(t *testing.T) {
+	client := &http.Client{Transport: failedCloseTransport{}}
+	dest := filepath.Join(t.TempDir(), "payload")
+	if err := Download(context.Background(), client, "https://fixture.invalid", dest, nil); !errors.Is(err, errClose) {
+		t.Fatalf("lost close failure: %v", err)
+	}
+	if _, err := os.Stat(dest); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("failed download retained: %v", err)
 	}
 }
