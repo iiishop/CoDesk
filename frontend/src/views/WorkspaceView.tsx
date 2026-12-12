@@ -8,6 +8,12 @@ import type {
   ModelStatus,
 } from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
 import { PlusIcon } from "../components/Icons";
+import { RecoveryDigestCard } from "../components/RecoveryDigestCard";
+import {
+  isSummaryItem,
+  type EventClient,
+  type Item as InboxItem,
+} from "../services/eventClient";
 import {
   daysOverdue,
   formatShortDate,
@@ -25,7 +31,10 @@ interface WorkspaceViewProps {
   viewModel: RuntimeViewModel;
   modelStatus: ModelStatus | null;
   workspace: WorkspaceClient;
+  eventClient: EventClient;
   refreshTick: number;
+  eventsTick: number;
+  onEventsMutated: () => void;
   onNavigate: (
     next: AppRoute,
     options?: NavigateOptions | SystemSectionId,
@@ -36,7 +45,10 @@ export function WorkspaceView({
   viewModel,
   modelStatus,
   workspace,
+  eventClient,
   refreshTick,
+  eventsTick,
+  onEventsMutated,
   onNavigate,
 }: WorkspaceViewProps) {
   const [loading, setLoading] = useState(true);
@@ -44,6 +56,7 @@ export function WorkspaceView({
   const [commitments, setCommitments] = useState<Commitment[]>([]);
   const [documents, setDocuments] = useState<DocumentSummary[]>([]);
   const [exchanges, setExchanges] = useState<ExchangeDraft[]>([]);
+  const [unreadSummary, setUnreadSummary] = useState<InboxItem | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -72,6 +85,25 @@ export function WorkspaceView({
       active = false;
     };
   }, [workspace, refreshTick]);
+
+  useEffect(() => {
+    let active = true;
+    eventClient
+      .inbox()
+      .then((box) => {
+        if (!active) return;
+        const latestUnread = (box.items ?? []).find(
+          (item) => isSummaryItem(item) && item.readAt === 0,
+        );
+        setUnreadSummary(latestUnread ?? null);
+      })
+      .catch(() => {
+        if (active) setUnreadSummary(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [eventClient, eventsTick, refreshTick]);
 
   const entityMap = useMemo(() => {
     const map = new Map<string, Entity>();
@@ -128,6 +160,53 @@ export function WorkspaceView({
 
   return (
     <>
+      {unreadSummary && (
+        <RecoveryDigestCard
+          summary={unreadSummary}
+          eventClient={eventClient}
+          compactMode
+          onMarkRead={async (id) => {
+            await eventClient.markRead(id);
+            setUnreadSummary(null);
+            onEventsMutated();
+          }}
+          onNavigate={onNavigate}
+          onOpenSubject={async (subjectType, subjectId) => {
+            if (subjectType === "commitment") {
+              try {
+                const comm = await workspace.getCommitment(subjectId);
+                onNavigate("organization", {
+                  params: {
+                    entity: comm.promisorId || comm.promiseeId,
+                    tab: "commitments",
+                    commitment: subjectId,
+                  },
+                });
+              } catch {
+                onNavigate("organization", {
+                  params: { tab: "commitments", commitment: subjectId },
+                });
+              }
+            } else if (subjectType === "exchange") {
+              try {
+                const ex = await workspace.getExchange(subjectId);
+                onNavigate("organization", {
+                  params: {
+                    entity: ex.participants?.[0] ?? "",
+                    tab: "exchanges",
+                    exchange: subjectId,
+                  },
+                });
+              } catch {
+                onNavigate("organization", {
+                  params: { tab: "exchanges", exchange: subjectId },
+                });
+              }
+            }
+          }}
+        />
+      )}
+
       <section
         className="cd-island cd-island--hero"
         aria-labelledby="ws-hero-title"

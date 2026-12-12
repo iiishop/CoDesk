@@ -386,3 +386,20 @@ export function BranchPrIcon({ size = 13, ...rest }: IconProps) {
     </svg>
   );
 }
+
+export function InboxIcon({ size = 16, ...rest }: IconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <path d="M4.5 13L6.2 5.8A2 2 0 0 1 8.15 4.25H15.85A2 2 0 0 1 17.8 5.8L19.5 13" />
+      <path d="M4.5 13H8.5L10 15.5H14L15.5 13H19.5V17.5A2 2 0 0 1 17.5 19.5H6.5A2 2 0 0 1 4.5 17.5V13Z" />
+    </svg>
+  );
+}
+
+export function ChevronDownIcon({ size = 14, ...rest }: IconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <path d="M6 9L12 15L18 9" />
+    </svg>
+  );
+}

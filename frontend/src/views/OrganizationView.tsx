@@ -35,12 +35,16 @@ import {
   formatShortDate,
   type WorkspaceClient,
 } from "../services/workspaceClient";
+import type { EventClient } from "../services/eventClient";
 import type {
   AppRoute,
   NavigateOptions,
   SystemSectionId,
 } from "../state/router";
-import { CommitmentsPanel } from "./organization/CommitmentsPanel";
+import {
+  CommitmentsPanel,
+  type CommitmentHighlight,
+} from "./organization/CommitmentsPanel";
 import { DualTimelinePanel } from "./organization/DualTimelinePanel";
 import {
   ExchangesPanel,
@@ -52,8 +56,10 @@ export type OrgTab = "timeline" | "exchanges" | "commitments" | "documents";
 
 interface OrganizationViewProps {
   workspace: WorkspaceClient;
+  eventClient?: EventClient;
   params: URLSearchParams;
   refreshTick: number;
+  eventsTick?: number;
   canRunAgent: boolean;
   externalAnchor?: ExchangeAnchorHighlight | null;
   onContextChange: (ref: Ref) => void;
@@ -64,6 +70,7 @@ interface OrganizationViewProps {
     options?: NavigateOptions | SystemSectionId,
   ) => void;
   onMutated: () => void;
+  onEventsMutated?: () => void;
   onToast?: (toast: {
     title: string;
     detail?: string;
@@ -112,8 +119,10 @@ function renderEntityAvatar(entity: Entity, size: "sm" | "lg" = "sm") {
 
 export function OrganizationView({
   workspace,
+  eventClient,
   params,
   refreshTick,
+  eventsTick = 0,
   canRunAgent,
   externalAnchor,
   onContextChange,
@@ -121,6 +130,7 @@ export function OrganizationView({
   onTriggerExtract,
   onNavigate,
   onMutated,
+  onEventsMutated,
   onToast,
 }: OrganizationViewProps) {
   const [entities, setEntities] = useState<Entity[]>([]);
@@ -157,6 +167,8 @@ export function OrganizationView({
   const [allWorkItems, setAllWorkItems] = useState<WorkItem[]>([]);
   const [anchorHighlight, setAnchorHighlight] =
     useState<ExchangeAnchorHighlight | null>(null);
+  const [commitmentHighlight, setCommitmentHighlight] =
+    useState<CommitmentHighlight | null>(null);
 
   // Create entity inline card
   const [creatingEntity, setCreatingEntity] = useState(false);
@@ -209,6 +221,14 @@ export function OrganizationView({
         exchangeId: paramEx,
         startByte: 0,
         endByte: 0,
+        nonce: Date.now(),
+      });
+    }
+    const paramCommitment = parsed.get("commitment");
+    if (paramCommitment) {
+      setTab("commitments");
+      setCommitmentHighlight({
+        commitmentId: paramCommitment,
         nonce: Date.now(),
       });
     }
@@ -1119,6 +1139,8 @@ export function OrganizationView({
                   entities={entities}
                   exchanges={exchanges}
                   workspace={workspace}
+                  eventClient={eventClient}
+                  eventsTick={eventsTick}
                   initialCompose={params.get("compose") === "exchange"}
                   highlightAnchor={anchorHighlight}
                   canRunAgent={canRunAgent}
@@ -1128,7 +1150,17 @@ export function OrganizationView({
                     onContextChange(ex.ref);
                   }}
                   onExtractProposals={onTriggerExtract}
+                  onOpenTimeline={(exchangeId) =>
+                    onNavigate("inbox", {
+                      params: {
+                        tab: "timeline",
+                        subjectType: "exchange",
+                        subjectId: exchangeId,
+                      },
+                    })
+                  }
                   onMutated={onMutated}
+                  onEventsMutated={onEventsMutated}
                   onToast={onToast}
                 />
               )}
@@ -1140,7 +1172,17 @@ export function OrganizationView({
                   exchanges={exchanges}
                   workspace={workspace}
                   refreshTick={refreshTick}
+                  highlightCommitment={commitmentHighlight}
                   onLocateEvidence={handleLocateEvidence}
+                  onOpenTimeline={(commitmentId) =>
+                    onNavigate("inbox", {
+                      params: {
+                        tab: "timeline",
+                        subjectType: "commitment",
+                        subjectId: commitmentId,
+                      },
+                    })
+                  }
                   onMutated={onMutated}
                   onToast={onToast}
                 />

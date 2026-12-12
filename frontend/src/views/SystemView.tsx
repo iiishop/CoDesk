@@ -19,16 +19,30 @@ import {
   labelUpdatePhase,
 } from "../state/formatters";
 import type { ModelStatus } from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
+import type { EventClient } from "../services/eventClient";
 import type { WorkspaceClient } from "../services/workspaceClient";
+import type {
+  AppRoute,
+  NavigateOptions,
+  SystemSectionId,
+} from "../state/router";
 import type { DesktopStatusController } from "../state/useDesktopStatus";
+import { EventsTraySettingsIsland } from "./EventsTraySettingsIsland";
 import { ModelSettingsIsland } from "./ModelSettingsIsland";
 import { MulticaSettingsIsland } from "./MulticaSettingsIsland";
 
 interface SystemViewProps {
   controller: DesktopStatusController;
   workspace: WorkspaceClient;
+  eventClient: EventClient;
+  eventsTick: number;
   modelStatus: ModelStatus | null;
   onModelStatusChange: (next: ModelStatus) => void;
+  onNavigate: (
+    next: AppRoute,
+    options?: NavigateOptions | SystemSectionId,
+  ) => void;
+  onEventsMutated: () => void;
   onToast?: (toast: {
     title: string;
     detail?: string;
@@ -165,8 +179,12 @@ function buildUpdateSteps(status: Status): VerificationStep[] {
 export function SystemView({
   controller,
   workspace,
+  eventClient,
+  eventsTick,
   modelStatus,
   onModelStatusChange,
+  onNavigate,
+  onEventsMutated,
   onToast,
 }: SystemViewProps) {
   const { status, viewModel, pendingAction } = controller;
@@ -355,6 +373,16 @@ export function SystemView({
         workspace={workspace}
         dimmedClass={dimSiblings}
         onModelStatusChange={onModelStatusChange}
+        onToast={onToast}
+      />
+
+      {/* Island M4: Events, Quiet Hours, Tray & Optional Native Notifications */}
+      <EventsTraySettingsIsland
+        eventClient={eventClient}
+        eventsTick={eventsTick}
+        dimmedClass={dimSiblings}
+        onNavigate={onNavigate}
+        onEventsMutated={onEventsMutated}
         onToast={onToast}
       />
 

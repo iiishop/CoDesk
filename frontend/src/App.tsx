@@ -15,6 +15,11 @@ import { ShellLayout } from "./components/ShellLayout";
 import { ToastStack, type ToastMessage } from "./components/ToastStack";
 import type { DesktopClient } from "./services/desktopClient";
 import {
+  emptyEventFilter,
+  wailsEventClient,
+  type EventClient,
+} from "./services/eventClient";
+import {
   emptyRef,
   wailsWorkspaceClient,
   type WorkspaceClient,
@@ -23,6 +28,7 @@ import { useHashRoute } from "./state/router";
 import { useDesktopStatus } from "./state/useDesktopStatus";
 import { CanvasPlaceholderView } from "./views/CanvasPlaceholderView";
 import { DocumentsView } from "./views/DocumentsView";
+import { InboxView } from "./views/InboxView";
 import { OrganizationView } from "./views/OrganizationView";
 import type { ExchangeAnchorHighlight } from "./views/organization/ExchangesPanel";
 import { SystemView } from "./views/SystemView";
@@ -32,6 +38,7 @@ import { WorkspaceView } from "./views/WorkspaceView";
 export interface AppProps {
   client?: DesktopClient;
   workspaceClient?: WorkspaceClient;
+  eventClient?: EventClient;
   activePollMs?: number;
   idlePollMs?: number;
 }
@@ -39,6 +46,7 @@ export interface AppProps {
 export function App({
   client,
   workspaceClient = wailsWorkspaceClient,
+  eventClient = wailsEventClient,
   activePollMs,
   idlePollMs,
 }: AppProps) {
@@ -50,6 +58,8 @@ export function App({
     useState<ContextSnapshot | null>(null);
   const [allEntities, setAllEntities] = useState<Entity[]>([]);
   const [refreshTick, setRefreshTick] = useState(0);
+  const [eventsTick, setEventsTick] = useState(0);
+  const [inboxUnread, setInboxUnread] = useState(0);
   const [agentTrigger, setAgentTrigger] = useState<AgentTriggerRequest | null>(
     null,
   );
@@ -76,6 +86,64 @@ export function App({
   const triggerRefresh = useCallback(() => {
     setRefreshTick((n) => n + 1);
   }, []);
+
+  const triggerEventsRefresh = useCallback(() => {
+    setEventsTick((n) => n + 1);
+  }, []);
+
+  // Load inbox unread count & subscribe to codesk:events / codesk:inbox
+  useEffect(() => {
+    if (!controller.status) return;
+    let active = true;
+    eventClient
+      .inbox()
+      .then((box) => {
+        if (active) setInboxUnread(box.unread ?? 0);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [controller.status, eventClient, eventsTick, refreshTick]);
+
+  useEffect(() => {
+    return eventClient.subscribe({
+      onEvents: () => {
+        setEventsTick((n) => n + 1);
+      },
+      onInbox: (deliveryId) => {
+        const trimmed = deliveryId.trim();
+        if (!trimmed) {
+          navigate("inbox", { params: { tab: "inbox" } });
+          return;
+        }
+        eventClient
+          .timeline({
+            ...emptyEventFilter(),
+            targetType: "delivery",
+            targetId: trimmed,
+          })
+          .then((events) => {
+            if (events.length > 0) {
+              navigate("inbox", {
+                params: { tab: "timeline", event: events[0].id },
+              });
+            } else {
+              navigate("inbox", {
+                params: {
+                  tab: "timeline",
+                  targetType: "delivery",
+                  targetId: trimmed,
+                },
+              });
+            }
+          })
+          .catch(() => {
+            navigate("inbox", { params: { tab: "inbox" } });
+          });
+      },
+    });
+  }, [eventClient, navigate]);
 
   // Load model config & entities list for dock/topbar
   useEffect(() => {
@@ -118,7 +186,12 @@ export function App({
   const paramsKey = params.toString();
   useEffect(() => {
     setToasts((prev) => prev.filter((item) => item.persistent));
-    if (route === "workspace" || route === "canvas" || route === "system") {
+    if (
+      route === "workspace" ||
+      route === "inbox" ||
+      route === "canvas" ||
+      route === "system"
+    ) {
       syncPageContext(emptyRef());
     }
   }, [route, paramsKey, syncPageContext]);
@@ -263,6 +336,7 @@ export function App({
         status={controller.status}
         viewModel={controller.viewModel}
         modelStatus={modelStatus}
+        inboxUnread={inboxUnread}
         bottomDock={
           showDock ? (
             <PersonalAgentDock
@@ -286,8 +360,21 @@ export function App({
             viewModel={controller.viewModel}
             modelStatus={modelStatus}
             workspace={workspaceClient}
+            eventClient={eventClient}
             refreshTick={refreshTick}
+            eventsTick={eventsTick}
+            onEventsMutated={triggerEventsRefresh}
             onNavigate={navigate}
+          />
+        ) : route === "inbox" ? (
+          <InboxView
+            eventClient={eventClient}
+            workspace={workspaceClient}
+            params={params}
+            eventsTick={eventsTick}
+            onNavigate={navigate}
+            onEventsMutated={triggerEventsRefresh}
+            onToast={pushToast}
           />
         ) : route === "workitems" ? (
           <WorkItemsView
@@ -302,8 +389,10 @@ export function App({
         ) : route === "organization" ? (
           <OrganizationView
             workspace={workspaceClient}
+            eventClient={eventClient}
             params={params}
             refreshTick={refreshTick}
+            eventsTick={eventsTick}
             canRunAgent={canRunAgent}
             externalAnchor={externalAnchor}
             onContextChange={syncPageContext}
@@ -325,6 +414,7 @@ export function App({
             }}
             onNavigate={navigate}
             onMutated={triggerRefresh}
+            onEventsMutated={triggerEventsRefresh}
             onToast={pushToast}
           />
         ) : route === "documents" ? (
@@ -352,8 +442,12 @@ export function App({
           <SystemView
             controller={controller}
             workspace={workspaceClient}
+            eventClient={eventClient}
+            eventsTick={eventsTick}
             modelStatus={modelStatus}
             onModelStatusChange={setModelStatus}
+            onNavigate={navigate}
+            onEventsMutated={triggerEventsRefresh}
             onToast={pushToast}
           />
         )}
