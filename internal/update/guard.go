@@ -19,8 +19,7 @@ func Guard(data string, exclusive bool) (*os.File, error) {
 		return nil, err
 	}
 	if err := lock(file, exclusive); err != nil {
-		file.Close()
-		return nil, fmt.Errorf("acquire workspace gate: %w", err)
+		return nil, errors.Join(fmt.Errorf("acquire workspace gate: %w", err), file.Close())
 	}
 	return file, nil
 }

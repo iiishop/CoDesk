@@ -8,6 +8,7 @@ import plistlib
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import zipfile
 
@@ -65,7 +66,12 @@ def prepare(check):
     return wails
 
 def check():
+    run(sys.executable, "-m", "unittest", "discover", "-s", "scripts")
+    run(sys.executable, "scripts/check_document_policy.py")
+    run("go", "test", "-count=1", "./scripts/check-cleanup")
+    run("go", "run", "./scripts/check-cleanup")
     prepare(True)
+    run("go", "test", "-race", "./...")
     run("git", "diff", "--exit-code", "--", "frontend/bindings")
     if capture("git", "ls-files", "--others", "--exclude-standard", "frontend/bindings"):
         raise ValueError("generated bindings include untracked files")

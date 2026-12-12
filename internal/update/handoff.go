@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -32,7 +33,7 @@ type marker struct {
 	Version  string `json:"version"`
 }
 
-func validate(root string, spec layout, platform, version string) error {
+func validate(root string, spec layout, platform, version string) (err error) {
 	if real, err := filepath.EvalSymlinks(root); err != nil || !samePath(real, root) {
 		return errors.New("portable application path is unavailable or redirected")
 	}
@@ -51,7 +52,11 @@ func validate(root string, spec layout, platform, version string) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer func() {
+		if closeErr := f.Close(); closeErr != nil {
+			err = errors.Join(err, closeErr)
+		}
+	}()
 	var got marker
 	want := marker{App: "CoDesk", Platform: platform, Version: version}
 	if err := json.NewDecoder(io.LimitReader(f, 4096)).Decode(&got); err != nil || got != want {
@@ -134,8 +139,7 @@ func prepare(ctx context.Context, plan handoff) (err error) {
 	}
 	info, err := source.Stat()
 	if err != nil {
-		source.Close()
-		return err
+		return errors.Join(err, source.Close())
 	}
 	err = errors.Join(transfer.WriteEntry(ctx, source, helper, 0700, info.Size()), source.Close())
 	if err != nil {
@@ -155,11 +159,13 @@ func prepare(ctx context.Context, plan handoff) (err error) {
 		return err
 	}
 	// Once Start succeeds the helper owns the plan and waits for this process to exit.
-	_ = cmd.Process.Release()
+	if releaseErr := cmd.Process.Release(); releaseErr != nil {
+		log.Printf("release update helper handle: %v", releaseErr)
+	}
 	return nil
 }
 
-func Apply(planFile string) error {
+func Apply(planFile string) (err error) {
 	data, err := os.ReadFile(planFile)
 	if err != nil {
 		return err
@@ -189,7 +195,11 @@ func Apply(planFile string) error {
 	if err != nil {
 		return errors.Join(err, writeInstallResult(state, installResult(err)))
 	}
-	defer guard.Close()
+	defer func() {
+		if guard != nil {
+			err = errors.Join(err, guard.Close())
+		}
+	}()
 	if err := writeInstallResult(state, installing); err != nil {
 		return err
 	}
@@ -199,7 +209,11 @@ func Apply(planFile string) error {
 	}
 	if err != nil && installStatus(err) != recoveryRequired && validate(plan.Live, spec, plan.Platform, plan.Current) == nil {
 		// The original remains usable after a pre-replacement failure or confirmed rollback.
-		_ = guard.Close()
+		closeErr := guard.Close()
+		guard = nil
+		if closeErr != nil {
+			return errors.Join(err, closeErr)
+		}
 		err = errors.Join(err, launch(filepath.Join(plan.Live, spec.executable)))
 	}
 	return err
@@ -279,9 +293,9 @@ func launchReady(ctx context.Context, exe, marker, version string) error {
 		case err := <-done:
 			return fmt.Errorf("replacement exited before readiness (%v)", err)
 		case <-ctx.Done():
-			_ = cmd.Process.Kill()
-			<-done
-			return errors.New("replacement did not become ready")
+			killErr := cmd.Process.Kill()
+			waitErr := <-done
+			return errors.Join(errors.New("replacement did not become ready"), killErr, waitErr)
 		case <-ticker.C:
 			if value, err := os.ReadFile(marker); err == nil && string(value) == version {
 				return nil

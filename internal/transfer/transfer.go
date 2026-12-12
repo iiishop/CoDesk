@@ -44,8 +44,7 @@ func Fetch(ctx context.Context, client *http.Client, url string) (*http.Response
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		resp.Body.Close()
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+		return nil, errors.Join(fmt.Errorf("HTTP %d", resp.StatusCode), resp.Body.Close())
 	}
 	return resp, nil
 }
@@ -55,13 +54,12 @@ func Download(ctx context.Context, client *http.Client, url, dest string, progre
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
 	if resp.ContentLength > MaxPackageBytes {
-		return errors.New("download exceeds size limit")
+		return errors.Join(errors.New("download exceeds size limit"), resp.Body.Close())
 	}
 	out, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
-		return err
+		return errors.Join(err, resp.Body.Close())
 	}
 	var received int64
 	buf := make([]byte, 64*1024)
@@ -94,7 +92,7 @@ func Download(ctx context.Context, client *http.Client, url, dest string, progre
 	if err == nil {
 		err = ctx.Err()
 	}
-	err = errors.Join(err, out.Close())
+	err = errors.Join(err, out.Close(), resp.Body.Close())
 	if err != nil {
 		err = errors.Join(err, os.Remove(dest))
 	}
@@ -127,12 +125,16 @@ func FindChecksum(r io.Reader, name string) (string, error) {
 	return digest, nil
 }
 
-func Verify(ctx context.Context, file, want string) error {
+func Verify(ctx context.Context, file, want string) (err error) {
 	in, err := os.Open(file)
 	if err != nil {
 		return err
 	}
-	defer in.Close()
+	defer func() {
+		if closeErr := in.Close(); closeErr != nil {
+			err = errors.Join(err, closeErr)
+		}
+	}()
 	hash := sha256.New()
 	if _, err := io.Copy(hash, ContextReader{ctx, in}); err != nil {
 		return err
@@ -143,12 +145,16 @@ func Verify(ctx context.Context, file, want string) error {
 	return ctx.Err()
 }
 
-func ExtractZip(ctx context.Context, file, dest string) error {
+func ExtractZip(ctx context.Context, file, dest string) (err error) {
 	r, err := zip.OpenReader(file)
 	if err != nil {
 		return err
 	}
-	defer r.Close()
+	defer func() {
+		if closeErr := r.Close(); closeErr != nil {
+			err = errors.Join(err, closeErr)
+		}
+	}()
 	if err := os.Mkdir(dest, 0700); err != nil {
 		return err
 	}

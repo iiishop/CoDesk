@@ -146,14 +146,18 @@ func (s *Service) saveClaim(tx *sql.Tx, draft ClaimDraft) (Claim, error) {
 		if stance == "" {
 			stance = "support"
 		}
-		if stance != "support" && stance != "contradict" {
+		switch stance {
+		case "support", "contradict":
+		default:
 			return Claim{}, errors.New("invalid evidence stance")
 		}
 		result, err := tx.ExecContext(s.ctx, "INSERT OR IGNORE INTO claim_evidence VALUES (?,?,?)", ref.ID, id, stance)
 		if err != nil {
 			return Claim{}, err
 		}
-		if n, _ := result.RowsAffected(); n > 0 {
+		if n, err := result.RowsAffected(); err != nil {
+			return Claim{}, err
+		} else if n > 0 {
 			out.EvidenceRefs = append(out.EvidenceRefs, ClaimEvidence{id, stance})
 		}
 	}
