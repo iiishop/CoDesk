@@ -29,6 +29,10 @@ export interface Alias {
 }
 
 export interface Batch {
+    "citations"?: { [_ in string]?: Citation } | null;
+    "restores"?: { [_ in string]?: RestorePreview } | null;
+    "resolutions"?: { [_ in string]?: string } | null;
+    "latest"?: { [_ in string]?: RecordSnapshot } | null;
     "batchId": string;
     "rev": number;
     "task": string;
@@ -51,6 +55,8 @@ export interface BatchEdit {
 }
 
 export interface BatchItem {
+    "target"?: string;
+    "before"?: RecordSnapshot | null;
     "link"?: LinkDraft | null;
     "current"?: string;
     "id": string;
@@ -65,6 +71,15 @@ export interface BatchItem {
     "entry"?: string;
     "folder"?: string;
     "baseRev"?: number;
+}
+
+export interface BatchSummary {
+    "batchId": string;
+    "rev": number;
+    "task": string;
+    "state": string;
+    "digest": string;
+    "itemCount": number;
 }
 
 export interface ChatAnswer {
@@ -395,10 +410,26 @@ export interface RecordFilter {
     "offset": number;
 }
 
+export interface RecordSnapshot {
+    "id": string;
+    "rev": number;
+    "type": string;
+    "title": string;
+    "body": string;
+    "values": { [_ in string]?: Value } | null;
+}
+
 export interface Ref {
     "kind": string;
     "id": string;
     "revision": number;
+}
+
+export interface RestorePreview {
+    "current": string;
+    "proposed": string;
+    "modified": boolean;
+    "stale": boolean;
 }
 
 export interface Retrieval {
@@ -408,6 +439,7 @@ export interface Retrieval {
 }
 
 export interface Review {
+    "resolutions"?: { [_ in string]?: string } | null;
     "operationId": string;
     "batchId": string;
     "rev": number;

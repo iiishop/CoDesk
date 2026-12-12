@@ -25,6 +25,10 @@ export function ArchiveBatch(files: $models.ImportFile[] | null): $CancellablePr
     return $Call.ByID(3258874754, files);
 }
 
+export function BatchesByTask(task: string): $CancellablePromise<$models.BatchSummary[] | null> {
+    return $Call.ByID(4113835696, task);
+}
+
 export function ClaimTimeline(q: $models.ClaimQuery): $CancellablePromise<$models.Claim[] | null> {
     return $Call.ByID(3486438647, q);
 }
@@ -77,7 +81,7 @@ export function LinkObjects(link: $models.LinkDraft): $CancellablePromise<$model
     return $Call.ByID(1482721636, link);
 }
 
-export function ListBatches(state: string, offset: number): $CancellablePromise<$models.Batch[] | null> {
+export function ListBatches(state: string, offset: number): $CancellablePromise<$models.BatchSummary[] | null> {
     return $Call.ByID(764182780, state, offset);
 }
 

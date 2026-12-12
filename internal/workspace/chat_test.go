@@ -7,9 +7,11 @@ import (
 	"github.com/iiishop/CoDesk/internal/pi"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -61,7 +63,16 @@ func TestChatSynthesisReview(t *testing.T) {
 	must(t, e)
 	script, e := filepath.Abs("../../sidecar/host.mjs")
 	must(t, e)
-	b, e := pi.Start(t.Context(), node, script, t.TempDir())
+	root := t.TempDir()
+	if runtime.GOOS != "windows" {
+		link := filepath.Join(t.TempDir(), "tmp-link")
+		if err := os.Symlink(root, link); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("TMPDIR", link)
+		root = os.TempDir()
+	}
+	b, e := pi.Start(t.Context(), node, script, filepath.Join(root, "pi"))
 	must(t, e)
 	defer b.Close()
 	a, e := NewAgent(s, t.TempDir(), func() *pi.Bridge { return b })
@@ -109,6 +120,31 @@ func TestChatSynthesisReview(t *testing.T) {
 		name := "codesk_stage"
 		var args any
 		switch {
+		case strings.Contains(user, "compare-existing"):
+			switch step {
+			case 0:
+				name = "codesk_search"
+				args = map[string]string{"query": "交付延期"}
+			case 1:
+				var found struct {
+					Records []BatchItem `json:"records"`
+				}
+				if json.Unmarshal([]byte(fmt.Sprint(req.Messages[len(req.Messages)-1].Content)), &found) != nil || len(found.Records) != 1 {
+					t.Error("missing approved record in tool result")
+					w.WriteHeader(400)
+					return
+				}
+				prior := found.Records[0]
+				proposed := rec
+				proposed.Title = prior.Title
+				proposed.Type = prior.Type
+				proposed.Target = prior.ID
+				proposed.Base = prior.Base
+				proposed.Values = map[string]Value{"承诺": val(1), "反证": val(0)}
+				args = map[string]any{"item": proposed}
+			default:
+				finish = "stop"
+			}
 		case strings.Contains(user, "forbidden"):
 			name = "codesk_read"
 			args = map[string]string{"chunkId": "not-authorized"}
@@ -203,6 +239,24 @@ func TestChatSynthesisReview(t *testing.T) {
 			t.Fatal("premature write")
 		}
 		b := *ans.Batch
+		summaries, e := s.BatchesByTask(q.Task)
+		must(t, e)
+		if len(summaries) != 1 || summaries[0].ID != b.ID || summaries[0].ItemCount != 5 {
+			t.Fatal(summaries)
+		}
+		overview, e := s.ListBatches("pending", 0)
+		must(t, e)
+		raw, e := json.Marshal(overview)
+		must(t, e)
+		if len(overview) != 1 || strings.Contains(string(raw), `"items"`) {
+			t.Fatal("summary leaked proposal contents")
+		}
+		detail, e := s.ShowBatch(b.ID)
+		must(t, e)
+		if len(detail.Citations) != 2 || len(detail.Items) != 5 {
+			t.Fatal("missing detail")
+		}
+
 		stale := Review{Operation: "old" + q.Task, ID: b.ID, Rev: b.Rev, Digest: b.Digest, Action: "apply"}
 		b, e = s.EditBatch(BatchEdit{Operation: "edit" + q.Task, ID: b.ID, Rev: b.Rev, Digest: b.Digest, Item: "incident", Title: "交付延期", Body: "待核实"})
 		must(t, e)
@@ -230,6 +284,25 @@ func TestChatSynthesisReview(t *testing.T) {
 			t.Fatal(result)
 		}
 		if manual {
+			update := q
+			update.Question = "compare-existing"
+			update.Task = "update"
+			result, e := a.Chat(update)
+			must(t, e)
+			if result.Batch == nil {
+				t.Fatal("missing proposal")
+			}
+			detail, e := s.ShowBatch(result.Batch.ID)
+			must(t, e)
+			i := detail.Items[0]
+			if i.Before == nil || i.Target != records[0].ID || !strings.Contains(detail.Citations[i.Before.Values["承诺"].Chunk].Body, "Friday delivery") || !strings.Contains(detail.Citations[i.Values["承诺"].Chunk].Body, "Friday blocked") {
+				t.Fatal("missing conflict citations")
+			}
+			kept, e := s.ReviewBatch(Review{Operation: "resolve", ID: detail.ID, Rev: detail.Rev, Digest: detail.Digest, Action: "apply", Resolutions: map[string]string{i.ID: "keep_existing"}})
+			must(t, e)
+			if len(kept.Skipped) != 1 || kept.Resolutions[i.ID] != "keep_existing" {
+				t.Fatal(kept)
+			}
 			entries, e := s.ListEntries("root")
 			must(t, e)
 			for _, entry := range entries {

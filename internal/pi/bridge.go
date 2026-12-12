@@ -70,6 +70,24 @@ func start(ctx context.Context, node, script, workingDir string, w *toolRun) (*B
 	if err := os.MkdirAll(workingDir, 0700); err != nil {
 		return nil, err
 	}
+	// Node resolves cwd before applying permission checks (notably /var on
+	// macOS). Authorize only the physical task directory, never its parent.
+	workingDir, err := filepath.EvalSymlinks(workingDir)
+	if err != nil {
+		return nil, err
+	}
+	workingDir, err = filepath.Abs(workingDir)
+	if err != nil {
+		return nil, err
+	}
+	script, err = filepath.EvalSymlinks(script)
+	if err != nil {
+		return nil, err
+	}
+	script, err = filepath.Abs(script)
+	if err != nil {
+		return nil, err
+	}
 	cmd := childproc.Command(node, script)
 	if w != nil {
 		cmd = childproc.CommandContext(ctx, node, "--permission", "--allow-fs-read="+filepath.Dir(script), "--allow-fs-read="+workingDir, "--allow-fs-write="+workingDir, script, "--tools")

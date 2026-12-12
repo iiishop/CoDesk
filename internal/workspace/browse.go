@@ -50,11 +50,34 @@ func (s *Service) ListChunks(doc string, offset int) ([]Citation, error) {
 	}
 	return browse(s, "SELECT "+columns+" FROM current_chunk c WHERE c.doc=? ORDER BY c.seq LIMIT 32 OFFSET ?", func(r *sql.Rows) (Citation, error) { return readCitation(r) }, doc, offset)
 }
-func (s *Service) ListBatches(state string, offset int) ([]Batch, error) {
+
+type BatchSummary struct {
+	ID        string `json:"batchId"`
+	Rev       int64  `json:"rev"`
+	Task      string `json:"task"`
+	State     string `json:"state"`
+	Digest    string `json:"digest"`
+	ItemCount int    `json:"itemCount"`
+}
+
+func (s *Service) ListBatches(state string, offset int) ([]BatchSummary, error) {
+	return s.batchSummaries(state, "", offset)
+}
+func (s *Service) BatchesByTask(task string) ([]BatchSummary, error) {
+	if !required(task, 128) {
+		return nil, ErrConflict
+	}
+	return s.batchSummaries("", task, 0)
+}
+func (s *Service) batchSummaries(state, task string, offset int) ([]BatchSummary, error) {
 	if offset < 0 {
 		return nil, ErrConflict
 	}
-	return browse(s, "SELECT id,task,rev,state,digest FROM proposal_batch WHERE ?1='' OR state=?1 ORDER BY rowid DESC LIMIT 50 OFFSET ?2", func(r *sql.Rows) (b Batch, e error) { e = r.Scan(&b.ID, &b.Task, &b.Rev, &b.State, &b.Digest); return }, state, offset)
+	return browse(s, `SELECT id,task,rev,state,digest,(SELECT count(*) FROM proposal_item WHERE batch=b.id)
+ FROM proposal_batch b WHERE (?1='' OR state=?1) AND (?2='' OR task=?2) ORDER BY rowid DESC LIMIT iif(?2='',50,-1) OFFSET ?3`, func(r *sql.Rows) (b BatchSummary, e error) {
+		e = r.Scan(&b.ID, &b.Task, &b.Rev, &b.State, &b.Digest, &b.ItemCount)
+		return
+	}, state, task, offset)
 }
 func (s *Service) ListTypes() ([]BatchItem, error) {
 	return browse(s, `SELECT t.id,t.key,t.definition,t.rev,
@@ -127,6 +150,11 @@ func (s *Service) EditBatch(q BatchEdit) (Batch, error) {
 				}
 				v.Text = text
 				i.Values[k] = v
+			}
+			if i.Kind == "knowledge_record" && i.Before == nil {
+				if e = bindRecord(tx, i); e != nil {
+					return b, e
+				}
 			}
 			if e = validateProposal(tx, b.Items); e != nil {
 				return b, e

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -35,6 +36,7 @@ type conversation struct {
 	s       *Service
 	result  ChatAnswer
 	items   []BatchItem
+	records map[string]BatchItem
 	entries map[string]EntryRow
 	sources map[string]Citation
 	types   map[string]bool
@@ -46,6 +48,7 @@ For requested changes use codesk_stage once per item in dependency order. item e
 {"kind":"knowledge_type","id":"t","title":"风险","body":"definition","fields":[{"key":"原因","kind":"text","required":true}]}
 {"kind":"knowledge_record","id":"r","title":"title","type":"@t","values":{"原因":{"text":"reason","layer":"inference","chunkId":"copy","quoteHash":"copy"}}}
 {"kind":"entry","id":"move","title":"alias","entry":"entry id","baseRev":1,"folder":"folder id"}
+Search for existing records by title before staging. If sources disagree with an approved record, stage a knowledge_record with target=returned record id, baseRev=returned baseRev, type=returned type, complete new values and citations. Never supply before/current or select a resolution.
 Use existing type IDs before drafts. For synthesis compare new documents and history, preserve opposing evidence as separate fields (fact or inference), and stage the proposal. State missing evidence.`
 
 func (a *Agent) CancelChat(task string) bool {
@@ -257,7 +260,22 @@ func (c *conversation) tool(ctx context.Context, name string, raw json.RawMessag
 				c.types[m.ID] = true
 			}
 		}
-		result := map[string]any{"evidence": hits, "types": matches}
+		records, e := s.ListRecords(RecordFilter{Query: q.Query})
+		if e != nil {
+			return nil, e
+		}
+		records = records[:min(len(records), 3)]
+		if c.records == nil {
+			c.records = map[string]BatchItem{}
+		}
+		for _, record := range records {
+			if !slices.ContainsFunc(hits.Objects, func(h SearchHit) bool { return h.Ref == (Ref{"knowledge_record", record.ID, record.Base}) }) {
+				return nil, ErrConflict
+			}
+			c.records[record.ID] = record
+			c.types[record.Type] = true
+		}
+		result := map[string]any{"evidence": hits, "types": matches, "records": records}
 		if e := c.archiveContext(s, result, hits.Citations); e != nil {
 			return nil, e
 		}
@@ -282,7 +300,7 @@ func (c *conversation) tool(ctx context.Context, name string, raw json.RawMessag
 			return nil, ErrConflict
 		}
 		i := q.Item
-		if !logical(i.ID) || !logical(i.Title) || len(i.Body) > 4096 || i.Current != "" || i.Link != nil || len(i.Depends) > 0 || strings.Contains(string(raw), "://") || len(c.items) >= 12 {
+		if !logical(i.ID) || !logical(i.Title) || len(i.Body) > 4096 || i.Before != nil || i.Target != "" && i.Kind != "knowledge_record" || i.Current != "" || i.Link != nil || len(i.Depends) > 0 || strings.Contains(string(raw), "://") || len(c.items) >= 12 {
 			return nil, ErrConflict
 		}
 		switch i.Kind {
@@ -299,7 +317,15 @@ func (c *conversation) tool(ctx context.Context, name string, raw json.RawMessag
 				return nil, ErrConflict
 			}
 		case "knowledge_record":
-			if i.Base != 0 || i.Entry != "" || i.Folder != "" || len(i.Fields)+len(i.Aliases) != 0 || len(i.Values) == 0 || !strings.HasPrefix(i.Type, "@") && !c.types[i.Type] {
+			if i.Target != "" {
+				prior, ok := c.records[i.Target]
+				if !ok || prior.Base != i.Base || prior.Type != i.Type {
+					return nil, ErrConflict
+				}
+			} else if i.Base != 0 {
+				return nil, ErrConflict
+			}
+			if i.Entry != "" || i.Folder != "" || len(i.Fields)+len(i.Aliases) != 0 || len(i.Values) == 0 || !strings.HasPrefix(i.Type, "@") && !c.types[i.Type] {
 				return nil, ErrConflict
 			}
 			for _, v := range i.Values {

@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -19,7 +21,16 @@ func TestToolSession(t *testing.T) {
 		t.Fatal(e)
 	}
 	script, _ := filepath.Abs("../../sidecar/host.mjs")
-	b, e := Start(t.Context(), node, script, t.TempDir())
+	root := t.TempDir()
+	if runtime.GOOS != "windows" {
+		link := filepath.Join(t.TempDir(), "tmp-link")
+		if err := os.Symlink(root, link); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("TMPDIR", link)
+		root = os.TempDir()
+	}
+	b, e := Start(t.Context(), node, script, filepath.Join(root, "pi"))
 	if e != nil {
 		t.Fatal(e)
 	}

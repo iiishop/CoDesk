@@ -24,6 +24,8 @@ type Value struct {
 	Hash  string `json:"quoteHash"`
 }
 type BatchItem struct {
+	Target  string           `json:"target,omitempty"`
+	Before  *RecordSnapshot  `json:"before,omitempty"`
 	Link    *LinkDraft       `json:"link,omitempty"`
 	Current string           `json:"current,omitempty"`
 	ID      string           `json:"id"`
@@ -40,14 +42,18 @@ type BatchItem struct {
 	Base    int64            `json:"baseRev,omitempty"`
 }
 type Batch struct {
-	ID           string      `json:"batchId"`
-	Rev          int64       `json:"rev"`
-	Task         string      `json:"task"`
-	State        string      `json:"state"`
-	Digest       string      `json:"digest"`
-	Items        []BatchItem `json:"items"`
-	Skipped      []string    `json:"skipped"`
-	Compensation string      `json:"compensation,omitempty"`
+	Citations    map[string]Citation       `json:"citations,omitempty"`
+	Restores     map[string]RestorePreview `json:"restores,omitempty"`
+	Resolutions  map[string]string         `json:"resolutions,omitempty"`
+	Latest       map[string]RecordSnapshot `json:"latest,omitempty"`
+	ID           string                    `json:"batchId"`
+	Rev          int64                     `json:"rev"`
+	Task         string                    `json:"task"`
+	State        string                    `json:"state"`
+	Digest       string                    `json:"digest"`
+	Items        []BatchItem               `json:"items"`
+	Skipped      []string                  `json:"skipped"`
+	Compensation string                    `json:"compensation,omitempty"`
 }
 type StageRequest struct {
 	Task      string     `json:"task"`
@@ -58,12 +64,13 @@ type StageRequest struct {
 	Body      string     `json:"body,omitempty"`
 }
 type Review struct {
-	Operation string   `json:"operationId"`
-	ID        string   `json:"batchId"`
-	Rev       int64    `json:"rev"`
-	Digest    string   `json:"digest"`
-	Action    string   `json:"action"`
-	Skip      []string `json:"skip"`
+	Resolutions map[string]string `json:"resolutions,omitempty"`
+	Operation   string            `json:"operationId"`
+	ID          string            `json:"batchId"`
+	Rev         int64             `json:"rev"`
+	Digest      string            `json:"digest"`
+	Action      string            `json:"action"`
+	Skip        []string          `json:"skip"`
 }
 
 func loadBatch(tx *sql.Tx, id string) (b Batch, err error) {
@@ -81,6 +88,13 @@ func loadBatch(tx *sql.Tx, id string) (b Batch, err error) {
 			return
 		}
 		e = json.Unmarshal([]byte(raw), &item)
+		if outcome, choice, ok := strings.Cut(decision, ":"); ok {
+			if b.Resolutions == nil {
+				b.Resolutions = map[string]string{}
+			}
+			b.Resolutions[item.ID] = choice
+			decision = outcome
+		}
 		if decision == "skipped" {
 			b.Skipped = append(b.Skipped, item.ID)
 		}
@@ -89,7 +103,13 @@ func loadBatch(tx *sql.Tx, id string) (b Batch, err error) {
 	return
 }
 func (s *Service) ShowBatch(id string) (out Batch, err error) {
-	err = s.transaction(func(tx *sql.Tx) error { out, err = loadBatch(tx, id); return err })
+	err = s.transaction(func(tx *sql.Tx) error {
+		out, err = loadBatch(tx, id)
+		if err != nil {
+			return err
+		}
+		return projectBatch(tx, &out)
+	})
 	return
 }
 func (s *Service) command(principal, op string, request any, fn func(*sql.Tx) (Batch, error)) (b Batch, err error) {
@@ -172,8 +192,13 @@ func stage(tx *sql.Tx, action string, q StageRequest) (Batch, error) {
 		if i.Kind != "knowledge_type" && i.Kind != "knowledge_record" && i.Kind != "entry" && i.Kind != "object_link" {
 			return b, errors.New("unsupported item")
 		}
-		if i.Current != "" || len(b.Items) > 0 && b.Items[0].Kind == "compensation" {
+		if i.Before != nil || i.Target != "" && i.Kind != "knowledge_record" || i.Current != "" || len(b.Items) > 0 && b.Items[0].Kind == "compensation" {
 			return b, ErrConflict
+		}
+		if i.Kind == "knowledge_record" {
+			if e = bindRecord(tx, i); e != nil {
+				return b, e
+			}
 		}
 		i.Depends = append([]string(nil), i.Depends...)
 		add := func(id string) {
@@ -241,6 +266,9 @@ func (s *Service) ReviewBatch(q Review) (Batch, error) {
 		if b.Rev != q.Rev || b.Digest != q.Digest || sum(payload) != b.Digest {
 			return b, ErrConflict
 		}
+		if len(q.Resolutions) > 0 && q.Action != "apply" {
+			return b, ErrConflict
+		}
 		if q.Action == "revert" && b.State == "applied" {
 			return undo(tx, b, nil)
 		}
@@ -248,7 +276,7 @@ func (s *Service) ReviewBatch(q Review) (Batch, error) {
 			return b, ErrConflict
 		}
 		if q.Action == "apply" && len(b.Items) > 0 && b.Items[0].Kind == "compensation" {
-			if len(q.Skip) != 0 {
+			if len(q.Skip) != 0 || len(q.Resolutions) > 0 {
 				return b, ErrConflict
 			}
 			var origin string
@@ -278,6 +306,11 @@ func (s *Service) ReviewBatch(q Review) (Batch, error) {
 			}
 			skip[id] = true
 		}
+		if q.Action == "apply" {
+			if e = resolveChoices(b.Items, skip, q.Resolutions); e != nil {
+				return b, e
+			}
+		}
 		state := "applied"
 		if q.Action == "reject" {
 			state = "rejected"
@@ -301,7 +334,7 @@ func (s *Service) ReviewBatch(q Review) (Batch, error) {
 			if skip[i.ID] {
 				decision = "skipped"
 			} else if state == "applied" {
-				target, e = applyItem(tx, b.ID, event, i, ids)
+				target, e = applyItem(tx, b.ID, event, i, ids, q.Resolutions[i.ID])
 				if errors.Is(e, ErrConflict) {
 					if _, e = tx.Exec("ROLLBACK TO review"); e != nil {
 						return b, e
@@ -316,6 +349,9 @@ func (s *Service) ReviewBatch(q Review) (Batch, error) {
 			}
 			if e = journal.BatchTrace(tx, event, i.Kind, target, decision); e != nil {
 				return b, e
+			}
+			if choice := q.Resolutions[i.ID]; choice != "" {
+				decision += ":" + choice
 			}
 			if _, e = tx.Exec("UPDATE proposal_item SET decision=? WHERE batch=? AND id=?", decision, b.ID, i.ID); e != nil {
 				return b, e
