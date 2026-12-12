@@ -176,30 +176,57 @@ export function MarkdownCodeMirror({
         }
         build(view: EditorView): DecorationSet {
           const builder = new RangeSetBuilder<Decoration>();
-          const text = view.state.doc.toString();
           const sel = view.state.selection.main;
-          ENTITY_LINK_RE.lastIndex = 0;
-          let match: RegExpExecArray | null;
-          while ((match = ENTITY_LINK_RE.exec(text)) !== null) {
-            const from = match.index;
-            const to = from + match[0].length;
-            // Show raw markdown when cursor is right inside the token so user can edit/delete
-            if (!readOnly && sel.from > from && sel.to < to) {
-              continue;
+          const doc = view.state.doc;
+
+          for (let lineNo = 1; lineNo <= doc.lines; lineNo++) {
+            const line = doc.line(lineNo);
+            const lineText = line.text;
+
+            // P1-5: Lightweight Markdown line typography decorations
+            let lineClass = "";
+            if (/^#\s+/.test(lineText)) {
+              lineClass = "cd-cm-h1";
+            } else if (/^##\s+/.test(lineText)) {
+              lineClass = "cd-cm-h2";
+            } else if (/^###\s+/.test(lineText)) {
+              lineClass = "cd-cm-h3";
+            } else if (/^>\s*/.test(lineText)) {
+              lineClass = "cd-cm-quote";
+            } else if (/^[-*]\s+/.test(lineText)) {
+              lineClass = "cd-cm-list-item";
             }
-            const label = match[1];
-            const id = match[2];
-            const resolved =
-              id in entityLookup ? entityLookup[id] : undefined;
-            builder.add(
-              from,
-              to,
-              Decoration.replace({
-                widget: new EntityRefWidget(id, label, resolved, (targetId) =>
-                  onClickEntityRefRef.current(targetId),
-                ),
-              }),
-            );
+            if (lineClass) {
+              builder.add(
+                line.from,
+                line.from,
+                Decoration.line({ class: lineClass }),
+              );
+            }
+
+            // Inline stable entity reference chips
+            ENTITY_LINK_RE.lastIndex = 0;
+            let match: RegExpExecArray | null;
+            while ((match = ENTITY_LINK_RE.exec(lineText)) !== null) {
+              const from = line.from + match.index;
+              const to = from + match[0].length;
+              if (!readOnly && sel.from > from && sel.to < to) {
+                continue;
+              }
+              const label = match[1];
+              const id = match[2];
+              const resolved =
+                id in entityLookup ? entityLookup[id] : undefined;
+              builder.add(
+                from,
+                to,
+                Decoration.replace({
+                  widget: new EntityRefWidget(id, label, resolved, (targetId) =>
+                    onClickEntityRefRef.current(targetId),
+                  ),
+                }),
+              );
+            }
           }
           return builder.finish();
         }

@@ -75,9 +75,9 @@ describe("CoDesk v0.1 Workspace First shell", () => {
       await screen.findByRole("heading", { name: "今日工作台" }),
     ).toBeInTheDocument();
     expect(client.markReady).toHaveBeenCalledTimes(1);
-    expect(screen.getAllByText(/v0\.1\.0/).length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText(/v0\.1\.0/)).toBeInTheDocument();
     expect(screen.getByText(/macOS \/ arm64/)).toBeInTheDocument();
-    expect(screen.getByText("SQLite · FTS5 正常")).toBeInTheDocument();
+    expect(screen.getByText("SQLite/FTS5：正常")).toBeInTheDocument();
 
     await user.click(screen.getByRole("link", { name: /共享空间/ }));
     expect(

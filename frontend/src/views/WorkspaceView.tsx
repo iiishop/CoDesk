@@ -33,7 +33,6 @@ interface WorkspaceViewProps {
 }
 
 export function WorkspaceView({
-  status,
   viewModel,
   modelStatus,
   workspace,
@@ -138,9 +137,6 @@ export function WorkspaceView({
             <h2 id="ws-hero-title" className="cd-island-title">
               今日工作台
             </h2>
-            <span className="cd-badge cd-badge--ok">
-              SQLite · FTS5 {viewModel.storageHealthy ? "正常" : "异常"}
-            </span>
           </div>
 
           <div className="cd-actions">
@@ -222,7 +218,7 @@ export function WorkspaceView({
                       <button
                         key={c.ref.id}
                         type="button"
-                        className="cd-ws-row"
+                        className="cd-ws-row cd-ws-row--flat"
                         onClick={() =>
                           onNavigate("organization", {
                             params: {
@@ -278,7 +274,7 @@ export function WorkspaceView({
                       <button
                         key={c.ref.id}
                         type="button"
-                        className="cd-ws-row"
+                        className="cd-ws-row cd-ws-row--flat"
                         onClick={() =>
                           onNavigate("organization", {
                             params: {
@@ -323,9 +319,6 @@ export function WorkspaceView({
           <h2 id="ws-recent-title" className="cd-island-title">
             最近动态与本地工作空间
           </h2>
-          <span className="cd-hint cd-mono" translate="no">
-            v{status.version}
-          </span>
         </div>
 
         {needsNode && (

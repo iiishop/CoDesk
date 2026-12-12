@@ -299,7 +299,7 @@ describe("CoDesk M1 Core Loop", () => {
     await user.click(screen.getByRole("button", { name: "提取关系与承诺" }));
 
     expect(
-      await screen.findByText(/待确认变更提案（2 条 · 尚未写入数据库）/),
+      await screen.findByText(/待确认变更提案（待处理 2 条 · 尚未写入数据库）/),
     ).toBeInTheDocument();
 
     // Feedforward #17 dashed chip toggles status before commit
@@ -309,10 +309,13 @@ describe("CoDesk M1 Core Loop", () => {
       screen.getAllByRole("button", { name: "确定性：待定（不计逾期）" }),
     ).toHaveLength(2);
 
-    // Accept first proposal
+    // Accept first proposal -> dynamic header count updates (P1-7)
     const acceptButtons = screen.getAllByRole("button", { name: "接受并写入" });
     await user.click(acceptButtons[0]);
     expect(await screen.findByText("已写入")).toBeInTheDocument();
+    expect(
+      screen.getByText(/待确认变更提案（待处理 1 条 · 已写入 1 条）/),
+    ).toBeInTheDocument();
 
     // Accept second proposal triggers CAS revision_conflict
     const remainingAccept = screen.getByRole("button", { name: "接受并写入" });
@@ -364,7 +367,7 @@ describe("CoDesk M1 Core Loop", () => {
               ref: emptyRef(),
               title: "会前准备简报 · 张伟",
               markdown:
-                "## 近期交流要点\n确认工业定位标定方案。\n\n## 未完成双向承诺\n- 下周三前同步标定脚本\n\n## 本次建议确认的问题\n是否需要外场联调？",
+                "# 会前准备简报 · 张伟\n\n关联人物：[张伟](codesk://entity/ent_zhang)\n\n## 近期交流要点\n- 确认工业定位标定方案。\n\n## 未完成双向承诺\n- 下周三前同步标定脚本\n\n## 本次建议确认的问题\n1. 是否需要外场联调？",
             },
           },
         ],
@@ -384,6 +387,10 @@ describe("CoDesk M1 Core Loop", () => {
     await user.click(screen.getByRole("button", { name: "会前准备简报" }));
 
     expect(await screen.findByText("会前准备简报 · 张伟")).toBeInTheDocument();
+    // P0-4: No raw codesk:// leaked; rendered as clickable @张伟 chip
+    expect(screen.queryByText(/codesk:\/\//)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "@张伟" })).toBeInTheDocument();
+
     await user.click(
       screen.getByRole("button", { name: "一键保存为 Markdown 文档" }),
     );
@@ -391,7 +398,10 @@ describe("CoDesk M1 Core Loop", () => {
     const openBtn = await screen.findByRole("button", { name: "打开文档" });
     await user.click(openBtn);
 
-    expect(await screen.findByTestId("codemirror-editor")).toBeInTheDocument();
+    const cmEditor = await screen.findByTestId("codemirror-editor");
+    expect(cmEditor).toBeInTheDocument();
+    expect(cmEditor.querySelector(".cd-cm-h1")).not.toBeNull();
+    expect(cmEditor.querySelector(".cd-cm-h2")).not.toBeNull();
     expect(screen.getByLabelText("文档标题")).toHaveValue("会前准备简报 · 张伟");
   });
 
@@ -448,7 +458,9 @@ describe("CoDesk M1 Core Loop", () => {
     await user.type(searchInput, "定位");
 
     await waitFor(() => {
-      expect(screen.getByText("视觉定位选型方案")).toBeInTheDocument();
+      const marks = document.querySelectorAll("mark.cd-search-mark");
+      expect(marks.length).toBeGreaterThanOrEqual(1);
+      expect(marks[0].textContent).toBe("定位");
     });
 
     // Navigate to Model API settings (#/system#system-model)

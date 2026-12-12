@@ -113,12 +113,14 @@ export function App({
     [workspaceClient],
   );
 
-  // Clear page context when leaving detail business views
+  // Clear page context when leaving detail business views, and dismiss stale non-persistent toasts on navigation (P0-1)
+  const paramsKey = params.toString();
   useEffect(() => {
+    setToasts((prev) => prev.filter((item) => item.persistent));
     if (route === "workspace" || route === "canvas" || route === "system") {
       syncPageContext(emptyRef());
     }
-  }, [route, syncPageContext]);
+  }, [route, paramsKey, syncPageContext]);
 
   useEffect(() => {
     const { status, actionError } = controller;

@@ -578,12 +578,12 @@ export function DocumentsView({
 
           <input
             type="search"
-            aria-label="搜索文档标题、正文或 2 字短词"
+            aria-label="搜索文档标题或正文"
             className="cd-recessed-input"
             style={{ height: 34, fontSize: 13 }}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="搜索文档标题、正文或 2 字短词…"
+            placeholder="搜索文档标题或正文…"
           />
 
           <div
@@ -917,29 +917,36 @@ export function DocumentsView({
           {historyList.length === 0 ? (
             <p className="cd-hint">暂无历史修订。</p>
           ) : (
-            historyList.map((rev) => {
-              const isCurrent = rev.ref.revision === currentDoc.ref.revision;
-              const isPreviewing =
-                previewDoc?.ref.revision === rev.ref.revision;
-              return (
-                <button
-                  key={rev.ref.revision}
-                  type="button"
-                  className={`cd-ws-row ${isPreviewing ? "is-selected" : ""}`}
-                  onClick={() => setPreviewDoc(isCurrent ? null : rev)}
-                >
-                  <span className="cd-ws-row-main">
-                    <span className="cd-ws-row-title cd-tabular">
-                      v{rev.ref.revision}
-                      {isCurrent ? " · 当前版本" : ""}
+            historyList
+              .filter(
+                (rev, idx, arr) =>
+                  arr.findIndex((x) => x.ref.revision === rev.ref.revision) ===
+                  idx,
+              )
+              .map((rev) => {
+                const isCurrent = rev.ref.revision === currentDoc.ref.revision;
+                const isActive = previewDoc
+                  ? previewDoc.ref.revision === rev.ref.revision
+                  : isCurrent;
+                return (
+                  <button
+                    key={rev.ref.revision}
+                    type="button"
+                    className={`cd-doc-row ${isActive ? "is-selected" : ""}`}
+                    onClick={() => setPreviewDoc(isCurrent ? null : rev)}
+                  >
+                    <span className="cd-ws-row-main">
+                      <span className="cd-ws-row-title cd-tabular">
+                        v{rev.ref.revision}
+                        {isCurrent ? " · 当前版本" : ""}
+                      </span>
+                      <span className="cd-ws-row-sub cd-tabular">
+                        {formatDateTime(rev.recordedAt)}
+                      </span>
                     </span>
-                    <span className="cd-ws-row-sub cd-tabular">
-                      {formatDateTime(rev.recordedAt)}
-                    </span>
-                  </span>
-                </button>
-              );
-            })
+                  </button>
+                );
+              })
           )}
         </aside>
       )}

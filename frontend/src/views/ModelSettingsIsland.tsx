@@ -126,9 +126,25 @@ export function ModelSettingsIsland({
   const [testPhase, setTestPhase] = useState<
     "idle" | "validating" | "sidecar" | "probing" | "ok" | "error"
   >("idle");
+  const [testBtnDone, setTestBtnDone] = useState(false);
   const [testLatencyMs, setTestLatencyMs] = useState<number | null>(null);
   const [testErrorMsg, setTestErrorMsg] = useState("");
   const [confirmClear, setConfirmClear] = useState(false);
+  const testResetTimerRef = useRef<number | undefined>(undefined);
+
+  useEffect(() => {
+    return () => {
+      if (testResetTimerRef.current !== undefined) {
+        window.clearTimeout(testResetTimerRef.current);
+      }
+    };
+  }, []);
+
+  const isDirty = Boolean(
+    apiKey.trim() ||
+      baseUrl.trim() !== (modelStatus?.baseUrl || PRESETS.deepseek.baseUrl) ||
+      model.trim() !== (modelStatus?.model || ""),
+  );
 
   const syncedOnceRef = useRef(false);
   useEffect(() => {
@@ -232,6 +248,13 @@ export function ModelSettingsIsland({
       const elapsed = Math.max(1, Math.round(performance.now() - startedAt));
       setTestLatencyMs(elapsed);
       setTestPhase("ok");
+      setTestBtnDone(true);
+      if (testResetTimerRef.current !== undefined) {
+        window.clearTimeout(testResetTimerRef.current);
+      }
+      testResetTimerRef.current = window.setTimeout(() => {
+        setTestBtnDone(false);
+      }, 1500);
       // Also persist if user entered a new key or modified config
       if (apiKey.trim() || !modelStatus?.hasKey) {
         const saved = await workspace.setModelConfig(buildPayload(false));
@@ -437,7 +460,7 @@ export function ModelSettingsIsland({
             }}
             placeholder={
               modelStatus?.hasKey
-                ? "sk-••••••已安全保存（留空保存沿用原密钥）"
+                ? "sk-•••••• 已安全保存（留空保存沿用原密钥）"
                 : "输入个人 API Key…"
             }
             autoComplete="new-password"
@@ -464,13 +487,11 @@ export function ModelSettingsIsland({
 
       <div className="cd-actions">
         <ProgressActionButton
-          idleLabel="测试连通性"
+          idleLabel={testPhase === "ok" ? "重新测试连通性" : "测试连通性"}
           activeLabel="正在探测…"
           doneLabel="连通性已通过"
           cancelLabel="取消探测"
-          state={
-            testing ? "active" : testPhase === "ok" ? "done" : "idle"
-          }
+          state={testing ? "active" : testBtnDone ? "done" : "idle"}
           disabled={testing || saving}
           receivedBytes={0}
           totalBytes={0}
@@ -479,7 +500,7 @@ export function ModelSettingsIsland({
 
         <button
           type="button"
-          className="cd-btn"
+          className={`cd-btn ${isDirty ? "cd-btn--primary" : ""}`}
           disabled={saving || testing}
           onClick={() => void handleSave()}
         >

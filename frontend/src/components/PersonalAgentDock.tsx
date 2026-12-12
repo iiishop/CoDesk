@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import type { Status } from "../../bindings/github.com/iiishop/CoDesk/internal/desktop/models";
 import type {
   AgentRun,
@@ -23,6 +30,7 @@ import type {
 import {
   labelClaimLayer,
   labelCommitmentStatus,
+  labelEntityKind,
   labelPredicate,
 } from "../views/organization/orgLabels";
 import { CloseIcon, SearchIcon, SendIcon } from "./Icons";
@@ -51,7 +59,12 @@ interface PersonalAgentDockProps {
     next: AppRoute,
     options?: NavigateOptions | SystemSectionId,
   ) => void;
-  onLocateSource: (sourceKind: string, sourceId: string, startByte?: number, endByte?: number) => void;
+  onLocateSource: (
+    sourceKind: string,
+    sourceId: string,
+    startByte?: number,
+    endByte?: number,
+  ) => void;
   onMutated: () => void;
   onToast?: (toast: {
     title: string;
@@ -59,6 +72,8 @@ interface PersonalAgentDockProps {
     tone: "ok" | "warn" | "error" | "neutral";
   }) => void;
 }
+
+const ENTITY_LINK_RE = /\[([^\]]+)\]\(codesk:\/\/entity\/([A-Za-z0-9_-]+)\)/g;
 
 function groupSearchHits(hits: SearchHit[]) {
   return {
@@ -69,27 +84,203 @@ function groupSearchHits(hits: SearchHit[]) {
   };
 }
 
-function parseBriefingSections(markdown: string): { title: string; body: string }[] {
+/** P1-8: Safe keyword highlight without dangerouslySetInnerHTML */
+function highlightMatches(text: string, query: string): ReactNode {
+  const q = query.trim();
+  if (!q || !text) return text;
+  const lowerText = text.toLowerCase();
+  const lowerQ = q.toLowerCase();
+  const parts: ReactNode[] = [];
+  let cursor = 0;
+  let matchIdx = lowerText.indexOf(lowerQ, cursor);
+  let key = 0;
+  while (matchIdx !== -1) {
+    if (matchIdx > cursor) {
+      parts.push(text.slice(cursor, matchIdx));
+    }
+    parts.push(
+      <mark key={key++} className="cd-search-mark">
+        {text.slice(matchIdx, matchIdx + q.length)}
+      </mark>,
+    );
+    cursor = matchIdx + q.length;
+    matchIdx = lowerText.indexOf(lowerQ, cursor);
+  }
+  if (cursor < text.length) {
+    parts.push(text.slice(cursor));
+  }
+  return parts.length > 0 ? parts : text;
+}
+
+/** P0-4: Parse briefing sections & strip redundant top H1 if it duplicates sheet title */
+function parseBriefing(
+  markdown: string,
+  sheetTitle: string,
+): { overview: string; sections: { title: string; body: string }[] } {
   const lines = markdown.split("\n");
-  const sections: { title: string; body: string }[] = [];
-  let currentTitle = "简报概览";
+  const rawSections: { level: number; title: string; body: string }[] = [];
+  let currentLevel = 0;
+  let currentTitle = "";
   let buf: string[] = [];
+
   for (const line of lines) {
-    const h = line.match(/^#{1,3}\s+(.+)$/);
+    const h = line.match(/^(#{1,3})\s+(.+)$/);
     if (h) {
-      if (buf.join("\n").trim()) {
-        sections.push({ title: currentTitle, body: buf.join("\n").trim() });
+      if (buf.join("\n").trim() || currentTitle) {
+        rawSections.push({
+          level: currentLevel,
+          title: currentTitle,
+          body: buf.join("\n").trim(),
+        });
       }
-      currentTitle = h[1].trim();
+      currentLevel = h[1].length;
+      currentTitle = h[2].trim();
       buf = [];
     } else {
       buf.push(line);
     }
   }
-  if (buf.join("\n").trim()) {
-    sections.push({ title: currentTitle, body: buf.join("\n").trim() });
+  if (buf.join("\n").trim() || currentTitle) {
+    rawSections.push({
+      level: currentLevel,
+      title: currentTitle,
+      body: buf.join("\n").trim(),
+    });
   }
-  return sections.length > 0 ? sections : [{ title: "会前准备简报", body: markdown }];
+
+  let overview = "";
+  const sections: { title: string; body: string }[] = [];
+  const normSheet = sheetTitle.trim();
+
+  for (let i = 0; i < rawSections.length; i++) {
+    const sec = rawSections[i];
+    if (
+      i === 0 &&
+      (sec.level === 0 ||
+        (sec.level === 1 && (!normSheet || sec.title === normSheet)))
+    ) {
+      overview = sec.body;
+      continue;
+    }
+    if (sec.body) {
+      sections.push({ title: sec.title || "简报要点", body: sec.body });
+    }
+  }
+
+  if (sections.length === 0 && !overview && markdown.trim()) {
+    sections.push({ title: "会前准备简报", body: markdown.trim() });
+  }
+  return { overview, sections };
+}
+
+/** P0-4: Render inline text with clickable codesk://entity/<id> chips */
+function renderInlineWithChips(
+  text: string,
+  entityMap: Map<string, Entity>,
+  onOpenEntity: (id: string) => void,
+): ReactNode {
+  const parts: ReactNode[] = [];
+  let lastIndex = 0;
+  ENTITY_LINK_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  let key = 0;
+  while ((match = ENTITY_LINK_RE.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      parts.push(text.slice(lastIndex, match.index));
+    }
+    const label = match[1];
+    const entityId = match[2];
+    const resolvedName = entityMap.get(entityId)?.name ?? label;
+    parts.push(
+      <button
+        key={`chip-${key++}`}
+        type="button"
+        className="cd-cm-entity-chip"
+        onClick={() => onOpenEntity(entityId)}
+      >
+        @{resolvedName}
+      </button>,
+    );
+    lastIndex = match.index + match[0].length;
+  }
+  if (lastIndex < text.length) {
+    parts.push(text.slice(lastIndex));
+  }
+  return parts.length > 0 ? parts : text;
+}
+
+/** P0-4: Render briefing body lines as clean lists and paragraphs without raw markdown tokens */
+function renderBriefingBody(
+  body: string,
+  entityMap: Map<string, Entity>,
+  onOpenEntity: (id: string) => void,
+): ReactNode {
+  const lines = body
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const blocks: ReactNode[] = [];
+  let bulletItems: string[] = [];
+  let orderedItems: string[] = [];
+  let key = 0;
+
+  const flushLists = () => {
+    if (bulletItems.length > 0) {
+      blocks.push(
+        <ul key={`ul-${key++}`} className="cd-brief-list">
+          {bulletItems.map((item, idx) => (
+            <li key={idx}>
+              {renderInlineWithChips(item, entityMap, onOpenEntity)}
+            </li>
+          ))}
+        </ul>,
+      );
+      bulletItems = [];
+    }
+    if (orderedItems.length > 0) {
+      blocks.push(
+        <ol key={`ol-${key++}`} className="cd-brief-list">
+          {orderedItems.map((item, idx) => (
+            <li key={idx}>
+              {renderInlineWithChips(item, entityMap, onOpenEntity)}
+            </li>
+          ))}
+        </ol>,
+      );
+      orderedItems = [];
+    }
+  };
+
+  for (const line of lines) {
+    const bullet = line.match(/^[-*]\s+(.+)$/);
+    if (bullet) {
+      if (orderedItems.length > 0) flushLists();
+      bulletItems.push(bullet[1]);
+      continue;
+    }
+    const ordered = line.match(/^\d+\.\s+(.+)$/);
+    if (ordered) {
+      if (bulletItems.length > 0) flushLists();
+      orderedItems.push(ordered[1]);
+      continue;
+    }
+    flushLists();
+    blocks.push(
+      <p
+        key={`p-${key++}`}
+        style={{
+          margin: "6px 0 0",
+          fontSize: 13.5,
+          lineHeight: 1.6,
+          color: "var(--cd-text-secondary)",
+        }}
+      >
+        {renderInlineWithChips(line, entityMap, onOpenEntity)}
+      </p>,
+    );
+  }
+  flushLists();
+  return blocks;
 }
 
 export function PersonalAgentDock({
@@ -133,7 +324,8 @@ export function PersonalAgentDock({
 
   const nodeReady = status.node.state === "ready";
   const hasModelKey = Boolean(modelStatus?.hasKey);
-  const isAgentReady = nodeReady && hasModelKey && modelStatus?.state === "ready";
+  const isAgentReady =
+    nodeReady && hasModelKey && modelStatus?.state === "ready";
 
   const entityMap = useMemo(() => {
     const m = new Map<string, Entity>();
@@ -249,7 +441,7 @@ export function PersonalAgentDock({
     void runAgentGeneration(next.kind, next.text);
   }, [thinking, queue, runAgentGeneration]);
 
-  // Handle external triggers (e.g. "会前准备简报" or "提取关系与承诺")
+  // Handle external triggers
   useEffect(() => {
     if (
       !externalTrigger ||
@@ -318,10 +510,7 @@ export function PersonalAgentDock({
     }));
   };
 
-  const handleDecide = async (
-    p: Proposal,
-    decision: "accept" | "reject",
-  ) => {
+  const handleDecide = async (p: Proposal, decision: "accept" | "reject") => {
     setDecidingId(p.id);
     setConflictMap((prev) => {
       const next = { ...prev };
@@ -341,7 +530,6 @@ export function PersonalAgentDock({
         prev.map((item) => (item.id === p.id ? updated : item)),
       );
       if (decision === "accept") {
-        // If briefing document saved while viewing a person entity, link them
         if (
           updated.kind === "document" &&
           updated.result.id &&
@@ -401,16 +589,23 @@ export function PersonalAgentDock({
     }
   };
 
+  const handleOpenEntityChip = useCallback(
+    async (entityId: string) => {
+      try {
+        const resolved = await workspace.resolveEntity(entityId);
+        onNavigate("organization", { params: { entity: resolved.ref.id } });
+      } catch {
+        onNavigate("organization", { params: { entity: entityId } });
+      }
+    },
+    [workspace, onNavigate],
+  );
+
   const handleNavigateHit = async (hit: SearchHit) => {
     setMode("agent");
     setSearchQuery("");
     if (hit.ref.kind === "entity") {
-      try {
-        const resolved = await workspace.resolveEntity(hit.ref.id);
-        onNavigate("organization", { params: { entity: resolved.ref.id } });
-      } catch {
-        onNavigate("organization", { params: { entity: hit.ref.id } });
-      }
+      await handleOpenEntityChip(hit.ref.id);
     } else if (hit.ref.kind === "document") {
       onNavigate("documents", { params: { doc: hit.ref.id } });
     } else if (hit.ref.kind === "exchange") {
@@ -434,6 +629,7 @@ export function PersonalAgentDock({
   );
 
   const pendingCount = proposals.filter((p) => p.state === "pending").length;
+  const acceptedCount = proposals.filter((p) => p.state === "accepted").length;
   const isBriefingSheet =
     activeRun?.kind === "meeting_brief" ||
     (proposals.length === 1 && proposals[0].kind === "document");
@@ -478,7 +674,10 @@ export function PersonalAgentDock({
         <div className="cd-queue-stack" aria-label="排队指令">
           {queue.map((item, idx) => (
             <div key={item.id} className="cd-queue-item">
-              <span className="cd-tabular" style={{ color: "var(--cd-accent)", fontWeight: 600 }}>
+              <span
+                className="cd-tabular"
+                style={{ color: "var(--cd-accent)", fontWeight: 600 }}
+              >
                 排队中 {idx + 1}/{queue.length}
               </span>
               <span
@@ -508,201 +707,242 @@ export function PersonalAgentDock({
         </div>
       )}
 
-      {/* Mode 2: Local FTS5 Search Dropdown */}
+      {/* Mode 2: Local FTS5 Search Dropdown (P0-3 + P1-8) */}
       {mode === "search" && (
         <div
           className="cd-dock-sheet"
           role="region"
           aria-label="本地 FTS5 检索结果"
         >
-          {!searchQuery.trim() ? (
-            <p className="cd-hint" style={{ margin: 0 }}>
-              支持离线全文检索人物、别名、交流、双向承诺与 Markdown 文档（含 2 字中文短词）。
-            </p>
-          ) : flatVisibleHits.length === 0 ? (
-            <div style={{ padding: "6px 4px" }}>
-              <p style={{ margin: 0, fontWeight: 580, fontSize: 13.5 }}>
-                未找到与「{searchQuery.trim()}」相关的本地记录
+          <div className="cd-dock-sheet-body">
+            {!searchQuery.trim() ? (
+              <p className="cd-hint" style={{ margin: 0 }}>
+                支持离线全文检索人物、别名、交流、双向承诺与 Markdown 文档。
               </p>
-              <p className="cd-hint" style={{ margin: "4px 0 0" }}>
-                试试人物别名、项目名称或更短的关键词
-              </p>
-            </div>
-          ) : (
-            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-              {(
-                [
-                  ["entity", "人物与别名", groupedHits.entity],
-                  ["document", "文档", groupedHits.document],
-                  ["exchange", "交流记录", groupedHits.exchange],
-                  ["commitment", "双向承诺", groupedHits.commitment],
-                ] as const
-              ).map(([groupKey, groupTitle, items]) =>
-                items.length === 0 ? null : (
-                  <div key={groupKey}>
-                    <div className="cd-search-group-title">{groupTitle}</div>
-                    {items.map((hit) => {
-                      const flatIdx = flatVisibleHits.indexOf(hit);
-                      return (
-                        <button
-                          key={`${hit.ref.kind}-${hit.ref.id}`}
-                          type="button"
-                          className={`cd-search-hit ${
-                            flatIdx === searchActiveIdx ? "is-active" : ""
-                          }`}
-                          onMouseEnter={() => setSearchActiveIdx(flatIdx)}
-                          onClick={() => void handleNavigateHit(hit)}
-                        >
-                          <span
-                            style={{
-                              fontSize: 13.5,
-                              fontWeight: 580,
-                              color: "var(--cd-text)",
-                            }}
+            ) : flatVisibleHits.length === 0 ? (
+              <div style={{ padding: "6px 4px" }}>
+                <p style={{ margin: 0, fontWeight: 580, fontSize: 13.5 }}>
+                  未找到与「{searchQuery.trim()}」相关的本地记录
+                </p>
+                <p className="cd-hint" style={{ margin: "4px 0 0" }}>
+                  试试人物别名、项目名称或更短的关键词
+                </p>
+              </div>
+            ) : (
+              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                {(
+                  [
+                    ["entity", "人物与别名", groupedHits.entity],
+                    ["document", "文档", groupedHits.document],
+                    ["exchange", "交流记录", groupedHits.exchange],
+                    ["commitment", "双向承诺", groupedHits.commitment],
+                  ] as const
+                ).map(([groupKey, groupTitle, items]) =>
+                  items.length === 0 ? null : (
+                    <div key={groupKey}>
+                      <div className="cd-search-group-title">{groupTitle}</div>
+                      {items.map((hit) => {
+                        const flatIdx = flatVisibleHits.indexOf(hit);
+                        const ent =
+                          hit.ref.kind === "entity"
+                            ? entityMap.get(hit.ref.id)
+                            : undefined;
+                        // P1-8: Avoid repeating entity name in alias snippet
+                        const cleanTitle = hit.title || hit.ref.id;
+                        const isRedundantAlias =
+                          ent &&
+                          hit.snippet &&
+                          (hit.snippet.trim() === cleanTitle ||
+                            hit.snippet.trim() === `别名命中：${cleanTitle}` ||
+                            hit.snippet.trim() === `别名/名称命中：${cleanTitle}`);
+
+                        return (
+                          <button
+                            key={`${hit.ref.kind}-${hit.ref.id}`}
+                            type="button"
+                            className={`cd-search-hit ${
+                              flatIdx === searchActiveIdx ? "is-active" : ""
+                            }`}
+                            onMouseEnter={() => setSearchActiveIdx(flatIdx)}
+                            onClick={() => void handleNavigateHit(hit)}
                           >
-                            {hit.title || hit.ref.id}
-                          </span>
-                          {hit.snippet && (
                             <span
                               style={{
-                                fontSize: 12,
-                                color: "var(--cd-text-muted)",
+                                display: "flex",
+                                alignItems: "center",
+                                gap: 8,
+                                fontSize: 13.5,
+                                fontWeight: 580,
+                                color: "var(--cd-text)",
                               }}
                             >
-                              {hit.snippet}
+                              <span>
+                                {highlightMatches(cleanTitle, searchQuery)}
+                              </span>
+                              {ent && (
+                                <span className="cd-badge cd-badge--neutral">
+                                  {labelEntityKind(ent.kind)}
+                                </span>
+                              )}
                             </span>
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
-                ),
-              )}
-            </div>
-          )}
+                            {hit.snippet && !isRedundantAlias && (
+                              <span
+                                style={{
+                                  fontSize: 12,
+                                  color: "var(--cd-text-muted)",
+                                }}
+                              >
+                                {highlightMatches(hit.snippet, searchQuery)}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ),
+                )}
+              </div>
+            )}
+          </div>
         </div>
       )}
 
-      {/* Offline / Missing Node / Missing Key Graceful Guide */}
+      {/* Offline / Missing Node / Missing Key Graceful Guide (P0-3) */}
       {mode === "agent" && offlineGuideOpen && (
         <div className="cd-dock-sheet" role="status">
-          <div className="cd-island-header">
-            <strong style={{ fontSize: 15 }}>
-              {!nodeReady
-                ? "启用 Personal Agent 需要 Node.js 运行时"
-                : "配置个人模型 API 后即可使用 Personal Agent"}
-            </strong>
-            <button
-              type="button"
-              className="cd-icon-btn"
-              aria-label="关闭引导"
-              onClick={() => setOfflineGuideOpen(false)}
-            >
-              <CloseIcon size={14} />
-            </button>
+          <div className="cd-dock-sheet-head">
+            <div className="cd-island-header">
+              <strong style={{ fontSize: 15 }}>
+                {!nodeReady
+                  ? "启用 Personal Agent 需要 Node.js 运行时"
+                  : "配置个人模型 API 后即可使用 Personal Agent"}
+              </strong>
+              <button
+                type="button"
+                className="cd-icon-btn"
+                aria-label="关闭引导"
+                onClick={() => setOfflineGuideOpen(false)}
+              >
+                <CloseIcon size={14} />
+              </button>
+            </div>
           </div>
-          <p
-            style={{
-              margin: 0,
-              fontSize: 13.5,
-              color: "var(--cd-text-secondary)",
-            }}
-          >
-            {!nodeReady
-              ? "本地组织档案、Markdown 文档与全文检索可继续离线使用。"
-              : "密钥仅加密存于本机安全存储，本地读写与检索不受影响。"}
-          </p>
-          <div className="cd-actions">
-            <button
-              type="button"
-              className="cd-btn cd-btn--primary cd-btn--sm"
-              onClick={() => {
-                setOfflineGuideOpen(false);
-                onNavigate(
-                  "system",
-                  !nodeReady ? "system-node" : "system-model",
-                );
+          <div className="cd-dock-sheet-body">
+            <p
+              style={{
+                margin: 0,
+                fontSize: 13.5,
+                color: "var(--cd-text-secondary)",
               }}
             >
-              {!nodeReady ? "一键安装 Node.js" : "配置模型 API"}
-            </button>
-            <button
-              type="button"
-              className="cd-btn cd-btn--sm"
-              onClick={() => {
-                setOfflineGuideOpen(false);
-                setMode("search");
-                window.requestAnimationFrame(() => inputRef.current?.focus());
-              }}
-            >
-              切换到本地搜索 (⌘K)
-            </button>
+              {!nodeReady
+                ? "本地组织档案、Markdown 文档与全文检索可继续离线使用。"
+                : "密钥仅加密存于本机安全存储，本地读写与检索不受影响。"}
+            </p>
+          </div>
+          <div className="cd-dock-sheet-foot">
+            <div className="cd-actions">
+              <button
+                type="button"
+                className="cd-btn cd-btn--primary cd-btn--sm"
+                onClick={() => {
+                  setOfflineGuideOpen(false);
+                  onNavigate(
+                    "system",
+                    !nodeReady ? "system-node" : "system-model",
+                  );
+                }}
+              >
+                {!nodeReady ? "一键安装 Node.js" : "配置模型 API"}
+              </button>
+              <button
+                type="button"
+                className="cd-btn cd-btn--sm"
+                onClick={() => {
+                  setOfflineGuideOpen(false);
+                  setMode("search");
+                  window.requestAnimationFrame(() => inputRef.current?.focus());
+                }}
+              >
+                切换到本地搜索 (⌘K)
+              </button>
+            </div>
           </div>
         </div>
       )}
 
-      {/* Network error inline card */}
+      {/* Network error inline card (P0-3) */}
       {mode === "agent" && networkError && (
         <div className="cd-dock-sheet" role="alert">
-          <div className="cd-notice cd-notice--error">
-            <span>{networkError}</span>
+          <div className="cd-dock-sheet-body">
+            <div className="cd-notice cd-notice--error">
+              <span>{networkError}</span>
+            </div>
           </div>
-          <div className="cd-actions">
-            <button
-              type="button"
-              className="cd-btn cd-btn--primary cd-btn--sm"
-              onClick={() => {
-                setNetworkError("");
-                void runAgentGeneration(
-                  contextSnapshot?.ref.kind === "entity"
-                    ? "meeting_brief"
-                    : "extract",
-                );
-              }}
-            >
-              重试
-            </button>
-            <button
-              type="button"
-              className="cd-btn cd-btn--sm"
-              onClick={() => {
-                setNetworkError("");
-                onNavigate("system", "system-model");
-              }}
-            >
-              检查模型配置
-            </button>
-            <button
-              type="button"
-              className="cd-btn cd-btn--ghost cd-btn--sm"
-              onClick={() => setNetworkError("")}
-            >
-              关闭
-            </button>
+          <div className="cd-dock-sheet-foot">
+            <div className="cd-actions">
+              <button
+                type="button"
+                className="cd-btn cd-btn--primary cd-btn--sm"
+                onClick={() => {
+                  setNetworkError("");
+                  void runAgentGeneration(
+                    contextSnapshot?.ref.kind === "entity"
+                      ? "meeting_brief"
+                      : "extract",
+                  );
+                }}
+              >
+                重试
+              </button>
+              <button
+                type="button"
+                className="cd-btn cd-btn--sm"
+                onClick={() => {
+                  setNetworkError("");
+                  onNavigate("system", "system-model");
+                }}
+              >
+                检查模型配置
+              </button>
+              <button
+                type="button"
+                className="cd-btn cd-btn--ghost cd-btn--sm"
+                onClick={() => setNetworkError("")}
+              >
+                关闭
+              </button>
+            </div>
           </div>
         </div>
       )}
 
-      {/* Scene E: Meeting Briefing Card (#23 + #24) */}
-      {mode === "agent" && proposals.length > 0 && isBriefingSheet && (
-        <div className="cd-dock-sheet" role="region" aria-label="会前准备简报">
-          {proposals.map((p) => {
-            const docDraft = getDraftContent(p).document;
-            const sections = parseBriefingSections(docDraft?.markdown ?? "");
-            const conflictMsg = conflictMap[p.id];
-            const accepted = p.state === "accepted";
+      {/* Scene E: Meeting Briefing Card (P0-3 fixed head/body/foot + P0-4 rich chips & clean lists) */}
+      {mode === "agent" &&
+        proposals.length > 0 &&
+        isBriefingSheet &&
+        proposals.map((p) => {
+          const docDraft = getDraftContent(p).document;
+          const sheetTitle =
+            docDraft?.title || `会前准备简报 · ${contextSnapshot?.label ?? ""}`;
+          const { overview, sections } = parseBriefing(
+            docDraft?.markdown ?? "",
+            sheetTitle,
+          );
+          const conflictMsg = conflictMap[p.id];
+          const accepted = p.state === "accepted";
 
-            return (
-              <div
-                key={p.id}
-                style={{ display: "flex", flexDirection: "column", gap: 12 }}
-              >
+          return (
+            <div
+              key={p.id}
+              className="cd-dock-sheet"
+              role="region"
+              aria-label="会前准备简报"
+            >
+              <div className="cd-dock-sheet-head">
                 <div className="cd-island-header">
                   <div>
-                    <strong style={{ fontSize: 15 }}>
-                      {docDraft?.title ||
-                        `会前准备简报 · ${contextSnapshot?.label ?? ""}`}
-                    </strong>
+                    <strong style={{ fontSize: 15 }}>{sheetTitle}</strong>
                     <div className="cd-hint">
                       综合近期交流、双向承诺与关联文档生成
                     </div>
@@ -719,6 +959,28 @@ export function PersonalAgentDock({
                     <CloseIcon size={14} />
                   </button>
                 </div>
+              </div>
+
+              <div className="cd-dock-sheet-body">
+                {overview && (
+                  <div
+                    style={{
+                      fontSize: 13.5,
+                      color: "var(--cd-text-secondary)",
+                      display: "flex",
+                      alignItems: "center",
+                      flexWrap: "wrap",
+                      gap: 6,
+                      padding: "2px 2px 4px",
+                    }}
+                  >
+                    {renderInlineWithChips(
+                      overview,
+                      entityMap,
+                      (id) => void handleOpenEntityChip(id),
+                    )}
+                  </div>
+                )}
 
                 {sections.map((sec, idx) => {
                   const isOpen = expandedBriefSec[idx] ?? idx < 2;
@@ -757,16 +1019,11 @@ export function PersonalAgentDock({
                       >
                         <div className="cd-expand-inner">
                           <div className="cd-expand-content">
-                            <p
-                              style={{
-                                margin: "8px 0 0",
-                                fontSize: 13.5,
-                                whiteSpace: "pre-wrap",
-                                color: "var(--cd-text-secondary)",
-                              }}
-                            >
-                              {sec.body}
-                            </p>
+                            {renderBriefingBody(
+                              sec.body,
+                              entityMap,
+                              (id) => void handleOpenEntityChip(id),
+                            )}
                           </div>
                         </div>
                       </div>
@@ -789,7 +1046,9 @@ export function PersonalAgentDock({
                     </button>
                   </div>
                 )}
+              </div>
 
+              <div className="cd-dock-sheet-foot">
                 <div className="cd-actions">
                   {accepted ? (
                     <>
@@ -833,200 +1092,208 @@ export function PersonalAgentDock({
                   )}
                 </div>
               </div>
-            );
-          })}
-        </div>
-      )}
+            </div>
+          );
+        })}
 
-      {/* Scene A: Editable / Accept / Reject Proposals (#17 + #18 + #23 + CAS) */}
+      {/* Scene A: Editable / Accept / Reject Proposals (P0-3 + P1-7) */}
       {mode === "agent" && proposals.length > 0 && !isBriefingSheet && (
         <div
           className="cd-dock-sheet"
           role="region"
           aria-label="待确认变更提案"
         >
-          <div className="cd-island-header">
-            <div>
-              <strong style={{ fontSize: 15 }}>
-                待确认变更提案（{proposals.length} 条 · 尚未写入数据库）
-              </strong>
-              {contextSnapshot?.label && (
-                <div className="cd-hint">
-                  来源：{contextSnapshot.label} · rev{" "}
-                  {contextSnapshot.ref.revision}
-                </div>
-              )}
-            </div>
-            <div className="cd-actions" style={{ gap: 6 }}>
-              {pendingCount > 0 && (
+          <div className="cd-dock-sheet-head">
+            <div className="cd-island-header">
+              <div>
+                <strong style={{ fontSize: 15 }}>
+                  待确认变更提案（待处理 {pendingCount} 条
+                  {acceptedCount > 0
+                    ? ` · 已写入 ${acceptedCount} 条`
+                    : " · 尚未写入数据库"}
+                  ）
+                </strong>
+                {contextSnapshot?.label && (
+                  <div className="cd-hint">
+                    来源：{contextSnapshot.label} · rev{" "}
+                    {contextSnapshot.ref.revision}
+                  </div>
+                )}
+              </div>
+              <div className="cd-actions" style={{ gap: 6 }}>
+                {pendingCount > 0 && (
+                  <button
+                    type="button"
+                    className="cd-btn cd-btn--ghost cd-btn--sm"
+                    onClick={() => void handleRejectAll()}
+                  >
+                    全部拒绝
+                  </button>
+                )}
                 <button
                   type="button"
-                  className="cd-btn cd-btn--ghost cd-btn--sm"
-                  onClick={() => void handleRejectAll()}
+                  className="cd-icon-btn"
+                  aria-label="关闭提案面板"
+                  onClick={() => {
+                    setProposals([]);
+                    setActiveRun(null);
+                  }}
                 >
-                  全部拒绝
+                  <CloseIcon size={14} />
                 </button>
-              )}
-              <button
-                type="button"
-                className="cd-icon-btn"
-                aria-label="关闭提案面板"
-                onClick={() => {
-                  setProposals([]);
-                  setActiveRun(null);
-                }}
-              >
-                <CloseIcon size={14} />
-              </button>
+              </div>
             </div>
           </div>
 
-          {proposals.map((p) => {
-            const content = getDraftContent(p);
-            const conflictMsg = conflictMap[p.id];
-            const isAccepted = p.state === "accepted";
-            const isRejected = p.state === "rejected";
-            const isPending = p.state === "pending";
+          <div className="cd-dock-sheet-body">
+            {proposals.map((p) => {
+              const content = getDraftContent(p);
+              const conflictMsg = conflictMap[p.id];
+              const isAccepted = p.state === "accepted";
+              const isRejected = p.state === "rejected";
+              const isPending = p.state === "pending";
 
-            const claim = content.claim;
-            const comm = content.commitment;
-            const quote =
-              claim?.evidence?.[0]?.quote || comm?.evidence?.quote || "";
-            const evSource =
-              claim?.evidence?.[0]?.source || comm?.evidence?.source;
-            const evStart =
-              claim?.evidence?.[0]?.startByte ?? comm?.evidence?.startByte ?? 0;
-            const evEnd =
-              claim?.evidence?.[0]?.endByte ?? comm?.evidence?.endByte ?? 0;
+              const claim = content.claim;
+              const comm = content.commitment;
+              const quote =
+                claim?.evidence?.[0]?.quote || comm?.evidence?.quote || "";
+              const evSource =
+                claim?.evidence?.[0]?.source || comm?.evidence?.source;
+              const evStart =
+                claim?.evidence?.[0]?.startByte ??
+                comm?.evidence?.startByte ??
+                0;
+              const evEnd =
+                claim?.evidence?.[0]?.endByte ?? comm?.evidence?.endByte ?? 0;
 
-            return (
-              <article
-                key={p.id}
-                className={`cd-proposal-card cd-stagger-item ${
-                  conflictMsg
-                    ? "cd-proposal-card--conflict is-shaking"
-                    : isAccepted
-                      ? "cd-proposal-card--accepted"
-                      : isRejected
-                        ? "cd-proposal-card--rejected"
-                        : ""
-                }`}
-              >
-                <div className="cd-claim-row-top">
-                  <div className="cd-claim-semantic">
-                    <span className="cd-badge cd-badge--accent">
-                      {claim
-                        ? labelPredicate(claim.predicate)
-                        : comm
-                          ? `${entityMap.get(comm.promisorId)?.name ?? comm.promisorId} → ${entityMap.get(comm.promiseeId)?.name ?? comm.promiseeId}`
-                          : p.kind}
-                    </span>
+              return (
+                <article
+                  key={p.id}
+                  className={`cd-proposal-card cd-stagger-item ${
+                    conflictMsg
+                      ? "cd-proposal-card--conflict is-shaking"
+                      : isAccepted
+                        ? "cd-proposal-card--accepted"
+                        : isRejected
+                          ? "cd-proposal-card--rejected"
+                          : ""
+                  }`}
+                >
+                  <div className="cd-claim-row-top">
+                    <div className="cd-claim-semantic">
+                      <span className="cd-badge cd-badge--accent">
+                        {claim
+                          ? labelPredicate(claim.predicate)
+                          : comm
+                            ? `${entityMap.get(comm.promisorId)?.name ?? comm.promisorId} → ${entityMap.get(comm.promiseeId)?.name ?? comm.promiseeId}`
+                            : p.kind}
+                      </span>
 
-                    {/* #17 Feedforward dashed assumption chips */}
-                    {claim && (
-                      <button
-                        type="button"
-                        className="cd-feedforward-chip"
-                        disabled={!isPending}
-                        title="点击切换信息层级"
-                        onClick={() => {
-                          const order = [
-                            "fact",
-                            "observation",
-                            "inference",
-                            "hypothesis",
-                          ];
-                          const next =
-                            order[
-                              (order.indexOf(claim.layer) + 1) % order.length
+                      {claim && (
+                        <button
+                          type="button"
+                          className="cd-feedforward-chip"
+                          disabled={!isPending}
+                          title="点击切换信息层级"
+                          onClick={() => {
+                            const order = [
+                              "fact",
+                              "observation",
+                              "inference",
+                              "hypothesis",
                             ];
-                          updateProposalDraft(p, (cur) => ({
-                            ...cur,
-                            claim: cur.claim
-                              ? { ...cur.claim, layer: next }
-                              : null,
-                          }));
-                        }}
-                      >
-                        层级：{labelClaimLayer(claim.layer)}
-                      </button>
-                    )}
+                            const next =
+                              order[
+                                (order.indexOf(claim.layer) + 1) % order.length
+                              ];
+                            updateProposalDraft(p, (cur) => ({
+                              ...cur,
+                              claim: cur.claim
+                                ? { ...cur.claim, layer: next }
+                                : null,
+                            }));
+                          }}
+                        >
+                          层级：{labelClaimLayer(claim.layer)}
+                        </button>
+                      )}
 
-                    {comm && (
-                      <button
-                        type="button"
-                        className="cd-feedforward-chip"
-                        disabled={!isPending}
-                        title="点击切换正式约定 / 口头待定"
-                        onClick={() => {
-                          const next =
-                            comm.status === "agreed" ? "tentative" : "agreed";
-                          updateProposalDraft(p, (cur) => ({
-                            ...cur,
-                            commitment: cur.commitment
-                              ? { ...cur.commitment, status: next }
-                              : null,
-                          }));
-                        }}
-                      >
-                        确定性：{labelCommitmentStatus(comm.status)}
-                      </button>
+                      {comm && (
+                        <button
+                          type="button"
+                          className="cd-feedforward-chip"
+                          disabled={!isPending}
+                          title="点击切换正式约定 / 口头待定"
+                          onClick={() => {
+                            const next =
+                              comm.status === "agreed" ? "tentative" : "agreed";
+                            updateProposalDraft(p, (cur) => ({
+                              ...cur,
+                              commitment: cur.commitment
+                                ? { ...cur.commitment, status: next }
+                                : null,
+                            }));
+                          }}
+                        >
+                          确定性：{labelCommitmentStatus(comm.status)}
+                        </button>
+                      )}
+                    </div>
+
+                    {isAccepted && (
+                      <span className="cd-badge cd-badge--ok">已写入</span>
+                    )}
+                    {isRejected && (
+                      <span className="cd-badge cd-badge--strike">已拒绝</span>
                     )}
                   </div>
 
-                  {isAccepted && (
-                    <span className="cd-badge cd-badge--ok">已写入</span>
+                  {comm && (
+                    <input
+                      type="text"
+                      aria-label="编辑提案承诺内容"
+                      className="cd-recessed-input"
+                      value={comm.body}
+                      disabled={!isPending}
+                      onChange={(e) =>
+                        updateProposalDraft(p, (cur) => ({
+                          ...cur,
+                          commitment: cur.commitment
+                            ? { ...cur.commitment, body: e.target.value }
+                            : null,
+                        }))
+                      }
+                    />
                   )}
-                  {isRejected && (
-                    <span className="cd-badge cd-badge--strike">已拒绝</span>
+
+                  {claim && claim.value && (
+                    <input
+                      type="text"
+                      aria-label="编辑提案声明内容"
+                      className="cd-recessed-input"
+                      value={claim.value}
+                      disabled={!isPending}
+                      onChange={(e) =>
+                        updateProposalDraft(p, (cur) => ({
+                          ...cur,
+                          claim: cur.claim
+                            ? { ...cur.claim, value: e.target.value }
+                            : null,
+                        }))
+                      }
+                    />
                   )}
-                </div>
 
-                {/* Editable body/value */}
-                {comm && (
-                  <input
-                    type="text"
-                    aria-label="编辑提案承诺内容"
-                    className="cd-recessed-input"
-                    value={comm.body}
-                    disabled={!isPending}
-                    onChange={(e) =>
-                      updateProposalDraft(p, (cur) => ({
-                        ...cur,
-                        commitment: cur.commitment
-                          ? { ...cur.commitment, body: e.target.value }
-                          : null,
-                      }))
-                    }
-                  />
-                )}
-
-                {claim && claim.value && (
-                  <input
-                    type="text"
-                    aria-label="编辑提案声明内容"
-                    className="cd-recessed-input"
-                    value={claim.value}
-                    disabled={!isPending}
-                    onChange={(e) =>
-                      updateProposalDraft(p, (cur) => ({
-                        ...cur,
-                        claim: cur.claim
-                          ? { ...cur.claim, value: e.target.value }
-                          : null,
-                      }))
-                    }
-                  />
-                )}
-
-                {quote && (
-                  <div className="cd-evidence-quote">
-                    <span>原文证据：「{quote}」</span>
-                    {evSource?.id && (
-                      <div>
+                  {quote && (
+                    <div className="cd-evidence-quote">
+                      <span className="cd-evidence-quote-text">
+                        原文证据：「{quote}」
+                      </span>
+                      {evSource?.id && (
                         <button
                           type="button"
                           className="cd-btn cd-btn--ghost cd-btn--sm"
+                          style={{ flexShrink: 0 }}
                           onClick={() =>
                             onLocateSource(
                               evSource.kind,
@@ -1038,92 +1305,94 @@ export function PersonalAgentDock({
                         >
                           定位原文
                         </button>
-                      </div>
-                    )}
-                  </div>
-                )}
+                      )}
+                    </div>
+                  )}
 
-                {conflictMsg && (
-                  <div
-                    style={{
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: 8,
-                    }}
-                    role="alert"
-                  >
-                    <span
+                  {conflictMsg && (
+                    <div
                       style={{
-                        fontSize: 13,
-                        color: "var(--cd-warn-text)",
-                        fontWeight: 560,
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 8,
                       }}
+                      role="alert"
                     >
-                      {conflictMsg}
-                    </span>
-                    <div className="cd-actions" style={{ gap: 6 }}>
-                      <button
-                        type="button"
-                        className="cd-btn cd-btn--sm"
-                        onClick={() => void runAgentGeneration("extract")}
+                      <span
+                        style={{
+                          fontSize: 13,
+                          color: "var(--cd-warn-text)",
+                          fontWeight: 560,
+                        }}
                       >
-                        基于最新版重新提取
-                      </button>
-                      {evSource?.id && (
+                        {conflictMsg}
+                      </span>
+                      <div className="cd-actions" style={{ gap: 6 }}>
+                        <button
+                          type="button"
+                          className="cd-btn cd-btn--sm"
+                          onClick={() => void runAgentGeneration("extract")}
+                        >
+                          基于最新版重新提取
+                        </button>
+                        {evSource?.id && (
+                          <button
+                            type="button"
+                            className="cd-btn cd-btn--ghost cd-btn--sm"
+                            onClick={() =>
+                              onLocateSource(evSource.kind, evSource.id)
+                            }
+                          >
+                            查看最新记录
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="cd-btn cd-btn--ghost cd-btn--sm"
-                          onClick={() =>
-                            onLocateSource(evSource.kind, evSource.id)
-                          }
+                          onClick={() => void handleDecide(p, "reject")}
                         >
-                          查看最新记录
+                          放弃该条
                         </button>
-                      )}
+                      </div>
+                    </div>
+                  )}
+
+                  {isPending && !conflictMsg && (
+                    <div className="cd-actions" style={{ gap: 6 }}>
+                      <button
+                        type="button"
+                        className="cd-btn cd-btn--primary cd-btn--sm"
+                        disabled={decidingId === p.id}
+                        onClick={() => void handleDecide(p, "accept")}
+                      >
+                        {decidingId === p.id ? "写入中…" : "接受并写入"}
+                      </button>
                       <button
                         type="button"
                         className="cd-btn cd-btn--ghost cd-btn--sm"
+                        disabled={decidingId === p.id}
                         onClick={() => void handleDecide(p, "reject")}
                       >
-                        放弃该条
+                        拒绝
                       </button>
                     </div>
-                  </div>
-                )}
-
-                {isPending && !conflictMsg && (
-                  <div className="cd-actions" style={{ gap: 6 }}>
-                    <button
-                      type="button"
-                      className="cd-btn cd-btn--primary cd-btn--sm"
-                      disabled={decidingId === p.id}
-                      onClick={() => void handleDecide(p, "accept")}
-                    >
-                      {decidingId === p.id ? "写入中…" : "接受并写入"}
-                    </button>
-                    <button
-                      type="button"
-                      className="cd-btn cd-btn--ghost cd-btn--sm"
-                      disabled={decidingId === p.id}
-                      onClick={() => void handleDecide(p, "reject")}
-                    >
-                      拒绝
-                    </button>
-                  </div>
-                )}
-              </article>
-            );
-          })}
+                  )}
+                </article>
+              );
+            })}
+          </div>
 
           {pendingCount > 1 && (
-            <div className="cd-actions">
-              <button
-                type="button"
-                className="cd-btn cd-btn--primary cd-btn--sm"
-                onClick={() => void handleAcceptAll()}
-              >
-                确认全部未处理 ({pendingCount})
-              </button>
+            <div className="cd-dock-sheet-foot">
+              <div className="cd-actions">
+                <button
+                  type="button"
+                  className="cd-btn cd-btn--primary cd-btn--sm"
+                  onClick={() => void handleAcceptAll()}
+                >
+                  确认全部未处理 ({pendingCount})
+                </button>
+              </div>
             </div>
           )}
         </div>
@@ -1160,7 +1429,7 @@ export function PersonalAgentDock({
               }}
               placeholder={
                 isAgentReady
-                  ? "描述刚结束的交流，或向 Personal Agent 提问…"
+                  ? "描述刚结束的交流，或向 Agent 提问…"
                   : "离线模式 · 按 ⌘K 搜索本地记录，或点击配置 Agent"
               }
             />
@@ -1233,7 +1502,7 @@ export function PersonalAgentDock({
                   setSearchQuery("");
                 }
               }}
-              placeholder="搜索人物、别名、交流、承诺与文档（支持 2 字中文短词）…"
+              placeholder="搜索人物、别名、交流、承诺与文档…"
               autoFocus
             />
             <button
