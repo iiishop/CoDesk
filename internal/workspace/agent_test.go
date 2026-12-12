@@ -249,7 +249,9 @@ func TestAgentRealSidecarProposalLoop(t *testing.T) {
 	}
 	pending, err := agent.Generate(snap.Generation, "meeting_brief")
 	must(t, err)
-	reopened, err := store.Open(context.Background(), workspacePath(t, s))
+	path := workspacePath(t, s)
+	must(t, s.db.Close())
+	reopened, err := store.Open(context.Background(), path)
 	must(t, err)
 	t.Cleanup(func() { reopened.Close() })
 	restarted, err := NewAgent(New(context.Background(), reopened), root, func() *pi.Bridge { return bridge })
@@ -295,4 +297,38 @@ func workspacePath(t *testing.T, s *Service) string {
 	var label, path string
 	must(t, s.db.QueryRow("PRAGMA database_list").Scan(&sequence, &label, &path))
 	return path
+}
+
+func TestVisionToggleKeepsLegacyCredential(t *testing.T) {
+	s := testWorkspace(t)
+	a, err := NewAgent(s, t.TempDir(), func() *pi.Bridge { return nil })
+	must(t, err)
+	cfg := ModelSettings{Provider: "openai-compatible", BaseURL: "https://example.invalid", Model: "deepseek-flash", APIKey: "legacy-secret"}
+	_, err = a.SetModelConfig(cfg)
+	must(t, err)
+	raw, err := s.db.Get(t.Context(), "m1.model")
+	must(t, err)
+	if strings.Contains(raw, "supportsVision") {
+		t.Fatal("legacy AAD changed")
+	}
+	cfg.APIKey = ""
+	for _, flag := range []string{"true", "false", "null"} {
+		must(t, json.Unmarshal([]byte(`{"supportsVision":`+flag+"}"), &cfg))
+		_, err = a.SetModelConfig(cfg)
+		must(t, err)
+		status, err := a.GetModelConfig()
+		must(t, err)
+		model, err := a.config.Resolve(t.Context(), cfg.options(), "")
+		must(t, err)
+		if model.APIKey != "legacy-secret" || !status.HasKey {
+			t.Fatal("key lost")
+		}
+		for _, value := range []any{status, model} {
+			b, err := json.Marshal(value)
+			must(t, err)
+			if strings.Contains(string(b), `"supportsVision":`+flag) != (flag != "null") {
+				t.Fatal("vision override not preserved", flag)
+			}
+		}
+	}
 }

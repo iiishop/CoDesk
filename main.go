@@ -79,7 +79,7 @@ func run() error {
 		}
 	}()
 	if updateReady == "" {
-		guard, err = update.Guard(root, false)
+		guard, err = update.Guard(root, true)
 	} else {
 		err = update.ValidateRestart(updateReady, root, exe, version)
 	}
@@ -108,7 +108,7 @@ func run() error {
 		}
 		deadline := time.Now().Add(5 * time.Second)
 		for {
-			nextGuard, err := update.Guard(root, false)
+			nextGuard, err := update.Guard(root, true)
 			if !errors.Is(err, update.ErrWorkspaceBusy) || time.Now().After(deadline) {
 				guard = nextGuard
 				return err

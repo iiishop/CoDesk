@@ -11,9 +11,10 @@ import (
 const maxFrame = 256 * 1024
 
 type ModelConfig struct {
-	BaseURL string `json:"baseUrl"`
-	Model   string `json:"model"`
-	APIKey  string `json:"apiKey"`
+	BaseURL        string `json:"baseUrl"`
+	Model          string `json:"model"`
+	SupportsVision *bool  `json:"supportsVision,omitempty"`
+	APIKey         string `json:"apiKey"`
 }
 
 type Prompt struct {
@@ -46,9 +47,9 @@ func (b *Bridge) Generate(ctx context.Context, run string, revision int64, model
 	return b.generate(ctx, "model.run", run, revision, model, prompt, "", check)
 }
 
-func (b *Bridge) Vision(ctx context.Context, model string) (bool, error) {
+func (b *Bridge) Vision(ctx context.Context, model string, override *bool) (bool, error) {
 	var supported bool
-	err := b.call(ctx, "canvas.vision.v1", &reference{Model: &ModelConfig{Model: model}}, &supported, nil)
+	err := b.call(ctx, "canvas.vision.v1", &reference{Model: &ModelConfig{Model: model, SupportsVision: override}}, &supported, nil)
 	return supported, err
 }
 

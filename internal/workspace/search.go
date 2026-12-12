@@ -3,6 +3,7 @@ package workspace
 import (
 	"database/sql"
 	"errors"
+	"github.com/iiishop/CoDesk/internal/store"
 	"strings"
 	"unicode/utf8"
 )
@@ -14,6 +15,9 @@ type SearchHit struct {
 }
 
 func (s *Service) refreshIndex(tx *sql.Tx, ref Ref) error {
+	if err := store.RefreshPairs(tx, ref.Kind, ref.ID); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(s.ctx, "DELETE FROM business_fts WHERE kind=? AND id=?", ref.Kind, ref.ID); err != nil {
 		return err
 	}
@@ -24,6 +28,9 @@ func (s *Service) refreshIndex(tx *sql.Tx, ref Ref) error {
 
 func (s *Service) RebuildSearch() error {
 	return s.transaction(func(tx *sql.Tx) error {
+		if err := store.RefreshPairs(tx, "", ""); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(s.ctx, "DELETE FROM business_fts"); err != nil {
 			return err
 		}
@@ -70,6 +77,10 @@ func (s *Service) Search(query string) ([]SearchHit, error) {
 		case 1:
 			return nil
 		case 2:
+			if store.HanPairs(q) != "" {
+				results, err = tx.QueryContext(s.ctx, `SELECT p.kind,p.id,p.revision,p.title,substr(p.body,max(1,instr(p.body,?)-24),96) FROM business_pair b JOIN search_projection p ON b.kind=p.kind AND b.id=p.id WHERE business_pair MATCH ? ORDER BY rank,p.kind,p.id LIMIT 50`, q, q)
+				break
+			}
 			results, err = tx.QueryContext(s.ctx, `SELECT kind,id,revision,title,
 				substr(body,max(1,instr(lower(body),lower(?))-24),96) FROM search_projection
 				WHERE instr(lower(title),lower(?))>0 OR instr(lower(body),lower(?))>0 ORDER BY kind,id LIMIT 50`, q, q, q)

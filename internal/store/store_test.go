@@ -54,7 +54,7 @@ func TestVersionOneMigrationPreservesSettings(t *testing.T) {
 		t.Fatalf("settings changed: %q %v", value, err)
 	}
 	var version, foreignKeys int
-	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 5 {
+	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 6 {
 		t.Fatalf("schema version = %d %v", version, err)
 	}
 	if err = db.QueryRow("PRAGMA foreign_keys").Scan(&foreignKeys); err != nil || foreignKeys != 1 {
@@ -151,7 +151,7 @@ func TestEventMigrationReentry(t *testing.T) {
 	}
 }
 
-func TestWorkspaceUpgradeToV5(t *testing.T) {
+func TestWorkspaceUpgradeToV6(t *testing.T) {
 	for _, from := range []string{"v2", "v3", "v4"} {
 		t.Run(from, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), Filename)
@@ -183,7 +183,7 @@ func TestWorkspaceUpgradeToV5(t *testing.T) {
 					t.Fatal(err)
 				}
 				var version int
-				if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 5 {
+				if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 6 {
 					t.Fatalf("version %d: %v", version, err)
 				}
 				var pending, organized, events, items int

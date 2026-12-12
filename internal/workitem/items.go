@@ -172,6 +172,9 @@ WHERE id=? AND revision=? AND deleted=0 AND ?='work_item' RETURNING id`, d.Title
 			return
 		}
 	}
+	if err = store.RefreshPairs(tx, "work_item", id); err != nil {
+		return
+	}
 	if _, err = tx.Exec("DELETE FROM business_fts WHERE kind='work_item' AND id=?", id); err != nil {
 		return
 	}

@@ -40,23 +40,25 @@ type ContextSnapshot struct {
 }
 
 type ModelSettings struct {
-	Provider string `json:"provider"`
-	BaseURL  string `json:"baseUrl"`
-	Model    string `json:"model"`
-	APIKey   string `json:"apiKey"`
-	ClearKey bool   `json:"clearKey"`
+	Provider       string `json:"provider"`
+	BaseURL        string `json:"baseUrl"`
+	Model          string `json:"model"`
+	SupportsVision *bool  `json:"supportsVision,omitempty"`
+	APIKey         string `json:"apiKey"`
+	ClearKey       bool   `json:"clearKey"`
 }
 
 type ModelStatus struct {
-	Provider string `json:"provider"`
-	BaseURL  string `json:"baseUrl"`
-	Model    string `json:"model"`
-	HasKey   bool   `json:"hasKey"`
-	State    string `json:"state"`
+	Provider       string `json:"provider"`
+	BaseURL        string `json:"baseUrl"`
+	Model          string `json:"model"`
+	SupportsVision *bool  `json:"supportsVision,omitempty"`
+	HasKey         bool   `json:"hasKey"`
+	State          string `json:"state"`
 }
 
 func (cfg ModelSettings) options() modelconfig.Options {
-	return modelconfig.Options{Provider: cfg.Provider, BaseURL: cfg.BaseURL, Model: cfg.Model}
+	return modelconfig.Options{Provider: cfg.Provider, BaseURL: cfg.BaseURL, Model: cfg.Model, SupportsVision: cfg.SupportsVision}
 }
 
 func (a *Agent) GetModelConfig() (ModelStatus, error) {
@@ -68,7 +70,7 @@ func (a *Agent) GetModelConfig() (ModelStatus, error) {
 }
 
 func (a *Agent) modelStatus(o modelconfig.Options, hasKey bool) ModelStatus {
-	status := ModelStatus{Provider: o.Provider, BaseURL: o.BaseURL, Model: o.Model, HasKey: hasKey, State: "ready"}
+	status := ModelStatus{Provider: o.Provider, BaseURL: o.BaseURL, Model: o.Model, SupportsVision: o.SupportsVision, HasKey: hasKey, State: "ready"}
 	switch b := a.bridge(); {
 	case !hasKey:
 		status.State = "needs_model"

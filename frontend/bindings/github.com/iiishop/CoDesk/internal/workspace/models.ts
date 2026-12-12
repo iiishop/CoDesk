@@ -186,6 +186,7 @@ export interface ModelSettings {
     "provider": string;
     "baseUrl": string;
     "model": string;
+    "supportsVision"?: boolean | null;
     "apiKey": string;
     "clearKey": boolean;
 }
@@ -194,6 +195,7 @@ export interface ModelStatus {
     "provider": string;
     "baseUrl": string;
     "model": string;
+    "supportsVision"?: boolean | null;
     "hasKey": boolean;
     "state": string;
 }

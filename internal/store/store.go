@@ -69,13 +69,14 @@ func migrateConnectors(ctx context.Context, tx *sql.Tx) error {
 	return script(connectors)(ctx, tx)
 }
 
-var migrations = []migration{script(initial), script(workspace), script(work), migrateEvents, migrateConnectors}
+var migrations = []migration{script(initial), script(workspace), script(work), migrateEvents, migrateConnectors, migratePairs}
 
 const Filename = "workspace.sqlite"
 
 type DB struct {
 	*sql.DB
 	changes chan struct{}
+	host    *WorkspaceHost
 }
 
 // Coalesce commits while the desktop is refreshing its projections.
@@ -118,14 +119,21 @@ func Open(ctx context.Context, path string) (*DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", dsn+"?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=secure_delete(1)")
+	host, err := acquire(path)
 	if err != nil {
 		return nil, err
 	}
+	db, err := sql.Open("sqlite", dsn+"?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=secure_delete(1)")
+	if err != nil {
+		if host.file != nil {
+			err = errors.Join(err, host.file.Close())
+		}
+		return nil, err
+	}
 	db.SetMaxOpenConns(1)
-	out := &DB{db, make(chan struct{}, 1)}
+	out := &DB{db, make(chan struct{}, 1), host}
 	if err := out.migrate(ctx); err != nil {
-		return nil, errors.Join(err, db.Close())
+		return nil, errors.Join(err, out.Close())
 	}
 	return out, nil
 }
