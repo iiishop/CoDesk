@@ -171,10 +171,24 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
       if (draft.supersedes.id) {
         const prevIdx = claims.findIndex((c) => c.ref.id === draft.supersedes.id);
         if (prevIdx >= 0) {
+          if (claims[prevIdx].changedAt) {
+            throw new Error(
+              "revision_conflict: claim has already been transitioned or corrected",
+            );
+          }
+          const changedAt = new Date().toISOString();
           if (draft.replaceMode === "transition") {
-            claims[prevIdx] = { ...claims[prevIdx], validTo: draft.validFrom };
+            claims[prevIdx] = {
+              ...claims[prevIdx],
+              validTo: draft.validFrom,
+              changedAt,
+            };
           } else if (draft.replaceMode === "correction") {
-            claims[prevIdx] = { ...claims[prevIdx], status: "superseded" };
+            claims[prevIdx] = {
+              ...claims[prevIdx],
+              status: "superseded",
+              changedAt,
+            };
           }
         }
       }

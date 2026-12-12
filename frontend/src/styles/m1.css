@@ -641,6 +641,10 @@
   opacity: 0.72;
 }
 
+.cd-claim-card.is-flashing {
+  animation: cd-anchor-pulse 1200ms var(--cd-ease-out);
+}
+
 .cd-claim-row-top {
   display: flex;
   align-items: center;

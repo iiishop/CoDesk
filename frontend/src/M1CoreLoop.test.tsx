@@ -842,4 +842,243 @@ describe("CoDesk M1 Core Loop", () => {
     });
     expect(seenOpIds[2]).not.toBe(seenOpIds[0]);
   });
+
+  it("gates predecessor with changedAt, jumps to future successor head node, and allows follow-up correction", async () => {
+    const user = userEvent.setup();
+    window.location.hash = "#/organization?entity=ent_zhang&tab=timeline";
+    const predRef = { kind: "claim", id: "clm_pred", revision: 1 };
+    const { client: ws } = createMockWorkspaceClient({
+      entities: [
+        {
+          ref: { kind: "entity", id: "ent_zhang", revision: 1 },
+          kind: "person",
+          name: "张伟",
+          aliases: [],
+          redirectTo: "",
+        },
+        {
+          ref: { kind: "entity", id: "ent_lin", revision: 1 },
+          kind: "person",
+          name: "林总",
+          aliases: [],
+          redirectTo: "",
+        },
+        {
+          ref: { kind: "entity", id: "ent_proj", revision: 1 },
+          kind: "project",
+          name: "工业定位预研",
+          aliases: [],
+          redirectTo: "",
+        },
+      ],
+      exchanges: [
+        {
+          ref: { kind: "exchange", id: "ex_1", revision: 1 },
+          title: "03-04 排期调整",
+          body: "工业定位预研协作在 2027-06-01 起进入二期阶段。",
+          context: "工业定位预研",
+          occurredAt: "2026-03-04T10:00:00Z",
+          participants: ["ent_zhang", "ent_lin"],
+        },
+      ],
+      claims: [
+        {
+          ref: predRef,
+          subjectId: "ent_zhang",
+          predicate: "collaborates_with",
+          objectId: "ent_lin",
+          value: "",
+          projectId: "ent_proj",
+          layer: "observation",
+          status: "confirmed",
+          validFrom: "2026-03-01T00:00:00Z",
+          validTo: "2027-06-01T00:00:00Z",
+          supersedes: emptyRef(),
+          replaceMode: "",
+          evidence: null,
+          recordedAt: "2026-03-04T00:00:00Z",
+          changedAt: "2026-03-05T00:00:00Z",
+          evidenceRefs: [{ id: "ev_1", stance: "support" }],
+        },
+        {
+          ref: { kind: "claim", id: "clm_succ", revision: 1 },
+          subjectId: "ent_zhang",
+          predicate: "collaborates_with",
+          objectId: "ent_lin",
+          value: "",
+          projectId: "ent_proj",
+          layer: "fact",
+          status: "confirmed",
+          validFrom: "2027-06-01T00:00:00Z",
+          validTo: "2027-12-01T00:00:00Z",
+          supersedes: predRef,
+          replaceMode: "transition",
+          evidence: null,
+          recordedAt: "2026-03-05T00:00:00Z",
+          evidenceRefs: [{ id: "ev_2", stance: "support" }],
+        },
+      ],
+    });
+
+    // Strict mock rejects a second replacement of an already-changed predecessor
+    await expect(
+      ws.saveClaim({
+        subjectId: "ent_zhang",
+        predicate: "collaborates_with",
+        objectId: "ent_lin",
+        value: "",
+        projectId: "ent_proj",
+        layer: "fact",
+        status: "confirmed",
+        validFrom: "2027-07-01T00:00:00Z",
+        validTo: "2027-12-01T00:00:00Z",
+        supersedes: predRef,
+        replaceMode: "transition",
+        evidence: [
+          {
+            source: { kind: "exchange", id: "ex_1", revision: 1 },
+            startByte: 0,
+            endByte: 12,
+            quote: "工业定位",
+            stance: "support",
+          },
+        ],
+      }),
+    ).rejects.toThrow("revision_conflict");
+
+    render(
+      <App
+        client={createDesktopMock(createReadyStatus())}
+        workspaceClient={ws}
+        activePollMs={60_000}
+        idlePollMs={60_000}
+      />,
+    );
+
+    // Predecessor with changedAt hides mutation buttons and shows scheduled badge + jump button
+    expect(await screen.findByText("已安排后续变更")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "变更有效期" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "纠错/标记失效" }),
+    ).not.toBeInTheDocument();
+
+    // Clicking 查看后继记录 enables includeHistory, reveals clm_succ, and exposes head-node actions
+    await user.click(screen.getByRole("button", { name: "查看后继记录" }));
+    expect(screen.getByLabelText("显示已结束与已失效记录")).toBeChecked();
+    expect(
+      await screen.findByRole("button", { name: "纠错/标记失效" }),
+    ).toBeInTheDocument();
+
+    // Perform follow-up correction on the successor head node
+    await user.click(screen.getByRole("button", { name: "纠错/标记失效" }));
+    await user.click(screen.getByRole("button", { name: "保存关系" }));
+    await waitFor(() => {
+      expect(ws.saveClaim).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          replaceMode: "correction",
+          supersedes: expect.objectContaining({ id: "clm_succ" }),
+          validFrom: "2027-06-01T00:00:00Z",
+          validTo: "2027-12-01T00:00:00Z",
+        }),
+      );
+    });
+  });
+
+  it("preserves exact original RFC3339 boundaries when date inputs are unchanged and rebuilds RFC3339 when edited", async () => {
+    const user = userEvent.setup();
+    window.location.hash = "#/organization?entity=ent_zhang&tab=timeline";
+    const { client: ws } = createMockWorkspaceClient({
+      entities: [
+        {
+          ref: { kind: "entity", id: "ent_zhang", revision: 1 },
+          kind: "person",
+          name: "张伟",
+          aliases: [],
+          redirectTo: "",
+        },
+        {
+          ref: { kind: "entity", id: "ent_lin", revision: 1 },
+          kind: "person",
+          name: "林总",
+          aliases: [],
+          redirectTo: "",
+        },
+        {
+          ref: { kind: "entity", id: "ent_proj", revision: 1 },
+          kind: "project",
+          name: "工业定位预研",
+          aliases: [],
+          redirectTo: "",
+        },
+      ],
+      exchanges: [
+        {
+          ref: { kind: "exchange", id: "ex_1", revision: 1 },
+          title: "03-04 边界确认",
+          body: "确认协作截止时间为 2027-09-01。",
+          context: "工业定位预研",
+          occurredAt: "2026-03-04T10:00:00Z",
+          participants: ["ent_zhang", "ent_lin"],
+        },
+      ],
+      claims: [
+        {
+          ref: { kind: "claim", id: "clm_boundary", revision: 1 },
+          subjectId: "ent_zhang",
+          predicate: "collaborates_with",
+          objectId: "ent_lin",
+          value: "",
+          projectId: "ent_proj",
+          layer: "observation",
+          status: "confirmed",
+          validFrom: "2026-03-01T00:00:00Z",
+          validTo: "2027-09-01T00:00:00Z",
+          supersedes: emptyRef(),
+          replaceMode: "",
+          evidence: null,
+          recordedAt: "2026-03-04T00:00:00Z",
+          evidenceRefs: [{ id: "ev_1", stance: "support" }],
+        },
+      ],
+    });
+
+    render(
+      <App
+        client={createDesktopMock(createReadyStatus())}
+        workspaceClient={ws}
+        activePollMs={60_000}
+        idlePollMs={60_000}
+      />,
+    );
+
+    // 1. Correction without editing date inputs -> exact RFC3339 preserved (NOT 23:59:59Z)
+    await screen.findByText("项目：工业定位预研");
+    await user.click(screen.getByRole("button", { name: "纠错/标记失效" }));
+    await user.click(screen.getByRole("button", { name: "保存关系" }));
+    await waitFor(() => {
+      expect(ws.saveClaim).toHaveBeenCalledWith(
+        expect.objectContaining({
+          validFrom: "2026-03-01T00:00:00Z",
+          validTo: "2027-09-01T00:00:00Z",
+        }),
+      );
+    });
+
+    // 2. Transition with manually edited end date -> new RFC3339 constructed
+    await user.click(await screen.findByRole("button", { name: "变更有效期" }));
+    const validToInput = screen.getByLabelText(/结束日期/);
+    await user.clear(validToInput);
+    await user.type(validToInput, "2027-10-15");
+    await user.click(screen.getByRole("button", { name: "保存关系" }));
+    await waitFor(() => {
+      expect(ws.saveClaim).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          replaceMode: "transition",
+          validTo: "2027-10-15T23:59:59Z",
+        }),
+      );
+    });
+  });
 });

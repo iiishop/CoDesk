@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   Claim,
   Entity,
@@ -44,6 +44,13 @@ const COLLAB_PREDICATES = [
   "decision",
 ] as const;
 
+function nextDateString(shortDate: string): string {
+  const d = new Date(`${shortDate}T00:00:00Z`);
+  if (Number.isNaN(d.getTime())) return shortDate;
+  d.setUTCDate(d.getUTCDate() + 1);
+  return d.toISOString().slice(0, 10);
+}
+
 export function DualTimelinePanel({
   entity,
   entities,
@@ -77,7 +84,14 @@ export function DualTimelinePanel({
   const [replaceTarget, setReplaceTarget] = useState<{
     claim: Claim;
     mode: "transition" | "correction";
+    origValidFromIso: string;
+    origValidFromDate: string;
+    origValidToIso: string;
+    origValidToDate: string;
   } | null>(null);
+  const [jumpSuccessorFor, setJumpSuccessorFor] = useState<string | null>(null);
+  const [flashingClaimId, setFlashingClaimId] = useState<string | null>(null);
+  const claimCardRefs = useRef<Record<string, HTMLElement | null>>({});
   const [predicate, setPredicate] = useState<string>("reports_to");
   const [objectId, setObjectId] = useState<string>("");
   const [valueText, setValueText] = useState<string>("");
@@ -199,15 +213,59 @@ export function DualTimelinePanel({
     setComposerOpen(true);
   };
 
+  // Scroll and flash successor claim when navigated from a predecessor with changedAt
+  useEffect(() => {
+    if (!jumpSuccessorFor) return;
+    const all = [...formalClaims, ...collabClaims];
+    const successor = all.find((c) => c.supersedes?.id === jumpSuccessorFor);
+    if (!successor) return;
+    setJumpSuccessorFor(null);
+    setFlashingClaimId(successor.ref.id);
+    claimCardRefs.current[successor.ref.id]?.scrollIntoView?.({
+      behavior: "smooth",
+      block: "center",
+    });
+    const timer = window.setTimeout(() => setFlashingClaimId(null), 1300);
+    return () => window.clearTimeout(timer);
+  }, [jumpSuccessorFor, formalClaims, collabClaims]);
+
+  const handleViewSuccessor = (predecessorId: string) => {
+    setIncludeHistory(true);
+    setJumpSuccessorFor(predecessorId);
+  };
+
   const openReplaceForm = (claim: Claim, mode: "transition" | "correction") => {
-    setReplaceTarget({ claim, mode });
+    const origValidFromIso = claim.validFrom;
+    const origValidFromDate = claim.validFrom
+      ? formatShortDate(claim.validFrom)
+      : "";
+    const origValidToIso = claim.validTo;
+    const origValidToDate = claim.validTo ? formatShortDate(claim.validTo) : "";
+
+    setReplaceTarget({
+      claim,
+      mode,
+      origValidFromIso,
+      origValidFromDate,
+      origValidToIso,
+      origValidToDate,
+    });
     setPredicate(claim.predicate);
     setObjectId(claim.objectId);
     setValueText(claim.value);
     setProjectId(claim.projectId);
     setLayer(claim.layer);
-    setValidFrom(new Date().toISOString().slice(0, 10));
-    setValidTo(claim.validTo ? formatShortDate(claim.validTo) : "");
+    if (mode === "correction") {
+      setValidFrom(origValidFromDate || new Date().toISOString().slice(0, 10));
+    } else {
+      const today = new Date().toISOString().slice(0, 10);
+      setValidFrom(
+        !origValidFromDate || today > origValidFromDate
+          ? today
+          : nextDateString(origValidFromDate),
+      );
+    }
+    setValidTo(origValidToDate);
     setSourceExchangeId(exchanges[0]?.ref.id ?? "");
     setEvidenceQuote("");
     setFormError("");
@@ -241,6 +299,21 @@ export function DualTimelinePanel({
       evidenceQuote.trim() || chosenExchange.body.slice(0, 60) || chosenExchange.title;
     const range = utf8ByteRange(chosenExchange.body, quote);
 
+    const finalValidFrom =
+      replaceTarget &&
+      validFrom === replaceTarget.origValidFromDate &&
+      replaceTarget.origValidFromIso
+        ? replaceTarget.origValidFromIso
+        : toRfc3339Date(validFrom);
+
+    const finalValidTo = !validTo
+      ? ""
+      : replaceTarget &&
+          validTo === replaceTarget.origValidToDate &&
+          replaceTarget.origValidToIso
+        ? replaceTarget.origValidToIso
+        : toRfc3339Date(validTo, true);
+
     setSaving(true);
     try {
       await workspace.saveClaim({
@@ -251,8 +324,8 @@ export function DualTimelinePanel({
         projectId: predicate === "collaborates_with" ? projectId : "",
         layer,
         status: "confirmed",
-        validFrom: toRfc3339Date(validFrom),
-        validTo: validTo ? toRfc3339Date(validTo, true) : "",
+        validFrom: finalValidFrom,
+        validTo: finalValidTo,
         supersedes: replaceTarget ? replaceTarget.claim.ref : emptyRef(),
         replaceMode: replaceTarget ? replaceTarget.mode : "",
         evidence: [
@@ -290,10 +363,18 @@ export function DualTimelinePanel({
       claim.status === "superseded" ||
       claim.status === "rejected";
     const isSubjectView = claim.subjectId === entity.ref.id;
+    const isWithinOpenOrFuture = !claim.validTo || claim.validTo > nowIso;
+    const hasScheduledChange =
+      isSubjectView &&
+      claim.status === "confirmed" &&
+      Boolean(claim.changedAt) &&
+      isWithinOpenOrFuture;
     const canMutateClaim =
       isSubjectView &&
       claim.status === "confirmed" &&
-      (!claim.validTo || claim.validTo > nowIso);
+      !claim.changedAt &&
+      isWithinOpenOrFuture;
+    const isFlashing = flashingClaimId === claim.ref.id;
     const targetEntity = claim.objectId ? entityMap.get(claim.objectId) : null;
     const projectEntity = claim.projectId ? entityMap.get(claim.projectId) : null;
     const isDashedLayer =
@@ -304,9 +385,15 @@ export function DualTimelinePanel({
     return (
       <article
         key={claim.ref.id}
+        ref={(node) => {
+          claimCardRefs.current[claim.ref.id] = node;
+        }}
+        data-claim-id={claim.ref.id}
         className={`cd-claim-card ${
           track === "formal" ? "cd-claim-card--formal" : "cd-claim-card--collab"
-        } ${isEnded ? "cd-claim-card--ended" : ""}`}
+        } ${isEnded ? "cd-claim-card--ended" : ""} ${
+          isFlashing ? "is-flashing" : ""
+        }`}
       >
         <div className="cd-claim-row-top">
           <div className="cd-claim-semantic">
@@ -382,6 +469,19 @@ export function DualTimelinePanel({
             </button>
           ) : (
             <span>暂无原文证据</span>
+          )}
+
+          {hasScheduledChange && (
+            <div className="cd-actions" style={{ marginLeft: "auto", gap: 6 }}>
+              <span className="cd-badge cd-badge--neutral">已安排后续变更</span>
+              <button
+                type="button"
+                className="cd-btn cd-btn--ghost cd-btn--sm"
+                onClick={() => handleViewSuccessor(claim.ref.id)}
+              >
+                查看后继记录
+              </button>
+            </div>
           )}
 
           {canMutateClaim && (
