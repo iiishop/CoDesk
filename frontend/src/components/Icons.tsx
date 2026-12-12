@@ -403,3 +403,158 @@ export function ChevronDownIcon({ size = 14, ...rest }: IconProps) {
     </svg>
   );
 }
+
+/* ===== M2a Canvas Linear Icons (strokeWidth=1.65, currentColor) ===== */
+
+export function PointerIcon({ size = 16, ...rest }: IconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <path d="M5.5 4L18.5 11.2L12.5 12.8L10.2 19L5.5 4Z" />
+    </svg>
+  );
+}
+
+export function HandIcon({ size = 16, ...rest }: IconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <path d="M8.5 12.5V6.2A1.2 1.2 0 0 1 10.9 6.2V11" />
+      <path d="M10.9 10.5V5A1.2 1.2 0 0 1 13.3 5V10.5" />
+      <path d="M13.3 10.5V6.2A1.2 1.2 0 0 1 15.7 6.2V11.2" />
+      <path d="M15.7 11.2V8.2A1.2 1.2 0 0 1 18.1 8.2V14A6 6 0 0 1 12.1 20H11.2A5.2 5.2 0 0 1 6.4 16.8L4.9 13.2A1.3 1.3 0 0 1 7.1 11.8L8.5 13.5" />
+    </svg>
+  );
+}
+
+export function PenIcon({ size = 16, ...rest }: IconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <path d="M16.5 3.5L20.5 7.5L8.5 19.5H4.5V15.5L16.5 3.5Z" />
+      <path d="M13.8 6.2L17.8 10.2" />
+    </svg>
+  );
+}
+
+export function HighlighterIcon({ size = 16, ...rest }: IconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <path d="M9.5 14.5L16.8 7.2A2.2 2.2 0 0 0 13.7 4.1L6.4 11.4L5.5 15.5L9.5 14.5Z" />
+      <path d="M11.8 6L14.9 9.1" />
+      <path d="M4.5 19.5H19.5" />
+    </svg>
+  );
+}
+
+export function EraserIcon({ size = 16, ...rest }: IconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <path d="M7.5 19.5H19.5" />
+      <path d="M5.2 14.8L13.5 6.5A2 2 0 0 1 16.3 6.5L19.5 9.7A2 2 0 0 1 19.5 12.5L12.5 19.5H8.5L5.2 16.2A1 1 0 0 1 5.2 14.8Z" />
+      <path d="M10.5 9.5L15.5 14.5" />
+    </svg>
+  );
+}
+
+export function TextBoxIcon({ size = 16, ...rest }: IconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <path d="M5.5 6.5H18.5" />
+      <path d="M12 6.5V18.5" />
+      <path d="M9 18.5H15" />
+    </svg>
+  );
+}
+
+export function ShapesIcon({ size = 16, ...rest }: IconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <rect x="3.5" y="12.5" width="8" height="8" rx="1.8" />
+      <path d="M14.5 4L20.5 10L14.5 16L8.5 10L14.5 4Z" />
+    </svg>
+  );
+}
+
+export function ConnectorIcon({ size = 16, ...rest }: IconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <circle cx="5.5" cy="18" r="2" />
+      <path d="M7.5 18H12V6H18" />
+      <path d="M15.5 3.8L18.5 6L15.5 8.2" />
+    </svg>
+  );
+}
+
+export function UndoIcon({ size = 15, ...rest }: IconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <path d="M8.5 7H14.5A4.5 4.5 0 1 1 14.5 16H9.5" />
+      <path d="M11 4.2L8 7L11 9.8" />
+    </svg>
+  );
+}
+
+export function RedoIcon({ size = 15, ...rest }: IconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <path d="M15.5 7H9.5A4.5 4.5 0 1 0 9.5 16H14.5" />
+      <path d="M13 4.2L16 7L13 9.8" />
+    </svg>
+  );
+}
+
+export function ImageIcon({ size = 15, ...rest }: IconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />
+      <circle cx="8.5" cy="9.5" r="1.4" />
+      <path d="M4.5 17L9.5 12.2L13 15.5L15.8 12.8L19.5 16.5" />
+    </svg>
+  );
+}
+
+export function FreezeIcon({ size = 14, ...rest }: IconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <path d="M12 3.5V20.5" />
+      <path d="M4.6 7.8L19.4 16.2" />
+      <path d="M19.4 7.8L4.6 16.2" />
+      <path d="M9.8 5.2L12 7.2L14.2 5.2" />
+      <path d="M9.8 18.8L12 16.8L14.2 18.8" />
+    </svg>
+  );
+}
+
+export function MinusIcon({ size = 14, ...rest }: IconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <path d="M5.5 12H18.5" />
+    </svg>
+  );
+}
+
+export function CanvasChevronDownIcon({ size = 14, ...rest }: IconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <path d="M6.5 9.5L12 15L17.5 9.5" />
+    </svg>
+  );
+}
+
+export function CommitmentIcon({ size = 14, ...rest }: IconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <path d="M5 9H19" />
+      <path d="M15.5 5.5L19 9L15.5 12.5" />
+      <path d="M19 15H5" />
+      <path d="M8.5 11.5L5 15L8.5 18.5" />
+    </svg>
+  );
+}
+
+export function BringForwardIcon({ size = 14, ...rest }: IconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <path d="M12 18V6" />
+      <path d="M7.5 10.5L12 6L16.5 10.5" />
+    </svg>
+  );
+}

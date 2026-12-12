@@ -62,7 +62,7 @@ func TestGenericSurface(t *testing.T) {
 		}
 	}
 	ctx := t.Context()
-	s, local, _, start, stop := New(ctx, t.TempDir(), "", "0.1.0", nil, nil)
+	s, local, _, _, start, stop := New(ctx, t.TempDir(), "", "0.1.0", nil, nil)
 	defer stop()
 	start(true)
 	h := NewHost(s, local)

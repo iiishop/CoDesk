@@ -8,6 +8,10 @@ export interface ToastMessage {
   detail?: string;
   tone: HealthTone;
   persistent?: boolean;
+  action?: {
+    label: string;
+    onClick: () => void;
+  };
 }
 
 interface ToastStackProps {
@@ -123,6 +127,18 @@ export function ToastStack({ toasts, onDismiss }: ToastStackProps) {
               <div className="cd-toast-title">{toast.title}</div>
               {toast.detail && (
                 <div className="cd-toast-detail">{toast.detail}</div>
+              )}
+              {toast.action && (
+                <button
+                  type="button"
+                  className="cd-toast-action"
+                  onClick={() => {
+                    toast.action?.onClick();
+                    onDismiss(toast.id);
+                  }}
+                >
+                  {toast.action.label}
+                </button>
               )}
             </div>
             <button

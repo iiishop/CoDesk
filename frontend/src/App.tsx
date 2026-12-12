@@ -13,6 +13,10 @@ import {
 } from "./components/PersonalAgentDock";
 import { ShellLayout } from "./components/ShellLayout";
 import { ToastStack, type ToastMessage } from "./components/ToastStack";
+import {
+  wailsCanvasClient,
+  type CanvasClient,
+} from "./services/canvasClient";
 import type { DesktopClient } from "./services/desktopClient";
 import {
   emptyEventFilter,
@@ -27,7 +31,7 @@ import {
 import { isValidConnectorConfig } from "./services/workItemContract";
 import { useHashRoute } from "./state/router";
 import { useDesktopStatus } from "./state/useDesktopStatus";
-import { CanvasPlaceholderView } from "./views/CanvasPlaceholderView";
+import { CanvasView } from "./views/CanvasView";
 import { DocumentsView } from "./views/DocumentsView";
 import { InboxView } from "./views/InboxView";
 import { OrganizationView } from "./views/OrganizationView";
@@ -39,6 +43,7 @@ import { WorkspaceView } from "./views/WorkspaceView";
 export interface AppProps {
   client?: DesktopClient;
   workspaceClient?: WorkspaceClient;
+  canvasClient?: CanvasClient;
   eventClient?: EventClient;
   activePollMs?: number;
   idlePollMs?: number;
@@ -47,6 +52,7 @@ export interface AppProps {
 export function App({
   client,
   workspaceClient = wailsWorkspaceClient,
+  canvasClient = wailsCanvasClient,
   eventClient = wailsEventClient,
   activePollMs,
   idlePollMs,
@@ -413,6 +419,7 @@ export function App({
           <WorkItemsView
             workspace={workspaceClient}
             eventClient={eventClient}
+            canvasClient={canvasClient}
             params={params}
             refreshTick={refreshTick}
             eventsTick={eventsTick}
@@ -424,6 +431,7 @@ export function App({
         ) : route === "organization" ? (
           <OrganizationView
             workspace={workspaceClient}
+            canvasClient={canvasClient}
             eventClient={eventClient}
             params={params}
             refreshTick={refreshTick}
@@ -455,6 +463,7 @@ export function App({
         ) : route === "documents" ? (
           <DocumentsView
             workspace={workspaceClient}
+            canvasClient={canvasClient}
             params={params}
             refreshTick={refreshTick}
             canRunAgent={canRunAgent}
@@ -472,7 +481,14 @@ export function App({
             onToast={pushToast}
           />
         ) : route === "canvas" ? (
-          <CanvasPlaceholderView onNavigate={navigate} />
+          <CanvasView
+            canvasClient={canvasClient}
+            workspaceClient={workspaceClient}
+            params={params}
+            platformOs={controller.status.os}
+            onNavigate={navigate}
+            onToast={pushToast}
+          />
         ) : (
           <SystemView
             controller={controller}

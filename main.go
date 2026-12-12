@@ -116,7 +116,7 @@ func run() error {
 		ready = func() error { close(smokeReady); return nil }
 	}
 	var host *desktop.Host
-	service, local, agent, start, stop := desktop.New(context.Background(), root, sidecar, version, func() { host.Quit() }, ready)
+	service, local, agent, boards, start, stop := desktop.New(context.Background(), root, sidecar, version, func() { host.Quit() }, ready)
 	defer stop()
 	host = desktop.NewHost(service, local)
 	defer host.Close()
@@ -124,7 +124,7 @@ func run() error {
 		Name: "CoDesk",
 		// Wails debug logging includes binding arguments such as API keys.
 		Logger:   slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn})),
-		Services: []application.Service{application.NewService(service), application.NewService(local), application.NewService(agent)},
+		Services: []application.Service{application.NewService(service), application.NewService(local), application.NewService(agent), application.NewService(boards)},
 		Assets:   application.AssetOptions{Handler: application.AssetFileServerFS(assets)},
 		Mac:      application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: true},
 		Windows:  application.WindowsOptions{WebviewUserDataPath: filepath.Join(root, "webview")},

@@ -15,6 +15,8 @@ import type {
   SearchHit,
 } from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
 import { CopyButton } from "../components/CopyButton";
+import { SendToCanvasPopover } from "../components/SendToCanvasPopover";
+import { wailsCanvasClient, type CanvasClient } from "../services/canvasClient";
 import {
   BlockedIcon,
   ChevronDownIcon,
@@ -63,6 +65,7 @@ import { WorkItemEventsIsland } from "./workitems/WorkItemEventsIsland";
 interface WorkItemsViewProps {
   workspace: WorkspaceClient;
   eventClient?: EventClient;
+  canvasClient?: CanvasClient;
   params: URLSearchParams;
   refreshTick: number;
   eventsTick?: number;
@@ -85,6 +88,7 @@ type LinkTargetKind = "entity" | "exchange" | "commitment" | "document";
 export function WorkItemsView({
   workspace,
   eventClient = wailsEventClient,
+  canvasClient = wailsCanvasClient,
   params,
   refreshTick,
   eventsTick = 0,
@@ -1359,7 +1363,17 @@ export function WorkItemsView({
                   </select>
                 </div>
 
-                <div className="cd-popover-wrap">
+                <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                  <SendToCanvasPopover
+                    canvasClient={canvasClient}
+                    getPayload={() => ({
+                      kind: "work_item",
+                      workItem: selectedItem,
+                    })}
+                    onNavigate={onNavigate}
+                    onToast={onToast}
+                  />
+                  <div className="cd-popover-wrap">
                   <button
                     type="button"
                     className="cd-icon-btn"
@@ -1396,6 +1410,7 @@ export function WorkItemsView({
                       </button>
                     </div>
                   )}
+                  </div>
                 </div>
               </div>
 

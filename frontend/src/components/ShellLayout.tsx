@@ -167,6 +167,7 @@ export function ShellLayout({
   const assistantPill = pillAssistantMeta(modelStatus, status);
   const isFluidRoute =
     route === "workitems" || route === "organization" || route === "documents";
+  const isCanvasRoute = route === "canvas";
 
   const systemDotTone = !viewModel.storageHealthy
     ? "error"
@@ -272,7 +273,9 @@ export function ShellLayout({
 
       <div className="cd-main-column">
         <header
-          className={`cd-topbar ${isFluidRoute ? "cd-topbar--fluid" : ""}`}
+          className={`cd-topbar ${isFluidRoute ? "cd-topbar--fluid" : ""} ${
+            isCanvasRoute ? "cd-topbar--canvas" : ""
+          }`}
         >
           <h1 className="cd-topbar-title">{currentMeta.label}</h1>
 
@@ -355,13 +358,17 @@ export function ShellLayout({
         <main
           id="main-content"
           className={`cd-scroll ${isFluidRoute ? "cd-scroll--fluid" : ""} ${
-            bottomDock ? "cd-scroll--with-dock" : ""
-          }`}
+            isCanvasRoute ? "cd-scroll--canvas" : ""
+          } ${bottomDock ? "cd-scroll--with-dock" : ""}`}
           tabIndex={-1}
         >
           <div
             className={
-              isFluidRoute ? "cd-container--fluid" : "cd-container cd-container--narrow"
+              isCanvasRoute
+                ? "cd-container--canvas"
+                : isFluidRoute
+                  ? "cd-container--fluid"
+                  : "cd-container cd-container--narrow"
             }
           >
             {children}

@@ -22,6 +22,15 @@ var workspace string
 //go:embed migrations/003-work.sql
 var work string
 
+//go:embed migrations/canvas.sql
+var canvasSchema string
+
+// Independent additive schema so parallel migrations can be applied in either order.
+func migrateCanvas(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, canvasSchema)
+	return err
+}
+
 //go:embed migrations/004-events.sql
 var eventSchema string
 
@@ -66,12 +75,12 @@ const Filename = "workspace.sqlite"
 
 type DB struct{ *sql.DB }
 
-func Open(ctx context.Context, path string) (*DB, error) {
+func databaseURI(path string) (string, error) {
 	dsn := "file::memory:"
 	if path != ":memory:" {
 		absolute, err := filepath.Abs(path)
 		if err != nil {
-			return nil, err
+			return "", err
 		}
 		slashPath := filepath.ToSlash(absolute)
 		if !strings.HasPrefix(slashPath, "/") {
@@ -79,6 +88,23 @@ func Open(ctx context.Context, path string) (*DB, error) {
 		}
 		uri := url.URL{Scheme: "file", Path: slashPath}
 		dsn = uri.String()
+	}
+	return dsn, nil
+}
+
+// OpenSnapshot reads a closed copy without migrating the rollback database.
+func OpenSnapshot(path string) (*sql.DB, error) {
+	dsn, err := databaseURI(path)
+	if err != nil {
+		return nil, err
+	}
+	return sql.Open("sqlite", dsn+"?mode=ro")
+}
+
+func Open(ctx context.Context, path string) (*DB, error) {
+	dsn, err := databaseURI(path)
+	if err != nil {
+		return nil, err
 	}
 	db, err := sql.Open("sqlite", dsn+"?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=secure_delete(1)")
 	if err != nil {
@@ -120,6 +146,9 @@ func (db *DB) migrate(ctx context.Context) (err error) {
 		if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", i+1)); err != nil {
 			return err
 		}
+	}
+	if err := migrateCanvas(ctx, tx); err != nil {
+		return fmt.Errorf("canvas migration: %w", err)
 	}
 	return tx.Commit()
 }
