@@ -1,5 +1,12 @@
 {
   "enums": {
+    "chatReference": [
+      "entity",
+      "document",
+      "exchange",
+      "commitment",
+      "work_item"
+    ],
     "commitment": [
       "tentative",
       "agreed",

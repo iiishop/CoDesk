@@ -17,14 +17,14 @@ import (
 )
 
 type ChatRequest struct {
-	Task      string   `json:"task"`
-	Question  string   `json:"question"`
-	Page      *Ref     `json:"page,omitempty"`
-	Chunks    []string `json:"chunks,omitempty"`
-	Confirmed bool     `json:"confirmed"`
-	Scope     string   `json:"scope"`
-	BaseURL   string   `json:"baseUrl"`
-	Model     string   `json:"model"`
+	Task       string   `json:"task"`
+	Question   string   `json:"question"`
+	References []Ref    `json:"references,omitempty"`
+	Chunks     []string `json:"chunks,omitempty"`
+	Confirmed  bool     `json:"confirmed"`
+	Scope      string   `json:"scope"`
+	BaseURL    string   `json:"baseUrl"`
+	Model      string   `json:"model"`
 }
 type ChatAnswer struct {
 	Text      string        `json:"text"`
@@ -165,6 +165,46 @@ func (c *conversation) remember(h Citation) {
 		c.result.Evidence.Citations = append(c.result.Evidence.Citations, h)
 	}
 }
+
+// Capture only the visible title and immutable identity of an explicit pick.
+// Every supplied revision must be valid, even for repeated IDs. The tool
+// bridge rechecks these same evidence heads before dispatch and on return.
+func (s *Service) chatReferences(refs []Ref) ([]SearchHit, error) {
+	invalid := errors.New("invalid_reference: reselect or remove the unavailable reference")
+	seen := map[Ref]bool{}
+	var hits []SearchHit
+	err := s.readRecall(func(r *recallRead) error {
+		for _, ref := range refs {
+			switch ref.Kind {
+			case "entity", "document", "exchange", "commitment", "work_item":
+			default:
+				return invalid
+			}
+			if seen[ref] {
+				continue
+			}
+			if err := checkReference(r.tx, ref); err != nil {
+				if errors.Is(err, ErrConflict) {
+					return invalid
+				}
+				return err
+			}
+			h := SearchHit{Ref: ref}
+			err := r.tx.QueryRow("SELECT substr(title,1,128) FROM search_projection WHERE kind=? AND id=? AND revision=?", ref.Kind, ref.ID, ref.Revision).Scan(&h.Title)
+			if errors.Is(err, sql.ErrNoRows) {
+				return invalid
+			}
+			if err != nil {
+				return err
+			}
+			hits = append(hits, h)
+			seen[ref] = true
+		}
+		return nil
+	})
+	return hits, err
+}
+
 func (c *conversation) prompt(q ChatRequest) (pi.Prompt, error) {
 	p := pi.Prompt{System: chatPolicy}
 	for _, name := range []string{"ingest-archive", "cross-doc-synthesis", "open-schema-modeling"} {
@@ -175,13 +215,16 @@ func (c *conversation) prompt(q ChatRequest) (pi.Prompt, error) {
 		p.System += "\n" + name + " " + body
 	}
 	input := map[string]any{"question": q.Question}
-	if q.Page != nil {
-		h := SearchHit{Ref: *q.Page}
-		if e := c.s.db.QueryRowContext(c.s.ctx, "SELECT substr(title,1,128),CASE WHEN kind='entity' THEN '' ELSE substr(body,1,512) END FROM search_projection WHERE kind=? AND id=? AND revision=?", q.Page.Kind, q.Page.ID, q.Page.Revision).Scan(&h.Title, &h.Snippet); e != nil {
-			return p, e
+	if len(q.References) > 0 {
+		if len(q.Chunks) > 0 {
+			return p, errors.New("invalid_reference: synthesis requires a separate request")
 		}
-		input["page"] = h
-		c.result.Evidence.Objects = append(c.result.Evidence.Objects, h)
+		hits, err := c.s.chatReferences(q.References)
+		if err != nil {
+			return p, err
+		}
+		input["references"] = hits
+		c.result.Evidence.Objects = append(c.result.Evidence.Objects, hits...)
 	}
 	if len(q.Chunks) > 0 {
 		input["task"] = "synthesis"

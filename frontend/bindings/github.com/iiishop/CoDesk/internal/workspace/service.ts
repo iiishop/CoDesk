@@ -49,6 +49,10 @@ export function EditBatch(q: $models.BatchEdit): $CancellablePromise<$models.Bat
     return $Call.ByID(2969806356, q);
 }
 
+export function EndOrganizationRelation(id: string, revision: number): $CancellablePromise<$models.OrganizationRelation> {
+    return $Call.ByID(1247853874, id, revision);
+}
+
 export function ExportMarkdown(id: string, revision: number): $CancellablePromise<$models.MarkdownFile> {
     return $Call.ByID(1445972379, id, revision);
 }
@@ -117,6 +121,10 @@ export function ListLinks(kind: string, id: string): $CancellablePromise<$models
     return $Call.ByID(300895129, kind, id);
 }
 
+export function ListOrganizationRelations(id: string): $CancellablePromise<$models.OrganizationRelation[] | null> {
+    return $Call.ByID(1055694948, id);
+}
+
 export function ListRecords(f: $models.RecordFilter): $CancellablePromise<$models.BatchItem[] | null> {
     return $Call.ByID(1082258530, f);
 }
@@ -131,6 +139,10 @@ export function MergeEntities(source: $models.Ref, target: $models.Ref): $Cancel
 
 export function MoveEntry(id: string, folder: string, alias: string, rev: number): $CancellablePromise<void> {
     return $Call.ByID(1851329715, id, folder, alias, rev);
+}
+
+export function OrganizationRelationHistory(id: string): $CancellablePromise<$models.OrganizationRelation[] | null> {
+    return $Call.ByID(2458470969, id);
 }
 
 export function RebuildSearch(): $CancellablePromise<void> {
@@ -175,6 +187,10 @@ export function SaveEntity(draft: $models.EntityDraft): $CancellablePromise<$mod
 
 export function SaveExchange(draft: $models.ExchangeDraft): $CancellablePromise<$models.ExchangeDraft> {
     return $Call.ByID(2767388528, draft);
+}
+
+export function SaveOrganizationRelation(d: $models.OrganizationRelationDraft): $CancellablePromise<$models.OrganizationRelation> {
+    return $Call.ByID(2859047962, d);
 }
 
 export function Search(query: string): $CancellablePromise<$models.SearchHit[] | null> {

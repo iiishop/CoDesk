@@ -49,18 +49,19 @@ var updateContract = flag.Bool("update-contract", false, "regenerate the fronten
 
 func TestFrontendContract(t *testing.T) {
 	enums := map[string][]string{
-		"contact":    enumCases(t, "profiles", "c.Kind"),
-		"entity":     enumCases(t, "entities", "draft.Kind"),
-		"predicate":  enumCases(t, "claims", "draft.Predicate"),
-		"layer":      enumCases(t, "claims", "draft.Layer"),
-		"status":     enumCases(t, "claims", "draft.Status"),
-		"mode":       enumCases(t, "claims", "draft.ReplaceMode"),
-		"stance":     enumCases(t, "claims", "stance"),
-		"source":     enumCases(t, "exchanges", "ref.Kind"),
-		"commitment": enumCases(t, "commitments", "draft.Status"),
-		"direction":  enumCases(t, "commitments", "q.Direction"),
-		"role":       enumCases(t, "links", "link.Role"),
-		"object":     enumCases(t, "service", "kind"),
+		"chatReference": enumCases(t, "chat", "ref.Kind"),
+		"contact":       enumCases(t, "profiles", "c.Kind"),
+		"entity":        enumCases(t, "entities", "draft.Kind"),
+		"predicate":     enumCases(t, "claims", "draft.Predicate"),
+		"layer":         enumCases(t, "claims", "draft.Layer"),
+		"status":        enumCases(t, "claims", "draft.Status"),
+		"mode":          enumCases(t, "claims", "draft.ReplaceMode"),
+		"stance":        enumCases(t, "claims", "stance"),
+		"source":        enumCases(t, "exchanges", "ref.Kind"),
+		"commitment":    enumCases(t, "commitments", "draft.Status"),
+		"direction":     enumCases(t, "commitments", "q.Direction"),
+		"role":          enumCases(t, "links", "link.Role"),
+		"object":        enumCases(t, "service", "kind"),
 	}
 	s := testWorkspace(t)
 	person, err := s.SaveEntity(EntityDraft{Name: "Ada", Kind: "person"})

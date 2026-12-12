@@ -133,6 +133,7 @@ func (s *Service) DeleteObject(ref Ref) error {
 			var used bool
 			err := tx.QueryRowContext(s.ctx, `SELECT EXISTS(
                 SELECT 1 FROM entity WHERE deleted=0 AND (redirect_to=?1 OR organization_id=?1 OR (id=?1 AND redirect_to IS NOT NULL))
+                UNION ALL SELECT 1 FROM active_organization_relation WHERE source_id=?1 OR target_id=?1
                 UNION ALL SELECT 1 FROM entity_affiliation a JOIN entity e ON e.id=a.entity_id
                     WHERE (a.organization_id=?1 OR a.department_id=?1) AND e.deleted=0 AND e.redirect_to IS NULL
 				UNION ALL SELECT 1 FROM exchange_participant p JOIN exchange e ON e.id=p.exchange_id WHERE p.entity_id=?1 AND e.deleted=0

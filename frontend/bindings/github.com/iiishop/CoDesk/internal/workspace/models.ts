@@ -128,7 +128,7 @@ export interface ChatMessage {
 export interface ChatRequest {
     "task": string;
     "question": string;
-    "page"?: Ref | null;
+    "references"?: Ref[] | null;
     "chunks"?: string[] | null;
     "confirmed": boolean;
     "scope": string;
@@ -419,6 +419,32 @@ export interface ObjectLink {
     "source": Ref;
     "target": Ref;
     "role": string;
+}
+
+export interface OrganizationRelation {
+    "id": string;
+    "revision": number;
+    "source": Ref;
+    "target": Ref;
+    "forward": string;
+    "reverse": string;
+    "sourceName": string;
+    "targetName": string;
+    "action": string;
+    "changedAt": string;
+}
+
+/**
+ * Forward names the target as seen from the source. Reverse names the source
+ * as seen from the target. Both endpoints address the same revision stream.
+ */
+export interface OrganizationRelationDraft {
+    "id": string;
+    "revision": number;
+    "source": Ref;
+    "target": Ref;
+    "forward": string;
+    "reverse": string;
 }
 
 export interface PageContext {

@@ -253,6 +253,11 @@ func (s *Service) MergeEntities(source, target Ref) (out Entity, err error) {
 		if err != nil {
 			return err
 		}
+		if out.Kind == "organization" {
+			if err = mergeOrganizationRelations(tx, source.ID, out); err != nil {
+				return err
+			}
+		}
 		if err = s.loadProfile(tx, &out); err != nil {
 			return err
 		}

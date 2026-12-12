@@ -406,3 +406,145 @@ func TestChatEvidenceBudgetBeforeDispatch(t *testing.T) {
 		})
 	}
 }
+
+func TestChatManualReferences(t *testing.T) {
+	s := testWorkspace(t)
+	node, err := exec.LookPath("node")
+	must(t, err)
+	script, err := filepath.Abs("../../sidecar/host.mjs")
+	must(t, err)
+	bridge, err := pi.Start(t.Context(), node, script, t.TempDir())
+	must(t, err)
+	defer bridge.Close()
+	agent, err := NewAgent(s, t.TempDir(), func() *pi.Bridge { return bridge })
+	must(t, err)
+	person, err := s.SaveEntity(profileDraft(t, multiProfile))
+	must(t, err)
+	doc, err := s.SaveDocument(DocumentDraft{Title: "未选页面", Markdown: "private document"})
+	must(t, err)
+	org, err := s.ResolveEntity(person.Affiliations[0].OrganizationID)
+	must(t, err)
+	requests := make(chan string, 10)
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Messages []struct{ Content json.RawMessage }
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.Messages) != 2 {
+			t.Error("unexpected envelope", err)
+			w.WriteHeader(400)
+			return
+		}
+		var parts []struct{ Text, Type string }
+		var text string
+		reply := "ok"
+		if json.Unmarshal(body.Messages[1].Content, &parts) == nil && len(parts) == 1 && parts[0].Type == "text" {
+			text = parts[0].Text
+		} else if json.Unmarshal(body.Messages[1].Content, &text) == nil && strings.Contains(text, "meeting_brief") {
+			reply = `{"title":"Brief","markdown":"Meeting"}`
+		} else {
+			t.Error("unexpected user data")
+			w.WriteHeader(400)
+			return
+		}
+		requests <- text
+		chunk, _ := json.Marshal(map[string]any{"id": "a", "object": "chat.completion.chunk", "created": 1, "model": "fixture", "choices": []any{map[string]any{"index": 0, "delta": map[string]string{"role": "assistant", "content": reply}, "finish_reason": "stop"}}})
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", chunk)
+	}))
+	defer api.Close()
+	_, err = agent.SetModelConfig(ModelSettings{Provider: "openai-compatible", BaseURL: api.URL, Model: "fixture", APIKey: "test-only"})
+	must(t, err)
+	_, err = agent.SyncContext(PageContext{SchemaVersion: 1, Ref: doc.Ref})
+	must(t, err)
+	q := ChatRequest{Task: "manual", Question: "plain@example.com", Confirmed: true, Scope: "workspace", BaseURL: api.URL, Model: "fixture"}
+	send := func(refs []Ref, want ...Ref) {
+		t.Helper()
+		raw, err := json.Marshal(map[string]any{"references": refs, "page": doc.Ref})
+		must(t, err)
+		req := q
+		must(t, json.Unmarshal(raw, &req))
+		ans, err := agent.Chat(req)
+		must(t, err)
+		if len(requests) != 1 {
+			t.Fatal("expected exactly one request")
+		}
+		text := <-requests
+		t.Log("loopback", text)
+		var input struct {
+			Question   string      `json:"question"`
+			References []SearchHit `json:"references"`
+		}
+		decoder := json.NewDecoder(strings.NewReader(text))
+		decoder.DisallowUnknownFields()
+		must(t, decoder.Decode(&input))
+		if input.Question != q.Question || len(input.References) != len(want) || len(ans.Evidence.Objects) != len(want) {
+			t.Fatal(text)
+		}
+		if len(want) == 0 && strings.Contains(text, "references") {
+			t.Fatal(text)
+		}
+		for i, ref := range want {
+			if input.References[i].Ref != ref || input.References[i].Title == "" || input.References[i].Snippet != "" || input.References[i] != ans.Evidence.Objects[i] {
+				t.Fatal(text)
+			}
+		}
+	}
+	send(nil)
+	for _, change := range []func(*ChatRequest){
+		func(r *ChatRequest) { r.Confirmed = false }, func(r *ChatRequest) { r.Scope = "page" }, func(r *ChatRequest) { r.Model = "other" }, func(r *ChatRequest) { r.BaseURL += "/wrong" }, func(r *ChatRequest) { r.Chunks = []string{"chunk"} },
+	} {
+		req := q
+		req.References = []Ref{person.Ref}
+		change(&req)
+		if _, err = agent.Chat(req); err == nil || len(requests) != 0 {
+			t.Fatal("authorization or isolation bypass", err)
+		}
+	}
+	send([]Ref{person.Ref, org.Ref, person.Ref}, person.Ref, org.Ref)
+	_, err = agent.SyncContext(PageContext{SchemaVersion: 1, Ref: person.Ref})
+	must(t, err)
+	send([]Ref{org.Ref}, org.Ref)
+	_, err = agent.Generate(agent.GetContext().Generation, "meeting_brief")
+	must(t, err)
+	if len(requests) != 1 {
+		t.Fatal("missing explicit brief")
+	}
+	brief := <-requests
+	if !strings.Contains(brief, person.Ref.ID) || strings.Contains(brief, "13812345678") || strings.Contains(brief, org.Ref.ID) {
+		t.Fatal(brief)
+	}
+	send(nil)
+	invalid := func(refs ...Ref) {
+		t.Helper()
+		req := q
+		req.References = refs
+		_, err := agent.Chat(req)
+		if err == nil || !strings.HasPrefix(err.Error(), "invalid_reference:") || len(requests) != 0 {
+			t.Fatal("invalid reference dispatched", err)
+		}
+	}
+	project, err := s.SaveEntity(EntityDraft{Kind: "project", Name: "项目"})
+	must(t, err)
+	topic, err := s.SaveEntity(EntityDraft{Kind: "topic", Name: "主题"})
+	must(t, err)
+	team, err := s.ResolveEntity(person.Affiliations[0].DepartmentID)
+	must(t, err)
+	send([]Ref{team.Ref, project.Ref, topic.Ref, doc.Ref}, team.Ref, project.Ref, topic.Ref, doc.Ref)
+	invalid(person.Ref, Ref{Kind: "entity", ID: "unknown", Revision: 1})
+	invalid(Ref{Kind: "canvas", ID: person.Ref.ID, Revision: 1})
+	must(t, s.DeleteObject(doc.Ref))
+	invalid(doc.Ref)
+	stale := person.Ref
+	person.Name = "改名"
+	person, err = s.SaveEntity(person.EntityDraft)
+	must(t, err)
+	invalid(person.Ref, stale)
+	send([]Ref{person.Ref}, person.Ref)
+	target, err := s.SaveEntity(EntityDraft{Kind: "person", Name: "新档案"})
+	must(t, err)
+	_, err = s.MergeEntities(person.Ref, target.Ref)
+	must(t, err)
+	invalid(person.Ref)
+	person.Ref.Revision++
+	invalid(person.Ref)
+}

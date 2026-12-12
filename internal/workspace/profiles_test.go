@@ -265,7 +265,7 @@ func TestProfileLocalSearchBoundary(t *testing.T) {
 	must(t, err)
 	assertProfileSearch(t, s, p.Ref, true, "13812345678")
 	c := conversation{s: s}
-	prompt, err := c.prompt(ChatRequest{Page: &p.Ref, Question: "summary"})
+	prompt, err := c.prompt(ChatRequest{References: []Ref{p.Ref}, Question: "summary"})
 	must(t, err)
 	if len(c.result.Evidence.Objects) != 1 || c.result.Evidence.Objects[0].Snippet != "" || strings.Contains(prompt.Input, "13812345678") {
 		t.Error("profile sent as implicit page evidence")

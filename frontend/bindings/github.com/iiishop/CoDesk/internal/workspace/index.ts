@@ -54,6 +54,8 @@ export type {
     ModelSettings,
     ModelStatus,
     ObjectLink,
+    OrganizationRelation,
+    OrganizationRelationDraft,
     PageContext,
     Proposal,
     ProposalContent,
