@@ -256,3 +256,46 @@ func TestLateInvalidation(t *testing.T) {
 		t.Fatal("object change disabled channel")
 	}
 }
+
+func TestSpringForwardQuietEnd(t *testing.T) {
+	zone, err := time.LoadLocation("America/New_York")
+	check(t, err)
+	before := time.Date(2026, time.March, 8, 1, 59, 0, 0, zone)
+	after := before.Add(time.Minute)
+	if after.Format("15:04") != "03:00" {
+		t.Fatal("expected a skipped 02:00 hour", after)
+	}
+	e := open(t, ":memory:")
+	now := before
+	e.now = func() time.Time { return now }
+	s, err := e.Settings()
+	check(t, err)
+	s.Native, s.QuietEnd = true, "02:30"
+	check(t, e.Save(s))
+	execSQL(t, e, "INSERT INTO exchange(id,revision,title,body,occurred_at,context,pending_revision) VALUES('x',1,'t','private','','',1)")
+	var calls int
+	for _, at := range []time.Time{before, after, after.Add(time.Minute)} {
+		now = at
+		check(t, e.Scan())
+		check(t, e.Dispatch(background, func(_ string, n int) string {
+			calls++
+			if !now.Equal(after) || n != 1 {
+				t.Fatalf("unexpected dispatch at %s, count %d", now, n)
+			}
+			return ""
+		}))
+		if now.Equal(after) && calls != 1 {
+			t.Fatal("not dispatched at first valid minute")
+		}
+	}
+	list, err := e.Timeline(Filter{Kind: "daily"})
+	check(t, err)
+	if calls != 1 || len(list) != 1 {
+		t.Fatal(calls, list)
+	}
+	chain, err := e.Trace(list[0].ID)
+	check(t, err)
+	if len(chain.Deliveries) != 1 || chain.Deliveries[0].AttemptAt != after.Unix() || chain.Deliveries[0].State != "submitted" {
+		t.Fatal(chain)
+	}
+}

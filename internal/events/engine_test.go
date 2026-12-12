@@ -297,3 +297,105 @@ func TestEngineHasNoModelOrTransportImports(t *testing.T) {
 		}
 	}
 }
+
+func TestEqualObservedAuthorization(t *testing.T) {
+	for _, upstream := range []string{"", "seen", "new"} {
+		t.Run("upstream="+upstream, func(t *testing.T) {
+			e := open(t, ":memory:")
+			s := Snapshot{ProviderID: "calendar", Account: "a", SourceType: "meeting", ID: "1", State: "A", Authorized: true, Observed: noon.Add(-2 * time.Second)}
+			check(t, e.Accept(s))
+			s.Upstream, s.State, s.Observed = "seen", "B", noon.Add(-time.Second)
+			check(t, e.Accept(s))
+			check(t, e.Accept(s))
+			check(t, e.Scan())
+			list, err := e.Timeline(Filter{})
+			check(t, err)
+			if len(list) != 1 || list[0].Snapshot != "B" {
+				t.Fatal(list)
+			}
+			id := list[0].ID
+			bad := s
+			bad.State = "C"
+			if err := e.Accept(bad); err != conflict {
+				t.Errorf("same-time state conflict with seen ID: %v", err)
+			}
+			bad.Authorized = false
+			if err := e.Accept(bad); err != conflict {
+				t.Errorf("same-time revocation: %v", err)
+			}
+			s.Observed, s.Authorized, s.State = noon, false, ""
+			check(t, e.Accept(s))
+			check(t, e.Accept(s))
+			s.Upstream, s.Authorized, s.State = upstream, true, "B"
+			if err := e.Accept(s); err != conflict {
+				t.Errorf("same-time reauthorization: %v", err)
+			}
+			list, err = e.Timeline(Filter{})
+			check(t, err)
+			chain, err := e.Trace(id)
+			check(t, err)
+			if len(list) != 1 || list[0].Snapshot != "" || chain.Event.Snapshot != "" {
+				t.Fatalf("revoked data visible: %v, %q", list, chain.Event.Snapshot)
+			}
+		})
+	}
+}
+
+func TestReauthorizeSeenUpstream(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "replay.db")
+	e := open(t, path)
+	s := Snapshot{ProviderID: "calendar", Account: "a", SourceType: "meeting", ID: "1", State: "A", Upstream: "a", Authorized: true, Observed: noon.Add(-8 * time.Hour)}
+	check(t, e.Accept(s))
+	s.State, s.Upstream, s.Observed = "B", "b", noon.Add(-7*time.Hour)
+	check(t, e.Accept(s))
+	e.now = func() time.Time { return noon.Add(-7 * time.Hour) }
+	check(t, e.Scan())
+	s.Authorized, s.State, s.Observed = false, "", noon.Add(-6*time.Hour)
+	check(t, e.Accept(s))
+	check(t, e.db.Close())
+	e = open(t, path)
+	s.Authorized, s.State, s.Observed = true, "B", noon.Add(-5*time.Hour)
+	check(t, e.Accept(s))
+	check(t, e.Accept(s))
+	check(t, e.Scan())
+	list, err := e.Timeline(Filter{})
+	check(t, err)
+	if len(list) != 1 || list[0].Snapshot != "B" {
+		t.Errorf("expected restored baseline without backfill: %v", list)
+	}
+	check(t, e.db.Close())
+	e = open(t, path)
+	s.State, s.Upstream, s.Observed = "C", "c", noon
+	check(t, e.Accept(s))
+	check(t, e.Accept(s))
+	check(t, e.Scan())
+	list, err = e.Timeline(Filter{})
+	check(t, err)
+	if len(list) != 2 || list[0].Snapshot != "C" || list[0].Outcome != "triggered" || list[1].Snapshot != "B" {
+		t.Fatalf("expected B then C: %v", list)
+	}
+	c, err := e.Trace(list[0].ID)
+	check(t, err)
+	if len(c.Items) != 1 || len(c.Deliveries) != 1 || c.Edges[0].RuleID != "change" {
+		t.Fatal(c)
+	}
+}
+
+func TestSeenStateAdvancesObservation(t *testing.T) {
+	e := open(t, ":memory:")
+	s := Snapshot{ProviderID: "calendar", Account: "a", SourceType: "meeting", ID: "1", State: "A", Upstream: "a", Authorized: true, Observed: noon.Add(-2 * time.Minute)}
+	check(t, e.Accept(s))
+	s.Observed = noon
+	check(t, e.Accept(s))
+	s.Authorized = false
+	s.Observed = noon.Add(-time.Minute)
+	if err := e.Accept(s); err != conflict {
+		t.Fatalf("stale revocation accepted after newer observation: %v", err)
+	}
+	check(t, e.Scan())
+	list, err := e.Timeline(Filter{})
+	check(t, err)
+	if len(list) != 0 {
+		t.Fatalf("unchanged replay created events: %v", list)
+	}
+}

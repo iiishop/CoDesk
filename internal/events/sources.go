@@ -42,8 +42,17 @@ func AcceptTx(tx *sql.Tx, s Snapshot) error {
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	if err == nil && s.Observed.UnixNano() < at {
-		return conflict
+	// A revoked observation carries no visible state. Validate ordering and
+	// authorization before deduplication can bypass a conflict or mutate event_seen.
+	if !s.Authorized {
+		s.State = ""
+	}
+	observed := s.Observed.UnixNano()
+	if err == nil {
+		inconsistent := allowed != s.Authorized || prev != s.State
+		if observed < at || (observed == at && inconsistent) {
+			return conflict
+		}
 	}
 	if s.Authorized && s.Upstream != "" {
 		res, err := tx.Exec("INSERT OR IGNORE INTO event_seen VALUES(?,?)", id, s.Upstream)
@@ -54,14 +63,13 @@ func AcceptTx(tx *sql.Tx, s Snapshot) error {
 		if err != nil {
 			return err
 		}
-		if n == 0 {
+		// A known event cannot change an active baseline. A new grant still
+		// needs its baseline, and unchanged refreshes advance the time watermark.
+		if n == 0 && allowed && s.State != prev {
 			return nil
 		}
 	}
 	if s.Authorized && allowed && s.State != prev {
-		if at == s.Observed.UnixNano() {
-			return conflict
-		}
 		seq++
 		point := fmt.Sprint(seq)
 		if _, err = tx.Exec(`INSERT INTO schedule(provider_id,source_type,source_key,rule_id,subject_type,subject_id,revision,snapshot,slot,next_fire_at) VALUES(?,?,?,'change','external',?,?,?,?,?)`, s.ProviderID, s.SourceType, key(id, point, s.Upstream), id, seq, s.State, point, s.Observed.Unix()); err != nil {
@@ -70,10 +78,7 @@ func AcceptTx(tx *sql.Tx, s Snapshot) error {
 	} else if allowed != s.Authorized {
 		seq++
 	}
-	if !s.Authorized {
-		s.State = ""
-	}
-	_, err = tx.Exec("INSERT OR REPLACE INTO event_cursor VALUES(?,?,?,?,?)", id, s.State, seq, s.Authorized, s.Observed.UnixNano())
+	_, err = tx.Exec("INSERT OR REPLACE INTO event_cursor VALUES(?,?,?,?,?)", id, s.State, seq, s.Authorized, observed)
 	return err
 }
 
