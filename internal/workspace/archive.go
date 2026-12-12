@@ -321,7 +321,7 @@ func (s *Service) importFile(ctx context.Context, in ImportFile, watermark int64
 
 // Use UTF-8 bytes as a conservative token upper bound, never split a rune.
 func indexChunks(tx *sql.Tx, d Document) error {
-	return sections(d.Markdown, d.Title, func(section string, start, end int) error {
+	err := sections(d.Markdown, d.Title, func(section string, start, end int) error {
 		body := d.Markdown[start:end]
 		hash := sum([]byte(body))
 		var seq int64
@@ -334,12 +334,13 @@ func indexChunks(tx *sql.Tx, d Document) error {
 		if _, err := tx.Exec("INSERT INTO chunk_pair(rowid,pairs) VALUES(?,?)", seq, store.HanPairs(body)); err != nil {
 			return err
 		}
-		// A prior chunk alone does not imply its embedding was completed.
-		_, err := tx.Exec(`INSERT OR IGNORE INTO index_job
- SELECT ?,?,?,'','embed' WHERE NOT EXISTS(
- SELECT 1 FROM embedding WHERE input_hash=? AND space_id=(SELECT value FROM settings WHERE key='embedding.active'))`, d.Ref.ID, d.Ref.Revision, hash, hash)
-		return err
+		return nil
 	})
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(enqueueMissing+" AND c.doc=? AND c.rev=?", d.Ref.ID, d.Ref.Revision)
+	return err
 }
 
 // RecoverArchive runs before accepting imports. Disk-only objects are assigned
@@ -422,5 +423,5 @@ func RecoverArchive(s *Service) error {
 			problems = errors.Join(problems, e, mark)
 		}
 	}
-	return problems
+	return errors.Join(problems, s.transaction(reconcileDocumentJobs))
 }

@@ -208,12 +208,9 @@ func (a *Agent) Embed(req EmbedRequest) (out Retrieval, err error) {
 			if _, e = tx.Exec("INSERT OR IGNORE INTO embedding VALUES(?,?,?)", space, hash, vectors[i]); e != nil {
 				return e
 			}
-			if _, e = tx.Exec("DELETE FROM index_job WHERE object=? AND rev=? AND chunk_hash=?", c.Doc, c.Rev, hash); e != nil {
-				return e
-			}
 		}
 		if len(chunks) > 0 {
-			if e = store.SetSetting(ctx, tx, "embedding.active", space); e != nil {
+			if e = updateEmbeddingSpace(ctx, tx, space, chunks); e != nil {
 				return e
 			}
 		}

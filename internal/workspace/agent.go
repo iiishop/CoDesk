@@ -96,7 +96,7 @@ func (a *Agent) SetModelConfig(input ModelSettings) (ModelStatus, error) {
 		if err := a.invalidate(tx); err != nil {
 			return err
 		}
-		if _, err := tx.Exec("DELETE FROM settings WHERE key='embedding.active'"); err != nil {
+		if err := clearEmbeddingSpaces(tx); err != nil {
 			return err
 		}
 		return a.config.Commit(a.s.ctx, tx, payload)
