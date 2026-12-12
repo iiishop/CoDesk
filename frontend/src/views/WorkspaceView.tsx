@@ -237,6 +237,15 @@ export function WorkspaceView({
             >
               新建文档
             </button>
+            <button
+              type="button"
+              className="cd-btn cd-btn--ghost cd-btn--sm"
+              onClick={() =>
+                onNavigate("documents", { params: { import: "1" } })
+              }
+            >
+              导入资料
+            </button>
           </div>
         </div>
 
@@ -255,7 +264,7 @@ export function WorkspaceView({
           <div className="cd-empty-state">
             <h3 className="cd-empty-title">还没有待跟进的承诺</h3>
             <p className="cd-empty-desc">
-              记录一次工作交流，或直接让智能助理帮你整理双方约定。
+              记录一次工作交流，或直接让 Agent 帮你整理双方约定。
             </p>
             <button
               type="button"
@@ -402,7 +411,7 @@ export function WorkspaceView({
         {needsNode && (
           <div className="cd-notice cd-notice--warn" role="status">
             <span>
-              智能助理组件尚未安装，本地档案、文档与搜索均可正常离线使用。
+              Agent 运行环境尚未安装，本地档案、文档与搜索均可正常离线使用。
             </span>
             <button
               type="button"

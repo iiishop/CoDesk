@@ -12,7 +12,14 @@ import type {
 import * as AgentApi from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/agent";
 import * as ServiceApi from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/service";
 import type {
+  AgentEvidence,
   AgentRun,
+  Batch,
+  BatchEdit,
+  BatchItem,
+  ChatAnswer,
+  ChatRequest,
+  Citation,
   Claim,
   ClaimDraft,
   ClaimQuery,
@@ -24,10 +31,16 @@ import type {
   Document,
   DocumentDraft,
   DocumentSummary,
+  EmbedRequest,
   Entity,
   EntityDraft,
+  EntryRow,
   Evidence,
+  EvidenceWindow,
   ExchangeDraft,
+  FileOutcome,
+  FolderRow,
+  ImportFile,
   LinkDraft,
   MarkdownFile,
   ModelSettings,
@@ -36,8 +49,14 @@ import type {
   PageContext,
   Proposal,
   ProposalDecision,
+  Receipt,
+  RecordFilter,
   Ref,
+  Retrieval,
+  Review,
   SearchHit,
+  StageRequest,
+  TypeMatch,
 } from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
 
 export interface WorkspaceClient {
@@ -84,6 +103,30 @@ export interface WorkspaceClient {
   generate(generation: number, kind: string): Promise<AgentRun>;
   listActiveProposals(): Promise<Proposal[]>;
   decide(decision: ProposalDecision): Promise<Proposal>;
+  chat(request: ChatRequest): Promise<ChatAnswer>;
+  cancelChat(task: string): Promise<boolean>;
+  agentEvidence(query: string): Promise<AgentEvidence>;
+
+  // v0.1.2 Archive, chunks, embeddings, batches, folders & open knowledge
+  archive(file: ImportFile): Promise<Receipt>;
+  archiveBatch(files: ImportFile[]): Promise<FileOutcome[]>;
+  listChunks(doc: string, offset: number): Promise<Citation[]>;
+  embed(req: EmbedRequest): Promise<Retrieval>;
+  window(id: string): Promise<EvidenceWindow>;
+  source(id: string): Promise<Citation>;
+  listBatches(state: string, offset: number): Promise<Batch[]>;
+  showBatch(id: string): Promise<Batch>;
+  stage(action: string, q: StageRequest): Promise<Batch>;
+  editBatch(q: BatchEdit): Promise<Batch>;
+  reviewBatch(q: Review): Promise<Batch>;
+  listFolders(): Promise<FolderRow[]>;
+  folder(id: string, parent: string, name: string, rev: number): Promise<string>;
+  listEntries(folder: string): Promise<EntryRow[]>;
+  moveEntry(id: string, folder: string, alias: string, rev: number): Promise<void>;
+  listTypes(): Promise<BatchItem[]>;
+  listRecords(filter: RecordFilter): Promise<BatchItem[]>;
+  recordHistory(id: string): Promise<string[]>;
+  suggestType(name: string): Promise<TypeMatch[]>;
 
   // Model API settings
   getModelConfig(): Promise<ModelStatus>;
@@ -377,6 +420,80 @@ export const wailsWorkspaceClient: WorkspaceClient = {
   generate: (generation, kind) => AgentApi.Generate(generation, kind),
   listActiveProposals: async () => (await AgentApi.ListActiveProposals()) ?? [],
   decide: (decision) => AgentApi.Decide(decision),
+  chat: async (request) => {
+    const ans = await AgentApi.Chat(request);
+    return {
+      ...ans,
+      evidence: {
+        mode: ans.evidence?.mode ?? "keyword",
+        citations: ans.evidence?.citations ?? [],
+        objects: ans.evidence?.objects ?? [],
+      },
+      batch: ans.batch
+        ? {
+            ...ans.batch,
+            items: ans.batch.items ?? [],
+            skipped: ans.batch.skipped ?? [],
+          }
+        : null,
+    };
+  },
+  cancelChat: (task) => AgentApi.CancelChat(task),
+  agentEvidence: async (query) => {
+    const ev = await ServiceApi.AgentEvidence(query);
+    return {
+      mode: ev?.mode ?? "keyword",
+      citations: ev?.citations ?? [],
+      objects: ev?.objects ?? [],
+    };
+  },
+
+  archive: (file) => ServiceApi.Archive(file),
+  archiveBatch: async (files) => (await ServiceApi.ArchiveBatch(files)) ?? [],
+  listChunks: async (doc, offset) => (await ServiceApi.ListChunks(doc, offset)) ?? [],
+  embed: async (req) => {
+    const res = await AgentApi.Embed(req);
+    return { ...res, hits: res?.hits ?? [] };
+  },
+  window: async (id) => {
+    const w = await ServiceApi.Window(id);
+    return {
+      ...w,
+      history: w?.history ?? [],
+      facts: w?.facts ?? [],
+    };
+  },
+  source: (id) => ServiceApi.Source(id),
+  listBatches: async (state, offset) =>
+    ((await ServiceApi.ListBatches(state, offset)) ?? []).map((b) => ({
+      ...b,
+      items: b.items ?? [],
+      skipped: b.skipped ?? [],
+    })),
+  showBatch: async (id) => {
+    const b = await ServiceApi.ShowBatch(id);
+    return { ...b, items: b.items ?? [], skipped: b.skipped ?? [] };
+  },
+  stage: async (action, q) => {
+    const b = await ServiceApi.Stage(action, q);
+    return { ...b, items: b.items ?? [], skipped: b.skipped ?? [] };
+  },
+  editBatch: async (q) => {
+    const b = await ServiceApi.EditBatch(q);
+    return { ...b, items: b.items ?? [], skipped: b.skipped ?? [] };
+  },
+  reviewBatch: async (q) => {
+    const b = await ServiceApi.ReviewBatch(q);
+    return { ...b, items: b.items ?? [], skipped: b.skipped ?? [] };
+  },
+  listFolders: async () => (await ServiceApi.ListFolders()) ?? [],
+  folder: (id, parent, name, rev) => ServiceApi.Folder(id, parent, name, rev),
+  listEntries: async (folder) => (await ServiceApi.ListEntries(folder)) ?? [],
+  moveEntry: (id, folder, alias, rev) => ServiceApi.MoveEntry(id, folder, alias, rev),
+  listTypes: async () => (await ServiceApi.ListTypes()) ?? [],
+  listRecords: async (filter) => (await ServiceApi.ListRecords(filter)) ?? [],
+  recordHistory: async (id) => (await ServiceApi.RecordHistory(id)) ?? [],
+  suggestType: async (name) => (await ServiceApi.SuggestType(name)) ?? [],
 
   getModelConfig: async () =>
     normalizeModelStatus(await AgentApi.GetModelConfig()),

@@ -132,7 +132,7 @@ export function mapModelError(raw: string, modelName: string): string {
     return "连接模型接口超时，请检查网络连接或代理配置；本地功能不受影响。";
   }
   if (lower.includes("re-enter the api key")) {
-    return "切换服务商或接口地址时，请重新输入 API Key。";
+    return "切换服务商或 API Base URL 时，请重新输入 API Key。";
   }
   if (lower.includes("enter a valid api key")) {
     return "请输入有效的 API Key。";
@@ -146,7 +146,7 @@ export function mapModelError(raw: string, modelName: string): string {
     lower.includes("node.js") ||
     /\bnode\b/.test(lower)
   ) {
-    return "尚未检测到可用的智能助理运行环境，请先在下方「智能助理运行环境」完成安装后再测试连通性。";
+    return "尚未检测到可用的 Agent 运行环境，请先在下方「Agent 运行环境」完成安装后再测试连通性。";
   }
   return raw || "连接模型接口失败，请检查配置后重试。";
 }
@@ -245,7 +245,7 @@ export function ModelSettingsIsland({
   const validateForm = (requireKey: boolean): boolean => {
     let ok = true;
     if (!isValidEndpointUrl(baseUrl)) {
-      setUrlError("请输入合法的 https:// 接口地址（或 http://localhost 本地地址）。");
+      setUrlError("请输入合法的 https:// API Base URL（或 http://localhost 本地地址）。");
       triggerShake("url");
       ok = false;
     } else {
@@ -299,7 +299,7 @@ export function ModelSettingsIsland({
       if (status.node.state !== "ready") {
         setTestPhase("error");
         setTestErrorMsg(
-          "尚未检测到可用的智能助理运行环境，请先在下方「智能助理运行环境」完成安装后再测试连通性。",
+          "尚未检测到可用的 Agent 运行环境，请先在下方「Agent 运行环境」完成安装后再测试连通性。",
         );
         return;
       }
@@ -379,12 +379,12 @@ export function ModelSettingsIsland({
     return [
       {
         id: "fmt",
-        label: "校验接口地址与密钥格式",
+        label: "校验 API Base URL 与密钥格式",
         status: testPhase === "validating" ? "active" : "done",
       },
       {
         id: "pi",
-        label: "连接本地智能助理服务",
+        label: "连接本地 Agent 服务",
         status:
           testPhase === "validating"
             ? "pending"
@@ -483,7 +483,7 @@ export function ModelSettingsIsland({
             onBlur={() => {
               if (baseUrl.trim() && !isValidEndpointUrl(baseUrl)) {
                 setUrlError(
-                  "请输入合法的 https:// 接口地址（或 http://localhost 本地地址）。",
+                  "请输入合法的 https:// API Base URL（或 http://localhost 本地地址）。",
                 );
               }
             }}

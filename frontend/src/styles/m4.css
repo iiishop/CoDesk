@@ -986,6 +986,116 @@
   }
 }
 
+/* --- v0.1.2 Batch Approval Cards & Conflict Compare --- */
+.cd-batch-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.cd-batch-card {
+  border-radius: 20px;
+  padding: 18px 20px;
+  background: var(--cd-surface-solid);
+  box-shadow: var(--cd-shadow-air);
+  border: 1px solid transparent;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.cd-batch-card--conflict {
+  border-color: rgba(176, 91, 10, 0.32);
+}
+
+.cd-batch-card.is-highlighted {
+  box-shadow: 0 0 0 2px var(--cd-accent), var(--cd-shadow-air);
+}
+
+.cd-batch-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.cd-batch-group {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cd-batch-group-title {
+  font-size: 13px;
+  font-weight: 620;
+  color: var(--cd-text);
+}
+
+.cd-batch-item {
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--cd-surface-tint);
+  border: 1px solid var(--cd-border-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cd-batch-item.is-cascaded {
+  opacity: 0.6;
+}
+
+.cd-batch-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cd-batch-edit-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.cd-conflict-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@media (max-width: 720px) {
+  .cd-conflict-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.cd-conflict-card {
+  background: var(--cd-surface-solid);
+  border-radius: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--cd-border-soft);
+}
+
+.cd-conflict-card--new {
+  background: rgba(255, 244, 228, 0.55);
+  border-color: rgba(176, 91, 10, 0.22);
+}
+
+.cd-batch-protection-box {
+  background: var(--cd-warn-bg);
+  border-radius: 14px;
+  padding: 12px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
 /* --- Reduced motion support --- */
 @media (prefers-reduced-motion: reduce) {
   .cd-nav-badge {

@@ -5,7 +5,7 @@ import type { Hit, Preview } from "../services/canvasClient";
 
 export interface FrameSelectionItem {
   frameId: string;
-  frameKind: "frame" | "image";
+  frameKind: "frame" | "image" | "drawing" | "blank";
   frameLabel: string;
   sourceKind?: string;
   preview: Preview;
@@ -91,6 +91,9 @@ export function SelectionComposer({
   const isSingleAmbiguous =
     Boolean(single && single.frameKind === "frame" && singleCandidates.length > 1);
   const isSingleExternal = Boolean(single && single.frameKind === "image");
+  const isSingleDrawing = Boolean(single && single.frameKind === "drawing");
+  const isSingleBlank = Boolean(single && single.frameKind === "blank");
+  const singleDrawingParts = single?.preview.drawing ?? [];
 
   const firstState = items[0]?.preview.state ?? "ready";
   const isNeedsRuntime = !offline && firstState === "needs_runtime";
@@ -111,11 +114,39 @@ export function SelectionComposer({
     !missingSelection &&
     question.trim().length > 0;
 
+  const drawingKindLabel = (kind: string) => {
+    switch (kind) {
+      case "shape":
+        return "图形";
+      case "edge":
+        return "连线";
+      case "note":
+        return "便签";
+      case "text":
+        return "文字";
+      case "pen":
+      case "highlighter":
+        return "笔迹";
+      default:
+        return "元素";
+    }
+  };
+
   let summaryTitle = "已选中画布内容";
   if (isCrossFrame) {
-    summaryTitle = `已选中 ${items.length} 处跨帧内容`;
+    const hasDrawingInCross = items.some((it) => it.frameKind === "drawing");
+    summaryTitle = hasDrawingInCross
+      ? `已选中 ${items.length} 处跨对象内容`
+      : `已选中 ${items.length} 处跨帧内容`;
   } else if (isSingleExternal) {
     summaryTitle = "已圈选外部截图局部";
+  } else if (isSingleDrawing) {
+    summaryTitle =
+      singleDrawingParts.length === 1
+        ? `已选中 1 个${drawingKindLabel(singleDrawingParts[0].kind)}`
+        : `已圈选 ${singleDrawingParts.length} 个画布元素`;
+  } else if (isSingleBlank) {
+    summaryTitle = "在画布空白处向 Agent 提问";
   } else if (isSingleExactInternal && singleCandidates[0]) {
     summaryTitle = `已选中 1 条${roleLabel(singleCandidates[0].role, singleCandidates[0].entityRef.kind)}`;
   } else if (isSingleAmbiguous) {
@@ -263,7 +294,16 @@ export function SelectionComposer({
                       <span className="cd-m2b-candidate-text" title={it.frameLabel}>
                         {it.frameLabel}
                       </span>
-                      <span className="cd-badge cd-badge--warn">待确认外发</span>
+                      <span className="cd-badge cd-badge--warn">外部截图（待确认外发）</span>
+                    </>
+                  ) : it.frameKind === "drawing" ? (
+                    <>
+                      <span className="cd-m2b-candidate-text" title={it.frameLabel}>
+                        {it.frameLabel}
+                      </span>
+                      <span className="cd-badge cd-badge--neutral">
+                        自绘元素（{it.preview.drawing?.length ?? 0} 项）
+                      </span>
                     </>
                   ) : (
                     <>
@@ -275,8 +315,8 @@ export function SelectionComposer({
                       </span>
                       <span className="cd-badge cd-badge--neutral">
                         {isAmbiguousFrame
-                          ? `已选 ${it.selectedKeys.length}/${cands.length}`
-                          : `${cands.length} 项`}
+                          ? `页面帧 · 已选 ${it.selectedKeys.length}/${cands.length}`
+                          : `页面帧 · ${cands.length} 项`}
                       </span>
                     </>
                   )}
@@ -378,6 +418,58 @@ export function SelectionComposer({
         </div>
       )}
 
+      {isSingleDrawing && single && (
+        <div className="cd-m2b-preview-box">
+          <div className="cd-m2b-chip-row">
+            {Object.entries(
+              singleDrawingParts.reduce<Record<string, number>>((acc, p) => {
+                const label = drawingKindLabel(p.kind);
+                acc[label] = (acc[label] ?? 0) + 1;
+                return acc;
+              }, {}),
+            ).map(([label, count]) => (
+              <span key={label} className="cd-badge cd-badge--neutral cd-tabular">
+                {label} {count}
+              </span>
+            ))}
+          </div>
+          {singleDrawingParts.some((p) => p.label?.trim()) && (
+            <p className="cd-m2b-excerpt">
+              {singleDrawingParts
+                .map((p) => p.label?.trim())
+                .filter(Boolean)
+                .join(" · ")}
+            </p>
+          )}
+          <p className="cd-m2b-quiet-hint">
+            将发送所选元素的文字、连线关系与相对位置，不上传截图
+          </p>
+        </div>
+      )}
+
+      {isSingleBlank && single && (
+        <div
+          className="cd-m2b-preview-box"
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 8,
+            maxHeight: 52,
+            padding: "8px 10px",
+          }}
+        >
+          <span className="cd-badge cd-badge--accent" style={{ flexShrink: 0 }}>
+            全库检索
+          </span>
+          <span
+            className="cd-m2b-quiet-hint"
+            style={{ color: "var(--cd-text-secondary)", lineHeight: 1.35 }}
+          >
+            可结合工作空间资料，在此处生成流程图、要点便签或实时联动控件
+          </span>
+        </div>
+      )}
+
       {/* Degradation Notice (offline / no Node / no model) */}
       {offline && (
         <div className="cd-notice cd-notice--warn cd-m2b-degrade-notice" role="status">
@@ -431,33 +523,91 @@ export function SelectionComposer({
             aria-label="向 Agent 提问"
             name="canvas-selection-question"
             autoComplete="off"
-            placeholder="问问这部分内容，或让 Agent 标出风险与要点…"
+            placeholder={
+              isSingleBlank
+                ? "描述想画的流程、要整理的主题，或要生成的联动控件…"
+                : isSingleDrawing
+                  ? "让 Agent 补充连线、整理便签，或基于所选图形生成联动控件…"
+                  : "问问这部分内容，或让 Agent 标出风险与要点…"
+            }
             value={question}
             onChange={(e) => onQuestionChange(e.target.value)}
             onKeyDown={handleKeyDown}
           />
           <div className="cd-m2b-chip-row">
-            <button
-              type="button"
-              className="cd-m2b-chip"
-              onClick={() => onQuickIntent("请标出这段内容中的风险或阻塞点")}
-            >
-              标出风险或阻塞
-            </button>
-            <button
-              type="button"
-              className="cd-m2b-chip"
-              onClick={() => onQuickIntent("请将这部分重点整理为清晰便签")}
-            >
-              整理要点便签
-            </button>
-            <button
-              type="button"
-              className="cd-m2b-chip"
-              onClick={() => onQuickIntent("根据这部分内容生成一张实时联动控件", true)}
-            >
-              生成联动控件
-            </button>
+            {isSingleBlank ? (
+              <>
+                <button
+                  type="button"
+                  className="cd-m2b-chip"
+                  onClick={() => onQuickIntent("请按工作空间资料画一张清晰流程图")}
+                >
+                  按资料画流程图
+                </button>
+                <button
+                  type="button"
+                  className="cd-m2b-chip"
+                  onClick={() => onQuickIntent("请整理当前项目风险并生成要点便签")}
+                >
+                  整理项目风险便签
+                </button>
+                <button
+                  type="button"
+                  className="cd-m2b-chip"
+                  onClick={() => onQuickIntent("根据工作空间资料生成一张实时联动控件", true)}
+                >
+                  生成联动控件
+                </button>
+              </>
+            ) : isSingleDrawing ? (
+              <>
+                <button
+                  type="button"
+                  className="cd-m2b-chip"
+                  onClick={() => onQuickIntent("请补全所选图形的流程步骤与连线")}
+                >
+                  补全流程与连线
+                </button>
+                <button
+                  type="button"
+                  className="cd-m2b-chip"
+                  onClick={() => onQuickIntent("请标出所选流程中的风险或遗漏环节")}
+                >
+                  标出风险或遗漏
+                </button>
+                <button
+                  type="button"
+                  className="cd-m2b-chip"
+                  onClick={() => onQuickIntent("基于所选图形生成一张实时联动控件", true)}
+                >
+                  生成联动控件
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className="cd-m2b-chip"
+                  onClick={() => onQuickIntent("请标出这段内容中的风险或阻塞点")}
+                >
+                  标出风险或阻塞
+                </button>
+                <button
+                  type="button"
+                  className="cd-m2b-chip"
+                  onClick={() => onQuickIntent("请将这部分重点整理为清晰便签")}
+                >
+                  整理要点便签
+                </button>
+                <button
+                  type="button"
+                  className="cd-m2b-chip"
+                  onClick={() => onQuickIntent("根据这部分内容生成一张实时联动控件", true)}
+                >
+                  生成联动控件
+                </button>
+              </>
+            )}
           </div>
           <div className="cd-m2b-composer-footer">
             <button

@@ -333,11 +333,11 @@ describe("DEA-727 v0.1.1 frontend hotfix regressions", () => {
 
     expect(
       mapModelError("pi sidecar is not ready", "deepseek-chat"),
-    ).toContain("尚未检测到可用的智能助理运行环境");
+    ).toContain("尚未检测到可用的 Agent 运行环境");
 
     expect(
       mapModelError("node.js runtime missing", "deepseek-chat"),
-    ).toContain("尚未检测到可用的智能助理运行环境");
+    ).toContain("尚未检测到可用的 Agent 运行环境");
   });
 
   it("auto-dismisses all toast tones, pauses on hover, resumes on leave, supports manual close, and cleans up timers", () => {

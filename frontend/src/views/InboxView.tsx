@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { BatchApprovalPanel } from "../components/BatchApprovalPanel";
 import { CopyButton } from "../components/CopyButton";
 import {
   ChevronDownIcon,
@@ -50,7 +51,7 @@ interface InboxViewProps {
   }) => void;
 }
 
-type InboxTab = "inbox" | "timeline";
+type InboxTab = "batches" | "inbox" | "timeline";
 type InboxReadFilter = "unread" | "all";
 type OutcomeFilter = "" | "triggered" | "merged" | "skipped" | "failed";
 
@@ -134,8 +135,13 @@ export function InboxView({
     [paramsKey],
   );
 
+  const focusBatchId = parsedParams.get("batch") ?? "";
   const tab: InboxTab =
-    parsedParams.get("tab") === "timeline" ? "timeline" : "inbox";
+    parsedParams.get("tab") === "timeline"
+      ? "timeline"
+      : parsedParams.get("tab") === "batches" || Boolean(focusBatchId)
+        ? "batches"
+        : "inbox";
   const outcomeParam = (parsedParams.get("outcome") ?? "") as OutcomeFilter;
   const providerParam = parsedParams.get("providerId") ?? "";
   const sourceTypeParam = parsedParams.get("sourceType") ?? "";
@@ -153,8 +159,29 @@ export function InboxView({
   const [readFilter, setReadFilter] = useState<InboxReadFilter>("unread");
   const [boxItems, setBoxItems] = useState<Item[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
+  const [pendingBatchCount, setPendingBatchCount] = useState(0);
   const [loadingInbox, setLoadingInbox] = useState(true);
   const [inboxError, setInboxError] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    workspace
+      .listBatches("", 0)
+      .then((list) => {
+        if (!active) return;
+        const cnt = list.filter(
+          (b) =>
+            b.state === "pending" ||
+            b.state === "conflicted" ||
+            (b.state === "draft" && (b.items?.[0]?.kind === "compensation")),
+        ).length;
+        setPendingBatchCount(cnt);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [workspace, eventsTick]);
 
   const [allEvents, setAllEvents] = useState<Event[]>([]);
   const [timelineEvents, setTimelineEvents] = useState<Event[]>([]);
@@ -636,9 +663,18 @@ export function InboxView({
           <button
             type="button"
             role="tab"
+            aria-selected={tab === "batches"}
+            className="cd-segmented-btn cd-tabular"
+            onClick={() => updateRouteParams({ tab: "batches", event: undefined })}
+          >
+            {pendingBatchCount > 0 ? `待审批批次 · ${pendingBatchCount}` : "待审批批次"}
+          </button>
+          <button
+            type="button"
+            role="tab"
             aria-selected={tab === "inbox"}
             className="cd-segmented-btn cd-tabular"
-            onClick={() => updateRouteParams({ tab: "inbox", event: undefined })}
+            onClick={() => updateRouteParams({ tab: "inbox", event: undefined, batch: undefined })}
           >
             {unreadCount > 0 ? `待处理提醒 · ${unreadCount}` : "待处理提醒"}
           </button>
@@ -647,7 +683,7 @@ export function InboxView({
             role="tab"
             aria-selected={tab === "timeline"}
             className="cd-segmented-btn"
-            onClick={() => updateRouteParams({ tab: "timeline" })}
+            onClick={() => updateRouteParams({ tab: "timeline", batch: undefined })}
           >
             事件脉络
           </button>
@@ -674,7 +710,16 @@ export function InboxView({
         </div>
       </div>
 
-      {tab === "inbox" ? (
+      {tab === "batches" ? (
+        <BatchApprovalPanel
+          workspace={workspace}
+          focusBatchId={focusBatchId}
+          refreshTick={eventsTick}
+          onNavigate={onNavigate}
+          onMutated={onEventsMutated}
+          onToast={onToast}
+        />
+      ) : tab === "inbox" ? (
         <>
           {activeSummary && (
             <RecoveryDigestCard

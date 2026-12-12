@@ -81,7 +81,7 @@ describe("CoDesk v0.1 Workspace First shell", () => {
     expect(screen.getByText(/v0\.1\.0/)).toBeInTheDocument();
     expect(screen.getByText(/macOS \/ arm64/)).toBeInTheDocument();
     expect(screen.getByText("本地数据：正常")).toBeInTheDocument();
-    expect(screen.getByText("智能助理：需安装组件")).toBeInTheDocument();
+    expect(screen.getByText("Agent：需安装组件")).toBeInTheDocument();
     expect(screen.queryByText(/外部连接：/)).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("link", { name: /^画布/ }));

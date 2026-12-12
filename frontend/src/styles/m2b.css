@@ -645,12 +645,35 @@
 
 .cd-m2b-modal-crop {
   width: min(520px, calc(100vw - 32px));
-  max-height: min(84vh, 680px);
-  overflow-y: auto;
-  overscroll-behavior: contain;
+  max-height: min(88vh, 720px);
+  padding: 0;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 0;
+}
+
+.cd-m2b-modal-crop-head {
+  flex-shrink: 0;
+  padding: 20px 24px 12px;
+}
+
+.cd-m2b-modal-crop-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 24px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.cd-m2b-modal-crop-foot {
+  flex-shrink: 0;
+  padding: 14px 24px 20px;
+  border-top: 1px solid var(--cd-border-soft);
+  background: var(--cd-surface-solid);
 }
 
 .cd-m2b-modal-action {
@@ -687,11 +710,15 @@
 }
 
 .cd-m2b-crop-stage {
+  position: relative;
+  flex: 0 0 auto;
+  width: 100%;
+  height: clamp(180px, 32vh, 256px);
+  padding: 12px;
+  box-sizing: border-box;
+  overflow: hidden;
   background: #F1F4FB;
   border-radius: 14px;
-  padding: 12px;
-  min-height: 160px;
-  max-height: 280px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -709,11 +736,15 @@
 }
 
 .cd-m2b-crop-img {
+  display: block;
+  width: auto;
+  height: auto;
   max-width: 100%;
-  max-height: 256px;
+  max-height: 100%;
   object-fit: contain;
+  object-position: center;
   border-radius: 8px;
-  outline: 1px solid var(--cd-image-outline, rgba(40, 51, 84, 0.14));
+  outline: 1px solid oklch(0 0 0 / 0.1);
   outline-offset: -1px;
   animation: cd-m2b-sharpen 200ms var(--cd-ease-out) both;
 }

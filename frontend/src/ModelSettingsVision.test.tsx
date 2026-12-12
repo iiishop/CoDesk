@@ -198,6 +198,6 @@ describe("ModelSettingsIsland Vision toggle", () => {
         "re-enter the API key when changing providers or endpoints",
         "deepseek-flash",
       ),
-    ).toBe("切换服务商或接口地址时，请重新输入 API Key。");
+    ).toBe("切换服务商或 API Base URL 时，请重新输入 API Key。");
   });
 });
