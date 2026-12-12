@@ -32,6 +32,20 @@
   --cd-neutral-text: #59678E;
   --cd-neutral-bg: rgba(40, 51, 84, 0.06);
 
+  /* M1 semantic tokens (Iris v1.0) */
+  --cd-collab-text: #0D7A8C;
+  --cd-collab-bg: #E7F6F9;
+  --cd-collab-border: rgba(13, 122, 140, 0.22);
+
+  --cd-tentative-border: rgba(89, 103, 142, 0.30);
+  --cd-tentative-bg: rgba(244, 247, 255, 0.72);
+
+  --cd-anchor-flash: rgba(58, 99, 230, 0.16);
+
+  --cd-ink-pill-bg: #222B45;
+  --cd-ink-pill-text: #F2F5FF;
+  --cd-ink-pixel-glow: #FFB340;
+
   --cd-radius-xl: 24px;
   --cd-radius-lg: 18px;
   --cd-radius-md: 12px;

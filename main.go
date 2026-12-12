@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -110,11 +111,13 @@ func run() error {
 	if smoke {
 		ready = func() error { close(smokeReady); return nil }
 	}
-	service, start, stop := desktop.New(context.Background(), root, sidecar, version, func() { app.Quit() }, ready)
+	service, local, agent, start, stop := desktop.New(context.Background(), root, sidecar, version, func() { app.Quit() }, ready)
 	defer stop()
 	options := application.Options{
-		Name:     "CoDesk",
-		Services: []application.Service{application.NewService(service)},
+		Name: "CoDesk",
+		// Wails debug logging includes binding arguments such as API keys.
+		Logger:   slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn})),
+		Services: []application.Service{application.NewService(service), application.NewService(local), application.NewService(agent)},
 		Assets:   application.AssetOptions{Handler: application.AssetFileServerFS(assets)},
 		Mac:      application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: true},
 		Windows:  application.WindowsOptions{WebviewUserDataPath: filepath.Join(root, "webview")},

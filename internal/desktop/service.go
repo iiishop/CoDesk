@@ -15,6 +15,7 @@ import (
 	"github.com/iiishop/CoDesk/internal/pi"
 	"github.com/iiishop/CoDesk/internal/store"
 	"github.com/iiishop/CoDesk/internal/update"
+	"github.com/iiishop/CoDesk/internal/workspace"
 )
 
 type Status struct {
@@ -61,7 +62,7 @@ type Service struct {
 	jobs       sync.WaitGroup
 }
 
-func New(ctx context.Context, root, sidecar, version string, quit func(), ready func() error) (*Service, func(bool), func()) {
+func New(ctx context.Context, root, sidecar, version string, quit func(), ready func() error) (*Service, *workspace.Service, *workspace.Agent, func(bool), func()) {
 	ctx, cancel := context.WithCancel(ctx)
 	client := &http.Client{Timeout: 2 * time.Minute}
 	s := &Service{ctx: ctx, root: root, sidecar: sidecar, http: client, quit: quit, ready: ready,
@@ -85,6 +86,19 @@ func New(ctx context.Context, root, sidecar, version string, quit func(), ready 
 			s.status.PreviewUpdates = preview == "true"
 		}
 	}
+	local := workspace.New(ctx, s.db)
+	agent, err := workspace.NewAgent(local, root, func() *pi.Bridge {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.closed || s.installing {
+			return nil
+		}
+		return s.bridge
+	})
+	if err != nil {
+		s.status.StorageError = err.Error()
+		s.status.SQLiteHealthy = false
+	}
 	s.updater = update.New(filepath.Join(root, "updates"), version, s.status.PreviewUpdates, client)
 	start := func(offline bool) {
 		if offline {
@@ -97,7 +111,7 @@ func New(ctx context.Context, root, sidecar, version string, quit func(), ready 
 		}()
 		go func() {
 			defer s.jobs.Done()
-			_ = s.CheckUpdate()
+			_ = s.runUpdate(s.updater.CheckAtStartup)
 		}()
 	}
 	closeService := func() {
@@ -113,7 +127,7 @@ func New(ctx context.Context, root, sidecar, version string, quit func(), ready 
 			s.db.Close()
 		}
 	}
-	return s, start, closeService
+	return s, local, agent, start, closeService
 }
 
 func (s *Service) GetStatus() Status {

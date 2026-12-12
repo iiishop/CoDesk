@@ -98,7 +98,7 @@ def package(platform):
         resource_dir.mkdir(parents=True, exist_ok=True)
         sidecar = resource_dir / "sidecar"
         sidecar.mkdir()
-        for name in ("host.mjs", "package.json", "package-lock.json"):
+        for name in ("host.mjs", "model.mjs", "package.json", "package-lock.json"):
             shutil.copy2(ROOT / "sidecar" / name, sidecar)
         shutil.copytree(ROOT / "sidecar/node_modules", sidecar / "node_modules")
         (resource_dir / "portable.json").write_text(json.dumps({
@@ -153,7 +153,7 @@ def validate_zip(file, platform):
         if bad:
             raise ValueError(f"corrupt ZIP entry {bad}")
         required = [f"{outer}/{executable}", resources + "portable.json", resources + "sidecar/host.mjs",
-                    resources + "sidecar/package-lock.json",
+                    resources + "sidecar/model.mjs", resources + "sidecar/package-lock.json",
                     resources + "sidecar/node_modules/@earendil-works/pi-coding-agent/package.json"]
         if platform == "windows-x64":
             required.append(f"{outer}/MicrosoftEdgeWebview2Setup.exe")

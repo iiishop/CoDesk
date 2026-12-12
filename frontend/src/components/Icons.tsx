@@ -152,3 +152,177 @@ export function PulseIcon({ size = 14, ...rest }: IconProps) {
     </svg>
   );
 }
+
+export function DocumentIcon({ size = 16, ...rest }: IconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <path d="M6 3.5H14L18.5 8V20.5H6V3.5Z" />
+      <path d="M14 3.5V8H18.5" />
+      <path d="M9 12H15" />
+      <path d="M9 15.5H13.5" />
+    </svg>
+  );
+}
+
+export function SearchIcon({ size = 15, ...rest }: IconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <circle cx="11" cy="11" r="6.5" />
+      <path d="M16 16L20 20" />
+    </svg>
+  );
+}
+
+export function SendIcon({ size = 15, ...rest }: IconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <path d="M12 19V5" />
+      <path d="M6.5 10.5L12 5L17.5 10.5" />
+    </svg>
+  );
+}
+
+export function PlusIcon({ size = 14, ...rest }: IconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <path d="M12 5V19" />
+      <path d="M5 12H19" />
+    </svg>
+  );
+}
+
+export function MoreIcon({ size = 15, ...rest }: IconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <circle cx="6" cy="12" r="1.4" fill="currentColor" stroke="none" />
+      <circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none" />
+      <circle cx="18" cy="12" r="1.4" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+export function SidebarToggleIcon({ size = 15, ...rest }: IconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <rect x="3.5" y="4" width="17" height="16" rx="3" />
+      <path d="M9 4V20" />
+    </svg>
+  );
+}
+
+export function UploadIcon({ size = 14, ...rest }: IconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <path d="M12 15V4" />
+      <path d="M7.5 8.5L12 4L16.5 8.5" />
+      <path d="M5 19.5H19" />
+    </svg>
+  );
+}
+
+export function HistoryIcon({ size = 14, ...rest }: IconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <path d="M4 12A8 8 0 1 0 6.3 6.3" />
+      <path d="M4 4V8.5H8.5" />
+      <path d="M12 8V12L14.8 14" />
+    </svg>
+  );
+}
+
+export function SparklesIcon({ size = 14, ...rest }: IconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <path d="M12 3L13.9 8.6L19.5 10.5L13.9 12.4L12 18L10.1 12.4L4.5 10.5L10.1 8.6L12 3Z" />
+      <path d="M18.5 15.5L19.3 17.7L21.5 18.5L19.3 19.3L18.5 21.5L17.7 19.3L15.5 18.5L17.7 17.7L18.5 15.5Z" />
+    </svg>
+  );
+}
+
+export function EyeIcon({ size = 15, ...rest }: IconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <path d="M2.5 12C4.5 7.8 8 6 12 6C16 6 19.5 7.8 21.5 12C19.5 16.2 16 18 12 18C8 18 4.5 16.2 2.5 12Z" />
+      <circle cx="12" cy="12" r="2.8" />
+    </svg>
+  );
+}
+
+export function EyeOffIcon({ size = 15, ...rest }: IconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <path d="M3 3L21 21" />
+      <path d="M10.6 6.2A9.7 9.7 0 0 1 12 6C16 6 19.5 7.8 21.5 12A13.8 13.8 0 0 1 18 16.3" />
+      <path d="M6.2 7.8A13.8 13.8 0 0 0 2.5 12C4.5 16.2 8 18 12 18C13.6 18 15 17.6 16.3 17" />
+    </svg>
+  );
+}
+
+export function EditIcon({ size = 14, ...rest }: IconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <path d="M4 20H8.5L18.5 10L14 5.5L4 15.5V20Z" />
+      <path d="M12.5 7L17 11.5" />
+    </svg>
+  );
+}
+
+export function TrashIcon({ size = 14, ...rest }: IconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <path d="M4 7H20" />
+      <path d="M9 4H15" />
+      <path d="M6.5 7L7.5 19.5H16.5L17.5 7" />
+    </svg>
+  );
+}
+
+export function MergeIcon({ size = 14, ...rest }: IconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <circle cx="6.5" cy="6" r="2" />
+      <circle cx="17.5" cy="6" r="2" />
+      <circle cx="12" cy="18.5" r="2" />
+      <path d="M6.5 8V10.5C6.5 12.2 12 13 12 16.5" />
+      <path d="M17.5 8V10.5C17.5 12.2 12 13 12 16.5" />
+    </svg>
+  );
+}
+
+export function StopIcon({ size = 13, ...rest }: IconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <rect x="6.5" y="6.5" width="11" height="11" rx="2" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+export function TeamIcon({ size = 15, ...rest }: IconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <circle cx="9" cy="8.5" r="2.8" />
+      <path d="M4 18.5C4.6 15.6 6.6 14 9 14C11.4 14 13.4 15.6 14 18.5" />
+      <circle cx="16.5" cy="9.5" r="2.2" />
+      <path d="M15 14.5C17.2 14.5 19.2 15.8 20 18.5" />
+    </svg>
+  );
+}
+
+export function ProjectIcon({ size = 15, ...rest }: IconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <path d="M3.5 7.5A2 2 0 0 1 5.5 5.5H10L12 7.5H18.5A2 2 0 0 1 20.5 9.5V17.5A2 2 0 0 1 18.5 19.5H5.5A2 2 0 0 1 3.5 17.5V7.5Z" />
+    </svg>
+  );
+}
+
+export function TopicIcon({ size = 15, ...rest }: IconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <path d="M10 4L7 20" />
+      <path d="M17 4L14 20" />
+      <path d="M4 9.5H20" />
+      <path d="M3 15H19" />
+    </svg>
+  );
+}

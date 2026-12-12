@@ -19,9 +19,11 @@ import (
 var ErrStaleRevision = errors.New("stale revision")
 
 type reference struct {
-	Session  string `json:"session"`
-	Revision int64  `json:"revision"`
-	Epoch    string `json:"epoch"`
+	Session  string       `json:"session"`
+	Revision int64        `json:"revision"`
+	Epoch    string       `json:"epoch"`
+	Model    *ModelConfig `json:"model,omitempty"`
+	Prompt   *Prompt      `json:"prompt,omitempty"`
 }
 
 type fault struct {
@@ -48,6 +50,7 @@ type Bridge struct {
 	waiting map[string]chan frame
 	active  map[string]int64
 	epoch   string
+	checks  map[string]runAuthority
 }
 
 func Start(ctx context.Context, node, script, workingDir string) (*Bridge, error) {
@@ -77,7 +80,7 @@ func Start(ctx context.Context, node, script, workingDir string) (*Bridge, error
 		return nil, err
 	}
 	b := &Bridge{cmd: cmd, input: in, done: make(chan struct{}), waiting: make(map[string]chan frame),
-		active: make(map[string]int64), epoch: rand.Text()}
+		active: make(map[string]int64), checks: make(map[string]runAuthority), epoch: rand.Text()}
 	go b.read(out)
 	if err := b.Ping(ctx); err != nil {
 		b.Close()
@@ -113,7 +116,7 @@ func (b *Bridge) Ping(ctx context.Context) error {
 	if err := b.call(ctx, "ping", nil, &handshake, nil); err != nil {
 		return err
 	}
-	if handshake.Protocol != 1 || handshake.SDK != "pi" {
+	if handshake.Protocol != 2 || handshake.SDK != "pi" {
 		return errors.New("unsupported Pi sidecar handshake")
 	}
 	return nil
@@ -175,7 +178,15 @@ func (b *Bridge) send(ctx context.Context, message frame, beforeWrite func()) er
 		beforeWrite()
 	}
 	message.JSONRPC = "2.0"
-	return json.NewEncoder(b.input).Encode(message)
+	data, err := json.Marshal(message)
+	if err != nil {
+		return err
+	}
+	if len(data) > maxFrame {
+		return errors.New("Pi sidecar request exceeds the frame limit")
+	}
+	_, err = b.input.Write(append(data, '\n'))
+	return err
 }
 
 func (b *Bridge) read(out io.Reader) {
@@ -183,6 +194,7 @@ func (b *Bridge) read(out io.Reader) {
 	defer b.cmd.Wait()
 	defer b.cmd.Process.Kill()
 	scanner := bufio.NewScanner(out)
+	scanner.Buffer(make([]byte, 8192), maxFrame+1)
 	for scanner.Scan() {
 		var response frame
 		if json.Unmarshal(scanner.Bytes(), &response) != nil || response.JSONRPC != "2.0" {
@@ -198,7 +210,7 @@ func (b *Bridge) read(out io.Reader) {
 				waiter <- response
 			}
 		case "revision.check":
-			result, _ := json.Marshal(b.authorized(response.Params))
+			result, _ := json.Marshal(b.authorized(response.Params) || b.authorizeRun(response.Params))
 			if b.send(context.Background(), frame{ID: response.ID, Result: result}, nil) != nil {
 				return
 			}
