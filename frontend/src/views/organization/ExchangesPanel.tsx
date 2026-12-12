@@ -405,7 +405,7 @@ export function ExchangesPanel({
                     <span className="cd-tabular">
                       {formatDateTime(ex.occurredAt)}
                     </span>
-                    {ex.context && <span>· {ex.context}</span>}
+                    {ex.context && <span>{ex.occurredAt && "· "}{ex.context}</span>}
                     <span className="cd-mono">rev {ex.ref.revision}</span>
                     {(() => {
                       const org = orgByExchange[ex.ref.id];

@@ -17,6 +17,12 @@ export function labelEntityKind(kind: string): string {
 
 export function labelPredicate(predicate: string): string {
   switch (predicate) {
+    case "position":
+      return "职位";
+    case "works_at":
+      return "任职于";
+    case "interview":
+      return "面试";
     case "reports_to":
       return "汇报给";
     case "collaborates_with":
@@ -80,5 +86,5 @@ export function labelCommitmentStatus(status: string): string {
 }
 
 export function isFormalPredicate(predicate: string): boolean {
-  return predicate === "reports_to";
+  return ["reports_to", "works_at", "position"].includes(predicate);
 }

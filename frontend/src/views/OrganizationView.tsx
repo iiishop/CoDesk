@@ -331,7 +331,16 @@ export function OrganizationView({
       })
       .catch((err) => {
         if (active) {
-          setResolveError(errorMessage(err));
+          if (errorMessage(err).includes("object_not_found")) {
+            // An open profile may have been removed by an atomic batch rollback.
+            setSelectedId("");
+            setResolvedEntity(null);
+            setAnchorHighlight(null);
+            focusedExchangeRef.current = null;
+            setTab("profile");
+          } else {
+            setResolveError(errorMessage(err));
+          }
           onContextChange(emptyRef());
         }
       });

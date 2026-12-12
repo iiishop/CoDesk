@@ -1784,6 +1784,16 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
       }
       const item = (found.items ?? []).find((it) => it.id === q.itemId);
       if (!item) throw new Error("item_not_found");
+      if (!q.operationId || !q.title.trim() || item.kind === "compensation" ||
+          (item.kind === "entity" && item.title !== q.title) ||
+          (q.carrier && (!item.source || !["exchange", "document"].includes(q.carrier))) ||
+          ((item.source || item.value) && !q.body.trim()) ||
+          Object.entries(q.text ?? {}).some(([k, v]) => !item.values?.[k] || item.values[k]?.ref || !v?.trim()))
+        throw new Error("revision_conflict");
+      if (q.carrier) item.kind = q.carrier;
+      if (item.source) item.markdown = item.kind === "document" ? q.body : "";
+      if (item.profile) item.profile.bio = q.body;
+      if (item.kind === "claim" && item.value) item.value = q.body;
       item.title = q.title;
       item.body = q.body;
       if (q.text) {
@@ -1811,7 +1821,9 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
       if (found.rev !== q.rev || found.digest !== q.digest) {
         throw new Error("revision_conflict");
       }
+      if (!q.operationId || (q.action !== "apply" && q.skip?.length)) throw Error("invalid_review");
       if (q.action === "revert" && found.state === "applied") {
+        if (found.blockedBy?.length) return structuredClone(found);
         if (q.resolutions && Object.keys(q.resolutions).length > 0) {
           throw new Error("resolutions_not_allowed");
         }
@@ -1903,13 +1915,16 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
         }
         const skipSet = new Set<string>(q.skip ?? []);
         const resolutions = q.resolutions ?? {};
+        if (skipSet.size !== (q.skip ?? []).length || [...skipSet].some(id=>!items.some(i=>i.id===id)) ||
+            Object.keys(resolutions).some(id=>skipSet.has(id)||!items.some(i=>i.id===id&&(i.before||i.priorClaim))))
+          throw Error("invalid_review");
         // Propagate manual skips AND keep_existing cascades BEFORE checking required resolutions
         let changed = true;
         while (changed) {
           changed = false;
           for (const it of items) {
             if (skipSet.has(it.id)) continue;
-            if (it.before && resolutions[it.id] === "keep_existing") {
+            if ((it.before || it.priorClaim) && resolutions[it.id] === "keep_existing") {
               skipSet.add(it.id);
               changed = true;
               continue;
@@ -1933,10 +1948,11 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
         }
         for (const it of items) {
           if (skipSet.has(it.id)) continue;
-          if (it.before && !resolutions[it.id]) {
+          if ((it.before || it.priorClaim) && !resolutions[it.id]) {
             throw new Error("resolution_required");
           }
         }
+        if (items.some(i=>i.source && skipSet.has(i.id))) throw Error("source_required");
         // Concurrent conflict simulation (TestBatch/conflict)
         if (mockControls.conflictBatchIds.has(found.batchId)) {
           found.state = "conflicted";

@@ -379,6 +379,7 @@ export function App({
         connectorHasWarning={connectorHasWarning}
         bottomDock={
           <PersonalAgentDock
+            refreshTick={refreshTick + eventsTick}
             workspace={workspaceClient}
             status={controller.status}
             modelStatus={modelStatus}
@@ -411,7 +412,7 @@ export function App({
             eventClient={eventClient}
             workspace={workspaceClient}
             params={params}
-            eventsTick={eventsTick}
+            eventsTick={eventsTick + refreshTick}
             onNavigate={navigate}
             onEventsMutated={triggerEventsRefresh}
             onToast={pushToast}
