@@ -33,6 +33,7 @@ export interface Claim {
     "evidence": EvidenceAnchor[] | null;
     "ref": Ref;
     "recordedAt": string;
+    "changedAt"?: string;
     "evidenceRefs": ClaimEvidence[] | null;
 }
 

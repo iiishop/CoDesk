@@ -2,11 +2,13 @@ package workspace
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/iiishop/CoDesk/internal/store"
 )
@@ -96,6 +98,125 @@ func TestOrganizationAsOfBothClocks(t *testing.T) {
 	must(t, err)
 	if len(list) != 1 || list[0].ObjectID != boss.Ref.ID {
 		t.Fatalf("collaboration changed: %#v", list)
+	}
+}
+
+func TestClaimTimelineScheduledSuccessor(t *testing.T) {
+	today := time.Now().UTC().Truncate(24 * time.Hour)
+	from := today.AddDate(0, 0, -30).Format(time.RFC3339)
+	scheduled := today.AddDate(0, 0, 30).Format(time.RFC3339)
+	rescheduled := today.AddDate(0, 0, 60).Format(time.RFC3339)
+	end := today.AddDate(0, 0, 90).Format(time.RFC3339)
+	for _, mode := range []string{"correction", "transition"} {
+		t.Run(mode, func(t *testing.T) {
+			s := testWorkspace(t)
+			entity := func(kind, name string) Entity {
+				t.Helper()
+				e, err := s.SaveEntity(EntityDraft{Kind: kind, Name: name})
+				must(t, err)
+				return e
+			}
+			person := entity("person", "Dana")
+			colleague := entity("person", "Lee")
+			project := entity("project", "Kit")
+			record, err := s.SaveDocument(DocumentDraft{Title: "Plan", Markdown: "Dana and Lee collaborate on Kit."})
+			must(t, err)
+			draft := ClaimDraft{
+				SubjectID: person.Ref.ID, ObjectID: colleague.Ref.ID, ProjectID: project.Ref.ID,
+				Predicate: "collaborates_with", Layer: "observation", Status: "confirmed",
+				ValidFrom: from, ValidTo: end, Evidence: []EvidenceAnchor{{Source: record.Ref, Quote: record.Markdown}},
+			}
+			original, err := s.SaveClaim(draft)
+			must(t, err)
+			draft.ValidFrom, draft.Supersedes, draft.ReplaceMode = scheduled, original.Ref, "transition"
+			successor, err := s.SaveClaim(draft)
+			must(t, err)
+
+			timeline := func(knownAt string, includeHistory bool) []Claim {
+				t.Helper()
+				claims, err := s.ClaimTimeline(ClaimQuery{
+					EntityID: person.Ref.ID, Predicate: draft.Predicate, KnownAt: knownAt, IncludeHistory: includeHistory,
+				})
+				must(t, err)
+				return claims
+			}
+			checkChangedAt := func(c Claim, want string) {
+				t.Helper()
+				raw, err := json.Marshal(c)
+				must(t, err)
+				var data struct {
+					ChangedAt *string `json:"changedAt"`
+				}
+				must(t, json.Unmarshal(raw, &data))
+				if data.ChangedAt == nil {
+					if want != "" {
+						t.Fatalf("claim %s omitted changedAt, want %s", c.Ref.ID, want)
+					}
+				} else if want == "" || *data.ChangedAt != want {
+					t.Fatalf("claim %s changedAt = %q, want %q (omitted if empty)", c.Ref.ID, *data.ChangedAt, want)
+				}
+			}
+
+			active := timeline("", false)
+			if len(active) != 1 || active[0].Ref.ID != original.Ref.ID || active[0].Status != "confirmed" ||
+				active[0].Ref.Revision != original.Ref.Revision+1 || active[0].ValidTo != successor.ValidFrom {
+				t.Fatalf("current relation after scheduling = %#v", active)
+			}
+			checkChangedAt(active[0], successor.RecordedAt)
+			atChange := timeline(successor.RecordedAt, false)
+			if !reflect.DeepEqual(atChange, active) {
+				t.Fatalf("change was not visible at its recording time: %#v", atChange)
+			}
+			before := timeline(original.RecordedAt, true)
+			if len(before) != 1 || before[0].Ref.ID != original.Ref.ID || before[0].ValidTo != original.ValidTo {
+				t.Fatalf("history known before scheduling = %#v", before)
+			}
+			checkChangedAt(before[0], "")
+
+			history := timeline("", true)
+			if len(history) != 2 || history[0].Ref != successor.Ref || history[0].Supersedes.ID != original.Ref.ID {
+				t.Fatalf("scheduled successor missing from history: %#v", history)
+			}
+			checkChangedAt(history[0], "")
+			draft.Supersedes, draft.ReplaceMode = active[0].Ref, mode
+			if mode == "transition" {
+				draft.ValidFrom = rescheduled
+			}
+			if _, err := s.SaveClaim(draft); !errors.Is(err, ErrConflict) {
+				t.Fatalf("replacing predecessor using its latest revision = %v, want ErrConflict", err)
+			}
+			draft.Supersedes = history[0].Ref
+			head, err := s.SaveClaim(draft)
+			must(t, err)
+			if head.Supersedes != successor.Ref || head.ValidTo != successor.ValidTo {
+				t.Fatalf("new head = %#v", head)
+			}
+
+			updated := timeline("", true)
+			if len(updated) != 3 {
+				t.Fatalf("expected original plus both successors, got %#v", updated)
+			}
+			for _, c := range updated {
+				switch c.Ref.ID {
+				case original.Ref.ID:
+					if !reflect.DeepEqual(c, active[0]) {
+						t.Fatalf("editing the head changed the original predecessor: %#v", c)
+					}
+				case successor.Ref.ID:
+					checkChangedAt(c, head.RecordedAt)
+					if mode == "correction" && c.Status != "superseded" {
+						t.Fatalf("corrected successor status = %q", c.Status)
+					}
+					if mode == "transition" && (c.Status != "confirmed" || c.ValidTo != head.ValidFrom) {
+						t.Fatalf("transition did not close the successor at the new boundary: %#v", c)
+					}
+				case head.Ref.ID:
+					checkChangedAt(c, "")
+				default:
+					t.Fatalf("unexpected claim in history: %#v", c)
+				}
+			}
+		})
 	}
 }
 

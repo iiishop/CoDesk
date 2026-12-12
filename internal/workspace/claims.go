@@ -25,6 +25,7 @@ type Claim struct {
 	ClaimDraft
 	Ref          Ref             `json:"ref"`
 	RecordedAt   string          `json:"recordedAt"`
+	ChangedAt    string          `json:"changedAt,omitempty"`
 	EvidenceRefs []ClaimEvidence `json:"evidenceRefs"`
 }
 
@@ -220,20 +221,21 @@ func (s *Service) ClaimTimeline(q ClaimQuery) (out []Claim, err error) {
 		rows, e := tx.QueryContext(s.ctx, canonicalCTE+`,
 			view AS (SELECT cl.*,coalesce(sub.canonical,cl.subject_id) AS subject,coalesce(obj.canonical,cl.object_id,'') AS object,
 			CASE WHEN cl.changed_at<>'' AND cl.changed_at<=? AND cl.changed_status<>'' THEN cl.changed_status ELSE cl.status END AS effective_status,
-			CASE WHEN cl.changed_at<>'' AND cl.changed_at<=? AND cl.closed_valid_to<>'' THEN cl.closed_valid_to ELSE cl.valid_to END AS effective_to
+			CASE WHEN cl.changed_at<>'' AND cl.changed_at<=? AND cl.closed_valid_to<>'' THEN cl.closed_valid_to ELSE cl.valid_to END AS effective_to,
+			CASE WHEN cl.changed_at<>'' AND cl.changed_at<=? THEN cl.changed_at ELSE '' END AS effective_changed_at
 			FROM claim cl JOIN canonical sub ON sub.original=cl.subject_id LEFT JOIN canonical obj ON obj.original=cl.object_id
 			WHERE cl.deleted=0 AND cl.recorded_at<=?)
 			SELECT id,revision,subject,predicate,object,value,coalesce(project_id,''),layer,effective_status,valid_from,effective_to,recorded_at,
-			coalesce(supersedes_id,'') FROM view WHERE (?='' OR predicate=?) AND (?='' OR subject=? OR object=?)
+			effective_changed_at,coalesce(supersedes_id,'') FROM view WHERE (?='' OR predicate=?) AND (?='' OR subject=? OR object=?)
 			AND (? OR (effective_status='confirmed' AND valid_from<=? AND (effective_to='' OR effective_to>?)))
-			ORDER BY valid_from DESC,recorded_at DESC,id`, known, known, known, q.Predicate, q.Predicate, id, id, id, q.IncludeHistory, valid, valid)
+			ORDER BY valid_from DESC,recorded_at DESC,id`, known, known, known, known, q.Predicate, q.Predicate, id, id, id, q.IncludeHistory, valid, valid)
 		if e != nil {
 			return e
 		}
 		out, e = collect(rows, func(row *sql.Rows) (c Claim, err error) {
 			c.Ref.Kind = "claim"
 			err = row.Scan(&c.Ref.ID, &c.Ref.Revision, &c.SubjectID, &c.Predicate, &c.ObjectID, &c.Value, &c.ProjectID, &c.Layer, &c.Status,
-				&c.ValidFrom, &c.ValidTo, &c.RecordedAt, &c.Supersedes.ID)
+				&c.ValidFrom, &c.ValidTo, &c.RecordedAt, &c.ChangedAt, &c.Supersedes.ID)
 			if c.Supersedes.ID != "" {
 				c.Supersedes.Kind = "claim"
 			}
