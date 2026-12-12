@@ -18,10 +18,21 @@ import {
   labelPlatform,
   labelUpdatePhase,
 } from "../state/formatters";
+import type { ModelStatus } from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
+import type { WorkspaceClient } from "../services/workspaceClient";
 import type { DesktopStatusController } from "../state/useDesktopStatus";
+import { ModelSettingsIsland } from "./ModelSettingsIsland";
 
 interface SystemViewProps {
   controller: DesktopStatusController;
+  workspace: WorkspaceClient;
+  modelStatus: ModelStatus | null;
+  onModelStatusChange: (next: ModelStatus) => void;
+  onToast?: (toast: {
+    title: string;
+    detail?: string;
+    tone: "ok" | "warn" | "error" | "neutral";
+  }) => void;
 }
 
 function buildNodeSteps(status: Status): VerificationStep[] {
@@ -150,7 +161,13 @@ function buildUpdateSteps(status: Status): VerificationStep[] {
   ];
 }
 
-export function SystemView({ controller }: SystemViewProps) {
+export function SystemView({
+  controller,
+  workspace,
+  modelStatus,
+  onModelStatusChange,
+  onToast,
+}: SystemViewProps) {
   const { status, viewModel, pendingAction } = controller;
 
   const [nodePathDraft, setNodePathDraft] = useState("");
@@ -329,6 +346,16 @@ export function SystemView({ controller }: SystemViewProps) {
           </div>
         )}
       </section>
+
+      {/* Island M1: Lightweight Model API Configuration */}
+      <ModelSettingsIsland
+        status={status}
+        modelStatus={modelStatus}
+        workspace={workspace}
+        dimmedClass={dimSiblings}
+        onModelStatusChange={onModelStatusChange}
+        onToast={onToast}
+      />
 
       {/* Island B: Node.js Runtime & One-Click Install */}
       <section

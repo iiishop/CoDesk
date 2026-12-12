@@ -1,0 +1,1256 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { Status } from "../../bindings/github.com/iiishop/CoDesk/internal/desktop/models";
+import type {
+  AgentRun,
+  ContextSnapshot,
+  Entity,
+  ModelStatus,
+  Proposal,
+  ProposalContent,
+  SearchHit,
+} from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
+import {
+  createOperationId,
+  errorMessage,
+  isRevisionConflictError,
+  type WorkspaceClient,
+} from "../services/workspaceClient";
+import type {
+  AppRoute,
+  NavigateOptions,
+  SystemSectionId,
+} from "../state/router";
+import {
+  labelClaimLayer,
+  labelCommitmentStatus,
+  labelPredicate,
+} from "../views/organization/orgLabels";
+import { CloseIcon, SearchIcon, SendIcon } from "./Icons";
+import { ThinkingPixelPill } from "./ThinkingPixelPill";
+
+export interface AgentTriggerRequest {
+  kind: "extract" | "meeting_brief";
+  label?: string;
+  nonce: number;
+}
+
+interface QueuedCommand {
+  id: string;
+  text: string;
+  kind: "extract" | "meeting_brief";
+}
+
+interface PersonalAgentDockProps {
+  workspace: WorkspaceClient;
+  status: Status;
+  modelStatus: ModelStatus | null;
+  contextSnapshot: ContextSnapshot | null;
+  entities: Entity[];
+  externalTrigger?: AgentTriggerRequest | null;
+  onNavigate: (
+    next: AppRoute,
+    options?: NavigateOptions | SystemSectionId,
+  ) => void;
+  onLocateSource: (sourceKind: string, sourceId: string, startByte?: number, endByte?: number) => void;
+  onMutated: () => void;
+  onToast?: (toast: {
+    title: string;
+    detail?: string;
+    tone: "ok" | "warn" | "error" | "neutral";
+  }) => void;
+}
+
+function groupSearchHits(hits: SearchHit[]) {
+  return {
+    entity: hits.filter((h) => h.ref.kind === "entity").slice(0, 5),
+    document: hits.filter((h) => h.ref.kind === "document").slice(0, 5),
+    exchange: hits.filter((h) => h.ref.kind === "exchange").slice(0, 5),
+    commitment: hits.filter((h) => h.ref.kind === "commitment").slice(0, 5),
+  };
+}
+
+function parseBriefingSections(markdown: string): { title: string; body: string }[] {
+  const lines = markdown.split("\n");
+  const sections: { title: string; body: string }[] = [];
+  let currentTitle = "简报概览";
+  let buf: string[] = [];
+  for (const line of lines) {
+    const h = line.match(/^#{1,3}\s+(.+)$/);
+    if (h) {
+      if (buf.join("\n").trim()) {
+        sections.push({ title: currentTitle, body: buf.join("\n").trim() });
+      }
+      currentTitle = h[1].trim();
+      buf = [];
+    } else {
+      buf.push(line);
+    }
+  }
+  if (buf.join("\n").trim()) {
+    sections.push({ title: currentTitle, body: buf.join("\n").trim() });
+  }
+  return sections.length > 0 ? sections : [{ title: "会前准备简报", body: markdown }];
+}
+
+export function PersonalAgentDock({
+  workspace,
+  status,
+  modelStatus,
+  contextSnapshot,
+  entities,
+  externalTrigger,
+  onNavigate,
+  onLocateSource,
+  onMutated,
+  onToast,
+}: PersonalAgentDockProps) {
+  const [mode, setMode] = useState<"agent" | "search">("agent");
+  const [inputText, setInputText] = useState("");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchHits, setSearchHits] = useState<SearchHit[]>([]);
+  const [searchActiveIdx, setSearchActiveIdx] = useState(0);
+
+  const [thinking, setThinking] = useState(false);
+  const [thinkingLabel, setThinkingLabel] = useState("");
+  const [queue, setQueue] = useState<QueuedCommand[]>([]);
+
+  const [activeRun, setActiveRun] = useState<AgentRun | null>(null);
+  const [proposals, setProposals] = useState<Proposal[]>([]);
+  const [editedMap, setEditedMap] = useState<Record<string, ProposalContent>>(
+    {},
+  );
+  const [conflictMap, setConflictMap] = useState<Record<string, string>>({});
+  const [decidingId, setDecidingId] = useState<string | null>(null);
+  const [expandedBriefSec, setExpandedBriefSec] = useState<
+    Record<number, boolean>
+  >({});
+  const [offlineGuideOpen, setOfflineGuideOpen] = useState(false);
+  const [networkError, setNetworkError] = useState("");
+
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const abortFlagRef = useRef(false);
+  const lastTriggerNonceRef = useRef<number>(0);
+
+  const nodeReady = status.node.state === "ready";
+  const hasModelKey = Boolean(modelStatus?.hasKey);
+  const isAgentReady = nodeReady && hasModelKey && modelStatus?.state === "ready";
+
+  const entityMap = useMemo(() => {
+    const m = new Map<string, Entity>();
+    for (const e of entities) m.set(e.ref.id, e);
+    return m;
+  }, [entities]);
+
+  // Global Cmd+K / Ctrl+K shortcut for instant #21 search morph
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setMode("search");
+        setOfflineGuideOpen(false);
+        window.requestAnimationFrame(() => inputRef.current?.focus());
+      } else if (e.key === "Escape") {
+        if (mode === "search") {
+          setMode("agent");
+          setSearchQuery("");
+        } else if (offlineGuideOpen) {
+          setOfflineGuideOpen(false);
+        } else if (proposals.length > 0) {
+          setProposals([]);
+          setActiveRun(null);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [mode, offlineGuideOpen, proposals.length]);
+
+  // Offline FTS5 search in search mode (150ms debounce)
+  useEffect(() => {
+    if (mode !== "search") return;
+    const q = searchQuery.trim();
+    if (!q) {
+      setSearchHits([]);
+      setSearchActiveIdx(0);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      workspace
+        .search(q)
+        .then((hits) => {
+          setSearchHits(hits);
+          setSearchActiveIdx(0);
+        })
+        .catch(() => setSearchHits([]));
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [workspace, mode, searchQuery]);
+
+  const runAgentGeneration = useCallback(
+    async (kind: "extract" | "meeting_brief", labelHint?: string) => {
+      if (!nodeReady || !hasModelKey) {
+        setOfflineGuideOpen(true);
+        setNetworkError("");
+        return;
+      }
+      const generation = contextSnapshot?.generation ?? 0;
+      if (!generation || !contextSnapshot?.ref.kind) {
+        onToast?.({
+          title:
+            kind === "meeting_brief"
+              ? "请先在「组织与记忆」打开一位人物档案"
+              : "请先打开一条交流记录或一篇 Markdown 文档",
+          tone: "warn",
+        });
+        return;
+      }
+
+      abortFlagRef.current = false;
+      setOfflineGuideOpen(false);
+      setNetworkError("");
+      setThinking(true);
+      setThinkingLabel(
+        kind === "meeting_brief"
+          ? `正在结合「${labelHint || contextSnapshot.label || "当前人物"}」的档案整理会前简报…`
+          : "正在提取关系与双向承诺提案…",
+      );
+
+      try {
+        const run = await workspace.generate(generation, kind);
+        if (abortFlagRef.current) return;
+        setActiveRun(run);
+        setProposals(run.proposals ?? []);
+        setEditedMap({});
+        setConflictMap({});
+        if (!run.proposals || run.proposals.length === 0) {
+          onToast?.({
+            title: "未提取到新的候选变更",
+            tone: "neutral",
+          });
+        }
+      } catch (err) {
+        if (abortFlagRef.current) return;
+        const msg = errorMessage(err);
+        setNetworkError(
+          `无法连接模型接口，请检查网络或配置；本次输入已保留。（${msg}）`,
+        );
+      } finally {
+        setThinking(false);
+      }
+    },
+    [nodeReady, hasModelKey, contextSnapshot, workspace, onToast],
+  );
+
+  // Process queued commands sequentially (#19)
+  useEffect(() => {
+    if (thinking || queue.length === 0) return;
+    const [next, ...rest] = queue;
+    setQueue(rest);
+    void runAgentGeneration(next.kind, next.text);
+  }, [thinking, queue, runAgentGeneration]);
+
+  // Handle external triggers (e.g. "会前准备简报" or "提取关系与承诺")
+  useEffect(() => {
+    if (
+      !externalTrigger ||
+      externalTrigger.nonce === lastTriggerNonceRef.current
+    ) {
+      return;
+    }
+    lastTriggerNonceRef.current = externalTrigger.nonce;
+    setMode("agent");
+    if (thinking) {
+      setQueue((prev) => [
+        ...prev,
+        {
+          id: createOperationId("q"),
+          text:
+            externalTrigger.kind === "meeting_brief"
+              ? `会前简报：${externalTrigger.label ?? ""}`
+              : `提取提案：${externalTrigger.label ?? ""}`,
+          kind: externalTrigger.kind,
+        },
+      ]);
+    } else {
+      void runAgentGeneration(externalTrigger.kind, externalTrigger.label);
+    }
+  }, [externalTrigger, thinking, runAgentGeneration]);
+
+  const handleSubmitAgent = () => {
+    const trimmed = inputText.trim();
+    if (!nodeReady || !hasModelKey) {
+      setOfflineGuideOpen(true);
+      return;
+    }
+    if (!trimmed) return;
+    const inferredKind: "extract" | "meeting_brief" =
+      contextSnapshot?.ref.kind === "entity" || /简报|会前|准备/.test(trimmed)
+        ? "meeting_brief"
+        : "extract";
+    setInputText("");
+    if (thinking) {
+      setQueue((prev) => [
+        ...prev,
+        { id: createOperationId("q"), text: trimmed, kind: inferredKind },
+      ]);
+      return;
+    }
+    void runAgentGeneration(inferredKind, trimmed);
+  };
+
+  const getDraftContent = (p: Proposal): ProposalContent => {
+    return (
+      editedMap[p.id] ?? {
+        claim: p.claim ? { ...p.claim } : null,
+        commitment: p.commitment ? { ...p.commitment } : null,
+        document: p.document ? { ...p.document } : null,
+      }
+    );
+  };
+
+  const updateProposalDraft = (
+    p: Proposal,
+    updater: (cur: ProposalContent) => ProposalContent,
+  ) => {
+    setEditedMap((prev) => ({
+      ...prev,
+      [p.id]: updater(getDraftContent(p)),
+    }));
+  };
+
+  const handleDecide = async (
+    p: Proposal,
+    decision: "accept" | "reject",
+  ) => {
+    setDecidingId(p.id);
+    setConflictMap((prev) => {
+      const next = { ...prev };
+      delete next[p.id];
+      return next;
+    });
+    try {
+      const edited = editedMap[p.id] ?? null;
+      const updated = await workspace.decide({
+        id: p.id,
+        revision: p.revision,
+        decision,
+        operationId: createOperationId(`decide_${p.id}`),
+        edit: decision === "accept" ? edited : null,
+      });
+      setProposals((prev) =>
+        prev.map((item) => (item.id === p.id ? updated : item)),
+      );
+      if (decision === "accept") {
+        // If briefing document saved while viewing a person entity, link them
+        if (
+          updated.kind === "document" &&
+          updated.result.id &&
+          contextSnapshot?.ref.kind === "entity"
+        ) {
+          void workspace
+            .linkObjects({
+              source: updated.result,
+              target: contextSnapshot.ref,
+              role: "related",
+            })
+            .catch(() => undefined);
+        }
+        onToast?.({
+          title:
+            updated.kind === "document"
+              ? "会前简报已存为本地 Markdown 文档"
+              : "已接受并写入本地数据库",
+          tone: "ok",
+        });
+        onMutated();
+      } else {
+        onToast?.({ title: "已拒绝该提案（未写入数据库）", tone: "neutral" });
+      }
+    } catch (err) {
+      const msg = errorMessage(err);
+      if (isRevisionConflictError(err)) {
+        setConflictMap((prev) => ({
+          ...prev,
+          [p.id]: `底层记录已更新（提案基于旧版本），为避免覆盖已拦截写入。`,
+        }));
+      } else {
+        onToast?.({
+          title: "提交提案决策失败",
+          detail: msg,
+          tone: "error",
+        });
+      }
+    } finally {
+      setDecidingId(null);
+    }
+  };
+
+  const handleRejectAll = async () => {
+    for (const p of proposals) {
+      if (p.state === "pending") {
+        await handleDecide(p, "reject");
+      }
+    }
+  };
+
+  const handleAcceptAll = async () => {
+    for (const p of proposals) {
+      if (p.state === "pending") {
+        await handleDecide(p, "accept");
+      }
+    }
+  };
+
+  const handleNavigateHit = async (hit: SearchHit) => {
+    setMode("agent");
+    setSearchQuery("");
+    if (hit.ref.kind === "entity") {
+      try {
+        const resolved = await workspace.resolveEntity(hit.ref.id);
+        onNavigate("organization", { params: { entity: resolved.ref.id } });
+      } catch {
+        onNavigate("organization", { params: { entity: hit.ref.id } });
+      }
+    } else if (hit.ref.kind === "document") {
+      onNavigate("documents", { params: { doc: hit.ref.id } });
+    } else if (hit.ref.kind === "exchange") {
+      onNavigate("organization", {
+        params: { tab: "exchanges", exchange: hit.ref.id },
+      });
+    } else if (hit.ref.kind === "commitment") {
+      onNavigate("organization", { params: { tab: "commitments" } });
+    }
+  };
+
+  const groupedHits = useMemo(() => groupSearchHits(searchHits), [searchHits]);
+  const flatVisibleHits = useMemo(
+    () => [
+      ...groupedHits.entity,
+      ...groupedHits.document,
+      ...groupedHits.exchange,
+      ...groupedHits.commitment,
+    ],
+    [groupedHits],
+  );
+
+  const pendingCount = proposals.filter((p) => p.state === "pending").length;
+  const isBriefingSheet =
+    activeRun?.kind === "meeting_brief" ||
+    (proposals.length === 1 && proposals[0].kind === "document");
+
+  const contextPillText = contextSnapshot?.ref.kind
+    ? `当前：${contextSnapshot.label || contextSnapshot.ref.id}`
+    : "全局工作空间";
+
+  const quickChip =
+    contextSnapshot?.ref.kind === "entity"
+      ? { label: "会前准备", kind: "meeting_brief" as const }
+      : contextSnapshot?.ref.kind === "exchange" ||
+          contextSnapshot?.ref.kind === "document"
+        ? { label: "提取提案", kind: "extract" as const }
+        : null;
+
+  const isExpanded =
+    mode === "search" ||
+    proposals.length > 0 ||
+    offlineGuideOpen ||
+    Boolean(networkError);
+
+  return (
+    <div
+      className={`cd-dock-anchor ${isExpanded ? "cd-dock-anchor--expanded" : ""}`}
+      aria-label="Personal Agent 融合底座"
+    >
+      {/* KitesMotion #20 5x5 Thinking Indicator */}
+      {thinking && (
+        <ThinkingPixelPill
+          label={thinkingLabel}
+          onAbort={() => {
+            abortFlagRef.current = true;
+            setThinking(false);
+            setQueue([]);
+          }}
+        />
+      )}
+
+      {/* KitesMotion #19 Command Queue */}
+      {queue.length > 0 && (
+        <div className="cd-queue-stack" aria-label="排队指令">
+          {queue.map((item, idx) => (
+            <div key={item.id} className="cd-queue-item">
+              <span className="cd-tabular" style={{ color: "var(--cd-accent)", fontWeight: 600 }}>
+                排队中 {idx + 1}/{queue.length}
+              </span>
+              <span
+                style={{
+                  flex: 1,
+                  minWidth: 0,
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {item.text}
+              </span>
+              <button
+                type="button"
+                className="cd-icon-btn"
+                style={{ width: 24, height: 24 }}
+                aria-label="移除排队指令"
+                onClick={() =>
+                  setQueue((prev) => prev.filter((q) => q.id !== item.id))
+                }
+              >
+                <CloseIcon size={12} />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Mode 2: Local FTS5 Search Dropdown */}
+      {mode === "search" && (
+        <div
+          className="cd-dock-sheet"
+          role="region"
+          aria-label="本地 FTS5 检索结果"
+        >
+          {!searchQuery.trim() ? (
+            <p className="cd-hint" style={{ margin: 0 }}>
+              支持离线全文检索人物、别名、交流、双向承诺与 Markdown 文档（含 2 字中文短词）。
+            </p>
+          ) : flatVisibleHits.length === 0 ? (
+            <div style={{ padding: "6px 4px" }}>
+              <p style={{ margin: 0, fontWeight: 580, fontSize: 13.5 }}>
+                未找到与「{searchQuery.trim()}」相关的本地记录
+              </p>
+              <p className="cd-hint" style={{ margin: "4px 0 0" }}>
+                试试人物别名、项目名称或更短的关键词
+              </p>
+            </div>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              {(
+                [
+                  ["entity", "人物与别名", groupedHits.entity],
+                  ["document", "文档", groupedHits.document],
+                  ["exchange", "交流记录", groupedHits.exchange],
+                  ["commitment", "双向承诺", groupedHits.commitment],
+                ] as const
+              ).map(([groupKey, groupTitle, items]) =>
+                items.length === 0 ? null : (
+                  <div key={groupKey}>
+                    <div className="cd-search-group-title">{groupTitle}</div>
+                    {items.map((hit) => {
+                      const flatIdx = flatVisibleHits.indexOf(hit);
+                      return (
+                        <button
+                          key={`${hit.ref.kind}-${hit.ref.id}`}
+                          type="button"
+                          className={`cd-search-hit ${
+                            flatIdx === searchActiveIdx ? "is-active" : ""
+                          }`}
+                          onMouseEnter={() => setSearchActiveIdx(flatIdx)}
+                          onClick={() => void handleNavigateHit(hit)}
+                        >
+                          <span
+                            style={{
+                              fontSize: 13.5,
+                              fontWeight: 580,
+                              color: "var(--cd-text)",
+                            }}
+                          >
+                            {hit.title || hit.ref.id}
+                          </span>
+                          {hit.snippet && (
+                            <span
+                              style={{
+                                fontSize: 12,
+                                color: "var(--cd-text-muted)",
+                              }}
+                            >
+                              {hit.snippet}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ),
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Offline / Missing Node / Missing Key Graceful Guide */}
+      {mode === "agent" && offlineGuideOpen && (
+        <div className="cd-dock-sheet" role="status">
+          <div className="cd-island-header">
+            <strong style={{ fontSize: 15 }}>
+              {!nodeReady
+                ? "启用 Personal Agent 需要 Node.js 运行时"
+                : "配置个人模型 API 后即可使用 Personal Agent"}
+            </strong>
+            <button
+              type="button"
+              className="cd-icon-btn"
+              aria-label="关闭引导"
+              onClick={() => setOfflineGuideOpen(false)}
+            >
+              <CloseIcon size={14} />
+            </button>
+          </div>
+          <p
+            style={{
+              margin: 0,
+              fontSize: 13.5,
+              color: "var(--cd-text-secondary)",
+            }}
+          >
+            {!nodeReady
+              ? "本地组织档案、Markdown 文档与全文检索可继续离线使用。"
+              : "密钥仅加密存于本机安全存储，本地读写与检索不受影响。"}
+          </p>
+          <div className="cd-actions">
+            <button
+              type="button"
+              className="cd-btn cd-btn--primary cd-btn--sm"
+              onClick={() => {
+                setOfflineGuideOpen(false);
+                onNavigate(
+                  "system",
+                  !nodeReady ? "system-node" : "system-model",
+                );
+              }}
+            >
+              {!nodeReady ? "一键安装 Node.js" : "配置模型 API"}
+            </button>
+            <button
+              type="button"
+              className="cd-btn cd-btn--sm"
+              onClick={() => {
+                setOfflineGuideOpen(false);
+                setMode("search");
+                window.requestAnimationFrame(() => inputRef.current?.focus());
+              }}
+            >
+              切换到本地搜索 (⌘K)
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Network error inline card */}
+      {mode === "agent" && networkError && (
+        <div className="cd-dock-sheet" role="alert">
+          <div className="cd-notice cd-notice--error">
+            <span>{networkError}</span>
+          </div>
+          <div className="cd-actions">
+            <button
+              type="button"
+              className="cd-btn cd-btn--primary cd-btn--sm"
+              onClick={() => {
+                setNetworkError("");
+                void runAgentGeneration(
+                  contextSnapshot?.ref.kind === "entity"
+                    ? "meeting_brief"
+                    : "extract",
+                );
+              }}
+            >
+              重试
+            </button>
+            <button
+              type="button"
+              className="cd-btn cd-btn--sm"
+              onClick={() => {
+                setNetworkError("");
+                onNavigate("system", "system-model");
+              }}
+            >
+              检查模型配置
+            </button>
+            <button
+              type="button"
+              className="cd-btn cd-btn--ghost cd-btn--sm"
+              onClick={() => setNetworkError("")}
+            >
+              关闭
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Scene E: Meeting Briefing Card (#23 + #24) */}
+      {mode === "agent" && proposals.length > 0 && isBriefingSheet && (
+        <div className="cd-dock-sheet" role="region" aria-label="会前准备简报">
+          {proposals.map((p) => {
+            const docDraft = getDraftContent(p).document;
+            const sections = parseBriefingSections(docDraft?.markdown ?? "");
+            const conflictMsg = conflictMap[p.id];
+            const accepted = p.state === "accepted";
+
+            return (
+              <div
+                key={p.id}
+                style={{ display: "flex", flexDirection: "column", gap: 12 }}
+              >
+                <div className="cd-island-header">
+                  <div>
+                    <strong style={{ fontSize: 15 }}>
+                      {docDraft?.title ||
+                        `会前准备简报 · ${contextSnapshot?.label ?? ""}`}
+                    </strong>
+                    <div className="cd-hint">
+                      综合近期交流、双向承诺与关联文档生成
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="cd-icon-btn"
+                    aria-label="关闭简报"
+                    onClick={() => {
+                      setProposals([]);
+                      setActiveRun(null);
+                    }}
+                  >
+                    <CloseIcon size={14} />
+                  </button>
+                </div>
+
+                {sections.map((sec, idx) => {
+                  const isOpen = expandedBriefSec[idx] ?? idx < 2;
+                  return (
+                    <div
+                      key={`${sec.title}-${idx}`}
+                      className="cd-tint-box cd-stagger-item"
+                    >
+                      <button
+                        type="button"
+                        style={{
+                          width: "100%",
+                          border: 0,
+                          background: "transparent",
+                          padding: 0,
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                          cursor: "pointer",
+                          textAlign: "left",
+                        }}
+                        onClick={() =>
+                          setExpandedBriefSec((prev) => ({
+                            ...prev,
+                            [idx]: !isOpen,
+                          }))
+                        }
+                      >
+                        <strong style={{ fontSize: 13.5 }}>{sec.title}</strong>
+                        <span className="cd-hint">
+                          {isOpen ? "收起" : "展开详情"}
+                        </span>
+                      </button>
+                      <div
+                        className={`cd-expand ${isOpen ? "cd-expand--open" : ""}`}
+                      >
+                        <div className="cd-expand-inner">
+                          <div className="cd-expand-content">
+                            <p
+                              style={{
+                                margin: "8px 0 0",
+                                fontSize: 13.5,
+                                whiteSpace: "pre-wrap",
+                                color: "var(--cd-text-secondary)",
+                              }}
+                            >
+                              {sec.body}
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+
+                {conflictMsg && (
+                  <div
+                    className="cd-notice cd-notice--warn is-shaking"
+                    role="alert"
+                  >
+                    <span>{conflictMsg}</span>
+                    <button
+                      type="button"
+                      className="cd-btn cd-btn--sm"
+                      onClick={() => void runAgentGeneration("meeting_brief")}
+                    >
+                      基于最新版重新提取
+                    </button>
+                  </div>
+                )}
+
+                <div className="cd-actions">
+                  {accepted ? (
+                    <>
+                      <span className="cd-badge cd-badge--ok">已存为文档</span>
+                      {p.result.id && (
+                        <button
+                          type="button"
+                          className="cd-btn cd-btn--primary cd-btn--sm"
+                          onClick={() => {
+                            setProposals([]);
+                            onNavigate("documents", {
+                              params: { doc: p.result.id },
+                            });
+                          }}
+                        >
+                          打开文档
+                        </button>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        className="cd-btn cd-btn--primary cd-btn--sm"
+                        disabled={decidingId === p.id}
+                        onClick={() => void handleDecide(p, "accept")}
+                      >
+                        {decidingId === p.id
+                          ? "正在保存…"
+                          : "一键保存为 Markdown 文档"}
+                      </button>
+                      <button
+                        type="button"
+                        className="cd-btn cd-btn--ghost cd-btn--sm"
+                        disabled={decidingId === p.id}
+                        onClick={() => void handleDecide(p, "reject")}
+                      >
+                        放弃简报
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Scene A: Editable / Accept / Reject Proposals (#17 + #18 + #23 + CAS) */}
+      {mode === "agent" && proposals.length > 0 && !isBriefingSheet && (
+        <div
+          className="cd-dock-sheet"
+          role="region"
+          aria-label="待确认变更提案"
+        >
+          <div className="cd-island-header">
+            <div>
+              <strong style={{ fontSize: 15 }}>
+                待确认变更提案（{proposals.length} 条 · 尚未写入数据库）
+              </strong>
+              {contextSnapshot?.label && (
+                <div className="cd-hint">
+                  来源：{contextSnapshot.label} · rev{" "}
+                  {contextSnapshot.ref.revision}
+                </div>
+              )}
+            </div>
+            <div className="cd-actions" style={{ gap: 6 }}>
+              {pendingCount > 0 && (
+                <button
+                  type="button"
+                  className="cd-btn cd-btn--ghost cd-btn--sm"
+                  onClick={() => void handleRejectAll()}
+                >
+                  全部拒绝
+                </button>
+              )}
+              <button
+                type="button"
+                className="cd-icon-btn"
+                aria-label="关闭提案面板"
+                onClick={() => {
+                  setProposals([]);
+                  setActiveRun(null);
+                }}
+              >
+                <CloseIcon size={14} />
+              </button>
+            </div>
+          </div>
+
+          {proposals.map((p) => {
+            const content = getDraftContent(p);
+            const conflictMsg = conflictMap[p.id];
+            const isAccepted = p.state === "accepted";
+            const isRejected = p.state === "rejected";
+            const isPending = p.state === "pending";
+
+            const claim = content.claim;
+            const comm = content.commitment;
+            const quote =
+              claim?.evidence?.[0]?.quote || comm?.evidence?.quote || "";
+            const evSource =
+              claim?.evidence?.[0]?.source || comm?.evidence?.source;
+            const evStart =
+              claim?.evidence?.[0]?.startByte ?? comm?.evidence?.startByte ?? 0;
+            const evEnd =
+              claim?.evidence?.[0]?.endByte ?? comm?.evidence?.endByte ?? 0;
+
+            return (
+              <article
+                key={p.id}
+                className={`cd-proposal-card cd-stagger-item ${
+                  conflictMsg
+                    ? "cd-proposal-card--conflict is-shaking"
+                    : isAccepted
+                      ? "cd-proposal-card--accepted"
+                      : isRejected
+                        ? "cd-proposal-card--rejected"
+                        : ""
+                }`}
+              >
+                <div className="cd-claim-row-top">
+                  <div className="cd-claim-semantic">
+                    <span className="cd-badge cd-badge--accent">
+                      {claim
+                        ? labelPredicate(claim.predicate)
+                        : comm
+                          ? `${entityMap.get(comm.promisorId)?.name ?? comm.promisorId} → ${entityMap.get(comm.promiseeId)?.name ?? comm.promiseeId}`
+                          : p.kind}
+                    </span>
+
+                    {/* #17 Feedforward dashed assumption chips */}
+                    {claim && (
+                      <button
+                        type="button"
+                        className="cd-feedforward-chip"
+                        disabled={!isPending}
+                        title="点击切换信息层级"
+                        onClick={() => {
+                          const order = [
+                            "fact",
+                            "observation",
+                            "inference",
+                            "hypothesis",
+                          ];
+                          const next =
+                            order[
+                              (order.indexOf(claim.layer) + 1) % order.length
+                            ];
+                          updateProposalDraft(p, (cur) => ({
+                            ...cur,
+                            claim: cur.claim
+                              ? { ...cur.claim, layer: next }
+                              : null,
+                          }));
+                        }}
+                      >
+                        层级：{labelClaimLayer(claim.layer)}
+                      </button>
+                    )}
+
+                    {comm && (
+                      <button
+                        type="button"
+                        className="cd-feedforward-chip"
+                        disabled={!isPending}
+                        title="点击切换正式约定 / 口头待定"
+                        onClick={() => {
+                          const next =
+                            comm.status === "agreed" ? "tentative" : "agreed";
+                          updateProposalDraft(p, (cur) => ({
+                            ...cur,
+                            commitment: cur.commitment
+                              ? { ...cur.commitment, status: next }
+                              : null,
+                          }));
+                        }}
+                      >
+                        确定性：{labelCommitmentStatus(comm.status)}
+                      </button>
+                    )}
+                  </div>
+
+                  {isAccepted && (
+                    <span className="cd-badge cd-badge--ok">已写入</span>
+                  )}
+                  {isRejected && (
+                    <span className="cd-badge cd-badge--strike">已拒绝</span>
+                  )}
+                </div>
+
+                {/* Editable body/value */}
+                {comm && (
+                  <input
+                    type="text"
+                    aria-label="编辑提案承诺内容"
+                    className="cd-recessed-input"
+                    value={comm.body}
+                    disabled={!isPending}
+                    onChange={(e) =>
+                      updateProposalDraft(p, (cur) => ({
+                        ...cur,
+                        commitment: cur.commitment
+                          ? { ...cur.commitment, body: e.target.value }
+                          : null,
+                      }))
+                    }
+                  />
+                )}
+
+                {claim && claim.value && (
+                  <input
+                    type="text"
+                    aria-label="编辑提案声明内容"
+                    className="cd-recessed-input"
+                    value={claim.value}
+                    disabled={!isPending}
+                    onChange={(e) =>
+                      updateProposalDraft(p, (cur) => ({
+                        ...cur,
+                        claim: cur.claim
+                          ? { ...cur.claim, value: e.target.value }
+                          : null,
+                      }))
+                    }
+                  />
+                )}
+
+                {quote && (
+                  <div className="cd-evidence-quote">
+                    <span>原文证据：「{quote}」</span>
+                    {evSource?.id && (
+                      <div>
+                        <button
+                          type="button"
+                          className="cd-btn cd-btn--ghost cd-btn--sm"
+                          onClick={() =>
+                            onLocateSource(
+                              evSource.kind,
+                              evSource.id,
+                              evStart,
+                              evEnd,
+                            )
+                          }
+                        >
+                          定位原文
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {conflictMsg && (
+                  <div
+                    style={{
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 8,
+                    }}
+                    role="alert"
+                  >
+                    <span
+                      style={{
+                        fontSize: 13,
+                        color: "var(--cd-warn-text)",
+                        fontWeight: 560,
+                      }}
+                    >
+                      {conflictMsg}
+                    </span>
+                    <div className="cd-actions" style={{ gap: 6 }}>
+                      <button
+                        type="button"
+                        className="cd-btn cd-btn--sm"
+                        onClick={() => void runAgentGeneration("extract")}
+                      >
+                        基于最新版重新提取
+                      </button>
+                      {evSource?.id && (
+                        <button
+                          type="button"
+                          className="cd-btn cd-btn--ghost cd-btn--sm"
+                          onClick={() =>
+                            onLocateSource(evSource.kind, evSource.id)
+                          }
+                        >
+                          查看最新记录
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="cd-btn cd-btn--ghost cd-btn--sm"
+                        onClick={() => void handleDecide(p, "reject")}
+                      >
+                        放弃该条
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {isPending && !conflictMsg && (
+                  <div className="cd-actions" style={{ gap: 6 }}>
+                    <button
+                      type="button"
+                      className="cd-btn cd-btn--primary cd-btn--sm"
+                      disabled={decidingId === p.id}
+                      onClick={() => void handleDecide(p, "accept")}
+                    >
+                      {decidingId === p.id ? "写入中…" : "接受并写入"}
+                    </button>
+                    <button
+                      type="button"
+                      className="cd-btn cd-btn--ghost cd-btn--sm"
+                      disabled={decidingId === p.id}
+                      onClick={() => void handleDecide(p, "reject")}
+                    >
+                      拒绝
+                    </button>
+                  </div>
+                )}
+              </article>
+            );
+          })}
+
+          {pendingCount > 1 && (
+            <div className="cd-actions">
+              <button
+                type="button"
+                className="cd-btn cd-btn--primary cd-btn--sm"
+                onClick={() => void handleAcceptAll()}
+              >
+                确认全部未处理 ({pendingCount})
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Floating Bottom Bar (#21 Agent <-> FTS5 Search In-Place Morph) */}
+      <div className="cd-dock-bar">
+        {mode === "agent" ? (
+          <>
+            <span
+              className="cd-dock-context-pill"
+              title="已同步当前页面结构化上下文（非截图）"
+            >
+              {contextPillText}
+            </span>
+
+            <input
+              ref={inputRef}
+              type="text"
+              aria-label="Personal Agent 指令输入"
+              className="cd-dock-input"
+              value={inputText}
+              onChange={(e) => setInputText(e.target.value)}
+              onFocus={() => {
+                if (!isAgentReady && !inputText) {
+                  setOfflineGuideOpen(true);
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  handleSubmitAgent();
+                }
+              }}
+              placeholder={
+                isAgentReady
+                  ? "描述刚结束的交流，或向 Personal Agent 提问…"
+                  : "离线模式 · 按 ⌘K 搜索本地记录，或点击配置 Agent"
+              }
+            />
+
+            {!inputText && quickChip && (
+              <button
+                type="button"
+                className="cd-dock-quick-chip"
+                onClick={() => void runAgentGeneration(quickChip.kind)}
+              >
+                {quickChip.label}
+              </button>
+            )}
+
+            <button
+              type="button"
+              className="cd-dock-search-btn"
+              aria-label="本地检索 (⌘K)"
+              title="本地检索 (⌘K)"
+              onClick={() => {
+                setMode("search");
+                setOfflineGuideOpen(false);
+                window.requestAnimationFrame(() => inputRef.current?.focus());
+              }}
+            >
+              <SearchIcon size={15} />
+            </button>
+
+            <button
+              type="button"
+              className="cd-dock-send-btn"
+              aria-label="发送指令"
+              disabled={!inputText.trim()}
+              onClick={handleSubmitAgent}
+            >
+              <SendIcon size={15} />
+            </button>
+          </>
+        ) : (
+          <>
+            <SearchIcon
+              size={16}
+              style={{ marginLeft: 6, color: "var(--cd-accent)" }}
+            />
+            <input
+              ref={inputRef}
+              type="search"
+              aria-label="本地 FTS5 全文搜索"
+              className="cd-dock-input"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "ArrowDown" && flatVisibleHits.length > 0) {
+                  e.preventDefault();
+                  setSearchActiveIdx((i) => (i + 1) % flatVisibleHits.length);
+                } else if (e.key === "ArrowUp" && flatVisibleHits.length > 0) {
+                  e.preventDefault();
+                  setSearchActiveIdx(
+                    (i) =>
+                      (i - 1 + flatVisibleHits.length) % flatVisibleHits.length,
+                  );
+                } else if (e.key === "Enter" && flatVisibleHits.length > 0) {
+                  e.preventDefault();
+                  void handleNavigateHit(
+                    flatVisibleHits[searchActiveIdx] ?? flatVisibleHits[0],
+                  );
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  setMode("agent");
+                  setSearchQuery("");
+                }
+              }}
+              placeholder="搜索人物、别名、交流、承诺与文档（支持 2 字中文短词）…"
+              autoFocus
+            />
+            <button
+              type="button"
+              className="cd-dock-search-btn"
+              aria-label="关闭本地检索 (Esc)"
+              title="关闭本地检索 (Esc)"
+              onClick={() => {
+                setMode("agent");
+                setSearchQuery("");
+              }}
+            >
+              <CloseIcon size={15} />
+            </button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Status } from "../bindings/github.com/iiishop/CoDesk/internal/desktop/models";
 import type { DesktopClient } from "./services/desktopClient";
+import { createMockWorkspaceClient } from "./test/mockWorkspaceClient";
 import { App } from "./App";
 
 function createStatus(overrides: Partial<Status> = {}): Status {
@@ -59,33 +60,40 @@ describe("CoDesk v0.1 Workspace First shell", () => {
   it("boots offline without Node.js, calls MarkReady once, and navigates shell routes", async () => {
     const user = userEvent.setup();
     const { client } = createMockClient(createStatus());
+    const { client: wsClient } = createMockWorkspaceClient();
 
-    render(<App client={client} activePollMs={60_000} idlePollMs={60_000} />);
+    render(
+      <App
+        client={client}
+        workspaceClient={wsClient}
+        activePollMs={60_000}
+        idlePollMs={60_000}
+      />,
+    );
 
     expect(
-      await screen.findByRole("heading", { name: "本地工作空间已就绪" }),
+      await screen.findByRole("heading", { name: "今日工作台" }),
     ).toBeInTheDocument();
     expect(client.markReady).toHaveBeenCalledTimes(1);
     expect(screen.getAllByText(/v0\.1\.0/).length).toBeGreaterThanOrEqual(2);
-    expect(screen.getAllByText(/macOS \/ arm64/).length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText(/macOS \/ arm64/)).toBeInTheDocument();
     expect(screen.getByText("SQLite · FTS5 正常")).toBeInTheDocument();
-    // No duplicate top banner on workspace route
-    expect(
-      screen.queryByText(/本地存储与工作台可继续离线使用/),
-    ).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("link", { name: /共享空间/ }));
     expect(
       screen.getByRole("heading", { name: "共享空间", level: 2 }),
     ).toBeInTheDocument();
-    expect(
-      screen.getByText(/本地存储与工作台可继续离线使用/),
-    ).toBeInTheDocument();
 
     await user.click(screen.getByRole("link", { name: /组织与记忆/ }));
     expect(
-      screen.getByRole("heading", { name: "组织与记忆", level: 2 }),
+      await screen.findByRole("heading", { name: "还没有组织与人物档案", level: 2 }),
     ).toBeInTheDocument();
+
+    await user.click(screen.getByRole("link", { name: /^文档/ }));
+    expect(
+      await screen.findByRole("heading", { name: "文档库还是空的", level: 2 }),
+    ).toBeInTheDocument();
+
     expect(screen.queryByRole("link", { name: /深度研究/ })).not.toBeInTheDocument();
   });
 
@@ -217,7 +225,9 @@ describe("CoDesk v0.1 Workspace First shell", () => {
 
     await user.click(screen.getByRole("button", { name: "检测心跳并重连" }));
     expect(client.refreshNode).toHaveBeenCalledTimes(1);
-    expect(await screen.findByText("Pi：在线")).toBeInTheDocument();
+    expect(
+      (await screen.findAllByText("在线（心跳正常）")).length,
+    ).toBeGreaterThanOrEqual(1);
   });
 
   it("walks the full in-app update state machine, inline confirm card (Escape & confirm), and preview toggle", async () => {

@@ -1,26 +1,61 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import type {
+  ContextSnapshot,
+  Entity,
+  ModelStatus,
+  Ref,
+} from "../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { BrandGlyph } from "./components/Icons";
+import {
+  PersonalAgentDock,
+  type AgentTriggerRequest,
+} from "./components/PersonalAgentDock";
 import { ShellLayout } from "./components/ShellLayout";
 import { ToastStack, type ToastMessage } from "./components/ToastStack";
 import type { DesktopClient } from "./services/desktopClient";
+import {
+  emptyRef,
+  wailsWorkspaceClient,
+  type WorkspaceClient,
+} from "./services/workspaceClient";
 import { useHashRoute } from "./state/router";
 import { useDesktopStatus } from "./state/useDesktopStatus";
 import { CanvasPlaceholderView } from "./views/CanvasPlaceholderView";
-import { OrganizationPlaceholderView } from "./views/OrganizationPlaceholderView";
+import { DocumentsView } from "./views/DocumentsView";
+import { OrganizationView } from "./views/OrganizationView";
+import type { ExchangeAnchorHighlight } from "./views/organization/ExchangesPanel";
 import { SystemView } from "./views/SystemView";
 import { WorkspaceView } from "./views/WorkspaceView";
 
 export interface AppProps {
   client?: DesktopClient;
+  workspaceClient?: WorkspaceClient;
   activePollMs?: number;
   idlePollMs?: number;
 }
 
-export function App({ client, activePollMs, idlePollMs }: AppProps) {
-  const { route, navigate } = useHashRoute();
+export function App({
+  client,
+  workspaceClient = wailsWorkspaceClient,
+  activePollMs,
+  idlePollMs,
+}: AppProps) {
+  const { route, params, navigate } = useHashRoute();
   const controller = useDesktopStatus({ client, activePollMs, idlePollMs });
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const [modelStatus, setModelStatus] = useState<ModelStatus | null>(null);
+  const [contextSnapshot, setContextSnapshot] =
+    useState<ContextSnapshot | null>(null);
+  const [allEntities, setAllEntities] = useState<Entity[]>([]);
+  const [refreshTick, setRefreshTick] = useState(0);
+  const [agentTrigger, setAgentTrigger] = useState<AgentTriggerRequest | null>(
+    null,
+  );
+  const [externalAnchor, setExternalAnchor] =
+    useState<ExchangeAnchorHighlight | null>(null);
+
+  const syncSeqRef = useRef(0);
   const prevStateRef = useRef<{
     nodePhase: string;
     piState: string;
@@ -36,6 +71,54 @@ export function App({ client, activePollMs, idlePollMs }: AppProps) {
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((item) => item.id !== id));
   }, []);
+
+  const triggerRefresh = useCallback(() => {
+    setRefreshTick((n) => n + 1);
+  }, []);
+
+  // Load model config & entities list for dock/topbar
+  useEffect(() => {
+    if (!controller.status) return;
+    let active = true;
+    workspaceClient
+      .getModelConfig()
+      .then((ms) => {
+        if (active) setModelStatus(ms);
+      })
+      .catch(() => undefined);
+    workspaceClient
+      .listEntities("")
+      .then((ents) => {
+        if (active) setAllEntities(ents);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [controller.status, workspaceClient, refreshTick]);
+
+  // Serialized UI Context Bridge v1 synchronization (latest view wins)
+  const syncPageContext = useCallback(
+    (ref: Ref) => {
+      const seq = ++syncSeqRef.current;
+      workspaceClient
+        .syncContext({ schemaVersion: 1, ref })
+        .then((snap) => {
+          if (seq === syncSeqRef.current) {
+            setContextSnapshot(snap);
+          }
+        })
+        .catch(() => undefined);
+    },
+    [workspaceClient],
+  );
+
+  // Clear page context when leaving detail business views
+  useEffect(() => {
+    if (route === "workspace" || route === "canvas" || route === "system") {
+      syncPageContext(emptyRef());
+    }
+  }, [route, syncPageContext]);
 
   useEffect(() => {
     const { status, actionError } = controller;
@@ -138,6 +221,34 @@ export function App({ client, activePollMs, idlePollMs }: AppProps) {
     );
   }
 
+  const showDock =
+    route === "workspace" || route === "organization" || route === "documents";
+  const canRunAgent =
+    controller.status.node.state === "ready" &&
+    Boolean(modelStatus?.hasKey) &&
+    modelStatus?.state === "ready";
+
+  const handleLocateSource = (
+    sourceKind: string,
+    sourceId: string,
+    startByte = 0,
+    endByte = 0,
+  ) => {
+    if (sourceKind === "exchange") {
+      setExternalAnchor({
+        exchangeId: sourceId,
+        startByte,
+        endByte,
+        nonce: Date.now(),
+      });
+      navigate("organization", {
+        params: { tab: "exchanges", exchange: sourceId },
+      });
+    } else if (sourceKind === "document") {
+      navigate("documents", { params: { doc: sourceId } });
+    }
+  };
+
   return (
     <ErrorBoundary>
       <ShellLayout
@@ -145,19 +256,90 @@ export function App({ client, activePollMs, idlePollMs }: AppProps) {
         onNavigate={navigate}
         status={controller.status}
         viewModel={controller.viewModel}
+        modelStatus={modelStatus}
+        bottomDock={
+          showDock ? (
+            <PersonalAgentDock
+              workspace={workspaceClient}
+              status={controller.status}
+              modelStatus={modelStatus}
+              contextSnapshot={contextSnapshot}
+              entities={allEntities}
+              externalTrigger={agentTrigger}
+              onNavigate={navigate}
+              onLocateSource={handleLocateSource}
+              onMutated={triggerRefresh}
+              onToast={pushToast}
+            />
+          ) : undefined
+        }
       >
         {route === "workspace" ? (
           <WorkspaceView
             status={controller.status}
             viewModel={controller.viewModel}
+            modelStatus={modelStatus}
+            workspace={workspaceClient}
+            refreshTick={refreshTick}
             onNavigate={navigate}
+          />
+        ) : route === "organization" ? (
+          <OrganizationView
+            workspace={workspaceClient}
+            params={params}
+            refreshTick={refreshTick}
+            canRunAgent={canRunAgent}
+            externalAnchor={externalAnchor}
+            onContextChange={syncPageContext}
+            onTriggerBriefing={(entity) => {
+              syncPageContext(entity.ref);
+              setAgentTrigger({
+                kind: "meeting_brief",
+                label: entity.name,
+                nonce: Date.now(),
+              });
+            }}
+            onTriggerExtract={(exchange) => {
+              syncPageContext(exchange.ref);
+              setAgentTrigger({
+                kind: "extract",
+                label: exchange.title,
+                nonce: Date.now(),
+              });
+            }}
+            onNavigate={navigate}
+            onMutated={triggerRefresh}
+            onToast={pushToast}
+          />
+        ) : route === "documents" ? (
+          <DocumentsView
+            workspace={workspaceClient}
+            params={params}
+            refreshTick={refreshTick}
+            canRunAgent={canRunAgent}
+            onContextChange={syncPageContext}
+            onTriggerExtract={(doc) => {
+              syncPageContext(doc.ref);
+              setAgentTrigger({
+                kind: "extract",
+                label: doc.title,
+                nonce: Date.now(),
+              });
+            }}
+            onNavigate={navigate}
+            onMutated={triggerRefresh}
+            onToast={pushToast}
           />
         ) : route === "canvas" ? (
           <CanvasPlaceholderView onNavigate={navigate} />
-        ) : route === "organization" ? (
-          <OrganizationPlaceholderView onNavigate={navigate} />
         ) : (
-          <SystemView controller={controller} />
+          <SystemView
+            controller={controller}
+            workspace={workspaceClient}
+            modelStatus={modelStatus}
+            onModelStatusChange={setModelStatus}
+            onToast={pushToast}
+          />
         )}
       </ShellLayout>
       <ToastStack toasts={toasts} onDismiss={dismissToast} />

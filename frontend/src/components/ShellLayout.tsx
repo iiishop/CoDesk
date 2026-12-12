@@ -1,24 +1,33 @@
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { Status } from "../../bindings/github.com/iiishop/CoDesk/internal/desktop/models";
+import type { ModelStatus } from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
 import { labelPlatform, type RuntimeViewModel } from "../state/formatters";
 import {
   APP_ROUTES,
   type AppRoute,
+  type NavigateOptions,
   type SystemSectionId,
 } from "../state/router";
 import {
   BrandGlyph,
   CanvasIcon,
+  DocumentIcon,
   OrganizationIcon,
+  SidebarToggleIcon,
   SystemIcon,
   WorkspaceIcon,
 } from "./Icons";
 
 interface ShellLayoutProps {
   route: AppRoute;
-  onNavigate: (next: AppRoute, sectionId?: SystemSectionId) => void;
+  onNavigate: (
+    next: AppRoute,
+    options?: NavigateOptions | SystemSectionId,
+  ) => void;
   status: Status;
   viewModel: RuntimeViewModel;
+  modelStatus: ModelStatus | null;
+  bottomDock?: ReactNode;
   children: ReactNode;
 }
 
@@ -26,10 +35,12 @@ function renderRouteIcon(id: AppRoute) {
   switch (id) {
     case "workspace":
       return <WorkspaceIcon />;
-    case "canvas":
-      return <CanvasIcon />;
     case "organization":
       return <OrganizationIcon />;
+    case "documents":
+      return <DocumentIcon />;
+    case "canvas":
+      return <CanvasIcon />;
     case "system":
       return <SystemIcon />;
   }
@@ -42,17 +53,20 @@ function pillNodeLabel(status: Status): string {
   return "未安装";
 }
 
-function pillPiLabel(state: string): string {
-  switch (state) {
-    case "ready":
-      return "在线";
-    case "starting":
-      return "启动中";
-    case "failed":
-      return "异常";
-    default:
-      return "离线";
+function pillModelMeta(
+  modelStatus: ModelStatus | null,
+  status: Status,
+): { label: string; tone: "ok" | "warn" | "error" | "neutral" } {
+  if (!modelStatus || !modelStatus.hasKey) {
+    return { label: "未配置", tone: "warn" };
   }
+  if (status.piState === "failed") {
+    return { label: "异常", tone: "error" };
+  }
+  if (modelStatus.state === "ready") {
+    return { label: "已连通", tone: "ok" };
+  }
+  return { label: "未配置", tone: "warn" };
 }
 
 function pillUpdateLabel(phase: string): string | null {
@@ -77,18 +91,45 @@ export function ShellLayout({
   onNavigate,
   status,
   viewModel,
+  modelStatus,
+  bottomDock,
   children,
 }: ShellLayoutProps) {
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "b") {
+        const target = event.target as HTMLElement | null;
+        if (
+          target &&
+          (target.tagName === "INPUT" ||
+            target.tagName === "TEXTAREA" ||
+            target.isContentEditable)
+        ) {
+          return;
+        }
+        event.preventDefault();
+        setSidebarCollapsed((prev) => !prev);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
   const activeIndex = Math.max(
     0,
     APP_ROUTES.findIndex((item) => item.id === route),
   );
   const currentMeta = APP_ROUTES[activeIndex] ?? APP_ROUTES[0];
   const updatePill = pillUpdateLabel(status.update.phase);
+  const modelPill = pillModelMeta(modelStatus, status);
+  const isFluidRoute = route === "organization" || route === "documents";
 
   const systemDotTone = !viewModel.storageHealthy
     ? "error"
     : viewModel.isDegradedWithoutNode ||
+        !modelStatus?.hasKey ||
         status.update.phase === "available" ||
         status.update.phase === "ready"
       ? "warn"
@@ -118,7 +159,10 @@ export function ShellLayout({
         跳至主内容
       </a>
 
-      <aside className="cd-sidebar" aria-label="工作空间导航">
+      <aside
+        className={`cd-sidebar ${sidebarCollapsed ? "cd-sidebar--collapsed" : ""}`}
+        aria-label="工作空间导航"
+      >
         <div className="cd-brand">
           <div className="cd-brand-left">
             <span className="cd-brand-mark" aria-hidden="true">
@@ -128,9 +172,15 @@ export function ShellLayout({
               CoDesk
             </span>
           </div>
-          <span className="cd-brand-version" translate="no">
-            v{status.version}
-          </span>
+          <button
+            type="button"
+            className="cd-icon-btn cd-sidebar-toggle"
+            aria-label={sidebarCollapsed ? "展开导航栏 (⌘B)" : "收起导航栏 (⌘B)"}
+            title={sidebarCollapsed ? "展开导航栏 (⌘B)" : "收起导航栏 (⌘B)"}
+            onClick={() => setSidebarCollapsed((prev) => !prev)}
+          >
+            <SidebarToggleIcon size={15} />
+          </button>
         </div>
 
         <nav className="cd-nav" aria-label="主导航">
@@ -163,17 +213,21 @@ export function ShellLayout({
         </nav>
 
         <div className="cd-sidebar-footer" translate="no">
-          {labelPlatform(status.os, status.architecture)}
+          <span>v{status.version}</span>
+          <span> · </span>
+          <span>{labelPlatform(status.os, status.architecture)}</span>
         </div>
       </aside>
 
       <div className="cd-main-column">
-        <header className="cd-topbar">
+        <header
+          className={`cd-topbar ${isFluidRoute ? "cd-topbar--fluid" : ""}`}
+        >
           <h1 className="cd-topbar-title">{currentMeta.label}</h1>
 
           <div className="cd-status-strip" aria-label="系统状态摘要">
             <a
-              href="#/system"
+              href="#/system#system-storage"
               className="cd-status-pill"
               onClick={(event) =>
                 handleLinkClick(event, "system", "system-storage")
@@ -187,7 +241,7 @@ export function ShellLayout({
             </a>
 
             <a
-              href="#/system"
+              href="#/system#system-node"
               className="cd-status-pill"
               onClick={(event) =>
                 handleLinkClick(event, "system", "system-node")
@@ -205,22 +259,22 @@ export function ShellLayout({
             </a>
 
             <a
-              href="#/system"
+              href="#/system#system-model"
               className="cd-status-pill"
-              onClick={(event) => handleLinkClick(event, "system", "system-pi")}
+              onClick={(event) =>
+                handleLinkClick(event, "system", "system-model")
+              }
             >
               <span
-                className={`cd-dot cd-dot--${viewModel.piTone} ${
-                  status.piState === "starting" ? "cd-dot--pulse" : ""
-                }`}
+                className={`cd-dot cd-dot--${modelPill.tone}`}
                 aria-hidden="true"
               />
-              <span>Pi：{pillPiLabel(status.piState)}</span>
+              <span>模型 API：{modelPill.label}</span>
             </a>
 
             {updatePill && (
               <a
-                href="#/system"
+                href="#/system#system-update"
                 className={`cd-status-pill ${
                   viewModel.updateTone === "warn"
                     ? "cd-status-pill--warn"
@@ -240,32 +294,23 @@ export function ShellLayout({
           </div>
         </header>
 
-        <main id="main-content" className="cd-scroll" tabIndex={-1}>
-          <div className="cd-container">
-            {viewModel.isDegradedWithoutNode &&
-              route !== "system" &&
-              route !== "workspace" && (
-              <div className="cd-notice cd-notice--warn" role="status">
-                <span>
-                  未检测到可用的
-                  Node.js，本地存储与工作台可继续离线使用；启用 Pi Agent
-                  需先配置运行时。
-                </span>
-                <a
-                  href="#/system"
-                  className="cd-btn cd-btn--sm"
-                  onClick={(event) =>
-                    handleLinkClick(event, "system", "system-node")
-                  }
-                >
-                  配置 Node.js
-                </a>
-              </div>
-            )}
-
+        <main
+          id="main-content"
+          className={`cd-scroll ${isFluidRoute ? "cd-scroll--fluid" : ""} ${
+            bottomDock ? "cd-scroll--with-dock" : ""
+          }`}
+          tabIndex={-1}
+        >
+          <div
+            className={
+              isFluidRoute ? "cd-container--fluid" : "cd-container cd-container--narrow"
+            }
+          >
             {children}
           </div>
         </main>
+
+        {bottomDock}
       </div>
     </div>
   );
