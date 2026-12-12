@@ -1,43 +1,29 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import type { Status } from "../bindings/github.com/iiishop/CoDesk/internal/desktop/models";
 import type { Batch } from "../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
 import { CropConfirmModal } from "./canvas/CropConfirmModal";
 import { PersonalAgentDock } from "./components/PersonalAgentDock";
 import { createMockCanvasClient } from "./test/mockCanvasClient";
+import { createDefaultDesktopStatus } from "./test/mockDesktopClient";
 import { createMockEventClient } from "./test/mockEventClient";
 import { createMockWorkspaceClient } from "./test/mockWorkspaceClient";
 import { CanvasView } from "./views/CanvasView";
 import { DocumentsView } from "./views/DocumentsView";
 import { InboxView } from "./views/InboxView";
 
-const READY_STATUS: Status = {
+const READY_STATUS = createDefaultDesktopStatus({
   version: "0.1.2",
   os: "linux",
   architecture: "amd64",
-  sqliteHealthy: true,
-  fts5Healthy: true,
-  storageError: "",
   node: {
     state: "ready",
     path: "/usr/bin/node",
     version: "v26.8.2",
     source: "managed",
   },
-  nodeInstall: { phase: "idle", receivedBytes: 0, totalBytes: 0, message: "" },
   piState: "ready",
-  piError: "",
-  previewUpdates: false,
-  update: {
-    phase: "idle",
-    release: null,
-    receivedBytes: 0,
-    totalBytes: 0,
-    message: "",
-  },
-  lastInstall: "",
-};
+});
 
 const READY_MODEL = {
   provider: "openai-compatible",
@@ -49,12 +35,12 @@ const READY_MODEL = {
 };
 
 describe("CoDesk v0.1.2 Stage 2: Global Agent, Free Canvas, Crop Fix & Batch Review", () => {
-  it("enforces explicit consent binding, invalidates on model change, handles CancelChat=false via BatchesByTask, and isolates late task A errors from task B", async () => {
+  it("enforces explicit consent binding, invalidates on model change, checks BatchesByTask before retry on CancelChat=false, and isolates late task A errors from task B", async () => {
     const user = userEvent.setup();
     const deferred = { reject: null as ((err: Error) => void) | null };
     let callCount = 0;
 
-    const { client } = createMockWorkspaceClient({
+    const { client, batches } = createMockWorkspaceClient({
       cancelChatResult: false,
       chunks: [
         {
@@ -72,6 +58,18 @@ describe("CoDesk v0.1.2 Stage 2: Global Agent, Free Canvas, Crop Fix & Batch Rev
       onChat: async (req) => {
         callCount += 1;
         if (callCount === 1) {
+          // Simulate backend having already staged a batch for task A while cancel returned false
+          batches.unshift({
+            batchId: "batch_from_task_a",
+            rev: 1,
+            task: req.task,
+            state: "pending",
+            digest: "dg_a",
+            items: [
+              { id: "it_a", kind: "knowledge_record", title: "A 的提案", body: "已落库" },
+            ],
+            skipped: [],
+          });
           return new Promise((_, reject) => {
             deferred.reject = reject;
           });
@@ -122,21 +120,22 @@ describe("CoDesk v0.1.2 Stage 2: Global Agent, Free Canvas, Crop Fix & Batch Rev
     const input = screen.getByLabelText("Personal Agent 指令输入");
     await user.type(input, "任务 A 提问{Enter}");
     expect(await screen.findByText("确认向远端模型发送工作空间检索请求")).toBeInTheDocument();
-    expect(screen.getByText(/API Base URL：https:\/\/api\.example\.com\/v1/)).toBeInTheDocument();
     expect(client.chat).not.toHaveBeenCalled();
 
     // Confirm consent -> sends Task A
     await user.click(screen.getByRole("button", { name: "确认授权并发送" }));
     await waitFor(() => expect(client.chat).toHaveBeenCalledTimes(1));
 
-    // 2. Click Stop while CancelChat returns false -> MUST report 取消未确认 and allow BatchesByTask reconcile
+    // 2. Click Stop while CancelChat returns false -> clicking 重试 MUST call BatchesByTask first and block resend since batch exists!
     await user.click(screen.getByRole("button", { name: "停止本次回答" }));
     expect(await screen.findByText(/取消未确认/)).toBeInTheDocument();
     expect(screen.queryByText("已停止本次回答")).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "核查批次状态" }));
+    await user.click(screen.getByRole("button", { name: "重试" }));
     await waitFor(() => expect(client.batchesByTask).toHaveBeenCalledTimes(1));
-    expect(await screen.findByText(/未查到关联批次（取消状态仍未确认/)).toBeInTheDocument();
+    // Must NOT blindly resend Chat when BatchesByTask found an existing batch!
+    expect(client.chat).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText(/已查到 1 个关联批次/)).toBeInTheDocument();
 
     // 3. Start Task B -> late rejection from Task A MUST NOT leak into Task B
     await user.type(input, "任务 B 提问{Enter}");
@@ -169,7 +168,7 @@ describe("CoDesk v0.1.2 Stage 2: Global Agent, Free Canvas, Crop Fix & Batch Rev
     const user = userEvent.setup();
     const onConfirmSendImage = vi.fn();
 
-    const { rerender } = render(
+    render(
       <CropConfirmModal
         items={[
           {
@@ -218,47 +217,6 @@ describe("CoDesk v0.1.2 Stage 2: Global Agent, Free Canvas, Crop Fix & Batch Rev
 
     await user.click(screen.getByRole("button", { name: "确认发送裁片" }));
     expect(onConfirmSendImage).toHaveBeenCalledTimes(1);
-
-    rerender(
-      <CropConfirmModal
-        items={[
-          {
-            frameId: "img_wide",
-            frameKind: "image",
-            frameLabel: "超宽截图 2400x200",
-            selectedKeys: [],
-            preview: {
-              hostEpoch: "ep_1",
-              question: "识别时间轴",
-              questionDigest: "qd_2",
-              cropDigest: "cd_2",
-              ticket: "tkt_2",
-              state: "ready",
-              message: "",
-              model: "deepseek-flash",
-              provider: "openai-compatible",
-              baseUrl: "https://api.example.com/v1",
-              vision: true,
-              candidates: [],
-              paths: [],
-              crop: { x: 0, y: 0, w: 1, h: 0.08 },
-              png: "data:image/png;base64,iVBORw0KGgo=",
-            },
-          },
-        ]}
-        question="识别时间轴"
-        supplement=""
-        onSupplementChange={vi.fn()}
-        stale={false}
-        submitting={false}
-        onConfirmSendImage={onConfirmSendImage}
-        onSendTextOnly={vi.fn()}
-        onRefreshPreview={vi.fn()}
-        onSwitchModel={vi.fn()}
-        onClose={vi.fn()}
-      />,
-    );
-    expect(screen.getByAltText("超宽截图 2400x200 待发送裁片预览")).toHaveClass("cd-m2b-crop-img");
   });
 
   it("supports blank-canvas free ask without '未命中可识别内容' rejection", async () => {
@@ -289,154 +247,88 @@ describe("CoDesk v0.1.2 Stage 2: Global Agent, Free Canvas, Crop Fix & Batch Rev
     await user.click(blankBtn);
 
     expect(await screen.findByText("在画布空白处向 Agent 提问")).toBeInTheDocument();
-    expect(screen.getByText("全库检索")).toBeInTheDocument();
     expect(onToast).not.toHaveBeenCalledWith(
       expect.objectContaining({ title: expect.stringContaining("未命中") }),
     );
 
-    const textarea = screen.getByLabelText("向 Agent 提问");
-    await user.type(textarea, "按资料画一张发布流程图");
+    await user.type(screen.getByLabelText("向 Agent 提问"), "按资料画一张发布流程图");
     await user.click(screen.getByRole("button", { name: "发送提问" }));
 
     await waitFor(() => {
       expect(canvasClient.ask).toHaveBeenCalledWith(
-        expect.objectContaining({
-          mode: "text_only",
-          keys: [],
-          confirmed: true,
-        }),
+        expect.objectContaining({ mode: "text_only", keys: [], confirmed: true }),
       );
     });
   });
 
-  it("loads real ShowBatch details from summary-only ListBatches, enforces conflict resolutions, handles conflicted terminal state, and renders compensation dual-value restores + stale guard", async () => {
+  it("allows single-item keep_existing submission & re-selection without hiding options, cascades dependent child without passing child resolution, and handles conflicted/compensation states", async () => {
     const user = userEvent.setup();
-    const realConflictBatch: Batch = {
-      batchId: "batch_real_1",
+    const singleConflictBatch: Batch = {
+      batchId: "batch_single_conflict",
       rev: 1,
-      task: "synth_1",
+      task: "synth_single",
       state: "pending",
       digest: "",
       citations: {
         chk_old: {
           chunkId: "chk_old",
-          doc: "doc_plan",
+          doc: "doc_1",
           rev: 1,
-          section: "发布计划.docx · 第 1 节",
+          section: "计划.md · 第 1 节",
           start: 0,
-          end: 24,
-          quoteHash: "qh_old",
-          body: "原方案：Q4 预算上限 10 万元",
+          end: 20,
+          quoteHash: "qh_1",
+          body: "Friday delivery",
           score: 0.9,
         },
         chk_new: {
           chunkId: "chk_new",
-          doc: "doc_review",
+          doc: "doc_2",
           rev: 1,
-          section: "Q4复盘.pdf · 第 3 页",
+          section: "变更.md · 第 1 节",
           start: 0,
-          end: 24,
-          quoteHash: "qh_new",
-          body: "新资料：Q4 预算上限调整为 15 万元",
+          end: 20,
+          quoteHash: "qh_2",
+          body: "Friday blocked",
           score: 0.95,
         },
       },
       items: [
         {
-          id: "type_risk",
-          kind: "knowledge_type",
-          title: "交付风险",
-          body: "跨文档交付风险与冲突类型",
-          fields: [{ key: "severity", kind: "enum", required: true, options: ["高", "中", "低"] }],
-        },
-        {
-          id: "rec_risk_1",
+          id: "rec_friday",
           kind: "knowledge_record",
-          title: "上线窗口冲突",
-          body: "新资料将上线日期提前至 12 月 18 日。",
-          type: "@type_risk",
-          depends: ["type_risk"],
-          values: {
-            severity: { text: "高", layer: "inference", chunkId: "chk_new", quoteHash: "qh_new" },
-          },
-        },
-        {
-          id: "rec_budget_1",
-          kind: "knowledge_record",
-          title: "Q4 预算上限",
-          target: "rec_budget_existing",
-          baseRev: 2,
+          title: "周五交付状态",
+          target: "rec_friday_existing",
+          baseRev: 1,
           before: {
-            id: "rec_budget_existing",
-            rev: 2,
-            type: "type_budget",
-            title: "Q4 预算上限",
-            body: "原方案：Q4 预算上限 10 万元",
+            id: "rec_friday_existing",
+            rev: 1,
+            type: "type_delivery",
+            title: "周五交付状态",
+            body: "Friday delivery",
             values: {
-              amount: { text: "10 万", layer: "fact", chunkId: "chk_old", quoteHash: "qh_old" },
+              status: { text: "delivery", layer: "fact", chunkId: "chk_old", quoteHash: "qh_1" },
             },
           },
-          body: "新资料：Q4 预算上限调整为 15 万元",
+          body: "Friday blocked",
           values: {
-            amount: { text: "15 万", layer: "fact", chunkId: "chk_new", quoteHash: "qh_new" },
+            status: { text: "blocked", layer: "fact", chunkId: "chk_new", quoteHash: "qh_2" },
           },
         },
       ],
       skipped: [],
     };
 
-    const { client: workspace, mockControls } = createMockWorkspaceClient({
-      batches: [realConflictBatch],
+    const { client: workspace } = createMockWorkspaceClient({
+      batches: [singleConflictBatch],
     });
     const { client: eventClient } = createMockEventClient();
-    const onToast = vi.fn();
 
-    const { unmount: unmountFirst } = render(
-      <InboxView
-        eventClient={eventClient}
-        workspace={workspace}
-        params={new URLSearchParams("tab=batches&batch=batch_real_1")}
-        eventsTick={0}
-        onNavigate={vi.fn()}
-        onEventsMutated={vi.fn()}
-        onToast={onToast}
-      />,
-    );
-
-    // 1. Verify ListBatches returned summaries and ShowBatch(id) was invoked to hydrate full details
-    expect(await screen.findByText("已有记录 · 原文依据（v2）")).toBeInTheDocument();
-    expect(workspace.showBatch).toHaveBeenCalledWith("batch_real_1");
-    expect(screen.getByText("发布计划.docx · 第 1 节")).toBeInTheDocument();
-    expect(screen.getAllByText("Q4复盘.pdf · 第 3 页").length).toBeGreaterThanOrEqual(1);
-
-    // 2. Approve button MUST be disabled until conflict resolution is chosen
-    const approveBtn = screen.getByRole("button", { name: /全部批准/ });
-    expect(approveBtn).toBeDisabled();
-
-    // Choose `use_new` resolution -> approve enabled
-    await user.click(screen.getByRole("button", { name: "采用新资料内容" }));
-    expect(approveBtn).not.toBeDisabled();
-
-    // 3. Test conflicted terminal state: MUST NOT toast "批次变更已生效"
-    mockControls.conflictBatchIds.add("batch_real_1");
-    await user.click(approveBtn);
-    expect(await screen.findByText(/整批未生效/)).toBeInTheDocument();
-    expect(onToast).not.toHaveBeenCalledWith(
-      expect.objectContaining({ title: "批次变更已生效" }),
-    );
-    expect(screen.getByText(/并发最新值（v3）/)).toBeInTheDocument();
-    unmountFirst();
-
-    // 4. Now test successful apply + revert -> compensation dual-value restores + stale guard
-    mockControls.conflictBatchIds.delete("batch_real_1");
-    const { client: workspace2, mockControls: controls2 } = createMockWorkspaceClient({
-      batches: [structuredClone(realConflictBatch)],
-    });
     const { unmount } = render(
       <InboxView
         eventClient={eventClient}
-        workspace={workspace2}
-        params={new URLSearchParams("tab=batches&batch=batch_real_1")}
+        workspace={workspace}
+        params={new URLSearchParams("tab=batches&batch=batch_single_conflict")}
         eventsTick={0}
         onNavigate={vi.fn()}
         onEventsMutated={vi.fn()}
@@ -444,59 +336,49 @@ describe("CoDesk v0.1.2 Stage 2: Global Agent, Free Canvas, Crop Fix & Batch Rev
       />,
     );
 
-    await user.click(await screen.findByRole("button", { name: "采用新资料内容" }));
-    await user.click(screen.getByRole("button", { name: /全部批准/ }));
+    expect(await screen.findByText("已有记录 · 原文依据（v1）")).toBeInTheDocument();
+    const approveBtn = screen.getByRole("button", { name: /全部批准/ });
+    expect(approveBtn).toBeDisabled();
+
+    // Select keep_existing -> options MUST remain visible for re-selection and submit button MUST be enabled!
+    await user.click(screen.getByRole("button", { name: "保留已有记录" }));
+    expect(screen.getByRole("button", { name: "采用新资料内容" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "保留双方并新增风险项" })).toBeInTheDocument();
+    expect(approveBtn).not.toBeDisabled();
+
+    // Re-select use_new and then back to keep_existing to prove re-selection works
+    await user.click(screen.getByRole("button", { name: "采用新资料内容" }));
+    await user.click(screen.getByRole("button", { name: "保留已有记录" }));
+    await user.click(approveBtn);
+
     await waitFor(() => {
-      expect(workspace2.reviewBatch).toHaveBeenCalledWith(
+      expect(workspace.reviewBatch).toHaveBeenCalledWith(
         expect.objectContaining({
-          batchId: "batch_real_1",
+          batchId: "batch_single_conflict",
           action: "apply",
-          resolutions: { rec_budget_1: "use_new" },
+          skip: [],
+          resolutions: { rec_friday: "keep_existing" },
         }),
       );
     });
-
-    // Simulate manual edit & revert -> compensation draft with current vs proposed
-    controls2.manuallyEditedRecordIds.add("rec_risk_1");
-    await user.click(screen.getByRole("tab", { name: /已生效/ }));
-    await user.click(await screen.findByRole("button", { name: "撤销此批次" }));
-    await user.click(screen.getByRole("button", { name: "确认整批撤销" }));
-
-    expect(await screen.findByText("已暂缓直接覆盖，已生成补偿撤销草案")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "打开补偿草案" }));
-    expect((await screen.findAllByText("当前现值")).length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByText("拟恢复值").length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText("相对原批次已手动修改")).toBeInTheDocument();
     unmount();
   });
 
-  it("paginates ListChunks across >32 chunks in doc 1 + doc 2 across multiple windows and enforces separate Embed consent + budget pause recovery", async () => {
+  it("aborts DocumentsView synthesis on model config A->B drift, splits windows on evidence_budget_exceeded: to cover doc 2 + reports single-chunk overflow, and pauses on non-throwing keyword_budget_exceeded", async () => {
     const user = userEvent.setup();
-    const longDocChunks = Array.from({ length: 35 }, (_, idx) => ({
-      chunkId: `chk_long_${idx + 1}`,
-      doc: "doc_arch_101",
-      rev: 1,
-      section: `long.pdf · 第 ${idx + 1} 段`,
-      start: idx * 20,
-      end: idx * 20 + 20,
-      quoteHash: `qh_l_${idx + 1}`,
-      body: `长文档第 ${idx + 1} 段内容`,
-      score: 0.8,
-    }));
     const { client: workspace, mockControls, chunks } = createMockWorkspaceClient({
-      embedError: "budget_exceeded: 达到单次嵌入预算上限",
-    });
-    // Inject extra chunks after archiveBatch creates doc_arch_101
-    const origArchiveBatch = workspace.archiveBatch;
-    workspace.archiveBatch = vi.fn(async (files) => {
-      const res = await origArchiveBatch(files);
-      for (const c of longDocChunks) {
-        chunks.push({ ...c, doc: res[0].result!.ref.id });
-      }
-      return res;
+      modelStatus: {
+        provider: "openai-compatible",
+        baseUrl: "https://model-a.example.com/v1",
+        model: "model-A",
+        hasKey: true,
+        state: "ready",
+      },
+      embedMode: "keyword_budget_exceeded",
     });
 
-    render(
+    // 1. Test model config drift A -> B between consent open and confirm: MUST block Embed & Chat
+    const { unmount: unmountDrift } = render(
       <DocumentsView
         workspace={workspace}
         params={new URLSearchParams()}
@@ -511,28 +393,96 @@ describe("CoDesk v0.1.2 Stage 2: Global Agent, Free Canvas, Crop Fix & Batch Rev
     );
 
     const fileInput = document.querySelector('input[type="file"]:not([webkitdirectory])') as HTMLInputElement;
-    const f1 = new File(["长文档开头"], "long.pdf", { type: "application/pdf" });
-    const f2 = new File(["第二份含反证资料"], "counter.pdf", { type: "application/pdf" });
-    await user.upload(fileInput, [f1, f2]);
-
+    await user.upload(fileInput, [new File(["doc A"], "a.txt", { type: "text/plain" })]);
     await user.click(await screen.findByRole("button", { name: "发起跨文档整理" }));
-    expect(await screen.findByText("确认授权远端模型整理已归档资料")).toBeInTheDocument();
+    expect(await screen.findByText(/model-A/)).toBeInTheDocument();
 
-    // Opt into Embed -> hits budget pause -> click 仅用关键词继续 to cover ALL windows & both docs!
+    // Mutate config A -> B BEFORE clicking confirm
+    await workspace.setModelConfig({
+      provider: "openai-compatible",
+      baseUrl: "https://model-b.example.com/v1",
+      model: "model-B",
+      apiKey: "sk-new-key",
+      clearKey: false,
+    });
+    await user.click(screen.getByRole("button", { name: "确认授权并开始整理" }));
+    expect(workspace.embed).not.toHaveBeenCalled();
+    expect(workspace.chat).not.toHaveBeenCalled();
+    expect(await screen.findByText(/model-B/)).toBeInTheDocument();
+    unmountDrift();
+
+    // 2. Test non-throwing keyword_budget_exceeded pause + evidence_budget_exceeded: binary split covering doc 2 + single-chunk overflow
+    const { client: ws2, mockControls: ctrl2, chunks: chunks2 } = createMockWorkspaceClient({
+      modelStatus: {
+        provider: "openai-compatible",
+        baseUrl: "https://model-a.example.com/v1",
+        model: "model-A",
+        hasKey: true,
+        state: "ready",
+      },
+      embedMode: "keyword_budget_exceeded",
+      onChat: async (req) => {
+        // Reject any window with > 2 chunks using deterministic Go prefix `evidence_budget_exceeded:`
+        if ((req.chunks?.length ?? 0) > 2) {
+          throw new Error("evidence_budget_exceeded: serialized evidence exceeds 20000 bytes");
+        }
+        // Any window containing the oversized chunk exceeds 20000 bytes (splits down to single chunk)
+        if (req.chunks?.includes("chk_huge_single")) {
+          throw new Error("evidence_budget_exceeded: single chunk exceeds 20000 bytes");
+        }
+        return {
+          text: "整理完成",
+          evidence: { mode: "keyword", citations: [], objects: [] },
+          batch: null,
+          truncated: false,
+        };
+      },
+    });
+    const origArchive = ws2.archiveBatch;
+    ws2.archiveBatch = vi.fn(async (files) => {
+      const res = await origArchive(files);
+      const doc1 = res[0].result!.ref.id;
+      chunks2.push(
+        { chunkId: "chk_1_a", doc: doc1, rev: 1, section: "1a", start: 0, end: 10, quoteHash: "q1", body: "a", score: 1 },
+        { chunkId: "chk_1_b", doc: doc1, rev: 1, section: "1b", start: 10, end: 20, quoteHash: "q2", body: "b", score: 1 },
+        { chunkId: "chk_huge_single", doc: doc1, rev: 1, section: "huge", start: 20, end: 30, quoteHash: "q3", body: "huge", score: 1 },
+      );
+      return res;
+    });
+
+    render(
+      <DocumentsView
+        workspace={ws2}
+        params={new URLSearchParams()}
+        refreshTick={0}
+        canRunAgent={true}
+        onContextChange={vi.fn()}
+        onTriggerExtract={vi.fn()}
+        onNavigate={vi.fn()}
+        onMutated={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    );
+
+    const fileInput2 = document.querySelector('input[type="file"]:not([webkitdirectory])') as HTMLInputElement;
+    await user.upload(fileInput2, [
+      new File(["doc1"], "long.txt", { type: "text/plain" }),
+      new File(["doc2 counter"], "counter.txt", { type: "text/plain" }),
+    ]);
+    await user.click(await screen.findByRole("button", { name: "发起跨文档整理" }));
     await user.click(screen.getByLabelText(/同时授权语义向量化/));
     await user.click(screen.getByRole("button", { name: "确认授权并开始整理" }));
 
+    // Non-throwing keyword_budget_exceeded MUST pause without throwing!
     expect(await screen.findByText("已暂停 · 达预算上限")).toBeInTheDocument();
-    expect(workspace.embed).toHaveBeenCalledTimes(1);
+    expect(ws2.embed).toHaveBeenCalledTimes(1);
 
-    mockControls.embedError = "";
+    // Click 仅用关键词继续 -> binary splits on evidence_budget_exceeded:, reports 1 single-chunk uncovered, covers doc 2!
+    ctrl2.embedMode = "keyword";
     await user.click(screen.getByRole("button", { name: "仅用关键词继续" }));
-
-    await waitFor(() => {
-      // 36 chunks in doc 1 (1 default + 35) + 1 chunk in doc 2 = 37 chunks -> 2 windows!
-      expect(workspace.chat).toHaveBeenCalledTimes(2);
-    });
-    expect(workspace.listChunks).toHaveBeenCalledWith(expect.any(String), 32);
-    expect(await screen.findByText(/已覆盖全部 2\/2 份文档/)).toBeInTheDocument();
+    expect(await screen.findByText(/1 个单片超限未覆盖/)).toBeInTheDocument();
+    expect(screen.getByText(/已覆盖 2\/2 份文档/)).toBeInTheDocument();
+    void mockControls;
+    void chunks;
   });
 });

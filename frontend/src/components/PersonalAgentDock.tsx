@@ -496,7 +496,7 @@ export function PersonalAgentDock({
   }, [currentConsentKey, grantedConsentKey]);
 
   const handleReconcileTask = useCallback(
-    async (msgId: string, taskId: string) => {
+    async (msgId: string, taskId: string): Promise<{ ok: boolean; count: number }> => {
       setReconcilingMsgId(msgId);
       try {
         const list = await workspace.batchesByTask(taskId);
@@ -514,17 +514,19 @@ export function PersonalAgentDock({
               : m,
           ),
         );
+        return { ok: true, count: list.length };
       } catch (err) {
         setChatMessages((prev) =>
           prev.map((m) =>
             m.id === msgId
               ? {
                   ...m,
-                  statusNote: `按任务核查批次失败：${errorMessage(err)}`,
+                  statusNote: `按任务核查批次失败：${errorMessage(err)}（已阻止盲目重发）`,
                 }
               : m,
           ),
         );
+        return { ok: false, count: -1 };
       } finally {
         setReconcilingMsgId(null);
       }
@@ -1981,9 +1983,19 @@ export function PersonalAgentDock({
                           <button
                             type="button"
                             className="cd-btn cd-btn--ghost cd-btn--sm"
-                            onClick={() => void runGlobalChat(msg.retryQuestion!)}
+                            disabled={
+                              reconcilingMsgId === msg.id ||
+                              (msg.reconciledBatches != null && msg.reconciledBatches.length > 0)
+                            }
+                            onClick={async () => {
+                              if (msg.reconcileTaskId) {
+                                const check = await handleReconcileTask(msg.id, msg.reconcileTaskId);
+                                if (!check.ok || check.count > 0) return;
+                              }
+                              void runGlobalChat(msg.retryQuestion!);
+                            }}
                           >
-                            重试
+                            {reconcilingMsgId === msg.id ? "核查中…" : "重试"}
                           </button>
                         )}
                       </div>

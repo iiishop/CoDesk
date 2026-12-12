@@ -40,36 +40,86 @@ type ConflictChoice = "keep_both" | "keep_existing" | "use_new";
 
 const BATCH_PAGE_SIZE = 50;
 
-function computeCascadedSkipSet(
+interface BatchSelectionState {
+  /** Items sent in Review.skip (manual unchecks + cascades from manual unchecks). */
+  skipIds: Set<string>;
+  /** Downstream items disabled/skipped because a prerequisite was unchecked OR resolved as keep_existing. */
+  cascadedBy: Map<string, string>;
+  /** Items with `before` that are active (not skipped/cascaded) and still missing a resolution choice. */
+  unresolvedConflicts: BatchItem[];
+  /** Strict Review.resolutions payload: ONLY active (non-skipped, non-cascaded) items with `before`. */
+  resolutions: Record<string, ConflictChoice>;
+  /** Count of active items (including keep_existing resolutions, excluding manually skipped / cascaded). */
+  selectedCount: number;
+}
+
+/**
+ * Single source of truth for BOTH UI state (checkboxes, counts, disabled button)
+ * and the ReviewBatch submission payload (skip + resolutions).
+ */
+function computeBatchSelection(
   items: BatchItem[],
   manualSkips: Set<string>,
   conflictChoices: Record<string, ConflictChoice>,
-): { effectiveSkips: Set<string>; cascadedBy: Map<string, string> } {
-  const effectiveSkips = new Set<string>(manualSkips);
+): BatchSelectionState {
+  const skipIds = new Set<string>(manualSkips);
   const cascadedBy = new Map<string, string>();
-  // keep_existing on an item with before also skips & cascades
-  for (const it of items) {
-    if (it.before && conflictChoices[it.id] === "keep_existing") {
-      effectiveSkips.add(it.id);
-    }
-  }
+  const blockedForChildren = new Set<string>(manualSkips);
+
+  // Propagate manual-uncheck cascades into skipIds & cascadedBy,
+  // and keep_existing cascades into cascadedBy (never into skipIds for the keep_existing item itself).
   let changed = true;
   while (changed) {
     changed = false;
     for (const it of items) {
-      if (effectiveSkips.has(it.id)) continue;
-      const deps = it.depends ?? [];
-      for (const dep of deps) {
-        if (effectiveSkips.has(dep)) {
-          effectiveSkips.add(it.id);
+      if (!skipIds.has(it.id) && !cascadedBy.has(it.id)) {
+        if (it.before && conflictChoices[it.id] === "keep_existing") {
+          if (!blockedForChildren.has(it.id)) {
+            blockedForChildren.add(it.id);
+            changed = true;
+          }
+        }
+      }
+      if (skipIds.has(it.id) || cascadedBy.has(it.id)) continue;
+      for (const dep of it.depends ?? []) {
+        if (blockedForChildren.has(dep)) {
           cascadedBy.set(it.id, cascadedBy.get(dep) ?? dep);
+          blockedForChildren.add(it.id);
+          if (skipIds.has(dep)) {
+            skipIds.add(it.id);
+          }
           changed = true;
           break;
         }
       }
     }
   }
-  return { effectiveSkips, cascadedBy };
+
+  const resolutions: Record<string, ConflictChoice> = {};
+  const unresolvedConflicts: BatchItem[] = [];
+  let selectedCount = 0;
+
+  for (const it of items) {
+    const isInactive = skipIds.has(it.id) || cascadedBy.has(it.id);
+    if (isInactive) continue;
+    selectedCount += 1;
+    if (it.before) {
+      const choice = conflictChoices[it.id];
+      if (choice) {
+        resolutions[it.id] = choice;
+      } else {
+        unresolvedConflicts.push(it);
+      }
+    }
+  }
+
+  return {
+    skipIds,
+    cascadedBy,
+    unresolvedConflicts,
+    resolutions,
+    selectedCount,
+  };
 }
 
 function isCompensationBatch(batch: Batch): boolean {
@@ -406,29 +456,19 @@ export function BatchApprovalPanel({
       const items = target.items ?? [];
       const manualSkips = manualSkipByBatch[target.batchId] ?? new Set<string>();
       const conflictChoices = getBatchConflictChoices(target);
-      const { effectiveSkips } = computeCascadedSkipSet(items, manualSkips, {});
+      const selection = computeBatchSelection(items, manualSkips, conflictChoices);
 
-      // Build strict resolutions map: ONLY non-skipped items with `before`
-      const resolutions: Record<string, string> = {};
-      if (!isComp) {
-        for (const it of items) {
-          if (effectiveSkips.has(it.id)) continue;
-          if (it.before) {
-            const choice = conflictChoices[it.id];
-            if (!choice) {
-              onToast?.({
-                title: `请先为「${it.title}」选择冲突处置方式`,
-                tone: "warn",
-              });
-              setBusyBatchId(null);
-              return;
-            }
-            resolutions[it.id] = choice;
-          }
-        }
+      if (!isComp && selection.unresolvedConflicts.length > 0) {
+        onToast?.({
+          title: `请先为「${selection.unresolvedConflicts[0].title}」选择冲突处置方式`,
+          tone: "warn",
+        });
+        setBusyBatchId(null);
+        return;
       }
 
-      const skipList = isComp ? [] : [...effectiveSkips];
+      const skipList = isComp ? [] : [...selection.skipIds];
+      const resolutions: Record<string, string> = isComp ? {} : selection.resolutions;
       const reviewed = await workspace.reviewBatch({
         operationId: createOperationId("rev"),
         batchId: target.batchId,
@@ -659,21 +699,15 @@ export function BatchApprovalPanel({
           const items = batch.items ?? [];
           const manualSkips = manualSkipByBatch[batch.batchId] ?? new Set<string>();
           const conflictChoices = getBatchConflictChoices(batch);
-          const { effectiveSkips, cascadedBy } = computeCascadedSkipSet(
-            items,
-            manualSkips,
-            conflictChoices,
-          );
+          const { skipIds, cascadedBy, unresolvedConflicts: activeUnresolved, selectedCount } =
+            computeBatchSelection(items, manualSkips, conflictChoices);
           const isComp = isCompensationBatch(batch);
           const badge = stateBadge(batch.state, isComp);
           const isEditable = batch.state === "pending";
-          const selectedCount = items.length - effectiveSkips.size;
           const isBusy = busyBatchId === batch.batchId || isLoadingDetail;
 
-          // Items with `before` require explicit resolution if not skipped
-          const unresolvedConflicts = isEditable && !isComp
-            ? items.filter((it) => Boolean(it.before) && !effectiveSkips.has(it.id) && !conflictChoices[it.id])
-            : [];
+          // Items with `before` require explicit resolution if not skipped/cascaded
+          const unresolvedConflicts = isEditable && !isComp ? activeUnresolved : [];
 
           // Compensation stale guard
           const restoreEntries = Object.entries(batch.restores ?? {}).filter(
@@ -730,7 +764,7 @@ export function BatchApprovalPanel({
             const isManualSkipped = manualSkips.has(it.id);
             const cascadeRootId = cascadedBy.get(it.id);
             const isCascaded = Boolean(cascadeRootId);
-            const checked = !effectiveSkips.has(it.id);
+            const checked = !skipIds.has(it.id) && !isCascaded;
             const isEditingThis =
               editing?.batchId === batch.batchId && editing.itemId === it.id;
             const fieldEntries = extractValueCitations(it.values, batch.citations);
@@ -1060,10 +1094,12 @@ export function BatchApprovalPanel({
                         : (batch.resolutions?.[it.id] as ConflictChoice | undefined);
                     const beforeFields = extractValueCitations(before.values, batch.citations);
                     const newFields = extractValueCitations(it.values, batch.citations);
-                    const checked = !effectiveSkips.has(it.id);
+                    const cascadeRootId = cascadedBy.get(it.id);
+                    const isCascaded = Boolean(cascadeRootId);
+                    const checked = !skipIds.has(it.id) && !isCascaded;
 
                     return (
-                      <div key={it.id} className="cd-batch-item">
+                      <div key={it.id} className={`cd-batch-item ${isCascaded ? "is-cascaded" : ""}`}>
                         <div className="cd-batch-item-head">
                           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                             {isEditable && (
@@ -1071,7 +1107,7 @@ export function BatchApprovalPanel({
                                 type="checkbox"
                                 aria-label={`选择变更项 ${it.title}`}
                                 checked={checked}
-                                disabled={isBusy}
+                                disabled={isCascaded || isBusy}
                                 onChange={() => toggleItemChecked(batch.batchId, it.id)}
                                 style={{ width: 16, height: 16 }}
                               />
@@ -1081,6 +1117,11 @@ export function BatchApprovalPanel({
                               基线 v{before.rev}
                             </span>
                           </div>
+                          {isCascaded && cascadeRootId && (
+                            <span className="cd-badge cd-badge--warn">
+                              已随「{itemTitleById.get(cascadeRootId) || cascadeRootId}」级联剔除
+                            </span>
+                          )}
                           {choice && batch.state !== "pending" && (
                             <span className="cd-badge cd-badge--accent">
                               处置：{labelResolutionChoice(choice)}

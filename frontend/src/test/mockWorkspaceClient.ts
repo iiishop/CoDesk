@@ -97,7 +97,7 @@ export interface MockWorkspaceSeed {
   evidenceMode?: "hybrid" | "keyword";
   onChat?: (req: ChatRequest) => Promise<ChatAnswer> | ChatAnswer;
   cancelChatResult?: boolean;
-  embedError?: string;
+  embedMode?: "hybrid" | "keyword" | "keyword_provider_unavailable" | "keyword_budget_exceeded";
 }
 
 const DEFAULT_CONNECTORS: ConnectorMetadata[] = [
@@ -266,7 +266,11 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
     evidenceMode: seed.evidenceMode ?? ("hybrid" as "hybrid" | "keyword"),
     onChat: seed.onChat,
     cancelChatResult: seed.cancelChatResult as boolean | undefined,
-    embedError: seed.embedError ?? "",
+    embedMode: (seed.embedMode ?? "hybrid") as
+      | "hybrid"
+      | "keyword"
+      | "keyword_provider_unavailable"
+      | "keyword_budget_exceeded",
     manuallyEditedRecordIds,
     conflictBatchIds: new Set<string>(),
     staleCompensationIds: new Set<string>(),
@@ -1648,12 +1652,9 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
     }),
     embed: vi.fn(async (req: EmbedRequest): Promise<Retrieval> => {
       if (!req.confirmed) throw new Error("consent_required");
-      if (mockControls.embedError) {
-        throw new Error(mockControls.embedError);
-      }
       const hits = chunks.filter((c) => !req.chunks || req.chunks.includes(c.chunkId));
       return {
-        mode: "hybrid",
+        mode: mockControls.embedMode,
         space: "local",
         hits: structuredClone(hits),
       };
