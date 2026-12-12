@@ -1,44 +1,91 @@
 /* CoDesk M1 Layout, Components, CodeMirror 6 & KitesMotion #17-#25 */
 
-/* ===== Collapsible Sidebar (#8) & Fluid Containers ===== */
+/* ===== Collapsible Sidebar (KitesMotion #27: 240px <-> 64px Icon Rail) ===== */
 
-.cd-sidebar {
-  transition: width 260ms var(--cd-spring), padding 260ms var(--cd-spring);
+.cd-icon-btn.cd-sidebar-toggle {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  margin-left: 0;
+  flex-shrink: 0;
 }
 
-.cd-sidebar-toggle {
-  margin-left: auto;
-  flex-shrink: 0;
+.cd-icon-btn.cd-sidebar-toggle .cd-nav-tooltip {
+  left: calc(100% + 23px);
 }
 
 .cd-sidebar--collapsed {
   width: 64px;
-  padding: 14px 8px;
 }
 
 .cd-sidebar--collapsed .cd-brand {
-  justify-content: center;
   padding: 0;
-  flex-direction: column;
-  gap: 8px;
 }
 
-.cd-sidebar--collapsed .cd-brand-name,
+.cd-sidebar--collapsed .cd-brand-left,
 .cd-sidebar--collapsed .cd-nav-label,
 .cd-sidebar--collapsed .cd-sidebar-footer {
-  display: none;
+  opacity: 0;
+  transform: translateX(-6px);
+  pointer-events: none;
+  transition:
+    opacity 120ms var(--cd-ease-out) 0ms,
+    transform 140ms var(--cd-ease-out) 0ms;
+}
+
+.cd-sidebar--collapsed .cd-nav-label {
+  text-overflow: clip;
+}
+
+.cd-sidebar--collapsed .cd-icon-btn.cd-sidebar-toggle {
+  background: rgba(40, 51, 84, 0.04);
+  color: var(--cd-text);
+}
+
+.cd-sidebar--collapsed .cd-nav-indicator {
+  border-radius: var(--cd-radius-md);
 }
 
 .cd-sidebar--collapsed .cd-nav-link {
-  justify-content: center;
-  padding: 0;
+  border-radius: var(--cd-radius-md);
 }
 
 .cd-sidebar--collapsed .cd-nav-dot {
   position: absolute;
-  top: 9px;
-  right: 9px;
+  top: 5px;
+  right: 5px;
   margin-left: 0;
+}
+
+.cd-sidebar--collapsed .cd-nav-dot--ok {
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.95), 0 0 0 4.5px var(--cd-ok-halo);
+}
+
+.cd-sidebar--collapsed .cd-nav-dot--warn {
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.95), 0 0 0 4.5px var(--cd-warn-halo);
+}
+
+.cd-sidebar--collapsed .cd-nav-dot--error {
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.95), 0 0 0 4.5px var(--cd-error-halo);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .cd-sidebar--collapsed .cd-nav-link:hover .cd-nav-tooltip,
+  .cd-sidebar--collapsed .cd-icon-btn.cd-sidebar-toggle:hover .cd-nav-tooltip {
+    opacity: 1;
+    visibility: visible;
+    transform: translateY(-50%) translateX(0) scale(1);
+  }
+}
+
+.cd-sidebar--collapsed .cd-nav-link:focus-visible .cd-nav-tooltip,
+.cd-sidebar--collapsed .cd-icon-btn.cd-sidebar-toggle:focus-visible .cd-nav-tooltip {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(-50%) translateX(0) scale(1);
 }
 
 .cd-main-column {
@@ -1951,6 +1998,27 @@
   }
 }
 
+@media (max-width: 639px) {
+  .cd-icon-btn.cd-sidebar-toggle {
+    display: none;
+  }
+
+  .cd-sidebar--collapsed .cd-nav-dot,
+  .cd-sidebar--collapsed .cd-nav-badge {
+    position: static;
+    top: auto;
+    right: auto;
+    margin-left: 4px;
+    box-shadow: none;
+  }
+
+  .cd-sidebar--collapsed .cd-nav-link:hover .cd-nav-tooltip,
+  .cd-sidebar--collapsed .cd-nav-link:focus-visible .cd-nav-tooltip {
+    opacity: 0;
+    visibility: hidden;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .cd-sidebar,
   .cd-glass-lens,
@@ -1963,5 +2031,26 @@
   .cd-skeleton {
     animation: none !important;
     transition-duration: 0.01ms !important;
+  }
+
+  .cd-brand-left,
+  .cd-nav-label,
+  .cd-sidebar-footer,
+  .cd-sidebar--collapsed .cd-brand-left,
+  .cd-sidebar--collapsed .cd-nav-label,
+  .cd-sidebar--collapsed .cd-sidebar-footer {
+    transform: none;
+    transition: opacity 120ms var(--cd-ease-out) 0ms;
+  }
+
+  .cd-nav-tooltip,
+  .cd-sidebar--collapsed .cd-nav-link:hover .cd-nav-tooltip,
+  .cd-sidebar--collapsed .cd-nav-link:focus-visible .cd-nav-tooltip,
+  .cd-sidebar--collapsed .cd-icon-btn.cd-sidebar-toggle:hover .cd-nav-tooltip,
+  .cd-sidebar--collapsed .cd-icon-btn.cd-sidebar-toggle:focus-visible .cd-nav-tooltip {
+    transform: translateY(-50%);
+    transition:
+      opacity 120ms var(--cd-ease-out),
+      visibility 120ms var(--cd-ease-out);
   }
 }
