@@ -21,7 +21,7 @@ func (s *Service) AgentEvidence(query string) (out AgentEvidence, err error) {
 		return out, ErrConflict
 	}
 	out.Mode = "keyword"
-	out.Objects, err = s.Search(query)
+	out.Objects, err = s.search(query, false)
 	if err != nil {
 		return
 	}

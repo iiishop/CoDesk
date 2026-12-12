@@ -177,7 +177,7 @@ func (c *conversation) prompt(q ChatRequest) (pi.Prompt, error) {
 	input := map[string]any{"question": q.Question}
 	if q.Page != nil {
 		h := SearchHit{Ref: *q.Page}
-		if e := c.s.db.QueryRowContext(c.s.ctx, "SELECT substr(title,1,128),substr(body,1,512) FROM search_projection WHERE kind=? AND id=? AND revision=?", q.Page.Kind, q.Page.ID, q.Page.Revision).Scan(&h.Title, &h.Snippet); e != nil {
+		if e := c.s.db.QueryRowContext(c.s.ctx, "SELECT substr(title,1,128),CASE WHEN kind='entity' THEN '' ELSE substr(body,1,512) END FROM search_projection WHERE kind=? AND id=? AND revision=?", q.Page.Kind, q.Page.ID, q.Page.Revision).Scan(&h.Title, &h.Snippet); e != nil {
 			return p, e
 		}
 		input["page"] = h

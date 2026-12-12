@@ -49,6 +49,7 @@ var updateContract = flag.Bool("update-contract", false, "regenerate the fronten
 
 func TestFrontendContract(t *testing.T) {
 	enums := map[string][]string{
+		"contact":    enumCases(t, "profiles", "c.Kind"),
 		"entity":     enumCases(t, "entities", "draft.Kind"),
 		"predicate":  enumCases(t, "claims", "draft.Predicate"),
 		"layer":      enumCases(t, "claims", "draft.Layer"),

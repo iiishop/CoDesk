@@ -54,7 +54,7 @@ func TestVersionOneMigrationPreservesSettings(t *testing.T) {
 		t.Fatalf("settings changed: %q %v", value, err)
 	}
 	var version, foreignKeys int
-	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 9 {
+	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 10 {
 		t.Fatalf("schema version = %d %v", version, err)
 	}
 	if err = db.QueryRow("PRAGMA foreign_keys").Scan(&foreignKeys); err != nil || foreignKeys != 1 {
@@ -183,7 +183,7 @@ func TestWorkspaceUpgradeToV9(t *testing.T) {
 					t.Fatal(err)
 				}
 				var version int
-				if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 9 {
+				if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 10 {
 					t.Fatalf("version %d: %v", version, err)
 				}
 				var pending, organized, events, items int
@@ -209,5 +209,61 @@ func TestWorkspaceUpgradeToV9(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestProfileMigrationFromNine(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), Filename)
+	old, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := old.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range migrations[:9] {
+		if err = m(ctx, tx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err = tx.Exec(`PRAGMA user_version=9;
+ INSERT INTO entity VALUES ('p',2,'person','李',NULL,0),('old',2,'person','Lee','p',0);
+ INSERT INTO entity_alias VALUES ('old','Li','li','work','source','','');
+ INSERT INTO work_item VALUES ('w',1,'work','','','p','todo','none','','',0);`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err = old.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		db, err := Open(ctx, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var n int
+		if err = db.QueryRow(`SELECT count(*) FROM entity e JOIN entity_alias a ON e.id=a.entity_id WHERE redirect_to='p' AND alias='Li' AND bio=''`).Scan(&n); err != nil || n != 1 {
+			t.Fatal(n, err)
+		}
+		if err = db.QueryRow("SELECT count(*) FROM pragma_foreign_key_check").Scan(&n); err != nil || n != 0 {
+			t.Fatal(n, err)
+		}
+		if _, err = db.Exec("UPDATE entity SET deleted=1 WHERE id='p'"); err == nil {
+			t.Fatal("lost owner protection")
+		}
+		if _, err = db.Exec("UPDATE entity SET revision=revision+1 WHERE id='p'"); err != nil {
+			t.Fatal(err)
+		}
+		if err = db.QueryRow("SELECT head_rev FROM object_ref WHERE kind='entity' AND id='p'").Scan(&n); err != nil || n != 3+i {
+			t.Fatal(n, err)
+		}
+		if err = db.Close(); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

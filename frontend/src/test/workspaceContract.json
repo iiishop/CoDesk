@@ -6,6 +6,15 @@
       "fulfilled",
       "cancelled"
     ],
+    "contact": [
+      "phone",
+      "email",
+      "wechat",
+      "dingtalk",
+      "feishu",
+      "url",
+      "other"
+    ],
     "direction": [
       "",
       "outgoing",
@@ -13,6 +22,7 @@
     ],
     "entity": [
       "person",
+      "organization",
       "team",
       "project",
       "topic"
