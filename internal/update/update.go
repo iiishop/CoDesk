@@ -153,7 +153,7 @@ func (m *Manager) check(parent context.Context, background bool) error {
 			}
 			found, parseErr := selectRelease(resp.Body, m.version, m.platform, preview)
 			more := strings.Contains(resp.Header.Get("Link"), `rel="next"`)
-			resp.Body.Close()
+			parseErr = errors.Join(parseErr, resp.Body.Close())
 			if parseErr != nil {
 				err = parseErr
 				break
@@ -174,7 +174,9 @@ func (m *Manager) check(parent context.Context, background bool) error {
 	defer m.mu.Unlock()
 	var transportError *url.Error
 	if background && ctx.Err() == nil && errors.As(err, &transportError) {
-		_ = m.finish(ctx, nil)
+		if err := m.finish(ctx, nil); err != nil {
+			return err
+		}
 		m.state = Snapshot{Phase: "idle"}
 		return nil
 	}
@@ -328,7 +330,11 @@ func (m *Manager) download(ctx context.Context, release Release) (stage, file, d
 	if err != nil {
 		return
 	}
-	defer resp.Body.Close()
+	defer func() {
+		if closeErr := resp.Body.Close(); closeErr != nil {
+			err = errors.Join(err, closeErr)
+		}
+	}()
 	digest, err = transfer.FindChecksum(resp.Body, release.Asset)
 	if err == nil {
 		err = transfer.Verify(ctx, file, digest)

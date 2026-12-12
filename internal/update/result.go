@@ -78,9 +78,9 @@ func LastResult(root string) string {
 	if err != nil {
 		return ""
 	}
-	defer file.Close()
+
 	data, err := io.ReadAll(io.LimitReader(file, resultLimit+1))
-	if err != nil || len(data) > resultLimit || !utf8.Valid(data) {
+	if err = errors.Join(err, file.Close()); err != nil || len(data) > resultLimit || !utf8.Valid(data) {
 		return ""
 	}
 	return string(data)

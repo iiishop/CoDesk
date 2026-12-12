@@ -46,18 +46,25 @@ func Open(ctx context.Context, path string) (*DB, error) {
 	db.SetMaxOpenConns(1)
 	out := &DB{db}
 	if err := out.migrate(ctx); err != nil {
-		db.Close()
-		return nil, err
+		return nil, errors.Join(err, db.Close())
 	}
 	return out, nil
 }
 
-func (db *DB) migrate(ctx context.Context) error {
+// ReportRollback reports a failed rollback without masking the original error.
+// A committed or already rolled back transaction needs no further work.
+func ReportRollback(tx *sql.Tx, result *error) {
+	if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
+		*result = errors.Join(*result, fmt.Errorf("rollback: %w", err))
+	}
+}
+
+func (db *DB) migrate(ctx context.Context) (err error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer ReportRollback(tx, &err)
 	var current int
 	if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&current); err != nil {
 		return err
@@ -76,12 +83,12 @@ func (db *DB) migrate(ctx context.Context) error {
 	return tx.Commit()
 }
 
-func (db *DB) Check(ctx context.Context) error {
+func (db *DB) Check(ctx context.Context) (err error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer ReportRollback(tx, &err)
 	result, err := tx.ExecContext(ctx, "INSERT INTO workspace_fts(body) VALUES (?)", "Agent 世界机器人定位")
 	if err != nil {
 		return err

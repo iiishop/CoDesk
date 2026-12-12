@@ -44,8 +44,8 @@ func normalize(o Options) (Options, error) {
 	if err != nil || u.User != nil || u.Hostname() == "" || u.Opaque != "" || u.RawQuery != "" || u.ForceQuery || strings.Contains(o.BaseURL, "#") || len(o.BaseURL) > 1024 {
 		return Options{}, errors.New("enter a base URL without credentials, query or fragment")
 	}
-	ip, _ := netip.ParseAddr(u.Hostname())
-	if u.Scheme != "https" && !(u.Scheme == "http" && (ip.IsLoopback() || strings.EqualFold(u.Hostname(), "localhost"))) {
+	ip, parseErr := netip.ParseAddr(u.Hostname())
+	if u.Scheme != "https" && !(u.Scheme == "http" && ((parseErr == nil && ip.IsLoopback()) || strings.EqualFold(u.Hostname(), "localhost"))) {
 		return Options{}, errors.New("model URL requires HTTPS or local loopback HTTP")
 	}
 	if o.Model == "" || len(o.Model) > 256 || strings.ContainsAny(o.Model, "\r\n\x00") {
@@ -96,7 +96,10 @@ func (s Store) Resolve(ctx context.Context, options Options, key string) (pi.Mod
 		if old.BaseURL != options.BaseURL || old.Provider != options.Provider {
 			return pi.ModelConfig{}, errors.New("re-enter the API key when changing providers or endpoints")
 		}
-		aad, _ := json.Marshal(old.Options)
+		aad, err := json.Marshal(old.Options)
+		if err != nil {
+			return pi.ModelConfig{}, err
+		}
 		cleartext, err := unseal(s.Root, old.Secret, aad)
 		if err != nil {
 			return pi.ModelConfig{}, errors.New("saved API key is unavailable; re-enter it")
@@ -123,7 +126,10 @@ func (s Store) Prepare(ctx context.Context, options Options, key string, clearKe
 		if err != nil {
 			return Options{}, false, "", err
 		}
-		aad, _ := json.Marshal(options)
+		aad, err := json.Marshal(options)
+		if err != nil {
+			return Options{}, false, "", err
+		}
 		plaintext := []byte(resolved.APIKey)
 		c.Secret, err = seal(s.Root, plaintext, aad)
 		clear(plaintext)

@@ -1,6 +1,8 @@
+import { enums } from "./workspaceContract.json";
 import { vi } from "vitest";
 import type {
   AgentRun,
+  Alias,
   Claim,
   Commitment,
   ContextSnapshot,
@@ -12,6 +14,7 @@ import type {
   ModelStatus,
   ObjectLink,
   Proposal,
+  ProposalDecision,
   Ref,
   SearchHit,
 } from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
@@ -59,6 +62,7 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
     label: "",
   };
   let proposals: Proposal[] = [...(seed.activeRun?.proposals ?? [])];
+  const decisions = new Map<string, ProposalDecision>();
   const conflictProposalIds = seed.conflictProposalIds ?? new Set<string>();
   let nextSeq = 100;
 
@@ -72,6 +76,43 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
     return cur;
   };
 
+  const collections: Record<string, { ref: Ref }[]> = {
+    entity: entities,
+    exchange: exchanges,
+    document: documents,
+    commitment: commitments,
+    claim: claims,
+  };
+
+  function checkRef(ref: Ref, kind = ref.kind, create = false) {
+    if (create && !ref.id && !ref.revision && (!ref.kind || ref.kind === kind))
+      return;
+    if (!enums.object.includes(kind) || ref.kind !== kind || !ref.id)
+      throw new Error("invalid object reference");
+    const found = collections[kind].find((item) => item.ref.id === ref.id);
+    if (!found) throw new Error("object_not_found");
+    if (found.ref.revision !== ref.revision)
+      throw new Error("revision_conflict");
+  }
+
+  function entity(id: string, kind?: string) {
+    const found = entities.find((item) => item.ref.id === resolveId(id));
+    if (!found || (kind && found.kind !== kind))
+      throw new Error("invalid entity");
+    return found.ref.id;
+  }
+
+  function checkEvidence(anchor: EvidenceAnchor) {
+    if (
+      !enums.source.includes(anchor.source.kind) ||
+      !anchor.source.id ||
+      anchor.source.revision < 1 ||
+      (!(anchor.startByte === 0 && anchor.endByte === 0 && anchor.quote) &&
+        !(anchor.startByte >= 0 && anchor.endByte > anchor.startByte))
+    )
+      throw new Error("invalid evidence source or range");
+  }
+
   const client: WorkspaceClient = {
     listEntities: vi.fn(async (kind: string) =>
       entities.filter((e) => !kind || e.kind === kind),
@@ -83,10 +124,19 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
       return found;
     }),
     saveEntity: vi.fn(async (draft) => {
+      if (
+        !enums.entity.includes(draft.kind) ||
+        !draft.name?.trim() ||
+        draft.aliases?.some((a: Alias) => !a.text?.trim())
+      )
+        throw new Error("invalid entity");
+      checkRef(draft.ref, "entity", true);
       const isNew = !draft.ref.id;
       const id = isNew ? `ent_${++nextSeq}` : draft.ref.id;
       const rev = isNew ? 1 : draft.ref.revision + 1;
       const existing = entities.find((e) => e.ref.id === id);
+      if (existing && existing.kind !== draft.kind)
+        throw new Error("entity kind changed");
       const saved: Entity = {
         ref: { kind: "entity", id, revision: rev },
         kind: draft.kind,
@@ -101,15 +151,26 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
       return saved;
     }),
     mergeEntities: vi.fn(async (source: Ref, target: Ref) => {
+      checkRef(source, "entity");
+      checkRef(target, "entity");
       if (source.id === target.id || redirects[target.id] === source.id) {
         throw new Error("merge would create redirect cycle");
       }
       const targetEnt = entities.find((e) => e.ref.id === target.id);
-      if (!targetEnt) throw new Error("target not found");
+      if (
+        !targetEnt ||
+        entities.find((e) => e.ref.id === source.id)?.kind !== targetEnt.kind
+      )
+        throw new Error("invalid entity merge");
+      const merged = {
+        ...targetEnt,
+        ref: { ...target, revision: target.revision + 1 },
+      };
+      entities[entities.indexOf(targetEnt)] = merged;
       redirects[source.id] = target.id;
       const idx = entities.findIndex((e) => e.ref.id === source.id);
       if (idx >= 0) entities.splice(idx, 1);
-      return targetEnt;
+      return merged;
     }),
 
     listExchanges: vi.fn(async (personId: string) =>
@@ -123,19 +184,33 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
       return found;
     }),
     saveExchange: vi.fn(async (draft) => {
+      if (!draft.title?.trim() || !draft.participants?.length)
+        throw new Error("invalid exchange");
+      draft.participants.forEach((id: string) => entity(id, "person"));
+      checkRef(draft.ref, "exchange", true);
       const id = draft.ref.id || `ex_${++nextSeq}`;
       const saved: ExchangeDraft = {
         ...draft,
         ref: { kind: "exchange", id, revision: (draft.ref.revision || 0) + 1 },
       };
-      exchanges.unshift(saved);
+      const idx = exchanges.findIndex((item) => item.ref.id === id);
+      if (idx >= 0) exchanges[idx] = saved;
+      else exchanges.unshift(saved);
       return saved;
     }),
-    recordConversationMessage: vi.fn(async () => ({
-      kind: "conversation_message",
-      id: `msg_${++nextSeq}`,
-      revision: 1,
-    })),
+    recordConversationMessage: vi.fn(async (message) => {
+      if (
+        !message.sessionId?.trim() ||
+        !message.body?.trim() ||
+        message.position < 0
+      )
+        throw new Error("invalid conversation message");
+      return {
+        kind: "conversation_message",
+        id: `msg_${++nextSeq}`,
+        revision: 1,
+      };
+    }),
     getEvidence: vi.fn(async (id: string) => {
       const ev = evidenceMap[id];
       if (!ev) throw new Error("evidence not found");
@@ -145,7 +220,11 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
     claimTimeline: vi.fn(async (q) => {
       const refTime = q.validAt || new Date().toISOString();
       return claims.filter((c) => {
-        if (q.entityId && c.subjectId !== q.entityId && c.objectId !== q.entityId)
+        if (
+          q.entityId &&
+          c.subjectId !== q.entityId &&
+          c.objectId !== q.entityId
+        )
           return false;
         if (q.predicate && c.predicate !== q.predicate) return false;
         if (!q.includeHistory) {
@@ -158,42 +237,90 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
       });
     }),
     saveClaim: vi.fn(async (draft) => {
-      if (!draft.evidence || draft.evidence.length === 0) {
-        throw new Error("claim requires one object or value and supporting evidence");
+      if (
+        !draft.evidence?.length ||
+        draft.evidence.length > 20 ||
+        Boolean(draft.objectId) === Boolean(draft.value)
+      ) {
+        throw new Error(
+          "claim requires one object or value and supporting evidence",
+        );
       }
-      const normalizedRefs = draft.evidence.map((anchor: EvidenceAnchor) => {
-        const stance = anchor.stance || "support";
-        if (stance !== "support" && stance !== "contradict") {
-          throw new Error("invalid evidence stance");
-        }
-        return { id: `ev_${++nextSeq}`, stance };
-      });
+      if (
+        !enums.predicate.includes(draft.predicate) ||
+        !enums.layer.includes(draft.layer) ||
+        !enums.status.includes(draft.status)
+      )
+        throw new Error("invalid claim");
+      const relationship =
+        draft.predicate === "reports_to" ||
+        draft.predicate === "collaborates_with";
+      const kind = relationship ? "person" : undefined;
+      const subject = entity(draft.subjectId, kind);
+      const object = draft.objectId && entity(draft.objectId, kind);
+      if (draft.projectId) entity(draft.projectId, "project");
+      if (
+        (relationship && (!object || subject === object)) ||
+        (draft.predicate === "reports_to" && draft.projectId) ||
+        (draft.predicate === "collaborates_with" &&
+          (!draft.projectId || !draft.validTo))
+      )
+        throw new Error("invalid relationship");
+      const validFrom = draft.validFrom || new Date().toISOString();
+      if (
+        !Number.isFinite(Date.parse(validFrom)) ||
+        (draft.validTo && !(Date.parse(draft.validTo) > Date.parse(validFrom)))
+      )
+        throw new Error("invalid claim interval");
+
+      const previous = claims.find((c) => c.ref.id === draft.supersedes.id);
       if (draft.supersedes.id) {
-        const prevIdx = claims.findIndex((c) => c.ref.id === draft.supersedes.id);
-        if (prevIdx >= 0) {
-          if (claims[prevIdx].changedAt) {
-            throw new Error(
-              "revision_conflict: claim has already been transitioned or corrected",
-            );
-          }
-          const changedAt = new Date().toISOString();
-          if (draft.replaceMode === "transition") {
-            claims[prevIdx] = {
-              ...claims[prevIdx],
-              validTo: draft.validFrom,
-              changedAt,
-            };
-          } else if (draft.replaceMode === "correction") {
-            claims[prevIdx] = {
-              ...claims[prevIdx],
-              status: "superseded",
-              changedAt,
-            };
-          }
-        }
+        checkRef(draft.supersedes, "claim");
+        if (
+          !previous ||
+          previous.changedAt ||
+          resolveId(previous.subjectId) !== subject ||
+          previous.predicate !== draft.predicate
+        )
+          throw new Error("revision_conflict");
+        if (!enums.mode.includes(draft.replaceMode))
+          throw new Error("invalid replacement mode");
+        if (
+          draft.replaceMode === "transition" &&
+          (previous.status !== "confirmed" ||
+            draft.status !== "confirmed" ||
+            Date.parse(validFrom) <= Date.parse(previous.validFrom) ||
+            (previous.validTo &&
+              Date.parse(validFrom) > Date.parse(previous.validTo)))
+        )
+          throw new Error("invalid transition");
+        if (draft.replaceMode === "correction" && draft.status === "pending")
+          throw new Error("correction requires a decision");
+      } else if (draft.replaceMode)
+        throw new Error("replacement requires a claim reference");
+
+      for (const anchor of draft.evidence) {
+        checkEvidence(anchor);
+        if (!enums.stance.includes(anchor.stance || "support"))
+          throw new Error("invalid evidence stance");
+      }
+      const normalizedRefs = draft.evidence.map((anchor: EvidenceAnchor) => ({
+        id: `ev_${++nextSeq}`,
+        stance: anchor.stance || "support",
+      }));
+      if (previous) {
+        claims[claims.indexOf(previous)] = {
+          ...previous,
+          ref: { ...previous.ref, revision: previous.ref.revision + 1 },
+          changedAt: new Date().toISOString(),
+          ...(draft.replaceMode === "transition"
+            ? { validTo: validFrom }
+            : { status: "superseded" }),
+        };
       }
       const saved: Claim = {
         ...draft,
+        validFrom,
         ref: { kind: "claim", id: `clm_${++nextSeq}`, revision: 1 },
         recordedAt: new Date().toISOString(),
         evidenceRefs: normalizedRefs,
@@ -202,8 +329,13 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
       return saved;
     }),
 
-    listCommitments: vi.fn(async (q) =>
-      commitments.filter((c) => {
+    listCommitments: vi.fn(async (q) => {
+      if (
+        !enums.direction.includes(q.direction) ||
+        (q.direction && !q.personId)
+      )
+        throw new Error("invalid commitment direction");
+      return commitments.filter((c) => {
         if (q.personId) {
           if (q.direction === "outgoing" && c.promisorId !== q.personId)
             return false;
@@ -219,21 +351,51 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
         if (q.openOnly && c.status !== "agreed" && c.status !== "tentative")
           return false;
         return true;
-      }),
-    ),
+      });
+    }),
     getCommitment: vi.fn(async (id: string) => {
       const found = commitments.find((c) => c.ref.id === id);
       if (!found) throw new Error("commitment not found");
       return found;
     }),
     saveCommitment: vi.fn(async (draft) => {
+      checkRef(draft.ref, "commitment", true);
+      const prev = commitments.find((c) => c.ref.id === draft.ref.id);
+      if (
+        !enums.commitment.includes(draft.status) ||
+        !draft.body?.trim() ||
+        entity(draft.promisorId, "person") ===
+          entity(draft.promiseeId, "person")
+      )
+        throw new Error("invalid commitment");
+      if (
+        draft.exchangeId &&
+        !exchanges.some((ex) => ex.ref.id === draft.exchangeId)
+      )
+        throw new Error("invalid exchange");
+      if (
+        ((prev?.status === "fulfilled" || prev?.status === "cancelled") &&
+          draft.status !== prev.status) ||
+        (prev?.status === "agreed" && draft.status === "tentative") ||
+        (draft.status === "fulfilled" &&
+          ((prev?.status !== "agreed" && prev?.status !== "fulfilled") ||
+            (!draft.completion && !prev?.completionEvidenceId))) ||
+        (draft.completion && draft.status !== "fulfilled")
+      )
+        throw new Error("invalid commitment transition");
+      if (draft.evidence) checkEvidence(draft.evidence);
+      if (draft.completion) checkEvidence(draft.completion);
       const id = draft.ref.id || `cmt_${++nextSeq}`;
       const rev = (draft.ref.revision || 0) + 1;
       const saved: Commitment = {
         ...draft,
         ref: { kind: "commitment", id, revision: rev },
-        evidenceId: "",
-        completionEvidenceId: draft.completion ? `ev_${++nextSeq}` : "",
+        evidenceId: draft.evidence
+          ? `ev_${++nextSeq}`
+          : (prev?.evidenceId ?? ""),
+        completionEvidenceId: draft.completion
+          ? `ev_${++nextSeq}`
+          : (prev?.completionEvidenceId ?? ""),
       };
       const idx = commitments.findIndex((c) => c.ref.id === id);
       if (idx >= 0) commitments[idx] = saved;
@@ -258,6 +420,8 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
       return found;
     }),
     saveDocument: vi.fn(async (draft) => {
+      if (!draft.title?.trim()) throw new Error("invalid Markdown document");
+      checkRef(draft.ref, "document", true);
       const isNew = !draft.ref.id;
       const id = isNew ? `doc_${++nextSeq}` : draft.ref.id;
       const rev = isNew ? 1 : draft.ref.revision + 1;
@@ -275,16 +439,13 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
     }),
     documentHistory: vi.fn(async (id: string) => docHistory[id] ?? []),
     importMarkdown: vi.fn(async (file) => {
-      const id = `doc_${++nextSeq}`;
-      const saved: Document = {
-        ref: { kind: "document", id, revision: 1 },
-        title: file.filename.replace(/\.md$/i, ""),
-        markdown: file.markdown,
-        recordedAt: new Date().toISOString(),
-      };
-      documents.unshift(saved);
-      docHistory[id] = [saved];
-      return saved;
+      const base = file.filename.split(/[\\/]/).pop() ?? "";
+      if (!/\.md$/i.test(base)) throw new Error("expected a .md file");
+      return client.saveDocument({
+        ref: emptyRef(),
+        title: base.slice(0, -3),
+        markdown: file.markdown.replace(/^\uFEFF/, ""),
+      });
     }),
     exportMarkdown: vi.fn(async (id: string) => {
       const found = documents.find((d) => d.ref.id === id);
@@ -293,6 +454,14 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
     }),
 
     linkObjects: vi.fn(async (link) => {
+      if (
+        !enums.role.includes(link.role) ||
+        (link.source.kind === link.target.kind &&
+          link.source.id === link.target.id)
+      )
+        throw new Error("invalid link");
+      checkRef(link.source);
+      checkRef(link.target);
       const saved: ObjectLink = {
         id: `lnk_${++nextSeq}`,
         source: link.source,
@@ -318,7 +487,11 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
           e.name.toLowerCase().includes(q) ||
           e.aliases?.some((a) => a.text.toLowerCase().includes(q))
         ) {
-          hits.push({ ref: e.ref, title: e.name, snippet: `别名/名称命中：${e.name}` });
+          hits.push({
+            ref: e.ref,
+            title: e.name,
+            snippet: `别名/名称命中：${e.name}`,
+          });
         }
       }
       for (const d of documents) {
@@ -348,6 +521,7 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
       return hits;
     }),
     deleteObject: vi.fn(async (ref: Ref) => {
+      checkRef(ref);
       if (ref.kind === "document") {
         const idx = documents.findIndex((d) => d.ref.id === ref.id);
         if (idx >= 0) documents.splice(idx, 1);
@@ -362,11 +536,15 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
       generation += 1;
       let label = "";
       if (page.ref.kind === "entity") {
-        label = entities.find((e) => e.ref.id === page.ref.id)?.name ?? page.ref.id;
+        label =
+          entities.find((e) => e.ref.id === page.ref.id)?.name ?? page.ref.id;
       } else if (page.ref.kind === "document") {
-        label = documents.find((d) => d.ref.id === page.ref.id)?.title ?? page.ref.id;
+        label =
+          documents.find((d) => d.ref.id === page.ref.id)?.title ?? page.ref.id;
       } else if (page.ref.kind === "exchange") {
-        label = exchanges.find((ex) => ex.ref.id === page.ref.id)?.title ?? page.ref.id;
+        label =
+          exchanges.find((ex) => ex.ref.id === page.ref.id)?.title ??
+          page.ref.id;
       }
       lastContext = { ...page, generation, label };
       return lastContext;
@@ -387,7 +565,14 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
       };
     }),
     listActiveProposals: vi.fn(async () => proposals),
-    decide: vi.fn(async (decision) => {
+    decide: vi.fn(async (decision: ProposalDecision) => {
+      if (
+        !decision.operationId?.trim() ||
+        decision.revision < 1 ||
+        (decision.decision !== "accept" && decision.decision !== "reject") ||
+        (decision.decision === "reject" && decision.edit)
+      )
+        throw new Error("invalid proposal decision");
       if (
         decision.decision === "accept" &&
         conflictProposalIds.has(decision.id)
@@ -398,19 +583,43 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
       }
       const found = proposals.find((p) => p.id === decision.id);
       if (!found) throw new Error("proposal not found");
+      if (found.state !== "pending") {
+        const prior = decisions.get(found.id);
+        if (
+          prior &&
+          prior.operationId === decision.operationId &&
+          prior.decision === decision.decision &&
+          prior.revision === decision.revision
+        )
+          return found;
+        throw new Error("revision_conflict");
+      }
+      if (decision.revision !== found.revision)
+        throw new Error("revision_conflict");
       let result: Ref = emptyRef();
       if (decision.decision === "accept") {
-        if (found.kind === "document" && (decision.edit?.document ?? found.document)) {
+        if (
+          found.kind === "document" &&
+          (decision.edit?.document ?? found.document)
+        ) {
           const d = decision.edit?.document ?? found.document!;
           const saved = await client.saveDocument(d);
           result = saved.ref;
-        } else if (found.kind === "commitment" && (decision.edit?.commitment ?? found.commitment)) {
+        } else if (
+          found.kind === "commitment" &&
+          (decision.edit?.commitment ?? found.commitment)
+        ) {
           const c = decision.edit?.commitment ?? found.commitment!;
           const saved = await client.saveCommitment(c);
           result = saved.ref;
-        } else {
-          result = { kind: found.kind, id: `res_${++nextSeq}`, revision: 1 };
-        }
+        } else if (
+          found.kind === "claim" &&
+          (decision.edit?.claim ?? found.claim)
+        ) {
+          result = (
+            await client.saveClaim(decision.edit?.claim ?? found.claim!)
+          ).ref;
+        } else throw new Error("invalid proposal content");
       }
       const updated: Proposal = {
         ...found,
@@ -418,6 +627,7 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
         state: decision.decision === "accept" ? "accepted" : "rejected",
         result,
       };
+      decisions.set(found.id, { ...decision });
       proposals = proposals.map((p) => (p.id === updated.id ? updated : p));
       return updated;
     }),

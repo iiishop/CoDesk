@@ -48,7 +48,7 @@ func install(ctx context.Context, client *http.Client, base, goos, arch, managed
 	}
 	name := prefix + suffix
 	digest, err := transfer.FindChecksum(list.Body, name)
-	list.Body.Close()
+	err = errors.Join(err, list.Body.Close())
 	if err != nil {
 		return err
 	}
@@ -82,12 +82,16 @@ func install(ctx context.Context, client *http.Client, base, goos, arch, managed
 	return nil
 }
 
-func unpackWindows(ctx context.Context, archive, dest, prefix string) error {
+func unpackWindows(ctx context.Context, archive, dest, prefix string) (err error) {
 	r, err := zip.OpenReader(archive)
 	if err != nil {
 		return err
 	}
-	defer r.Close()
+	defer func() {
+		if closeErr := r.Close(); closeErr != nil {
+			err = errors.Join(err, closeErr)
+		}
+	}()
 	for _, required := range []string{"node.exe", "LICENSE"} {
 		var found bool
 		for _, item := range r.File {
@@ -114,17 +118,25 @@ func unpackWindows(ctx context.Context, archive, dest, prefix string) error {
 	return nil
 }
 
-func unpackDarwin(ctx context.Context, archive, dest, prefix string) error {
+func unpackDarwin(ctx context.Context, archive, dest, prefix string) (err error) {
 	file, err := os.Open(archive)
 	if err != nil {
 		return err
 	}
-	defer file.Close()
+	defer func() {
+		if closeErr := file.Close(); closeErr != nil {
+			err = errors.Join(err, closeErr)
+		}
+	}()
 	gz, err := gzip.NewReader(file)
 	if err != nil {
 		return err
 	}
-	defer gz.Close()
+	defer func() {
+		if closeErr := gz.Close(); closeErr != nil {
+			err = errors.Join(err, closeErr)
+		}
+	}()
 	tarball := tar.NewReader(transfer.ContextReader{Context: ctx, Reader: io.LimitReader(gz, 512<<20)})
 	seen := map[string]bool{}
 	for {
