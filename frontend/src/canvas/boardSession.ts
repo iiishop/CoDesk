@@ -75,6 +75,7 @@ export class BoardSessionController {
   private recoveryError: RecoveryErrorState | null = null;
   private nextEpoch = 0;
   private switchToken = 0;
+  private deletedBoardIds = new Set<string>();
   private listeners = new Set<Listener>();
 
   constructor(client: CanvasClient) {
@@ -102,25 +103,50 @@ export class BoardSessionController {
     for (const l of this.listeners) l(snap);
   }
 
+  /**
+   * Updates an EXISTING board summary monotonically.
+   * Strictly NEVER adds a missing or deleted board back into `this.boards`.
+   * Only `List` full sync, `createBoard` success, and `deleteBoard` success may change list membership.
+   */
   private mergeSummaryMonotonic(summary: Summary): void {
+    if (this.deletedBoardIds.has(summary.id)) return;
     let found = false;
-    this.boards = this.boards.map((s) => {
+    const next = this.boards.map((s) => {
       if (s.id !== summary.id) return s;
       found = true;
       return summary.revision >= s.revision ? summary : s;
     });
-    if (!found) {
+    if (found) {
+      this.boards = next;
+    }
+  }
+
+  /**
+   * Authorized list-add path ONLY for newly created boards (e.g. when `create` succeeded but `list` failed).
+   */
+  private addCreatedBoardSummary(summary: Summary): void {
+    if (this.deletedBoardIds.has(summary.id)) return;
+    if (this.boards.some((s) => s.id === summary.id)) {
+      this.mergeSummaryMonotonic(summary);
+    } else {
       this.boards = [summary, ...this.boards];
     }
   }
 
+  /**
+   * Authorized full-list sync from `List` response.
+   * Excludes any board already marked deleted in `deletedBoardIds` so stale `List` responses
+   * cannot resurrect deleted boards.
+   */
   private mergeBoardListMonotonic(list: Summary[]): void {
     const existing = new Map(this.boards.map((s) => [s.id, s]));
-    this.boards = list.map((s) => {
-      const prev = existing.get(s.id);
-      if (prev && prev.revision > s.revision) return prev;
-      return s;
-    });
+    this.boards = list
+      .filter((s) => !this.deletedBoardIds.has(s.id))
+      .map((s) => {
+        const prev = existing.get(s.id);
+        if (prev && prev.revision > s.revision) return prev;
+        return s;
+      });
   }
 
   /**
@@ -161,6 +187,9 @@ export class BoardSessionController {
     origin: WriteOrigin,
     nextBoard: Board,
   ): boolean {
+    if (this.deletedBoardIds.has(nextBoard.canvas.id)) {
+      return false;
+    }
     this.mergeSummaryMonotonic(nextBoard.canvas);
     if (!this.isCurrentSession(origin) || !this.visible) {
       this.emit();
@@ -234,10 +263,13 @@ export class BoardSessionController {
    * Overlapping older switches fail silently (`superseded`) without touching the newer board.
    */
   async switchBoard(targetId: string): Promise<SwitchBoardOutcome> {
+    if (this.deletedBoardIds.has(targetId)) {
+      return { status: "failed", message: "画布已被删除" };
+    }
     const token = ++this.switchToken;
     try {
       const loaded = await this.client.get(targetId);
-      if (token !== this.switchToken) {
+      if (token !== this.switchToken || this.deletedBoardIds.has(loaded.canvas.id)) {
         return { status: "superseded" };
       }
       const epoch = ++this.nextEpoch;
@@ -294,7 +326,7 @@ export class BoardSessionController {
       this.mergeBoardListMonotonic(list);
       this.emit();
     } catch {
-      this.mergeSummaryMonotonic({ id: newId, title, revision: 1 });
+      this.addCreatedBoardSummary({ id: newId, title, revision: 1 });
       this.emit();
     }
 
@@ -342,7 +374,7 @@ export class BoardSessionController {
     originEpoch?: number | null,
   ): Promise<CommitOutcome> {
     const trimmed = nextTitle.trim();
-    if (!trimmed || trimmed === summary.title) {
+    if (!trimmed || trimmed === summary.title || this.deletedBoardIds.has(summary.id)) {
       return { status: "cancelled" };
     }
     const sessionEpoch =
@@ -354,7 +386,10 @@ export class BoardSessionController {
       this.visible?.boardId === summary.id ? this.captureOrigin() : null;
     try {
       const latest = await this.client.get(summary.id);
-      if (!this.isCurrentSessionEpoch(sessionEpoch)) {
+      if (
+        this.deletedBoardIds.has(summary.id) ||
+        !this.isCurrentSessionEpoch(sessionEpoch)
+      ) {
         return { status: "cancelled" };
       }
       if (visibleAtStart && !this.isCurrentSession(visibleAtStart)) {
@@ -367,6 +402,9 @@ export class BoardSessionController {
         action: "rename",
         title: trimmed,
       });
+      if (this.deletedBoardIds.has(summary.id)) {
+        return { status: "cancelled" };
+      }
       const list = await this.client.list();
       this.mergeBoardListMonotonic(list);
       if (visibleAtStart) {
@@ -397,6 +435,9 @@ export class BoardSessionController {
     target: Summary,
     originEpoch?: number | null,
   ): Promise<DeleteBoardOutcome> {
+    if (this.deletedBoardIds.has(target.id)) {
+      return { status: "cancelled" };
+    }
     const sessionEpoch =
       originEpoch !== undefined ? originEpoch : this.captureSessionEpoch();
     if (!this.isCurrentSessionEpoch(sessionEpoch)) {
@@ -422,6 +463,9 @@ export class BoardSessionController {
         message: err instanceof Error ? err.message : String(err),
       };
     }
+
+    this.deletedBoardIds.add(target.id);
+    this.boards = this.boards.filter((b) => b.id !== target.id);
 
     const deletedWasVisible = this.visible?.boardId === target.id;
     if (deletedWasVisible) {
@@ -461,7 +505,7 @@ export class BoardSessionController {
       };
     }
 
-    this.boards = list;
+    this.mergeBoardListMonotonic(list);
     this.emit();
 
     if (!deletedWasVisible) {

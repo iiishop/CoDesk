@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import jpeg from "jpeg-js";
 import { describe, expect, it, vi } from "vitest";
+import { BoardSessionController } from "./canvas/boardSession";
 import {
   buildFreezeFrameElement,
   createInternalFrameElement,
@@ -1825,5 +1826,343 @@ describe("CoDesk M2a UI flows: 4 internal captures, #26 highlighter, office shap
       applyCountBeforePopUnmount,
     );
     expect(popToast).not.toHaveBeenCalled();
+  });
+
+  it("aborts in-flight gesture and inline text edit on board switch, allows clean first stroke on new board, and never resurrects deleted board from late Get/undo/rename", async () => {
+    const user = userEvent.setup();
+    const ws = createMockWorkspaceClient();
+    const cv = createMockCanvasClient();
+    await cv.client.apply({
+      opId: "op_inv_a",
+      canvasId: "board_a",
+      baseRevision: 0,
+      action: "create",
+      title: "画布 A",
+    });
+    await cv.client.apply({
+      opId: "op_inv_b",
+      canvasId: "board_b",
+      baseRevision: 0,
+      action: "create",
+      title: "画布 B",
+    });
+    await cv.client.apply({
+      opId: "op_inv_b_note",
+      canvasId: "board_b",
+      baseRevision: 1,
+      action: "edit",
+      put: [
+        {
+          id: "note_b1",
+          kind: "note",
+          bounds: { x: 100, y: 100, w: 200, h: 120 },
+          z: 1,
+          label: "初始便签",
+          token: "amber",
+          ports: defaultFourPorts(),
+        },
+      ],
+    });
+
+    const origGet = vi.mocked(cv.client.get).getMockImplementation()!;
+    const onToast = vi.fn();
+
+    const { unmount } = render(
+      <CanvasView
+        canvasClient={cv.client}
+        workspaceClient={ws.client}
+        params={new URLSearchParams({ id: "board_b" })}
+        platformOs="darwin"
+        onNavigate={vi.fn()}
+        onToast={onToast}
+      />,
+    );
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "切换画布" })).toHaveTextContent(
+        "画布 B",
+      );
+    });
+
+    // (1a) B pointerDown starts stroke -> held Get(A) resolves & switches to A -> pointerUp -> 0 Apply on both B & A!
+    let releaseGetA!: () => void;
+    let holdGetA = true;
+    vi.mocked(cv.client.get).mockImplementation(async (id: string) => {
+      if (id === "board_a" && holdGetA) {
+        holdGetA = false;
+        await new Promise<void>((r) => {
+          releaseGetA = r;
+        });
+      }
+      return origGet(id);
+    });
+
+    const stage = screen.getByLabelText("无边画布工作区");
+    await user.click(screen.getByRole("button", { name: "画笔 (P)" }));
+    // Trigger switch to A (Get(A) hangs while B is still visible)
+    await user.click(screen.getByRole("button", { name: "切换画布" }));
+    await user.click(screen.getByText("画布 A"));
+    expect(screen.getByRole("button", { name: "切换画布" })).toHaveTextContent(
+      "画布 B",
+    );
+
+    const applyCountBeforeGesture = vi.mocked(cv.client.apply).mock.calls.length;
+    fireEvent.pointerDown(stage, {
+      button: 0,
+      pointerId: 41,
+      clientX: 120,
+      clientY: 120,
+    });
+    fireEvent.pointerMove(stage, {
+      button: 0,
+      pointerId: 41,
+      clientX: 220,
+      clientY: 160,
+    });
+
+    // Release Get(A) -> board switches to A synchronously and resets transient interaction state
+    releaseGetA();
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "切换画布" })).toHaveTextContent(
+        "画布 A",
+      );
+    });
+
+    // Release pointer on A -> MUST NOT commit B's gesture onto A or B!
+    fireEvent.pointerUp(stage, {
+      button: 0,
+      pointerId: 41,
+      clientX: 220,
+      clientY: 160,
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(vi.mocked(cv.client.apply).mock.calls.length).toBe(
+      applyCountBeforeGesture,
+    );
+    expect((await origGet("board_a")).elements).toHaveLength(0);
+    expect((await origGet("board_b")).elements).toHaveLength(1);
+
+    // Next fresh stroke on A MUST commit cleanly!
+    fireEvent.pointerDown(stage, {
+      button: 0,
+      pointerId: 42,
+      clientX: 150,
+      clientY: 150,
+    });
+    fireEvent.pointerMove(stage, {
+      button: 0,
+      pointerId: 42,
+      clientX: 250,
+      clientY: 190,
+    });
+    fireEvent.pointerUp(stage, {
+      button: 0,
+      pointerId: 42,
+      clientX: 250,
+      clientY: 190,
+    });
+    await waitFor(async () => {
+      expect((await origGet("board_a")).elements).toHaveLength(1);
+    });
+
+    // (1b) Inline text edit on B while Get(A) is in flight -> Get(A) resolves -> editor clears & blur does NOT commit onto A or B!
+    vi.mocked(cv.client.get).mockImplementation(origGet);
+    await user.click(screen.getByRole("button", { name: "切换画布" }));
+    await user.click(screen.getByText("画布 B"));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "切换画布" })).toHaveTextContent(
+        "画布 B",
+      );
+    });
+    let releaseGetAForText!: () => void;
+    let holdGetAForText = true;
+    vi.mocked(cv.client.get).mockImplementation(async (id: string) => {
+      if (id === "board_a" && holdGetAForText) {
+        holdGetAForText = false;
+        await new Promise<void>((r) => {
+          releaseGetAForText = r;
+        });
+      }
+      return origGet(id);
+    });
+    // Start switching to A (Get(A) hangs while B is still visible)
+    await user.click(screen.getByRole("button", { name: "切换画布" }));
+    await user.click(screen.getByText("画布 A"));
+    await user.click(screen.getByRole("button", { name: "选择 (V)" }));
+    // Enter inline text edit on B while Get(A) is pending
+    fireEvent.doubleClick(stage, { clientX: 160, clientY: 140 });
+    const inlineEditor = await screen.findByLabelText("编辑元素文字");
+    fireEvent.change(inlineEditor, { target: { value: "未提交的文字" } });
+    const applyCountBeforeTextSwitch = vi.mocked(cv.client.apply).mock.calls.length;
+
+    // Release Get(A) -> board switches to A and clears inline editor without committing!
+    releaseGetAForText();
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "切换画布" })).toHaveTextContent(
+        "画布 A",
+      );
+    });
+    expect(screen.queryByLabelText("编辑元素文字")).not.toBeInTheDocument();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(vi.mocked(cv.client.apply).mock.calls.length).toBe(
+      applyCountBeforeTextSwitch,
+    );
+    expect((await origGet("board_b")).elements?.[0]?.label).toBe("初始便签");
+    expect((await origGet("board_a")).elements).toHaveLength(1);
+
+    // (2) Late Get(B) from an edit sync after B is deleted MUST NOT resurrect B in boards list,
+    //     and creating new board D afterwards MUST appear normally in boards list!
+    vi.mocked(cv.client.get).mockImplementation(origGet);
+    await user.click(screen.getByRole("button", { name: "切换画布" }));
+    await user.click(screen.getByText("画布 B"));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "切换画布" })).toHaveTextContent(
+        "画布 B",
+      );
+    });
+
+    // Draw on B; hold the post-apply sync Get(B) snapshot so it arrives AFTER B is deleted
+    const boardBSnapshotBeforeDelete = await origGet("board_b");
+    let releaseLateEditGetB!: () => void;
+    let holdFirstEditGetB = true;
+    vi.mocked(cv.client.get).mockImplementation(async (id: string) => {
+      if (id === "board_b" && holdFirstEditGetB) {
+        holdFirstEditGetB = false;
+        await new Promise<void>((r) => {
+          releaseLateEditGetB = r;
+        });
+        // Simulate stale response arriving with pre-delete Board B payload
+        return boardBSnapshotBeforeDelete;
+      }
+      return origGet(id);
+    });
+
+    await user.click(screen.getByRole("button", { name: "画笔 (P)" }));
+    fireEvent.pointerDown(stage, {
+      button: 0,
+      pointerId: 43,
+      clientX: 300,
+      clientY: 200,
+    });
+    fireEvent.pointerMove(stage, {
+      button: 0,
+      pointerId: 43,
+      clientX: 360,
+      clientY: 220,
+    });
+    fireEvent.pointerUp(stage, {
+      button: 0,
+      pointerId: 43,
+      clientX: 360,
+      clientY: 220,
+    });
+    // Wait until the held Get(B) has been entered
+    await waitFor(() => {
+      expect(typeof releaseLateEditGetB).toBe("function");
+    });
+
+    // Now delete B normally -> switches to A
+    await user.click(screen.getByRole("button", { name: "切换画布" }));
+    await user.click(screen.getByRole("button", { name: "删除画布 画布 B" }));
+    await user.click(screen.getByRole("button", { name: "删除画布" }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "切换画布" })).toHaveTextContent(
+        "画布 A",
+      );
+    });
+
+    // Release the late pre-delete Get(B) response -> B MUST NOT reappear in board list!
+    releaseLateEditGetB();
+    await new Promise((r) => setTimeout(r, 30));
+    await user.click(screen.getByRole("button", { name: "切换画布" }));
+    expect(screen.queryByText("画布 B")).not.toBeInTheDocument();
+
+    // Create new board D -> MUST appear normally in boards list and open!
+    await user.click(screen.getAllByRole("button", { name: "新建画布" })[0]);
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "切换画布" })).toHaveTextContent(
+        "未命名画布",
+      );
+    });
+    await user.click(screen.getByRole("button", { name: "切换画布" }));
+    expect(screen.queryByText("画布 B")).not.toBeInTheDocument();
+    expect(screen.getAllByText(/未命名画布/).length).toBeGreaterThanOrEqual(1);
+    unmount();
+
+    // (2b) Direct BoardSessionController check: late undo / rename responses for deleted B NEVER resurrect B
+    const cv2 = createMockCanvasClient();
+    await cv2.client.apply({
+      opId: "op_ctrl_a",
+      canvasId: "ctrl_a",
+      baseRevision: 0,
+      action: "create",
+      title: "Ctrl A",
+    });
+    await cv2.client.apply({
+      opId: "op_ctrl_b",
+      canvasId: "ctrl_b",
+      baseRevision: 0,
+      action: "create",
+      title: "Ctrl B",
+    });
+    await cv2.client.apply({
+      opId: "op_ctrl_b_e1",
+      canvasId: "ctrl_b",
+      baseRevision: 1,
+      action: "edit",
+      put: [
+        {
+          id: "note_cb",
+          kind: "note",
+          bounds: { x: 10, y: 10, w: 100, h: 60 },
+          z: 1,
+          label: "B note",
+          token: "amber",
+          ports: defaultFourPorts(),
+        },
+      ],
+    });
+    const ctrl = new BoardSessionController(cv2.client);
+    await ctrl.initialize("ctrl_b");
+    const origGet2 = vi.mocked(cv2.client.get).getMockImplementation()!;
+    const preDeleteSnapB = await origGet2("ctrl_b");
+    let releaseLateUndoGet!: () => void;
+    let holdUndoGet = true;
+    vi.mocked(cv2.client.get).mockImplementation(async (id: string) => {
+      if (id === "ctrl_b" && holdUndoGet) {
+        holdUndoGet = false;
+        await new Promise<void>((r) => {
+          releaseLateUndoGet = r;
+        });
+        return preDeleteSnapB;
+      }
+      return origGet2(id);
+    });
+    const originB = ctrl.captureOrigin()!;
+    const pendingUndo = ctrl.undoRedo(originB, "undo");
+    await waitFor(() => {
+      expect(typeof releaseLateUndoGet).toBe("function");
+    });
+    const delRes = await ctrl.deleteBoard({
+      id: "ctrl_b",
+      title: "Ctrl B",
+      revision: 2,
+    });
+    expect(delRes.status).toBe("deleted");
+    expect(ctrl.getSnapshot().boards.some((b) => b.id === "ctrl_b")).toBe(false);
+    releaseLateUndoGet();
+    await pendingUndo;
+    expect(ctrl.getSnapshot().boards.some((b) => b.id === "ctrl_b")).toBe(false);
+    // Late rename attempt against already-deleted ctrl_b also cancels and never resurrects ctrl_b
+    const lateRenameRes = await ctrl.renameBoard(
+      { id: "ctrl_b", title: "Ctrl B", revision: 2 },
+      "幽灵复活",
+    );
+    expect(lateRenameRes.status).toBe("cancelled");
+    expect(ctrl.getSnapshot().boards.some((b) => b.id === "ctrl_b")).toBe(false);
+    // Creating new board D still joins list cleanly
+    const createdD = await ctrl.createBoard();
+    expect(createdD.status).toBe("opened");
+    expect(ctrl.getSnapshot().boards.some((b) => b.id === "ctrl_b")).toBe(false);
+    expect(ctrl.getSnapshot().boards).toHaveLength(2);
   });
 });

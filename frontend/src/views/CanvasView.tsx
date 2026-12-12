@@ -315,13 +315,9 @@ export function CanvasView({
   const [sessionSnap, setSessionSnap] = useState<BoardSessionSnapshot>(() =>
     sessionRef.current!.getSnapshot(),
   );
-  useEffect(() => {
-    const ctrl = new BoardSessionController(canvasClient);
-    sessionRef.current = ctrl;
-    setSessionSnap(ctrl.getSnapshot());
-    return ctrl.subscribe(setSessionSnap);
-  }, [canvasClient]);
-
+  const lastSessionEpochRef = useRef<number | null>(null);
+  const editingTextOriginRef = useRef<WriteOrigin | null>(null);
+  const fadeRafIdsRef = useRef<Set<number>>(new Set());
   const boards = sessionSnap.boards;
   const board = sessionSnap.visible?.board ?? null;
   const loading = sessionSnap.loading;
@@ -414,7 +410,7 @@ export function CanvasView({
     );
   }
 
-  // Pointer drag refs
+  // Pointer drag refs (origin MUST be frozen synchronously on pointerDown — NEVER lazily on pointerUp!)
   const dragRef = useRef<{
     mode:
       | "none"
@@ -425,6 +421,7 @@ export function CanvasView({
       | "edge"
       | "erase"
       | "bend";
+    origin: WriteOrigin | null;
     startScreen: Point;
     startWorld: Point;
     startCamera: Camera;
@@ -436,11 +433,65 @@ export function CanvasView({
     bendIndex?: number;
   }>({
     mode: "none",
+    origin: null,
     startScreen: { x: 0, y: 0 },
     startWorld: { x: 0, y: 0 },
     startCamera: { panX: 0, panY: 0, zoom: 1 },
     moveIds: [],
   });
+
+  /**
+   * Centralized transient interaction cleanup invoked synchronously whenever `visibleSessionEpoch`
+   * changes (switch / create / delete) so in-flight gestures, previews, inline text editing,
+   * and fade timers from the previous board cannot leak into or commit on the new board.
+   */
+  const resetTransientInteractionState = useCallback(() => {
+    dragRef.current = {
+      mode: "none",
+      origin: null,
+      startScreen: { x: 0, y: 0 },
+      startWorld: { x: 0, y: 0 },
+      startCamera: { panX: 0, panY: 0, zoom: 1 },
+      moveIds: [],
+    };
+    editingTextOriginRef.current = null;
+    for (const rafId of fadeRafIdsRef.current) {
+      cancelAnimationFrame(rafId);
+    }
+    fadeRafIdsRef.current.clear();
+    setDraftStroke(null);
+    setDraftEdge(null);
+    setHoverPortMatch(null);
+    setErasingStrokeIds(new Set());
+    setFadingStrokeOpacities(new Map());
+    setPreviewElements(null);
+    setSnapGuides([]);
+    setActiveDropLaneId(null);
+    setSelectedIds([]);
+    setEditingTextId(null);
+    setHoveredId(null);
+    setFrameMenuId(null);
+    setSourceInfoElement(null);
+  }, []);
+
+  useEffect(() => {
+    const ctrl = new BoardSessionController(canvasClient);
+    sessionRef.current = ctrl;
+    lastSessionEpochRef.current = ctrl.getSnapshot().visible?.sessionEpoch ?? null;
+    setSessionSnap(ctrl.getSnapshot());
+    const unsub = ctrl.subscribe((snap) => {
+      const nextEpoch = snap.visible?.sessionEpoch ?? null;
+      if (nextEpoch !== lastSessionEpochRef.current) {
+        lastSessionEpochRef.current = nextEpoch;
+        resetTransientInteractionState();
+      }
+      setSessionSnap(snap);
+    });
+    return () => {
+      unsub();
+      resetTransientInteractionState();
+    };
+  }, [canvasClient, resetTransientInteractionState]);
 
   const elements = useMemo(
     () => previewElements ?? board?.elements ?? [],
@@ -1248,7 +1299,12 @@ export function CanvasView({
         window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
       const duration = reduced ? 120 : 160;
       const start = performance.now();
+      let activeRafId: number | null = null;
       const step = (now: number) => {
+        if (activeRafId !== null) {
+          fadeRafIdsRef.current.delete(activeRafId);
+          activeRafId = null;
+        }
         if (!ctrl.isCurrentSession(origin)) {
           setFadingStrokeOpacities((prev) => {
             if (!prev.has(strokeId)) return prev;
@@ -1265,7 +1321,8 @@ export function CanvasView({
           return next;
         });
         if (t < 1) {
-          requestAnimationFrame(step);
+          activeRafId = requestAnimationFrame(step);
+          fadeRafIdsRef.current.add(activeRafId);
         } else {
           setFadingStrokeOpacities((prev) => {
             const next = new Map(prev);
@@ -1275,7 +1332,8 @@ export function CanvasView({
           void commitEdit(origin, [], [strokeId]);
         }
       };
-      requestAnimationFrame(step);
+      activeRafId = requestAnimationFrame(step);
+      fadeRafIdsRef.current.add(activeRafId);
     },
     [commitEdit],
   );
@@ -1349,11 +1407,13 @@ export function CanvasView({
 
     const screenPt = getStageLocalPoint(e);
     const worldPt = screenToWorld(camera, screenPt);
+    const gestureOrigin = sessionRef.current?.captureOrigin() ?? null;
 
     if (e.button === 1 || tool === "pan" || spacePanning) {
       trySetPointerCapture(e.currentTarget, e.pointerId);
       dragRef.current = {
         mode: "pan",
+        origin: gestureOrigin,
         startScreen: screenPt,
         startWorld: worldPt,
         startCamera: { ...camera },
@@ -1363,6 +1423,7 @@ export function CanvasView({
     }
 
     if (tool === "pen" || tool === "highlighter") {
+      if (!gestureOrigin) return;
       trySetPointerCapture(e.currentTarget, e.pointerId);
       const color =
         tool === "highlighter"
@@ -1377,6 +1438,7 @@ export function CanvasView({
       });
       dragRef.current = {
         mode: "stroke",
+        origin: gestureOrigin,
         startScreen: screenPt,
         startWorld: worldPt,
         startCamera: { ...camera },
@@ -1386,6 +1448,7 @@ export function CanvasView({
     }
 
     if (tool === "eraser") {
+      if (!gestureOrigin) return;
       trySetPointerCapture(e.currentTarget, e.pointerId);
       const hitSet = new Set<string>();
       for (const el of elements) {
@@ -1399,6 +1462,7 @@ export function CanvasView({
       setErasingStrokeIds(hitSet);
       dragRef.current = {
         mode: "erase",
+        origin: gestureOrigin,
         startScreen: screenPt,
         startWorld: worldPt,
         startCamera: { ...camera },
@@ -1408,8 +1472,7 @@ export function CanvasView({
     }
 
     if (tool === "text") {
-      const origin = sessionRef.current?.captureOrigin() ?? null;
-      if (!origin) return;
+      if (!gestureOrigin) return;
       const noteEl: CanvasElement = {
         id: createCanvasKey("text"),
         kind: "text",
@@ -1418,11 +1481,12 @@ export function CanvasView({
         label: "文字标注",
         ports: defaultFourPorts(),
       };
-      void commitEdit(origin, [noteEl]).then((status) => {
+      void commitEdit(gestureOrigin, [noteEl]).then((status) => {
         if (
           (status === "applied" || status === "replayed") &&
-          sessionRef.current?.isCurrentSession(origin)
+          sessionRef.current?.isCurrentSession(gestureOrigin)
         ) {
+          editingTextOriginRef.current = sessionRef.current?.captureOrigin() ?? null;
           setSelectedIds([noteEl.id]);
           setEditingTextId(noteEl.id);
           setEditingTextValue(noteEl.label || "");
@@ -1433,6 +1497,7 @@ export function CanvasView({
     }
 
     if (tool === "edge") {
+      if (!gestureOrigin) return;
       trySetPointerCapture(e.currentTarget, e.pointerId);
       const snap = findNearestPort(elements, worldPt, camera.zoom, 12);
       setDraftEdge({
@@ -1449,6 +1514,7 @@ export function CanvasView({
       });
       dragRef.current = {
         mode: "edge",
+        origin: gestureOrigin,
         startScreen: screenPt,
         startWorld: worldPt,
         startCamera: { ...camera },
@@ -1472,9 +1538,11 @@ export function CanvasView({
         : [hit.id];
     setSelectedIds(nextSel);
 
+    if (!gestureOrigin) return;
     trySetPointerCapture(e.currentTarget, e.pointerId);
     dragRef.current = {
       mode: "move",
+      origin: gestureOrigin,
       startScreen: screenPt,
       startWorld: worldPt,
       startCamera: { ...camera },
@@ -1495,6 +1563,11 @@ export function CanvasView({
       } else {
         setHoverPortMatch(null);
       }
+      return;
+    }
+
+    if (d.mode !== "pan" && !sessionRef.current?.isCurrentSession(d.origin)) {
+      resetTransientInteractionState();
       return;
     }
 
@@ -1641,8 +1714,21 @@ export function CanvasView({
     const d = { ...dragRef.current };
     if (d.mode === "none") return;
     dragRef.current.mode = "none";
+    dragRef.current.origin = null;
 
-    const origin = sessionRef.current?.captureOrigin() ?? null;
+    if (d.mode === "pan") return;
+
+    // Strictly use the origin frozen at pointerDown — NEVER lazily call captureOrigin() here!
+    const origin = d.origin;
+    if (!origin || !sessionRef.current?.isCurrentSession(origin)) {
+      setDraftStroke(null);
+      setDraftEdge(null);
+      setErasingStrokeIds(new Set());
+      setPreviewElements(null);
+      setSnapGuides([]);
+      setActiveDropLaneId(null);
+      return;
+    }
     const screenPt = getStageLocalPoint(e);
     const worldPt = screenToWorld(camera, screenPt);
 
@@ -1786,6 +1872,7 @@ export function CanvasView({
     }
 
     if (hit.kind === "shape" || hit.kind === "note" || hit.kind === "text") {
+      editingTextOriginRef.current = sessionRef.current?.captureOrigin() ?? null;
       setEditingTextId(hit.id);
       setEditingTextValue(hit.label || "");
     }
@@ -2047,9 +2134,12 @@ export function CanvasView({
                         style={{ cursor: "move" }}
                         onPointerDown={(ev) => {
                           ev.stopPropagation();
+                          const origin = sessionRef.current?.captureOrigin() ?? null;
+                          if (!origin) return;
                           trySetPointerCapture(stageRef.current, ev.pointerId);
                           dragRef.current = {
                             mode: "bend",
+                            origin,
                             startScreen: getStageLocalPoint(ev),
                             startWorld: { x: mx, y: my },
                             startCamera: { ...camera },
@@ -2141,9 +2231,12 @@ export function CanvasView({
                       style={{ cursor: h.cursor }}
                       onPointerDown={(ev) => {
                         ev.stopPropagation();
+                        const origin = sessionRef.current?.captureOrigin() ?? null;
+                        if (!origin) return;
                         trySetPointerCapture(stageRef.current, ev.pointerId);
                         dragRef.current = {
                           mode: "resize",
+                          origin,
                           startScreen: getStageLocalPoint(ev),
                           startWorld: screenToWorld(
                             camera,
@@ -2456,15 +2549,22 @@ export function CanvasView({
             value={editingTextValue}
             onChange={(e) => setEditingTextValue(e.target.value)}
             onBlur={() => {
+              const origin = editingTextOriginRef.current;
+              editingTextOriginRef.current = null;
               const trimmed = editingTextValue.trim();
               setEditingTextId(null);
-              if (trimmed && trimmed !== editingElement.label) {
-                const origin = sessionRef.current?.captureOrigin() ?? null;
+              if (
+                origin &&
+                sessionRef.current?.isCurrentSession(origin) &&
+                trimmed &&
+                trimmed !== editingElement.label
+              ) {
                 void commitEdit(origin, [{ ...editingElement, label: trimmed }]);
               }
             }}
             onKeyDown={(e) => {
               if (e.key === "Escape") {
+                editingTextOriginRef.current = null;
                 setEditingTextId(null);
               } else if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
