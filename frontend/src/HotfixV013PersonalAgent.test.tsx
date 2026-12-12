@@ -81,9 +81,9 @@ describe("DEA-732 Personal Agent hotfix regressions", () => {
     // Type an unsent draft
     await user.type(input, "未发送的草稿内容");
 
-    const navLabels = ["收件箱", "工作事项", "组织与人", "文档", "画布", "设置", "工作台"];
+    const navLabels = ["收件箱", "工作事项", "档案库", "文档", "画布", "设置", "工作台"];
     for (const label of navLabels) {
-      if (label === "组织与人") {
+      if (label === "档案库") {
         await user.click(screen.getByRole("button", { name: label }));
         await user.click(screen.getByRole("button", { name: "人物" }));
         await screen.findByRole("heading", { name: "人物目录" });
@@ -306,7 +306,8 @@ describe("DEA-732 Personal Agent hotfix regressions", () => {
 
     // Wait for canvas to load with 当前画布 context on the unified dock
     await waitFor(() => {
-      expect(screen.getByText(/附带：当前画布/)).toBeInTheDocument();
+      expect(screen.queryByText(/附带：当前画布/)).toBeNull();
+      expect(screen.getByRole("button", { name: "询问画布" })).toBeInTheDocument();
     });
     expect(screen.queryByRole("button", { name: "空白处自由提问" })).not.toBeInTheDocument();
     expect(screen.queryByLabelText("向 Agent 提问")).not.toBeInTheDocument();
@@ -319,6 +320,7 @@ describe("DEA-732 Personal Agent hotfix regressions", () => {
 
     // Submit directly through unified dock
     const input = screen.getByLabelText("Personal Agent 指令输入");
+    await user.click(screen.getByRole("button", { name: "询问画布" }));
     await user.type(input, "总结当前画布风险{Enter}");
 
     await waitFor(() => {
@@ -583,10 +585,12 @@ describe("DEA-732 Personal Agent hotfix regressions", () => {
 
     const input = await screen.findByLabelText("Personal Agent 指令输入");
     await waitFor(() => {
-      expect(screen.getByText(/附带：当前画布/)).toBeInTheDocument();
+      expect(screen.queryByText(/附带：当前画布/)).toBeNull();
+      expect(screen.getByRole("button", { name: "询问画布" })).toBeInTheDocument();
     });
 
     // 1. Canvas ask fails with 401 -> clicking 重试 must re-run canvas ask (NEVER workspace.chat)
+    await user.click(screen.getByRole("button", { name: "询问画布" }));
     await user.type(input, "画一张架构图{Enter}");
     expect(await screen.findByText(/鉴权失败（HTTP 401）/)).toBeInTheDocument();
     expect(canvasClient.ask).toHaveBeenCalledTimes(1);
@@ -599,6 +603,7 @@ describe("DEA-732 Personal Agent hotfix regressions", () => {
     expect(screen.queryByText("确认向远端模型发送工作空间检索请求")).not.toBeInTheDocument();
 
     // 2. Unselected canvas widget generation from unified dock calls prepare(intent: "widget")
+    await user.click(screen.getByRole("button", { name: "询问画布" }));
     await user.type(input, "生成实时联动控件{Enter}");
     await waitFor(() => {
       expect(canvasClient.prepare).toHaveBeenCalledWith(
@@ -830,6 +835,7 @@ describe("DEA-732 Personal Agent hotfix regressions", () => {
         onToast={vi.fn()}
       />,
     );
+    await user.click(screen.getByRole("button", { name: "询问画布" }));
     await user.type(input, "全画布分析{Enter}");
     expect(await screen.findByText(/鉴权失败（HTTP 401）/)).toBeInTheDocument();
     expect(onSubmitPrompt).toHaveBeenCalledTimes(2);

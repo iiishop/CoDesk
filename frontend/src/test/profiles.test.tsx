@@ -41,8 +41,21 @@ const job = {
   isCurrent: true,
 };
 const date = "2025-03-01T00:00:00Z";
-const setup = async () => {
-  const ws = createMockWorkspaceClient();
+const setup = async (online = false) => {
+  const ws = createMockWorkspaceClient(
+    online
+      ? {
+          modelStatus: {
+            state: "ready",
+            hasKey: true,
+            model: "test",
+            provider: "openai-compatible",
+            baseUrl: "https://example.invalid",
+            supportsVision: true,
+          },
+        }
+      : {},
+  );
   const one = await ws.client.saveEntity({
     ...base,
     tags: ["技术合作"],
@@ -360,9 +373,9 @@ it("navigates independent directories and creates each type from its own menu wi
   await screen.findByRole("heading", { name: "林知夏" });
   const dock = field("Personal Agent 指令输入");
   await user.type(dock, "待办草稿");
-  await user.click(button("组织与人"));
-  expect(screen.queryByRole("group", { name: "组织与人分类" })).toBeNull();
-  await user.click(button("组织与人"));
+  await user.click(button("档案库"));
+  expect(screen.queryByRole("group", { name: "档案库分类" })).toBeNull();
+  await user.click(button("档案库"));
   for (const [kind, label] of [
     ["project", "项目"],
     ["topic", "主题"],
@@ -464,9 +477,9 @@ it("keeps compact and collapsed category navigation reachable and restores keybo
     await screen.findByRole("heading", { name: "林知夏" });
     const dock = field("Personal Agent 指令输入");
     await user.type(dock, "草稿");
-    await user.click(button("组织与人"));
+    await user.click(button("档案库"));
     await user.keyboard("{Escape}");
-    expect(button("组织与人")).toHaveFocus();
+    expect(button("档案库")).toHaveFocus();
     let current = "人物";
     for (const name of ["组织", "主题", "项目", "人物"]) {
       await user.click(button("切换分类，当前" + current));
@@ -554,4 +567,263 @@ it("allows a queued history resize callback after navigation removes the section
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+it("preserves reciprocal relationships across edits, renames and merges without transferring membership", async () => {
+  const { client, first, second, entities } = await setup();
+  const a = await client.resolveEntity(first.organizationId),
+    b = await client.resolveEntity(second.organizationId);
+  const c = await client.saveEntity({
+    ...base,
+    kind: "organization",
+    name: "新公司",
+  });
+  const d = {
+    id: "",
+    revision: 0,
+    source: a.ref,
+    target: b.ref,
+    forward: "子公司",
+    reverse: "母公司",
+  };
+  const r = await client.saveOrganizationRelation(d);
+  await expect(client.deleteObject(b.ref)).rejects.toThrow("active");
+  await expect(
+    client.saveOrganizationRelation({ ...d, source: b.ref }),
+  ).rejects.toThrow();
+  await expect(
+    client.saveOrganizationRelation({
+      ...d,
+      source: b.ref,
+      target: a.ref,
+      forward: "母公司",
+      reverse: " 子公司 ",
+    }),
+  ).rejects.toThrow("duplicate");
+  await expect(
+    client.saveOrganizationRelation({ ...r, target: c.ref }),
+  ).rejects.toThrow("conflict");
+  await expect(
+    client.saveOrganizationRelation({ ...d, forward: "文".repeat(171) }),
+  ).rejects.toThrow();
+  const partner = await client.saveOrganizationRelation({
+    ...d,
+    forward: "合作伙伴",
+    reverse: "合作伙伴",
+  });
+  const edit = await client.saveOrganizationRelation({
+    ...r,
+    source: b.ref,
+    target: a.ref,
+    forward: "总公司",
+    reverse: "分公司",
+  });
+  await expect(
+    client.endOrganizationRelation(r.id, r.revision),
+  ).rejects.toThrow("conflict");
+  await client.endOrganizationRelation(edit.id, edit.revision);
+  expect(await client.listOrganizationRelations(b.ref.id)).toEqual([partner]);
+  expect(membersOf(entities, a)).toHaveLength(1);
+  const renamed = await client.saveEntity({ ...b, name: "山岚科技" });
+  expect((await client.listOrganizationRelations(a.ref.id))[0].targetName).toBe(
+    "山岚科技",
+  );
+  expect(
+    (await client.organizationRelationHistory(b.ref.id))[0].sourceName,
+  ).toBe("山岚");
+  await client.saveOrganizationRelation({
+    ...d,
+    target: c.ref,
+    forward: "合作伙伴",
+    reverse: "合作伙伴",
+  });
+  await client.saveOrganizationRelation({
+    ...d,
+    source: renamed.ref,
+    target: c.ref,
+  });
+  await client.mergeEntities(renamed.ref, c.ref);
+  expect(await client.listOrganizationRelations(c.ref.id)).toHaveLength(1);
+  expect(
+    (await client.organizationRelationHistory(c.ref.id)).map((r) => r.action),
+  ).toEqual(
+    expect.arrayContaining([
+      "merged_self",
+      "merged_duplicate",
+      "ended",
+      "edited",
+      "created",
+    ]),
+  );
+});
+
+it("creates relationships by explicit ID and edits and ends from opposite sides", async () => {
+  // jsdom lacks the native dialog lifecycle. Chromium covers top-layer focus and Esc.
+  HTMLDialogElement.prototype.showModal ??= function () {
+    this.open = true;
+  };
+  HTMLDialogElement.prototype.close ??= function () {
+    this.open = false;
+  };
+  const { user, client, first, second } = openAppWithData(await setup());
+  await screen.findByRole("heading", { name: "林知夏" });
+  await user.click(button("组织"));
+  await screen.findByRole("heading", { name: "迦智" });
+  await user.click(button("＋ 添加关系"));
+  expect(button("保存关系")).toBeDisabled();
+  await user.selectOptions(field("关联组织"), second.organizationId);
+  await user.click(button("保存关系"));
+  await user.click(await screen.findByText("子公司 · 山岚 ›"));
+  await user.click(await screen.findByLabelText("编辑关系 母公司 · 迦智"));
+  expect(field("关联组织")).toBeDisabled();
+  await user.selectOptions(field("对方是「山岚」的"), "-1");
+  fill("正向称谓", "   ");
+  fill("反向称谓", "联合实验室");
+  expect(button("保存关系")).toBeDisabled();
+  fill("正向称谓", "发起单位");
+  await user.click(button("保存关系"));
+  await user.click(await screen.findByText("发起单位 · 迦智 ›"));
+  await user.click(await screen.findByLabelText("解除关系 联合实验室 · 山岚"));
+  await user.click(button("确认解除"));
+  expect(await screen.findByText(/解除 · rel_/)).toBeVisible();
+  expect(await client.listOrganizationRelations(first.organizationId)).toEqual(
+    [],
+  );
+});
+
+async function openChat() {
+  const ws = await setup(true);
+  await ws.client.saveEntity({ ...base, kind: "topic", name: "视觉定位" });
+  await ws.client.saveEntity({ ...base, kind: "project", name: "仓储导航" });
+  const { user } = openApp(ws);
+  await screen.findByRole("heading", { name: "林知夏" });
+  const dock = field("Personal Agent 指令输入");
+  const choose = async (text: string, match: RegExp) => {
+    fill("Personal Agent 指令输入", text);
+    const list = await screen.findByRole("listbox", { name: "参考对象" });
+    await user.click(await within(list).findByRole("option", { name: match }));
+  };
+  const send = async () => {
+    await user.click(button("发送对话"));
+    await user.click(
+      await screen.findByRole("button", { name: "确认授权并发送" }),
+    );
+  };
+  return { ...ws, user, dock, choose, send };
+}
+it("keeps unselected text global, honors composition, keyboard focus, Escape and clears selected references", async () => {
+  const { user, client, dock, choose, send } = await openChat();
+  await user.type(dock, "a@example.com");
+  expect(dock).toHaveAttribute("aria-expanded", "false");
+  await send();
+  await waitFor(() => expect(dock).toHaveValue(""));
+  const request = vi.mocked(client.chat).mock.calls[0][0];
+  expect(request).not.toHaveProperty("page");
+  expect(request).not.toHaveProperty("references");
+  fireEvent.compositionStart(dock);
+  fill("Personal Agent 指令输入", "了解 @研发");
+  fireEvent.keyDown(dock, { key: "Enter", isComposing: true });
+  expect(dock).toHaveAttribute("aria-expanded", "false");
+  fireEvent.compositionEnd(dock);
+  const list = await screen.findByRole("listbox");
+  await within(list).findByRole("option", { name: /研发部.*迦智/ });
+  expect(
+    within(list).getByRole("option", { name: /研发部.*山岚/ }),
+  ).toBeVisible();
+  fireEvent.keyDown(dock, { key: "ArrowDown" });
+  expect(dock).toHaveAttribute("aria-activedescendant", "cd-choice-0");
+  fireEvent.keyDown(dock, { key: "Enter" });
+  expect(dock).toHaveValue("了解 ");
+  await choose("了解 @研发", /研发部.*迦智/);
+  expect(screen.getAllByRole("button", { name: /移除引用/ })).toHaveLength(1);
+  for (const n of ["林知夏", "迦智", "视觉定位", "仓储导航"])
+    await choose("了解 @" + n, new RegExp(n));
+  expect(screen.getAllByRole("button", { name: /移除引用/ })).toHaveLength(5);
+  await user.click(button("清空引用"));
+  fill("Personal Agent 指令输入", "了解 @无结果");
+  await screen.findByText("没有匹配的档案，换个名称试试。");
+  fireEvent.keyDown(dock, { key: "Escape" });
+  expect(dock).toHaveValue("了解 @无结果");
+  fill("Personal Agent 指令输入", "了解 @未选");
+  fireEvent.keyDown(dock, { key: "Enter" });
+  expect(dock).toHaveAttribute("aria-expanded", "false");
+  expect(client.chat).toHaveBeenCalledTimes(1);
+});
+it("sends ordered refs only, keeps draft on failure and checks revisions again before retry", async () => {
+  const { user, client, dock, choose, send, one, first } = await openChat();
+  await choose("复盘 @研发", /迦智/);
+  await choose("复盘 @林知夏", /林知夏/);
+  await user.click(button("组织"));
+  await screen.findByRole("heading", { name: "迦智" });
+  vi.mocked(client.chat).mockRejectedValueOnce(
+    Error("model_http_error: HTTP 503"),
+  );
+  await send();
+  await screen.findByRole("button", { name: "重试" });
+  const call = vi.mocked(client.chat);
+  expect(call.mock.calls[0][0].references).toEqual([
+    (await client.resolveEntity(first.departmentId)).ref,
+    one.ref,
+  ]);
+  expect(call.mock.calls[0][0]).not.toHaveProperty("page");
+  expect(dock).toHaveValue("复盘 ");
+  await user.click(button("重试"));
+  await waitFor(() => expect(dock).toHaveValue(""));
+  expect(call.mock.calls[1][0].references).toEqual(
+    call.mock.calls[0][0].references,
+  );
+  expect(screen.queryByText("清空引用")).toBeNull();
+  await user.type(dock, "下一条");
+  await send();
+  await waitFor(() => expect(dock).toHaveValue(""));
+  expect(call.mock.calls[2][0]).not.toHaveProperty("references");
+  await choose("保留 @林知夏", /林知夏/);
+  call.mockRejectedValueOnce(Error("model_http_error: HTTP 503"));
+  await send();
+  await screen.findByRole("button", { name: "重试" });
+  await client.saveEntity({ ...one, name: "改名" });
+  await user.click(button("重试"));
+  await screen.findByText("引用已失效。请移除后重新选择。");
+  expect(call).toHaveBeenCalledTimes(4);
+  expect(dock).toHaveValue("保留 ");
+  expect(screen.getByRole("button", { name: /移除引用 林知夏/ })).toBeEnabled();
+});
+
+it("rejects mixed, hidden, stale and unsupported references atomically in the transport fixture", async () => {
+  const { client, one, mockControls } = await setup(true);
+  const config = await client.getModelConfig();
+  const req = {
+    task: "chat_demo",
+    question: "核对",
+    confirmed: true,
+    scope: "workspace",
+    model: config.model,
+    baseUrl: config.baseUrl,
+  };
+  const onChat = vi.fn(() => ({
+    text: "ok",
+    truncated: false,
+    batch: null,
+    evidence: { mode: "keyword", objects: [], citations: [] },
+  }));
+  mockControls.onChat = onChat;
+  for (const ref of [
+    { ...one.ref, kind: "claim" },
+    { ...one.ref, revision: 0 },
+    { ...one.ref, id: "missing" },
+  ]) {
+    await expect(
+      client.chat({ ...req, references: [one.ref, ref] }),
+    ).rejects.toThrow("invalid_reference:");
+  }
+  await expect(
+    client.chat({ ...req, chunks: ["chunk"], references: [one.ref] }),
+  ).rejects.toThrow("invalid_reference:");
+  await expect(client.chat({ ...req, confirmed: false })).rejects.toThrow(
+    "consent_required",
+  );
+  await expect(client.chat({ ...req, model: "other" })).rejects.toThrow("revision_conflict");
+  expect(onChat).not.toHaveBeenCalled();
+  await client.chat({ ...req, references: [one.ref, one.ref] });
+  expect(onChat).toHaveBeenCalledWith({ ...req, references: [one.ref] });
 });

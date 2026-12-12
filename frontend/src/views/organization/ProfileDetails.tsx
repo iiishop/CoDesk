@@ -180,12 +180,14 @@ export function ProfileDetails({
   mode,
   edit,
   editor,
+  relations,
   ...related
 }: Relations & {
   entity: Entity;
   mode?: Mode;
   edit: (mode: Mode) => void;
   editor: ReactNode;
+  relations: ReactNode;
 }) {
   return (
     <div className="pf-grid">
@@ -222,6 +224,7 @@ export function ProfileDetails({
           </>
         )}
       </section>
+      {relations}
       {e.kind !== "person" && <Related entity={e} {...related} />}
       {(Object.keys(groups) as (keyof typeof groups)[]).map((k) => {
         if (k === "affiliations" && e.kind !== "person") return null;

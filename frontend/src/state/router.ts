@@ -28,7 +28,7 @@ export const APP_ROUTES: readonly RouteMeta[] = [
   { id: "workspace", label: "工作台", hash: "#/workspace" },
   { id: "inbox", label: "收件箱", hash: "#/inbox" },
   { id: "workitems", label: "工作事项", hash: "#/workitems" },
-  { id: "organization", label: "组织与人", hash: "#/organization" },
+  { id: "organization", label: "档案库", hash: "#/organization" },
   { id: "documents", label: "文档", hash: "#/documents" },
   { id: "canvas", label: "画布", hash: "#/canvas" },
   { id: "system", label: "设置", hash: "#/system" },

@@ -41,6 +41,7 @@ import {
   labelPredicate,
 } from "../views/organization/orgLabels";
 import { CloseIcon, SearchIcon, SendIcon } from "./Icons";
+import { scopeFor, useChatReferences, validateReferences } from "./useChatReferences";
 import { ThinkingPixelPill } from "./ThinkingPixelPill";
 
 export interface AgentTriggerRequest {
@@ -101,7 +102,8 @@ function createChatSession(id = ""): ChatSession {
 interface QueuedCommand {
   id: string;
   text: string;
-  kind: "extract" | "meeting_brief" | "chat";
+  kind: "extract" | "meeting_brief";
+  generation?: number;
 }
 
 interface ChatMessage {
@@ -474,7 +476,14 @@ export function PersonalAgentDock({
   onToast,
 }: PersonalAgentDockProps) {
   const [mode, setMode] = useState<"agent" | "search">("agent");
-  const [inputText, setInputText] = useState("");
+  const [draft, setDraft] = useState("");
+  const [canvasText, setCanvasText] = useState("");
+  const [wholeCanvas, setWholeCanvas] = useState("");
+  const hasCanvasSelection = Boolean(canvasBridge?.selectionItems.length);
+  const hasCanvasContext = Boolean(canvasBridge?.canvasId);
+  const canvasAction = hasCanvasSelection || Boolean(wholeCanvas && canvasBridge?.canvasId === wholeCanvas);
+  const inputText = canvasAction ? canvasText : draft;
+  const setInputText = canvasAction ? setCanvasText : setDraft;
   const [searchQuery, setSearchQuery] = useState("");
   const [searchHits, setSearchHits] = useState<SearchHit[]>([]);
   const [searchActiveIdx, setSearchActiveIdx] = useState(0);
@@ -495,19 +504,30 @@ export function PersonalAgentDock({
   >({});
   const [offlineGuideOpen, setOfflineGuideOpen] = useState(false);
   const [networkError, setNetworkError] = useState("");
-  const [contextDetached, setContextDetached] = useState(false);
+  const [retryId, setRetryId] = useState("");
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [chatSheetOpen, setChatSheetOpen] = useState(false);
+  const chatBody = useRef<HTMLDivElement>(null);
   const [expandedCiteMsgIds, setExpandedCiteMsgIds] = useState<Record<string, boolean>>({});
   const [staleChunkIds, setStaleChunkIds] = useState<Record<string, boolean>>({});
   const [grantedConsentKey, setGrantedConsentKey] = useState<string>("");
   const [pendingConsentQuestion, setPendingConsentQuestion] = useState<string>("");
+  useEffect(() => {
+    const body = chatBody.current;
+    if (!body) return;
+    body.scrollTop = body.scrollHeight;
+    const frame = requestAnimationFrame(() => { body.scrollTop = body.scrollHeight; });
+    return () => cancelAnimationFrame(frame);
+  }, [chatMessages, chatSheetOpen, pendingConsentQuestion, mode, thinking]);
   const [reconcilingMsgId, setReconcilingMsgId] = useState<string | null>(null);
   const [clearingChat, setClearingChat] = useState(false);
   const [historySyncError, setHistorySyncError] = useState("");
   const [retryingHistorySync, setRetryingHistorySync] = useState(false);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const references = useChatReferences(workspace, inputRef, inputText, setInputText,
+    mode === "agent" && !canvasAction, thinking || !!reconcilingMsgId);
+  const { chosen, setChosen } = references;
   const abortFlagRef = useRef(false);
   const activeTaskRef = useRef<{ taskId: string; owner: ChatSession } | null>(null);
   const pendingCanvasRef = useRef<ChatSession | null>(null);
@@ -568,8 +588,11 @@ export function PersonalAgentDock({
           activeTaskRef.current = null;
           setThinking(false);
         }
-        setQueue((prev) => prev.filter((item) => item.kind !== "chat"));
+        setQueue([]);
         setPendingConsentQuestion("");
+        setDraft("");
+        setChosen([]);
+        setRetryId("");
         setReconcilingMsgId(null);
         setHistorySyncError("");
         setChatMessages(restored);
@@ -671,11 +694,10 @@ export function PersonalAgentDock({
     }
   }, [clearingChat, retryingHistorySync, readHistory, workspace, reconcileHistory, drainPersistQueue, onToast]);
 
-  // Reset manual context detach when user navigates to a different page object or canvas
-  const contextRefKey = `${contextSnapshot?.ref.kind ?? ""}:${contextSnapshot?.ref.id ?? ""}:${canvasBridge?.canvasId ?? ""}`;
   useEffect(() => {
-    setContextDetached(false);
-  }, [contextRefKey]);
+    setWholeCanvas("");
+    setCanvasText("");
+  }, [canvasBridge?.canvasId, canvasBridge?.selectionNonce]);
 
   // When canvas lasso selection updates, auto-attach and focus unified bottom input
   useEffect(() => {
@@ -683,7 +705,7 @@ export function PersonalAgentDock({
     if (!nonce || nonce === lastSelectionNonceRef.current) return;
     lastSelectionNonceRef.current = nonce;
     if ((canvasBridge?.selectionItems.length ?? 0) > 0) {
-      setContextDetached(false);
+      setWholeCanvas("");
       setMode("agent");
       setOfflineGuideOpen(false);
       window.requestAnimationFrame(() => inputRef.current?.focus());
@@ -799,19 +821,10 @@ export function PersonalAgentDock({
     return () => window.clearTimeout(timer);
   }, [workspace, mode, searchQuery]);
 
-  const hasCanvasSelection = Boolean(
-    canvasBridge && canvasBridge.selectionItems.length > 0,
-  );
-  const hasCanvasContext = Boolean(canvasBridge?.canvasId);
-  const hasPageObject = Boolean(contextSnapshot?.ref.kind) || hasCanvasContext;
-  const attachPageContext = hasCanvasSelection || (hasPageObject && !contextDetached);
-
-  const currentConsentKey = useMemo(() => {
-    const scopePart = attachPageContext
-      ? `page:${contextSnapshot?.ref.kind ?? ""}:${contextSnapshot?.ref.id ?? ""}`
-      : "workspace";
-    return `${modelStatus?.provider ?? ""}|${modelStatus?.baseUrl ?? ""}|${modelStatus?.model ?? ""}|${scopePart}`;
-  }, [modelStatus, attachPageContext, contextSnapshot]);
+  const scopeLabel = scopeFor(chosen);
+  const currentConsentKey = JSON.stringify([modelStatus?.provider, modelStatus?.baseUrl,
+    modelStatus?.model, chosen.map(({ref}) => [ref.kind, ref.id, ref.revision])]);
+  useEffect(() => { setPendingConsentQuestion(""); }, [draft, currentConsentKey, canvasAction]);
 
   // Invalidate prior consent automatically whenever model target or scope changes
   useEffect(() => {
@@ -886,6 +899,7 @@ export function PersonalAgentDock({
       setThinking(false);
     }
     const cancelMsgId = createOperationId("msg");
+    if (!activeTaskRef.current) setRetryId(cancelMsgId);
     const cancelNote = confirmedCancelled
       ? "已停止本次回答"
       : "取消未确认（后台任务可能仍在运行），请先按任务核查批次状态后再重试";
@@ -926,6 +940,7 @@ export function PersonalAgentDock({
       const trimmed = question.trim();
       if (!trimmed) return;
 
+      if (activeTaskRef.current || thinking) return;
       if (!explicitConsent && grantedConsentKey !== currentConsentKey) {
         setPendingConsentQuestion(trimmed);
         setChatSheetOpen(true);
@@ -934,9 +949,7 @@ export function PersonalAgentDock({
 
       const taskId = createOperationId("chat");
       const owner = sessionRef.current;
-      const scopeLabel = attachPageContext
-        ? `参考：${contextSnapshot?.label || contextSnapshot?.ref.kind || "当前对象"}`
-        : "全局对话";
+      setRetryId("");
       const userMsgId = createOperationId("u");
 
       abortFlagRef.current = false;
@@ -961,12 +974,18 @@ export function PersonalAgentDock({
       setThinkingLabel("正在检索相关资料…");
 
       try {
+        if (chosen.length) {
+          try {
+            await validateReferences(workspace, chosen);
+          } catch {
+            throw new Error("invalid_reference:");
+          }
+          if (activeTaskRef.current !== task || sessionRef.current !== owner) return;
+        }
         const answer = await workspace.chat({
           task: taskId,
           question: trimmed,
-          ...(attachPageContext && contextSnapshot?.ref.kind
-            ? { page: contextSnapshot.ref }
-            : {}),
+          ...(chosen.length ? { references: chosen.map(({ref}) => ({...ref})) } : {}),
           confirmed: true,
           scope: "workspace",
           baseUrl: modelStatus?.baseUrl ?? "",
@@ -977,6 +996,8 @@ export function PersonalAgentDock({
           return;
         }
         const assistantMsgId = createOperationId("a");
+        setDraft("");
+        setChosen([]);
         const truncatedNote = answer.truncated
           ? "已达到单次检索上限，以上结论基于已查到的部分资料"
           : undefined;
@@ -990,7 +1011,7 @@ export function PersonalAgentDock({
             scopeLabel,
             answer,
             statusNote: truncatedNote,
-            canRetry: Boolean(answer.truncated),
+            canRetry: false,
             retryQuestion: trimmed,
             retryMode: "global",
           },
@@ -1013,6 +1034,7 @@ export function PersonalAgentDock({
         }
         const classified = classifyAgentError(err);
         const assistantMsgId = createOperationId("a");
+        setRetryId(assistantMsgId);
         setChatMessages((prev) => [
           ...prev,
           {
@@ -1047,10 +1069,12 @@ export function PersonalAgentDock({
     [
       nodeReady,
       hasModelKey,
+      thinking,
       grantedConsentKey,
       currentConsentKey,
-      attachPageContext,
-      contextSnapshot,
+      chosen,
+      scopeLabel,
+      setChosen,
       workspace,
       modelStatus,
       onMutated,
@@ -1059,7 +1083,7 @@ export function PersonalAgentDock({
   );
 
   const runAgentGeneration = useCallback(
-    async (kind: "extract" | "meeting_brief", labelHint?: string) => {
+    async (kind: "extract" | "meeting_brief") => {
       if (!nodeReady || !hasModelKey) {
         setOfflineGuideOpen(true);
         setNetworkError("");
@@ -1067,12 +1091,7 @@ export function PersonalAgentDock({
       }
       const generation = contextSnapshot?.generation ?? 0;
       if (!generation || !contextSnapshot?.ref.kind) {
-        await runGlobalChat(
-          labelHint ||
-            (kind === "meeting_brief"
-              ? "整理最近沟通要点与会前准备"
-              : "整理工作空间中的关键事实与待办提案"),
-        );
+        setNetworkError("当前对象不可用，请重新打开后再试。");
         return;
       }
 
@@ -1082,7 +1101,7 @@ export function PersonalAgentDock({
       setThinking(true);
       setThinkingLabel(
         kind === "meeting_brief"
-          ? `正在结合「${labelHint || contextSnapshot.label || "当前人物"}」的档案整理会前简报…`
+          ? `正在结合「${contextSnapshot.label || "当前人物"}」的档案整理会前简报…`
           : "正在提取关系与双向承诺提案…",
       );
 
@@ -1108,7 +1127,7 @@ export function PersonalAgentDock({
         setThinking(false);
       }
     },
-    [nodeReady, hasModelKey, contextSnapshot, workspace, onToast, runGlobalChat],
+    [nodeReady, hasModelKey, contextSnapshot, workspace, onToast],
   );
 
   // Process queued commands sequentially (#19)
@@ -1116,12 +1135,12 @@ export function PersonalAgentDock({
     if (thinking || queue.length === 0) return;
     const [next, ...rest] = queue;
     setQueue(rest);
-    if (next.kind === "chat") {
-      void runGlobalChat(next.text);
+    if (!next.generation || next.generation !== contextSnapshot?.generation) {
+      setNetworkError("原对象已变化，请返回原页面重新发起。");
     } else {
-      void runAgentGeneration(next.kind, next.text);
+      void runAgentGeneration(next.kind);
     }
-  }, [thinking, queue, runAgentGeneration, runGlobalChat]);
+  }, [thinking, queue, runAgentGeneration, contextSnapshot?.generation]);
 
   // Handle external triggers
   useEffect(() => {
@@ -1143,12 +1162,13 @@ export function PersonalAgentDock({
               ? `会前简报：${externalTrigger.label ?? ""}`
               : `提取提案：${externalTrigger.label ?? ""}`,
           kind: externalTrigger.kind,
+          generation: contextSnapshot?.generation,
         },
       ]);
     } else {
-      void runAgentGeneration(externalTrigger.kind, externalTrigger.label);
+      void runAgentGeneration(externalTrigger.kind);
     }
-  }, [externalTrigger, thinking, runAgentGeneration]);
+  }, [externalTrigger, thinking, runAgentGeneration, contextSnapshot?.generation]);
 
   const runCanvasPrompt = useCallback(
     async (question: string, explicitIntent?: "annotate" | "widget") => {
@@ -1238,8 +1258,9 @@ export function PersonalAgentDock({
       setOfflineGuideOpen(true);
       return;
     }
-    if (!trimmed) return;
-    if (canvasBridge && attachPageContext) {
+    if (!trimmed || thinking || references.composing.current || reconcilingMsgId) return;
+    references.close();
+    if (canvasBridge && canvasAction) {
       const missingSelection = canvasBridge.selectionItems.some(
         (it) =>
           it.frameKind === "frame" &&
@@ -1249,16 +1270,9 @@ export function PersonalAgentDock({
       if (missingSelection || canvasBridge.submitting || canvasBridge.offline) {
         return;
       }
-      setInputText("");
+      setCanvasText("");
+      setWholeCanvas("");
       void runCanvasPrompt(trimmed);
-      return;
-    }
-    setInputText("");
-    if (thinking) {
-      setQueue((prev) => [
-        ...prev,
-        { id: createOperationId("q"), text: trimmed, kind: "chat" },
-      ]);
       return;
     }
     void runGlobalChat(trimmed);
@@ -1441,21 +1455,6 @@ export function PersonalAgentDock({
     activeRun?.kind === "meeting_brief" ||
     (proposals.length === 1 && proposals[0].kind === "document");
 
-  const fallbackContextLabel = (kind: string): string => {
-    switch (kind) {
-      case "work_item":
-        return "当前工作事项";
-      case "entity":
-        return "当前档案";
-      case "document":
-        return "当前文档";
-      case "exchange":
-        return "当前交流";
-      default:
-        return "当前对象";
-    }
-  };
-
   const canvasSelectionSummary = useMemo(() => {
     const items = canvasBridge?.selectionItems ?? [];
     if (items.length === 0) return "";
@@ -1471,21 +1470,12 @@ export function PersonalAgentDock({
     return `画布选区 · ${only.frameLabel || "页面帧"}`;
   }, [canvasBridge?.selectionItems]);
 
-  const attachedLabel = hasCanvasSelection
-    ? canvasSelectionSummary
-    : hasCanvasContext
-      ? `当前画布${canvasBridge?.canvasTitle ? ` · ${canvasBridge.canvasTitle}` : ""}`
-      : contextSnapshot?.label
-        ? contextSnapshot.label
-        : contextSnapshot?.ref.kind
-          ? fallbackContextLabel(contextSnapshot.ref.kind)
-          : "";
+  const attachedLabel = hasCanvasSelection ? canvasSelectionSummary : "整张画布";
 
   const quickChip =
-    !hasCanvasContext && attachPageContext && contextSnapshot?.ref.kind === "entity"
+    !hasCanvasContext && contextSnapshot?.ref.kind === "entity"
       ? { label: "会前准备", kind: "meeting_brief" as const }
       : !hasCanvasContext &&
-          attachPageContext &&
           (contextSnapshot?.ref.kind === "exchange" ||
             contextSnapshot?.ref.kind === "document")
         ? { label: "提取提案", kind: "extract" as const }
@@ -2287,7 +2277,7 @@ export function PersonalAgentDock({
               </div>
               <div>
                 <strong>授权范围：</strong>
-                {attachPageContext ? `参考「${attachedLabel}」+ 全库工作空间检索` : "全库工作空间检索"}
+                {chosen.length ? scopeLabel+" + 全库工作空间检索" : "全库工作空间检索"}
               </div>
             </div>
             <div style={{ fontSize: 12.5, color: "var(--cd-text-secondary)" }}>
@@ -2333,7 +2323,7 @@ export function PersonalAgentDock({
                   Personal Agent
                 </strong>
                 <span className="cd-badge cd-badge--neutral">
-                  {attachPageContext ? `参考：${attachedLabel}` : "全局对话"}
+                  {canvasAction ? `参考：${attachedLabel}` : scopeLabel}
                 </span>
                 {latestMode === "keyword" && (
                   <span className="cd-badge cd-badge--warn">仅关键词检索</span>
@@ -2362,7 +2352,7 @@ export function PersonalAgentDock({
             </div>
           </div>
 
-          <div className="cd-dock-sheet-body cd-dock-chat-body">
+          <div ref={chatBody} className="cd-dock-sheet-body cd-dock-chat-body">
             {historySyncError && (
               <div className="cd-notice cd-notice--warn" role="alert" style={{ flexWrap: "wrap" }}>
                 <span>{historySyncError}</span>
@@ -2380,6 +2370,7 @@ export function PersonalAgentDock({
               if (msg.sender === "user") {
                 return (
                   <div key={msg.id} className="cd-dock-chat-user">
+                    {msg.scopeLabel?.startsWith("参考：") && <small>{msg.scopeLabel}<br /></small>}
                     {msg.text}
                   </div>
                 );
@@ -2499,12 +2490,12 @@ export function PersonalAgentDock({
                             检查模型设置
                           </button>
                         )}
-                        {msg.canRetry && msg.retryQuestion && (
+                        {msg.canRetry && msg.retryQuestion && (msg.retryMode === "canvas" || (msg.id === retryId && !canvasAction)) && (
                           <button
                             type="button"
                             className="cd-btn cd-btn--ghost cd-btn--sm"
                             disabled={
-                              reconcilingMsgId === msg.id ||
+                              effectiveThinking || reconcilingMsgId === msg.id ||
                               (msg.reconciledBatches != null && msg.reconciledBatches.length > 0)
                             }
                             onClick={async () => {
@@ -2546,7 +2537,7 @@ export function PersonalAgentDock({
                                 );
                                 return;
                               }
-                              void runGlobalChat(msg.retryQuestion!);
+                              void runGlobalChat(draft);
                             }}
                           >
                             {reconcilingMsgId === msg.id ? "核查中…" : "重试"}
@@ -2756,7 +2747,6 @@ export function PersonalAgentDock({
         proposals.length === 0 &&
         hasCanvasContext &&
         !hasCanvasSelection &&
-        attachPageContext &&
         isAgentReady && (
           <div className="cd-dock-quick-row">
             <button
@@ -2782,59 +2772,32 @@ export function PersonalAgentDock({
         </div>
       )}
 
+      {references.chips}
+      <div className="cd-composer">
+      {references.popup}
       {/* Floating Bottom Bar (#21 Agent <-> FTS5 Search In-Place Morph) */}
       <div className="cd-dock-bar">
         {mode === "agent" ? (
           <>
-            {attachPageContext ? (
-              <span
-                className="cd-dock-context-pill cd-dock-context-pill--attached"
-                title={`已附带当前上下文：${attachedLabel}`}
-              >
-                {hasCanvasContext && (
-                  <span className="cd-canvas-compact-label">
-                    {hasCanvasSelection ? "画布选区" : "当前画布"}
-                  </span>
-                )}
-                <span className="cd-dock-context-pill-text">
-                  {hasCanvasSelection ? attachedLabel : `附带：${attachedLabel}`}
-                </span>
-                <button
-                  type="button"
-                  className="cd-dock-context-detach"
-                  aria-label={
-                    hasCanvasSelection
-                      ? "取消画布选区"
-                      : "解除当前页面限定，改为全局对话"
-                  }
-                  title={hasCanvasSelection ? "取消画布选区" : "解除限定，改为全局对话"}
+            {canvasAction ? (
+              <span className="cd-dock-context-pill cd-dock-context-pill--attached" title={attachedLabel}>
+                <span className="cd-canvas-compact-label">{hasCanvasSelection ? "画布选区" : "整张画布"}</span>
+                <span className="cd-dock-context-pill-text">{attachedLabel}</span>
+                <button type="button" className="cd-dock-context-detach"
+                  aria-label={hasCanvasSelection ? "取消画布选区" : "取消整张画布操作"}
                   onClick={() => {
-                    if (hasCanvasSelection && canvasBridge) {
-                      canvasBridge.onClearSelection();
-                    } else {
-                      setContextDetached(true);
-                    }
-                  }}
-                >
+                    setWholeCanvas("");
+                    if (hasCanvasSelection) canvasBridge?.onClearSelection();
+                  }}>
                   <CloseIcon size={11} />
                 </button>
               </span>
-            ) : (
-              <button
-                type="button"
-                className="cd-dock-context-pill cd-dock-context-pill--global"
-                title={
-                  hasPageObject
-                    ? "点击重新附带当前页面作为参考"
-                    : "全局对话模式"
-                }
-                onClick={() => {
-                  if (hasPageObject) setContextDetached(false);
-                }}
-              >
-                全局对话
-              </button>
-            )}
+            ) : hasCanvasContext ? (
+              <button className="cd-dock-context-pill" onClick={()=>{
+                setWholeCanvas(canvasBridge!.canvasId);
+                inputRef.current?.focus();
+              }}>询问画布</button>
+            ) : null}
 
             <input
               ref={inputRef}
@@ -2842,7 +2805,8 @@ export function PersonalAgentDock({
               aria-label="Personal Agent 指令输入"
               className="cd-dock-input"
               value={inputText}
-              onChange={(e) => setInputText(e.target.value)}
+              readOnly={(thinking || !!reconcilingMsgId) && !canvasAction}
+              {...references.bindings}
               onFocus={() => {
                 if (!isAgentReady && !inputText) {
                   setOfflineGuideOpen(true);
@@ -2851,6 +2815,7 @@ export function PersonalAgentDock({
                 }
               }}
               onKeyDown={(e) => {
+                if (references.handleKey(e)) return;
                 if (e.key === "Enter") {
                   e.preventDefault();
                   handleSubmitAgent();
@@ -2860,11 +2825,7 @@ export function PersonalAgentDock({
                 isAgentReady
                   ? hasCanvasSelection
                     ? "针对已选画布内容提问，或让 Agent 标出风险与要点…"
-                    : hasCanvasContext && attachPageContext
-                      ? "在当前画布直接提问、绘制流程或生成联动控件…"
-                      : attachPageContext
-                        ? "向 Agent 提问（参考当前对象，可全局对话）…"
-                        : "随时向 Agent 提问，或输入整理需求…"
+                    : canvasAction ? "向整张画布提问…" : "向 Agent 提问，输入 @ 引用"
                   : "离线模式 · 按 ⌘K 快捷搜索本地记录，或配置 Agent"
               }
             />
@@ -2963,6 +2924,7 @@ export function PersonalAgentDock({
             </button>
           </>
         )}
+      </div>
       </div>
     </div>
   );

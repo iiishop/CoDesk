@@ -51,6 +51,7 @@ import {
 } from "./organization/ExchangesPanel";
 import { labelEntityKind } from "./organization/orgLabels";
 
+import { OrganizationRelations } from "./organization/OrganizationRelations";
 import { ProfileDetails } from "./organization/ProfileDetails";
 import { ProfileEditor, type Mode } from "./organization/ProfileEditor";
 import { useProfileEdit } from "./organization/useProfileEdit";
@@ -646,7 +647,7 @@ export function OrganizationView({
         ) : !resolvedEntity ? (
           <section className="cd-island">
             <div className="cd-empty-state">
-              <h2 className="cd-empty-title">还没有组织与人物档案</h2>
+              <h2 className="cd-empty-title">档案库暂无档案</h2>
               <p className="cd-empty-desc">
                 从记录一次工作交流开始，或先创建一位常联系的同事。
               </p>
@@ -904,6 +905,11 @@ export function OrganizationView({
               </div>
               {tab === "profile" && (
                 <ProfileDetails
+                  relations={resolvedEntity.kind === "organization" && (
+                    <OrganizationRelations key={resolvedEntity.ref.id} current={resolvedEntity}
+                      entities={entities} workspace={workspace} refresh={refreshTick}
+                      navigate={(id) => handleSelectEntity(id, undefined, true)} />
+                  )}
                   entities={entities}
                   links={links}
                   selectPerson={(id) => handleSelectEntity(id, resolvedEntity)}

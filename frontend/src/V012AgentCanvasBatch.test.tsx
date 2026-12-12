@@ -44,6 +44,7 @@ describe("CoDesk v0.1.2 Stage 2: Global Agent, Free Canvas, Crop Fix & Batch Rev
     let callCount = 0;
 
     const { client, batches } = createMockWorkspaceClient({
+      modelStatus: READY_MODEL,
       cancelChatResult: false,
       chunks: [
         {
@@ -246,11 +247,13 @@ describe("CoDesk v0.1.2 Stage 2: Global Agent, Free Canvas, Crop Fix & Batch Rev
 
     const input = await screen.findByLabelText("Personal Agent 指令输入");
     await waitFor(() => {
-      expect(screen.getByText(/附带：当前画布/)).toBeInTheDocument();
+      expect(screen.queryByText(/附带：当前画布/)).toBeNull();
+      expect(screen.getByRole("button", { name: "询问画布" })).toBeInTheDocument();
     });
     expect(screen.queryByRole("button", { name: "空白处自由提问" })).not.toBeInTheDocument();
     expect(screen.queryByText("在画布空白处向 Agent 提问")).not.toBeInTheDocument();
 
+    await user.click(screen.getByRole("button", { name: "询问画布" }));
     await user.type(input, "按资料画一张发布流程图{Enter}");
 
     await waitFor(() => {

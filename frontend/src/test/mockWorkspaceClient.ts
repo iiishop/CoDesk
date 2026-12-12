@@ -1,3 +1,4 @@
+import { relationFixture } from "./relationFixture";
 import { saveProfile, mergeProfile, profileMatches } from "./profileFixture";
 import { enums } from "./workspaceContract.json";
 import { vi } from "vitest";
@@ -554,7 +555,9 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
     return updated;
   }
 
+  const relations = relationFixture(entities, resolveId);
   const client: WorkspaceClient = {
+    ...relations.api,
     listEntities: vi.fn(async (kind: string) =>
       entities.filter((e) => !kind || e.kind === kind),
     ),
@@ -579,6 +582,7 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
       if (!targetEnt || !origin || origin.kind !== targetEnt.kind)
         throw new Error("invalid entity merge");
       const merged = mergeProfile(entities, origin, targetEnt);
+      if (origin.kind === "organization") relations.merge(source.id, target.id);
       inheritedAliases.set(target.id, [
         ...(inheritedAliases.get(target.id) ?? []),
         ...(origin.aliases ?? []),
@@ -934,6 +938,9 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
           });
         }
       }
+      for (const c of commitments) {
+        if (c.body.toLowerCase().includes(q)) hits.push({ref:c.ref, title:c.body, snippet:""});
+      }
       for (const wi of workItems) {
         if (wi.status === "cancelled") continue;
         if (
@@ -951,6 +958,7 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
       return hits;
     }),
     deleteObject: vi.fn(async (ref: Ref) => {
+      if (ref.kind === "entity" && relations.has(ref.id)) throw new Error("active organization relation");
       checkRef(ref);
       if (ref.kind === "entity" && entities.some(e=>e.organizationId===ref.id||e.affiliations?.some(a=>a.departmentId===ref.id||a.organizationId===ref.id)))
         throw new Error("entity is referenced by workspace records");
@@ -1439,6 +1447,24 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
       if (!req.confirmed || req.scope !== "workspace") {
         throw new Error("consent_required");
       }
+      if (!modelStatus.hasKey || req.baseUrl !== modelStatus.baseUrl || req.model !== modelStatus.model || activeChatTasks.has(req.task)) {
+        throw Error("revision_conflict");
+      }
+      const selected = new Map<string, Ref>();
+      for (const ref of req.references ?? []) {
+        try {
+          if (
+            !enums.chatReference.includes(ref.kind) || req.chunks?.length ||
+            (ref.kind === "entity" && resolveId(ref.id) !== ref.id) ||
+            (ref.kind === "work_item" && workItems.some(w => w.ref.id === ref.id && w.status === "cancelled"))
+          ) throw Error();
+          checkRef(ref);
+          selected.set(JSON.stringify([ref.kind, ref.id]), ref);
+        } catch {
+          throw Error("invalid_reference: reselect or remove the unavailable reference");
+        }
+      }
+      if (req.references) req = { ...req, references: [...selected.values()] };
       activeChatTasks.add(req.task);
       try {
         if (mockControls.onChat) {

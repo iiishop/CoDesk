@@ -285,7 +285,7 @@ span.pf-chip {
   }
 }
 .cd-scroll:has(.cd-org-layout) {
-  padding-bottom: 96px;
+  padding-bottom: var(--cd-dock-space, 96px);
 }
 .cd-scroll:has(.cd-org-layout) + .cd-dock-anchor .cd-dock-input {
   min-width: 0;
@@ -294,7 +294,7 @@ span.pf-chip {
   max-width: min(34%, 204px);
 }
 @media (max-width: 639px) {
-  .cd-shell:has(.cd-org-layout) .cd-nav-tooltip {
+  .cd-shell .cd-nav-tooltip {
     display: none;
   }
 }
@@ -609,3 +609,29 @@ span.pf-chip {
 .pf-shell .cd-org-stage .cd-profile-head .cd-actions {
   flex-wrap: wrap;
 }
+
+.pf-relation, .pf-dialog footer {
+  display:flex; align-items:center; gap:12px; min-height:36px; justify-content:flex-end;
+}
+.pf-relation button { font-size:13px; color:var(--cd-text-secondary); flex:none; }
+.pf-relation button:first-child { color:var(--cd-accent); flex:1; min-width:0; text-align:left; justify-content:start; overflow-wrap:anywhere; white-space:normal; }
+.pf-relations summary { cursor:pointer; font-size:13px; }
+.pf-event { padding-block:6px; }
+.pf-event button { color:var(--cd-accent); }
+.pf-dialog {
+  margin:auto; width:min(460px,95%); max-height:92dvh; padding:clamp(16px,4vw,24px);
+  border:none; border-radius:22px; color:var(--cd-text); background:var(--cd-surface-solid); box-shadow:var(--cd-shadow-air);
+  overflow-wrap:anywhere;
+}
+.pf-dialog::backdrop { background:rgba(24,32,58,.16); backdrop-filter:blur(2px); }
+.pf-dialog form, .pf-dialog label { display:grid; grid-template-columns:minmax(0,1fr); gap:16px; }
+.pf-dialog label { font-size:13px; gap:6px; }
+.pf-dialog h2 { font-size:19px; }
+.pf-dialog select,.pf-dialog input,.pf-preview { width:100%; min-height:38px; padding:8px 12px; font-size:14px; background:var(--cd-surface-tint); border:0; border-radius:12px; color:inherit; }
+.pf-preview small { display:block; margin-top:6px; color:var(--cd-text-secondary); }
+.pf-dialog [role=alert] {color:var(--cd-error-text)}
+.pf-relation button,.pf-event button,.cd-ref-chips button,.cd-mentions button {
+  font-family:inherit; border:none; cursor:pointer;
+}
+.pf-relation button:not(.pf-action),.pf-event button,.cd-mentions button { background:transparent; padding:4px; font-size:13px; }
+.pf-relation button:hover,.pf-event button:hover { color:var(--cd-accent); text-decoration:underline; }

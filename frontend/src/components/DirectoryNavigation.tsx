@@ -75,23 +75,23 @@ export function DirectoryNavigation({
         type="button"
         ref={trigger}
         className={crumb ? "pf-trigger" : "cd-nav-link pf-trigger"}
-        aria-label={crumb ? "切换分类，当前" + label : "组织与人"}
+        aria-label={crumb ? "切换分类，当前" + label : "档案库"}
         aria-expanded={open}
         aria-controls={id}
         onClick={() => setOpen(!open)}
       >
         {crumb ? (
           <>
-            组织与人 <span>/</span> {label}
+            档案库 <span>/</span> {label}
           </>
         ) : (
           <>
             <span className="cd-nav-icon">
               <OrganizationIcon />
             </span>
-            <span className="cd-nav-label">组织与人</span>
+            <span className="cd-nav-label">档案库</span>
             <span className="cd-nav-tooltip" aria-hidden="true">
-              组织与人
+              档案库
             </span>
           </>
         )}
@@ -102,7 +102,7 @@ export function DirectoryNavigation({
           id={id}
           className={"pf-options " + (popup ? "pf-popup" : "")}
           role="group"
-          aria-label="组织与人分类"
+          aria-label="档案库分类"
         >
           {categories.map((k) => {
             const Icon = icons[k];
