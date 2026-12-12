@@ -12,6 +12,8 @@ import type {
   SearchHit,
 } from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
 import { CopyButton } from "../components/CopyButton";
+import { SendToCanvasPopover } from "../components/SendToCanvasPopover";
+import { wailsCanvasClient, type CanvasClient } from "../services/canvasClient";
 import {
   CloseIcon,
   EditIcon,
@@ -56,6 +58,7 @@ export type OrgTab = "timeline" | "exchanges" | "commitments" | "documents";
 
 interface OrganizationViewProps {
   workspace: WorkspaceClient;
+  canvasClient?: CanvasClient;
   eventClient?: EventClient;
   params: URLSearchParams;
   refreshTick: number;
@@ -119,6 +122,7 @@ function renderEntityAvatar(entity: Entity, size: "sm" | "lg" = "sm") {
 
 export function OrganizationView({
   workspace,
+  canvasClient = wailsCanvasClient,
   eventClient,
   params,
   refreshTick,
@@ -938,6 +942,16 @@ export function OrganizationView({
                 </div>
 
                 <div className="cd-actions" style={{ gap: 8 }}>
+                  <SendToCanvasPopover
+                    canvasClient={canvasClient}
+                    getPayload={() => ({
+                      kind: "entity",
+                      entity: resolvedEntity,
+                      relatedCommitments: openCommitments,
+                    })}
+                    onNavigate={onNavigate}
+                    onToast={onToast}
+                  />
                   {resolvedEntity.kind === "person" && (
                     <button
                       type="button"
@@ -1171,9 +1185,11 @@ export function OrganizationView({
                   entities={entities}
                   exchanges={exchanges}
                   workspace={workspace}
+                  canvasClient={canvasClient}
                   refreshTick={refreshTick}
                   highlightCommitment={commitmentHighlight}
                   onLocateEvidence={handleLocateEvidence}
+                  onNavigate={onNavigate}
                   onOpenTimeline={(commitmentId) =>
                     onNavigate("inbox", {
                       params: {

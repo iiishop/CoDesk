@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/iiishop/CoDesk/internal/canvas"
 	"github.com/iiishop/CoDesk/internal/store"
 	"github.com/iiishop/CoDesk/internal/transfer"
 )
@@ -33,6 +34,9 @@ func replaceWorkspace(ctx context.Context, live, staged, data string, ready func
 	if err := copyDatabase(ctx, db, backup); err != nil {
 		return err
 	}
+	if err := canvas.CopyReferenced(ctx, backup, data, backupDir); err != nil {
+		return err
+	}
 	return replace(ctx, live, staged, func(ctx context.Context) error {
 		err := ready(ctx)
 		if err == nil {
@@ -43,6 +47,10 @@ func replaceWorkspace(ctx context.Context, live, staged, data string, ready func
 				preserve = true
 				return &installFailure{recoveryRequired, errors.Join(err, fmt.Errorf("workspace recovery copy remains at %s: %w", backup, removeErr))}
 			}
+		}
+		if restoreErr := canvas.CopyReferenced(ctx, backup, backupDir, data); restoreErr != nil {
+			preserve = true
+			return &installFailure{recoveryRequired, errors.Join(err, fmt.Errorf("workspace recovery copy remains at %s: %w", backup, restoreErr))}
 		}
 		if restoreErr := os.Rename(backup, db); restoreErr != nil {
 			preserve = true

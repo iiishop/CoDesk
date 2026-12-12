@@ -30,7 +30,7 @@ export const APP_ROUTES: readonly RouteMeta[] = [
   { id: "workitems", label: "工作事项", hash: "#/workitems" },
   { id: "organization", label: "组织与记忆", hash: "#/organization" },
   { id: "documents", label: "文档", hash: "#/documents" },
-  { id: "canvas", label: "共享空间", hash: "#/canvas" },
+  { id: "canvas", label: "画布", hash: "#/canvas" },
   { id: "system", label: "设置与运行时", hash: "#/system" },
 ] as const;
 
