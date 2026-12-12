@@ -118,6 +118,28 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
     },
   );
   let storedModelApiKey = modelStatus.hasKey ? "mock-saved-key" : "";
+
+  const resolveMockModelApiKey = (normalized: {
+    provider: string;
+    baseUrl: string;
+    apiKey: string;
+  }): string => {
+    if (normalized.apiKey === "") {
+      if (!storedModelApiKey) {
+        throw new Error("enter a valid API key");
+      }
+      if (
+        modelStatus.baseUrl !== normalized.baseUrl ||
+        modelStatus.provider !== normalized.provider
+      ) {
+        throw new Error(
+          "re-enter the API key when changing providers or endpoints",
+        );
+      }
+      return storedModelApiKey;
+    }
+    return validateModelApiKey(normalized.apiKey);
+  };
   let generation = 0;
   let lastContext: ContextSnapshot = {
     schemaVersion: 1,
@@ -947,20 +969,8 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
       const normalized = normalizeModelSettings(input);
       if (normalized.clearKey) {
         storedModelApiKey = "";
-      } else if (normalized.apiKey === "") {
-        if (!storedModelApiKey) {
-          throw new Error("enter a valid API key");
-        }
-        if (
-          modelStatus.baseUrl !== normalized.baseUrl ||
-          modelStatus.provider !== normalized.provider
-        ) {
-          throw new Error(
-            "re-enter the API key when changing providers or endpoints",
-          );
-        }
       } else {
-        storedModelApiKey = validateModelApiKey(normalized.apiKey);
+        storedModelApiKey = resolveMockModelApiKey(normalized);
       }
       const hasKey = storedModelApiKey.length > 0;
       modelStatus = normalizeModelStatus({
@@ -980,21 +990,7 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
         throw new Error("enter an API key to test the connection");
       }
       const normalized = normalizeModelSettings(input);
-      if (normalized.apiKey === "") {
-        if (!storedModelApiKey) {
-          throw new Error("enter a valid API key");
-        }
-        if (
-          modelStatus.baseUrl !== normalized.baseUrl ||
-          modelStatus.provider !== normalized.provider
-        ) {
-          throw new Error(
-            "re-enter the API key when changing providers or endpoints",
-          );
-        }
-      } else {
-        validateModelApiKey(normalized.apiKey);
-      }
+      resolveMockModelApiKey(normalized);
       return undefined;
     }),
 

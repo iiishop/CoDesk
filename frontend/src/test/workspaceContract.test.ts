@@ -737,3 +737,126 @@ it("enforces Go modelconfig validation and tri-state supportsVision key preserva
     clearKey: false,
   });
 });
+
+it("enforces UTF-8 byte limits for model (256B) and baseUrl (1024B) across save/test without mutating state on rejection", async () => {
+  const { client } = createMockWorkspaceClient();
+  const baseUrl = "https://api.deepseek.com/v1";
+
+  // 85 CJK chars = 255 UTF-8 bytes (accepted); 86 CJK chars = 258 UTF-8 bytes (rejected)
+  const model85 = "中".repeat(85);
+  const model86 = "中".repeat(86);
+  const model256 = `${model85}a`;
+  const model257 = `${model85}ab`;
+
+  const saved85 = await client.setModelConfig({
+    provider: "openai-compatible",
+    baseUrl,
+    model: model85,
+    supportsVision: true,
+    apiKey: "sk-utf8-key",
+    clearKey: false,
+  });
+  expect(saved85.model).toBe(model85);
+  expect(saved85.hasKey).toBe(true);
+  expect(saved85.supportsVision).toBe(true);
+
+  await expect(
+    client.testModelConfig({
+      provider: "openai-compatible",
+      baseUrl,
+      model: model85,
+      supportsVision: true,
+      apiKey: "",
+      clearKey: false,
+    }),
+  ).resolves.toBeUndefined();
+
+  // Exact 256-byte model succeeds; 257-byte and 86-CJK (258-byte) reject and leave state untouched
+  const saved256 = await client.setModelConfig({
+    provider: "openai-compatible",
+    baseUrl,
+    model: model256,
+    supportsVision: true,
+    apiKey: "",
+    clearKey: false,
+  });
+  expect(saved256.model).toBe(model256);
+
+  for (const oversizedModel of [model86, model257]) {
+    await expect(
+      client.setModelConfig({
+        provider: "openai-compatible",
+        baseUrl,
+        model: oversizedModel,
+        supportsVision: false,
+        apiKey: "",
+        clearKey: false,
+      }),
+    ).rejects.toThrow("enter a model ID");
+    await expect(
+      client.testModelConfig({
+        provider: "openai-compatible",
+        baseUrl,
+        model: oversizedModel,
+        supportsVision: false,
+        apiKey: "",
+        clearKey: false,
+      }),
+    ).rejects.toThrow("enter a model ID");
+    expect(await client.getModelConfig()).toEqual(saved256);
+  }
+
+  // Multi-byte URL boundary: prefix (20B) + 334 * "中" (1002B) + "ab" (2B) = 1024B (accepted)
+  // vs prefix (20B) + 335 * "中" (1005B) = 1025B (rejected, JS .length is only 355)
+  const urlPrefix = "https://example.com/";
+  const url1024 = `${urlPrefix}${"中".repeat(334)}ab`;
+  const url1025 = `${urlPrefix}${"中".repeat(335)}`;
+  expect(new TextEncoder().encode(url1024).length).toBe(1024);
+  expect(new TextEncoder().encode(url1025).length).toBe(1025);
+  expect(url1025.length).toBeLessThan(1024);
+
+  const savedUrl1024 = await client.setModelConfig({
+    provider: "openai-compatible",
+    baseUrl: url1024,
+    model: model85,
+    supportsVision: true,
+    apiKey: "sk-utf8-key",
+    clearKey: false,
+  });
+  expect(savedUrl1024.baseUrl).toBe(url1024);
+
+  await expect(
+    client.testModelConfig({
+      provider: "openai-compatible",
+      baseUrl: url1024,
+      model: model85,
+      supportsVision: true,
+      apiKey: "",
+      clearKey: false,
+    }),
+  ).resolves.toBeUndefined();
+
+  await expect(
+    client.setModelConfig({
+      provider: "openai-compatible",
+      baseUrl: url1025,
+      model: model85,
+      supportsVision: false,
+      apiKey: "sk-utf8-key",
+      clearKey: false,
+    }),
+  ).rejects.toThrow("enter a base URL without credentials, query or fragment");
+
+  await expect(
+    client.testModelConfig({
+      provider: "openai-compatible",
+      baseUrl: url1025,
+      model: model85,
+      supportsVision: false,
+      apiKey: "sk-utf8-key",
+      clearKey: false,
+    }),
+  ).rejects.toThrow("enter a base URL without credentials, query or fragment");
+
+  expect(await client.getModelConfig()).toEqual(savedUrl1024);
+});

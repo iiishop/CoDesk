@@ -229,6 +229,12 @@ export function normalizeSupportsVision(
   throw new Error("supportsVision must be boolean, null, or undefined");
 }
 
+const modelUtf8Encoder = new TextEncoder();
+
+function modelUtf8ByteLength(value: string): number {
+  return modelUtf8Encoder.encode(value).length;
+}
+
 function isLoopbackHost(hostname: string): boolean {
   const lower = hostname.toLowerCase();
   if (lower === "localhost" || lower === "::1" || lower === "[::1]") {
@@ -255,7 +261,11 @@ export function normalizeModelSettings(input: ModelSettings): ModelSettings {
     throw new Error("choose OpenAI or OpenAI-compatible");
   }
   baseUrl = baseUrl.replace(/\/+$/, "");
-  if (!baseUrl || baseUrl.length > 1024 || baseUrl.includes("#")) {
+  if (
+    !baseUrl ||
+    modelUtf8ByteLength(baseUrl) > 1024 ||
+    baseUrl.includes("#")
+  ) {
     throw new Error("enter a base URL without credentials, query or fragment");
   }
   let parsed: URL;
@@ -279,7 +289,7 @@ export function normalizeModelSettings(input: ModelSettings): ModelSettings {
   ) {
     throw new Error("model URL requires HTTPS or local loopback HTTP");
   }
-  if (!model || model.length > 256 || /[\r\n\0]/.test(model)) {
+  if (!model || modelUtf8ByteLength(model) > 256 || /[\r\n\0]/.test(model)) {
     throw new Error("enter a model ID");
   }
   const supportsVision = normalizeSupportsVision(input.supportsVision);
