@@ -31,3 +31,11 @@ CREATE TRIGGER IF NOT EXISTS asset_release AFTER DELETE ON asset_ref
  WHEN NOT EXISTS(SELECT 1 FROM asset_ref WHERE hash=OLD.hash) BEGIN
  UPDATE asset SET collect_after=unixepoch()+86400 WHERE hash=OLD.hash;
 END;
+
+CREATE TABLE IF NOT EXISTS canvas_widget (
+ canvas_id TEXT REFERENCES canvas(id) ON DELETE CASCADE, element_id TEXT NOT NULL,
+ rev INTEGER NOT NULL, tree TEXT NOT NULL, PRIMARY KEY(canvas_id,element_id,rev)
+);
+CREATE TABLE IF NOT EXISTS canvas_action (
+ request_id TEXT PRIMARY KEY, ticket TEXT UNIQUE NOT NULL, target_id TEXT NOT NULL, revision INTEGER NOT NULL
+);

@@ -8,19 +8,38 @@ import type {
   Ref,
 } from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
 import {
+  BUILTIN_WIDGET_PRESETS,
+  validateWidgetTree,
+  type WidgetQueryId,
+} from "../canvas/widgetTypes";
+import {
   base64ToBytes,
   bytesToBase64,
   CANVAS_MAX_IMAGE_BYTES,
   CANVAS_MAX_IMAGE_DIM,
   CANVAS_MAX_IMAGE_PIXELS,
   CANVAS_STROKE_ALGORITHM,
+  type Acceptance,
+  type Action,
+  type Answer,
+  type AskRequest,
   type Asset,
   type Board,
   type Box,
   type CanvasClient,
   type CanvasElement,
   type Command,
+  type Difference,
+  type Hit,
+  type Placement,
+  type Point,
+  type Preview,
+  type Row,
+  type Selection,
+  type Snapshot,
+  type Subscription,
   type Summary,
+  type WidgetVersion,
 } from "../services/canvasClient";
 
 const KEY_RE = /^[a-zA-Z0-9_-]{1,128}$/;
@@ -70,6 +89,249 @@ function boxContains(outer: Box, inner: Box): boolean {
     inner.x + inner.w <= outer.x + outer.w + 1e-6 &&
     inner.y + inner.h <= outer.y + outer.h + 1e-6
   );
+}
+
+const PROPOSAL_PREFIX = "agent_proposal_";
+
+function boxIntersect(a: Box, b: Box): Box {
+  const x = Math.max(a.x, b.x);
+  const y = Math.max(a.y, b.y);
+  return {
+    x,
+    y,
+    w: Math.min(a.x + a.w, b.x + b.w) - x,
+    h: Math.min(a.y + a.h, b.y + b.h) - y,
+  };
+}
+
+function boxExpand(b: Box, r: number): Box {
+  return { x: b.x - r, y: b.y - r, w: b.w + 2 * r, h: b.h + 2 * r };
+}
+
+function projectBox(b: Box, r: Box): Box {
+  return { x: b.x + b.w * r.x, y: b.y + b.h * r.y, w: b.w * r.w, h: b.h * r.h };
+}
+
+function normalizeBox(b: Box, r: Box): Box {
+  return {
+    x: (r.x - b.x) / b.w,
+    y: (r.y - b.y) / b.h,
+    w: r.w / b.w,
+    h: r.h / b.h,
+  };
+}
+
+function clipPathToBox(path: Point[], b: Box, closed: boolean): Point[] {
+  let cur = path;
+  const dists: Array<(p: Point) => number> = [
+    (p) => p.x - b.x,
+    (p) => b.x + b.w - p.x,
+    (p) => p.y - b.y,
+    (p) => b.y + b.h - p.y,
+  ];
+  for (const dist of dists) {
+    if (cur.length === 0) return [];
+    const out: Point[] = [];
+    let prev = cur[cur.length - 1];
+    for (let i = 0; i < cur.length; i += 1) {
+      const p = cur[i];
+      const a = dist(prev);
+      const c = dist(p);
+      if ((closed || i !== 0) && (a < 0) !== (c < 0)) {
+        const t = a / (a - c);
+        out.push({ x: prev.x + t * (p.x - prev.x), y: prev.y + t * (p.y - prev.y) });
+      }
+      if (c >= 0) out.push(p);
+      prev = p;
+    }
+    cur = out;
+  }
+  return cur;
+}
+
+function pathIntersectsBox(
+  path: Point[],
+  b: Box,
+  closed: boolean,
+  r: number,
+): boolean {
+  if (closed) {
+    const poly = clipPathToBox(path, b, true);
+    let area = 0;
+    for (let i = 0; i < poly.length; i += 1) {
+      const p = poly[i];
+      const q = poly[(i + 1) % poly.length];
+      area += p.x * q.y - p.y * q.x;
+    }
+    return Math.abs(area) > 1e-9;
+  }
+  const expanded = boxExpand(b, r);
+  for (let i = 1; i < path.length; i += 1) {
+    if (clipPathToBox([path[i - 1], path[i]], expanded, false).length > 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function subtractVisibleParts(parts: Box[], cover: Box): Box[] {
+  const out: Box[] = [];
+  for (const b of parts) {
+    const c = boxIntersect(b, cover);
+    if (!boxValid(c)) {
+      out.push(b);
+      continue;
+    }
+    const splits: Box[] = [
+      { x: b.x, y: b.y, w: b.w, h: c.y - b.y },
+      { x: b.x, y: c.y + c.h, w: b.w, h: b.y + b.h - c.y - c.h },
+      { x: b.x, y: c.y, w: c.x - b.x, h: c.h },
+      { x: c.x + c.w, y: c.y, w: b.x + b.w - c.x - c.w, h: c.h },
+    ];
+    for (const v of splits) {
+      if (boxValid(v)) out.push(v);
+    }
+  }
+  return out;
+}
+
+function adler32(data: Uint8Array): number {
+  let a = 1;
+  let b = 0;
+  for (let i = 0; i < data.length; i += 1) {
+    a = (a + data[i]) % 65521;
+    b = (b + a) % 65521;
+  }
+  return ((b << 16) | a) >>> 0;
+}
+
+function encodePngChunk(type: string, data: Uint8Array): Uint8Array {
+  const out = new Uint8Array(12 + data.length);
+  const view = new DataView(out.buffer);
+  view.setUint32(0, data.length, false);
+  for (let i = 0; i < 4; i += 1) out[4 + i] = type.charCodeAt(i);
+  out.set(data, 8);
+  const crc = crc32(out.subarray(4, 8 + data.length));
+  view.setUint32(8 + data.length, crc, false);
+  return out;
+}
+
+/**
+ * Encodes a freshly cropped & mask-baked RGBA PNG from real decoded source pixels,
+ * using Go `internal/canvas/crop.go` outward-rounding pixel bounds and solid black masks.
+ */
+function encodeBakedCropPng(
+  asset: { w: number; h: number; rgba: Uint8Array },
+  crop: Box,
+  masks: Box[],
+): { png: string; crop: Box } {
+  const pixelRect = (b: Box) => {
+    const x0 = Math.max(0, Math.floor(b.x * asset.w));
+    const y0 = Math.max(0, Math.floor(b.y * asset.h));
+    const x1 = Math.min(asset.w, Math.ceil((b.x + b.w) * asset.w));
+    const y1 = Math.min(asset.h, Math.ceil((b.y + b.h) * asset.h));
+    return { x0, y0, x1, y1 };
+  };
+
+  const rect = pixelRect(crop);
+  const pxW = rect.x1 - rect.x0;
+  const pxH = rect.y1 - rect.y0;
+  if (pxW <= 0 || pxH <= 0) {
+    throw new Error("invalid_canvas_input");
+  }
+
+  const rowBytes = 1 + pxW * 4;
+  const raw = new Uint8Array(pxH * rowBytes);
+  for (let y = 0; y < pxH; y += 1) {
+    const srcY = rect.y0 + y;
+    const rowOff = y * rowBytes;
+    raw[rowOff] = 0; // filter None
+    for (let x = 0; x < pxW; x += 1) {
+      const srcX = rect.x0 + x;
+      const srcOff = (srcY * asset.w + srcX) * 4;
+      const dstOff = rowOff + 1 + x * 4;
+      raw[dstOff] = asset.rgba[srcOff] ?? 0;
+      raw[dstOff + 1] = asset.rgba[srcOff + 1] ?? 0;
+      raw[dstOff + 2] = asset.rgba[srcOff + 2] ?? 0;
+      raw[dstOff + 3] = asset.rgba[srcOff + 3] ?? 255;
+    }
+  }
+
+  // Paint Go-parity outward-rounded black masks (image.Black = RGBA 0,0,0,255)
+  for (const m of masks) {
+    const mr = pixelRect(m);
+    const ix0 = Math.max(rect.x0, mr.x0);
+    const iy0 = Math.max(rect.y0, mr.y0);
+    const ix1 = Math.min(rect.x1, mr.x1);
+    const iy1 = Math.min(rect.y1, mr.y1);
+    for (let sy = iy0; sy < iy1; sy += 1) {
+      const rowOff = (sy - rect.y0) * rowBytes;
+      for (let sx = ix0; sx < ix1; sx += 1) {
+        const dstOff = rowOff + 1 + (sx - rect.x0) * 4;
+        raw[dstOff] = 0;
+        raw[dstOff + 1] = 0;
+        raw[dstOff + 2] = 0;
+        raw[dstOff + 3] = 255;
+      }
+    }
+  }
+
+  // Zlib stored block(s)
+  const blocks: Uint8Array[] = [new Uint8Array([0x78, 0x01])];
+  let pos = 0;
+  while (pos < raw.length) {
+    const len = Math.min(65535, raw.length - pos);
+    const isFinal = pos + len >= raw.length ? 1 : 0;
+    const hdr = new Uint8Array(5);
+    hdr[0] = isFinal;
+    hdr[1] = len & 0xff;
+    hdr[2] = (len >>> 8) & 0xff;
+    const nlen = (~len) & 0xffff;
+    hdr[3] = nlen & 0xff;
+    hdr[4] = (nlen >>> 8) & 0xff;
+    blocks.push(hdr, raw.subarray(pos, pos + len));
+    pos += len;
+  }
+  const adler = new Uint8Array(4);
+  new DataView(adler.buffer).setUint32(0, adler32(raw), false);
+  blocks.push(adler);
+  const zLen = blocks.reduce((s, b) => s + b.length, 0);
+  const zlib = new Uint8Array(zLen);
+  let zPos = 0;
+  for (const blk of blocks) {
+    zlib.set(blk, zPos);
+    zPos += blk.length;
+  }
+
+  const sig = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const ihdr = new Uint8Array(13);
+  const iv = new DataView(ihdr.buffer);
+  iv.setUint32(0, pxW, false);
+  iv.setUint32(4, pxH, false);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 6; // RGBA
+  const chunks = [
+    sig,
+    encodePngChunk("IHDR", ihdr),
+    encodePngChunk("IDAT", zlib),
+    encodePngChunk("IEND", new Uint8Array(0)),
+  ];
+  const total = chunks.reduce((s, c) => s + c.length, 0);
+  const png = new Uint8Array(total);
+  let p = 0;
+  for (const ch of chunks) {
+    png.set(ch, p);
+    p += ch.length;
+  }
+  return {
+    png: `data:image/png;base64,${bytesToBase64(png)}`,
+    crop: {
+      x: rect.x0 / asset.w,
+      y: rect.y0 / asset.h,
+      w: pxW / asset.w,
+      h: pxH / asset.h,
+    },
+  };
 }
 
 function deepEqual(a: unknown, b: unknown): boolean {
@@ -186,12 +448,24 @@ function canonicalEnd(e: { nodeId?: string; portId?: string; x: number; y: numbe
 
 function canonicalElement(e: CanvasElement): Record<string, unknown> {
   // Matches Go's internal/canvas/types.go Element JSON field order & omitempty tags.
-  const out: Record<string, unknown> = {
-    id: e.id,
-    kind: e.kind,
-    bounds: { x: e.bounds.x, y: e.bounds.y, w: e.bounds.w, h: e.bounds.h },
-    z: e.z,
-  };
+  const out: Record<string, unknown> = {};
+  if (e.anchor) {
+    out.anchor = {
+      frameId: e.anchor.frameId,
+      ref: {
+        kind: e.anchor.ref.kind,
+        id: e.anchor.ref.id,
+        revision: e.anchor.ref.revision,
+      },
+      elementKey: e.anchor.elementKey,
+      region: { ...e.anchor.region },
+    };
+  }
+  if (e.widgetRev) out.widgetRev = e.widgetRev;
+  out.id = e.id;
+  out.kind = e.kind;
+  out.bounds = { x: e.bounds.x, y: e.bounds.y, w: e.bounds.w, h: e.bounds.h };
+  out.z = e.z;
   if (e.parentId) out.parentId = e.parentId;
   if (e.label) out.label = e.label;
   if (e.token) out.token = e.token;
@@ -344,10 +618,289 @@ function pngChannelsForColorType(colorType: number): number {
   }
 }
 
-async function decodeImageFull(bytes: Uint8Array): Promise<{
+function paethPredictor(a: number, b: number, c: number): number {
+  const p = a + b - c;
+  const pa = Math.abs(p - a);
+  const pb = Math.abs(p - b);
+  const pc = Math.abs(p - c);
+  if (pa <= pb && pa <= pc) return a;
+  if (pb <= pc) return b;
+  return c;
+}
+
+const ADAM7_PASSES: ReadonlyArray<readonly [number, number, number, number]> = [
+  [0, 0, 8, 8],
+  [4, 0, 8, 8],
+  [0, 4, 4, 8],
+  [2, 0, 4, 4],
+  [0, 2, 2, 4],
+  [1, 0, 2, 2],
+  [0, 1, 1, 2],
+];
+
+function isValidPngBitDepth(colorType: number, bitDepth: number): boolean {
+  switch (colorType) {
+    case 0:
+      return bitDepth === 1 || bitDepth === 2 || bitDepth === 4 || bitDepth === 8 || bitDepth === 16;
+    case 2:
+    case 4:
+    case 6:
+      return bitDepth === 8 || bitDepth === 16;
+    case 3:
+      return bitDepth === 1 || bitDepth === 2 || bitDepth === 4 || bitDepth === 8;
+    default:
+      return false;
+  }
+}
+
+function decodePngPassPixels(
+  decoded: Uint8Array,
+  startOffset: number,
+  passW: number,
+  passH: number,
+  x0: number,
+  y0: number,
+  dx: number,
+  dy: number,
+  fullW: number,
+  rgba: Uint8Array,
+  channels: number,
+  colorType: number,
+  bitDepth: number,
+  plte: Uint8Array | null,
+  trns: Uint8Array | null,
+): number {
+  const bppBytes = Math.max(1, Math.ceil((channels * bitDepth) / 8));
+  const stride = Math.ceil((passW * channels * bitDepth) / 8);
+  const rowBytes = 1 + stride;
+  const endOffset = startOffset + passH * rowBytes;
+  if (endOffset > decoded.length) {
+    throw new Error("expected PNG or JPEG within canvas image budget");
+  }
+
+  const prev = new Uint8Array(stride);
+  const cur = new Uint8Array(stride);
+  const trnsGray16 =
+    colorType === 0 && trns && trns.length >= 2 ? (trns[0] << 8) | trns[1] : -1;
+  const trnsRgb16 =
+    colorType === 2 && trns && trns.length >= 6
+      ? [(trns[0] << 8) | trns[1], (trns[2] << 8) | trns[3], (trns[4] << 8) | trns[5]]
+      : null;
+
+  for (let py = 0; py < passH; py += 1) {
+    const rowOff = startOffset + py * rowBytes;
+    const filter = decoded[rowOff];
+    if (filter > 4) {
+      throw new Error("expected PNG or JPEG within canvas image budget");
+    }
+    for (let i = 0; i < stride; i += 1) {
+      const x = decoded[rowOff + 1 + i];
+      const a = i >= bppBytes ? cur[i - bppBytes] : 0;
+      const b = prev[i];
+      const c = i >= bppBytes ? prev[i - bppBytes] : 0;
+      switch (filter) {
+        case 0:
+          cur[i] = x;
+          break;
+        case 1:
+          cur[i] = (x + a) & 0xff;
+          break;
+        case 2:
+          cur[i] = (x + b) & 0xff;
+          break;
+        case 3:
+          cur[i] = (x + ((a + b) >>> 1)) & 0xff;
+          break;
+        case 4:
+          cur[i] = (x + paethPredictor(a, b, c)) & 0xff;
+          break;
+      }
+    }
+
+    const dstY = y0 + py * dy;
+    for (let px = 0; px < passW; px += 1) {
+      const dstX = x0 + px * dx;
+      const dst = (dstY * fullW + dstX) * 4;
+
+      if (bitDepth === 16) {
+        const src = px * channels * 2;
+        if (colorType === 6) {
+          rgba[dst] = cur[src];
+          rgba[dst + 1] = cur[src + 2];
+          rgba[dst + 2] = cur[src + 4];
+          rgba[dst + 3] = cur[src + 6];
+        } else if (colorType === 2) {
+          const r16 = (cur[src] << 8) | cur[src + 1];
+          const g16 = (cur[src + 2] << 8) | cur[src + 3];
+          const b16 = (cur[src + 4] << 8) | cur[src + 5];
+          rgba[dst] = cur[src];
+          rgba[dst + 1] = cur[src + 2];
+          rgba[dst + 2] = cur[src + 4];
+          rgba[dst + 3] =
+            trnsRgb16 &&
+            r16 === trnsRgb16[0] &&
+            g16 === trnsRgb16[1] &&
+            b16 === trnsRgb16[2]
+              ? 0
+              : 255;
+        } else if (colorType === 4) {
+          const g = cur[src];
+          rgba[dst] = g;
+          rgba[dst + 1] = g;
+          rgba[dst + 2] = g;
+          rgba[dst + 3] = cur[src + 2];
+        } else {
+          const g16 = (cur[src] << 8) | cur[src + 1];
+          const g = cur[src];
+          rgba[dst] = g;
+          rgba[dst + 1] = g;
+          rgba[dst + 2] = g;
+          rgba[dst + 3] = trnsGray16 >= 0 && g16 === trnsGray16 ? 0 : 255;
+        }
+      } else if (bitDepth === 8) {
+        const src = px * channels;
+        if (colorType === 6) {
+          rgba[dst] = cur[src];
+          rgba[dst + 1] = cur[src + 1];
+          rgba[dst + 2] = cur[src + 2];
+          rgba[dst + 3] = cur[src + 3];
+        } else if (colorType === 2) {
+          const r = cur[src];
+          const g = cur[src + 1];
+          const b = cur[src + 2];
+          rgba[dst] = r;
+          rgba[dst + 1] = g;
+          rgba[dst + 2] = b;
+          rgba[dst + 3] =
+            trnsRgb16 &&
+            r === trnsRgb16[0] &&
+            g === trnsRgb16[1] &&
+            b === trnsRgb16[2]
+              ? 0
+              : 255;
+        } else if (colorType === 4) {
+          const g = cur[src];
+          rgba[dst] = g;
+          rgba[dst + 1] = g;
+          rgba[dst + 2] = g;
+          rgba[dst + 3] = cur[src + 1];
+        } else if (colorType === 3) {
+          const idx = cur[src];
+          if (!plte || idx * 3 + 2 >= plte.length) {
+            throw new Error("expected PNG or JPEG within canvas image budget");
+          }
+          rgba[dst] = plte[idx * 3];
+          rgba[dst + 1] = plte[idx * 3 + 1];
+          rgba[dst + 2] = plte[idx * 3 + 2];
+          rgba[dst + 3] = trns && idx < trns.length ? trns[idx] : 255;
+        } else {
+          const g = cur[src];
+          rgba[dst] = g;
+          rgba[dst + 1] = g;
+          rgba[dst + 2] = g;
+          rgba[dst + 3] = trnsGray16 >= 0 && g === trnsGray16 ? 0 : 255;
+        }
+      } else {
+        // Sub-byte bit depths: 1, 2, 4 (colorType 0 grayscale or 3 indexed)
+        const bitPos = px * bitDepth;
+        const byteIdx = bitPos >>> 3;
+        const shift = 8 - bitDepth - (bitPos & 7);
+        const mask = (1 << bitDepth) - 1;
+        const val = (cur[byteIdx] >>> shift) & mask;
+        if (colorType === 3) {
+          if (!plte || val * 3 + 2 >= plte.length) {
+            throw new Error("expected PNG or JPEG within canvas image budget");
+          }
+          rgba[dst] = plte[val * 3];
+          rgba[dst + 1] = plte[val * 3 + 1];
+          rgba[dst + 2] = plte[val * 3 + 2];
+          rgba[dst + 3] = trns && val < trns.length ? trns[val] : 255;
+        } else {
+          const scaled = Math.round((val * 255) / mask);
+          rgba[dst] = scaled;
+          rgba[dst + 1] = scaled;
+          rgba[dst + 2] = scaled;
+          rgba[dst + 3] = trnsGray16 >= 0 && val === trnsGray16 ? 0 : 255;
+        }
+      }
+    }
+    prev.set(cur);
+  }
+  return endOffset;
+}
+
+function unfilterPngToRgba(
+  decoded: Uint8Array,
+  w: number,
+  h: number,
+  channels: number,
+  colorType: number,
+  bitDepth: number,
+  interlace: number,
+  plte: Uint8Array | null,
+  trns: Uint8Array | null,
+): Uint8Array {
+  const rgba = new Uint8Array(w * h * 4);
+  if (interlace === 0) {
+    const consumed = decodePngPassPixels(
+      decoded,
+      0,
+      w,
+      h,
+      0,
+      0,
+      1,
+      1,
+      w,
+      rgba,
+      channels,
+      colorType,
+      bitDepth,
+      plte,
+      trns,
+    );
+    if (consumed !== decoded.length) {
+      throw new Error("expected PNG or JPEG within canvas image budget");
+    }
+    return rgba;
+  }
+  if (interlace === 1) {
+    let offset = 0;
+    for (const [x0, y0, dx, dy] of ADAM7_PASSES) {
+      const passW = Math.ceil((w - x0) / dx);
+      const passH = Math.ceil((h - y0) / dy);
+      if (passW <= 0 || passH <= 0) continue;
+      offset = decodePngPassPixels(
+        decoded,
+        offset,
+        passW,
+        passH,
+        x0,
+        y0,
+        dx,
+        dy,
+        w,
+        rgba,
+        channels,
+        colorType,
+        bitDepth,
+        plte,
+        trns,
+      );
+    }
+    if (offset !== decoded.length) {
+      throw new Error("expected PNG or JPEG within canvas image budget");
+    }
+    return rgba;
+  }
+  throw new Error("expected PNG or JPEG within canvas image budget");
+}
+
+export async function decodeImageFull(bytes: Uint8Array): Promise<{
   mime: "image/png" | "image/jpeg";
   w: number;
   h: number;
+  rgba: Uint8Array;
 }> {
   // PNG: signature + full chunk walk with CRC32, IHDR, real zlib IDAT decode, and IEND
   if (
@@ -367,9 +920,13 @@ async function decodeImageFull(bytes: Uint8Array): Promise<{
     let h = 0;
     let bitDepth = 0;
     let colorType = 0;
+    let compression = 0;
+    let filterMethod = 0;
     let interlace = 0;
     let sawIhdr = false;
     let sawIend = false;
+    let plte: Uint8Array | null = null;
+    let trns: Uint8Array | null = null;
     const idatChunks: Uint8Array[] = [];
     let idatTotal = 0;
 
@@ -398,8 +955,35 @@ async function decodeImageFull(bytes: Uint8Array): Promise<{
         h = view.getUint32(offset + 12, false);
         bitDepth = bytes[offset + 16];
         colorType = bytes[offset + 17];
+        compression = bytes[offset + 18];
+        filterMethod = bytes[offset + 19];
         interlace = bytes[offset + 20];
+        if (compression !== 0 || filterMethod !== 0) {
+          throw new Error("expected PNG or JPEG within canvas image budget");
+        }
         sawIhdr = true;
+      } else if (type === "PLTE") {
+        if (!sawIhdr || chunkLen === 0 || chunkLen % 3 !== 0 || chunkLen > 768) {
+          throw new Error("expected PNG or JPEG within canvas image budget");
+        }
+        plte = bytes.subarray(offset + 8, offset + 8 + chunkLen);
+      } else if (type === "tRNS") {
+        if (!sawIhdr || idatChunks.length > 0 || trns !== null) {
+          throw new Error("expected PNG or JPEG within canvas image budget");
+        }
+        if (colorType === 4 || colorType === 6) {
+          throw new Error("expected PNG or JPEG within canvas image budget");
+        }
+        if (colorType === 0 && chunkLen !== 2) {
+          throw new Error("expected PNG or JPEG within canvas image budget");
+        }
+        if (colorType === 2 && chunkLen !== 6) {
+          throw new Error("expected PNG or JPEG within canvas image budget");
+        }
+        if (colorType === 3 && (!plte || chunkLen > plte.length / 3)) {
+          throw new Error("expected PNG or JPEG within canvas image budget");
+        }
+        trns = bytes.subarray(offset + 8, offset + 8 + chunkLen);
       } else if (type === "IDAT") {
         if (!sawIhdr || chunkLen === 0) {
           throw new Error("expected PNG or JPEG within canvas image budget");
@@ -424,7 +1008,9 @@ async function decodeImageFull(bytes: Uint8Array): Promise<{
       idatChunks.length === 0 ||
       !sawIend ||
       channels === 0 ||
-      bitDepth < 1 ||
+      !isValidPngBitDepth(colorType, bitDepth) ||
+      (colorType === 3 && !plte) ||
+      (interlace !== 0 && interlace !== 1) ||
       w < 1 ||
       h < 1 ||
       w > CANVAS_MAX_IMAGE_DIM ||
@@ -434,7 +1020,7 @@ async function decodeImageFull(bytes: Uint8Array): Promise<{
       throw new Error("expected PNG or JPEG within canvas image budget");
     }
 
-    // Actually decompress IDAT zlib stream & verify scanline byte count
+    // Actually decompress IDAT zlib stream & decode all passes (0=none, 1=Adam7)
     const combinedIdat = new Uint8Array(idatTotal);
     let pos = 0;
     for (const c of idatChunks) {
@@ -447,18 +1033,18 @@ async function decodeImageFull(bytes: Uint8Array): Promise<{
     } catch {
       throw new Error("expected PNG or JPEG within canvas image budget");
     }
-    if (interlace === 0) {
-      const expectedRowBytes = 1 + Math.ceil((w * channels * bitDepth) / 8);
-      if (decoded.length !== h * expectedRowBytes) {
-        throw new Error("expected PNG or JPEG within canvas image budget");
-      }
-      for (let row = 0; row < h; row += 1) {
-        if (decoded[row * expectedRowBytes] > 4) {
-          throw new Error("expected PNG or JPEG within canvas image budget");
-        }
-      }
-    }
-    return { mime: "image/png", w, h };
+    const rgba = unfilterPngToRgba(
+      decoded,
+      w,
+      h,
+      channels,
+      colorType,
+      bitDepth,
+      interlace,
+      plte,
+      trns,
+    );
+    return { mime: "image/png", w, h, rgba };
   }
 
   // JPEG: real Huffman/MCU entropy decode via pure-JS jpeg-js (no header-only heuristics)
@@ -490,10 +1076,19 @@ async function decodeImageFull(bytes: Uint8Array): Promise<{
     ) {
       throw new Error("expected PNG or JPEG within canvas image budget");
     }
-    return { mime: "image/jpeg", w, h };
+    return { mime: "image/jpeg", w, h, rgba: decoded.data };
   }
 
   throw new Error("expected PNG or JPEG within canvas image budget");
+}
+
+export interface MockAgentConfig {
+  state?: "ready" | "needs_model" | "needs_runtime";
+  model?: string;
+  provider?: string;
+  baseUrl?: string;
+  vision?: boolean;
+  hostEpoch?: string;
 }
 
 export interface MockCanvasSourceProvider {
@@ -501,10 +1096,18 @@ export interface MockCanvasSourceProvider {
   documents?: WorkspaceDocument[];
   commitments?: Commitment[];
   workItems?: WorkItem[];
+  agent?: MockAgentConfig;
+  onAsk?: (
+    q: Selection,
+    keys: string[],
+    preview: Preview,
+    req: AskRequest,
+  ) => Answer | Promise<Answer>;
 }
 
 interface StoredAsset extends Asset {
   bytesData: Uint8Array;
+  rgba: Uint8Array;
   state: "ready" | "missing";
   snapshotOnly: boolean;
 }
@@ -542,6 +1145,245 @@ export function createMockCanvasClient(
   let uploadTotal = 0;
   let uploadBuf: Uint8Array[] = [];
   let uploadReceived = 0;
+
+  // M2b session, turns, widget history, live subscriptions & action proposals
+  const agentConfig: MockAgentConfig = { ...(sources.agent ?? {}) };
+  let activeBoard = "";
+  let activeEpoch = "";
+  let epochSeq = 0;
+  const turns = new Map<
+    string,
+    {
+      q: Selection;
+      frame: CanvasElement | null;
+      preview: Preview;
+      targetKey: string;
+      hostEpoch: string;
+      until: number;
+      used: boolean;
+      result: CanvasElement[];
+    }
+  >();
+
+  function currentTargetKey(): string {
+    return JSON.stringify({
+      state: agentConfig.state ?? "ready",
+      model: agentConfig.model ?? "gpt-4.1-mini",
+      provider: agentConfig.provider ?? "openai",
+      baseUrl: agentConfig.baseUrl ?? "https://api.openai.com/v1",
+      vision: agentConfig.vision ?? true,
+    });
+  }
+
+  function currentHostEpoch(): string {
+    return agentConfig.hostEpoch ?? "host_epoch_1";
+  }
+  const acceptOps = new Map<string, { digest: string; revision: number }>();
+  let allowProposalApply = false;
+  const widgetHistoryStore = new Map<string, WidgetVersion[]>();
+  interface StoredLease {
+    q: Subscription;
+    current: Snapshot;
+    until: number;
+  }
+  const subscriptions = new Map<string, StoredLease>();
+  const proposals = new Map<
+    string,
+    { action: Action; diff: Difference; until: number }
+  >();
+  const actionReceiptsByReq = new Set<string>();
+  const actionReceiptsByTicket = new Map<string, string>();
+  const widgetListeners = new Set<(snap: Snapshot) => void>();
+
+  function dropSubscription(id: string): void {
+    subscriptions.delete(id);
+    for (const [k, p] of proposals.entries()) {
+      if (p.action.subscriptionId === id) {
+        proposals.delete(k);
+      }
+    }
+  }
+
+  function evaluateQuery(queryId: WidgetQueryId): Row[] {
+    const out: Row[] = [];
+    switch (queryId) {
+      case "openWork":
+        for (const w of sources.workItems ?? []) {
+          if (w.status !== "done" && w.status !== "cancelled") {
+            out.push({
+              ref: { ...w.ref },
+              title: w.title,
+              status: w.status,
+            });
+          }
+        }
+        break;
+      case "people":
+        for (const e of sources.entities ?? []) {
+          if (!e.redirectTo) {
+            out.push({
+              ref: { ...e.ref },
+              title: e.name,
+              status: e.kind,
+            });
+          }
+        }
+        break;
+      case "documents":
+        for (const d of sources.documents ?? []) {
+          out.push({
+            ref: { ...d.ref },
+            title: d.title,
+            status: "",
+          });
+        }
+        break;
+      case "openCommitments":
+        for (const c of sources.commitments ?? []) {
+          if (c.status === "tentative" || c.status === "agreed") {
+            out.push({
+              ref: { ...c.ref },
+              title: c.body,
+              status: c.status,
+            });
+          }
+        }
+        break;
+      case "dueCommitments": {
+        const now = Date.now();
+        for (const c of sources.commitments ?? []) {
+          if (
+            (c.status === "tentative" || c.status === "agreed") &&
+            c.dueAt &&
+            Date.parse(c.dueAt) <= now
+          ) {
+            out.push({
+              ref: { ...c.ref },
+              title: c.body,
+              status: c.status,
+            });
+          }
+        }
+        break;
+      }
+    }
+    return out.slice(0, 20);
+  }
+
+  function readLeaseRows(lease: StoredLease): Row[] {
+    if (
+      lease.q.workspace !== "local" ||
+      lease.q.canvasId !== activeBoard ||
+      activeBoard === "" ||
+      lease.q.epoch !== activeEpoch ||
+      Date.now() > lease.until
+    ) {
+      throw new Error("invalid_canvas_input");
+    }
+    const b = boards.get(activeBoard);
+    const el = b?.elements.get(lease.q.widgetId);
+    if (!el || el.kind !== "widget" || el.widgetRev !== lease.q.widgetRev) {
+      throw new Error("object_not_found");
+    }
+    const versions =
+      widgetHistoryStore.get(`${activeBoard}:${lease.q.widgetId}`) ?? [];
+    const matched = versions.find((v) => v.widgetRev === lease.q.widgetRev);
+    if (!matched) throw new Error("object_not_found");
+    const validated = validateWidgetTree(matched.tree);
+    if (
+      !validated ||
+      !validated.queries.includes(lease.q.queryId as WidgetQueryId)
+    ) {
+      throw new Error("invalid_canvas_input");
+    }
+    return evaluateQuery(lease.q.queryId as WidgetQueryId);
+  }
+
+  function refreshLease(lease: StoredLease): Snapshot {
+    const nextRows = readLeaseRows(lease);
+    if (
+      lease.current.seq === 0 ||
+      !deepEqual(lease.current.rows ?? [], nextRows)
+    ) {
+      lease.current = {
+        ...lease.current,
+        seq: lease.current.seq + 1,
+        dataRev: lease.current.dataRev + 1,
+        rows: nextRows,
+      };
+    }
+    return structuredClone(lease.current);
+  }
+
+  function buildDelta(before: Snapshot, after: Snapshot): Snapshot {
+    const prevRows = before.rows ?? [];
+    const nextRows = after.rows ?? [];
+    const order = nextRows.map((r) => r.ref.id);
+    const changed = nextRows.filter(
+      (r) => !prevRows.some((p) => deepEqual(p, r)),
+    );
+    return {
+      ...after,
+      rows: changed,
+      order,
+    };
+  }
+
+  function notifyDataChanged(): void {
+    for (const [id, lease] of Array.from(subscriptions.entries())) {
+      const old = structuredClone(lease.current);
+      try {
+        const next = refreshLease(lease);
+        if (next.seq !== old.seq) {
+          const ev = buildDelta(old, next);
+          for (const listener of widgetListeners) {
+            listener(structuredClone(ev));
+          }
+        }
+      } catch {
+        dropSubscription(id);
+        const revEvent: Snapshot = {
+          canvasId: lease.q.canvasId,
+          elementId: lease.q.widgetId,
+          subscriptionId: id,
+          epoch: lease.q.epoch,
+          seq: old.seq + 1,
+          dataRev: old.dataRev + 1,
+          rows: [],
+          revoked: true,
+        };
+        for (const listener of widgetListeners) {
+          listener(structuredClone(revEvent));
+        }
+      }
+    }
+  }
+
+  function resolveActionTarget(a: Action): Row {
+    const lease = subscriptions.get(a.subscriptionId);
+    if (
+      !lease ||
+      lease.q.queryId !== "openWork" ||
+      a.epoch !== activeEpoch ||
+      a.actionId !== "complete" ||
+      a.params.status !== "done" ||
+      !KEY_RE.test(a.requestId) ||
+      a.expectedRevision !== a.targetRef.revision
+    ) {
+      throw new Error("invalid_canvas_input");
+    }
+    const rows = readLeaseRows(lease);
+    const versions =
+      widgetHistoryStore.get(`${activeBoard}:${lease.q.widgetId}`) ?? [];
+    const matched = versions.find((v) => v.widgetRev === lease.q.widgetRev);
+    const validated = matched ? validateWidgetTree(matched.tree) : null;
+    if (!validated || !validated.canComplete) {
+      throw new Error("invalid_canvas_input");
+    }
+    const found = rows.find((r) => deepEqual(r.ref, a.targetRef));
+    if (!found) throw new Error("revision_conflict");
+    return found;
+  }
 
   function lookupSource(ref: Ref): {
     revision: number;
@@ -761,6 +1603,7 @@ export function createMockCanvasClient(
   ): void {
     if (
       !KEY_RE.test(e.id) ||
+      (!old && e.id.startsWith(PROPOSAL_PREFIX) && !allowProposalApply) ||
       e.hidden ||
       e.missing ||
       e.stale ||
@@ -874,6 +1717,11 @@ export function createMockCanvasClient(
         }
         break;
       }
+      case "widget":
+        if (!e.widgetRev || e.widgetRev < 1) {
+          throw new Error("invalid_canvas_input");
+        }
+        break;
       default:
         throw new Error("invalid_canvas_input");
     }
@@ -1140,7 +1988,7 @@ export function createMockCanvasClient(
         uploadBuf = [];
         uploadReceived = 0;
 
-        const { mime, w, h } = await decodeImageFull(raw);
+        const { mime, w, h, rgba } = await decodeImageFull(raw);
         const hash = sha256Hex(raw);
         const stored: StoredAsset = {
           hash,
@@ -1149,6 +1997,7 @@ export function createMockCanvasClient(
           h,
           bytes: raw.length,
           bytesData: raw,
+          rgba,
           state: "ready",
           snapshotOnly: false,
         };
@@ -1178,6 +2027,681 @@ export function createMockCanvasClient(
         return `data:${mime};base64,${bytesToBase64(asset.bytesData)}`;
       },
     ),
+
+    activate: vi.fn(async (boardId: string): Promise<string> => {
+      turns.clear();
+      subscriptions.clear();
+      proposals.clear();
+      activeBoard = "";
+      epochSeq += 1;
+      activeEpoch = `epoch_${epochSeq}_${Math.random().toString(36).slice(2, 8)}`;
+      if (boardId !== "") {
+        if (!boards.has(boardId)) {
+          throw new Error("canvas_not_found");
+        }
+        activeBoard = boardId;
+      }
+      return activeEpoch;
+    }),
+
+    prepare: vi.fn(async (q: Selection): Promise<Preview> => {
+      if (
+        !activeEpoch ||
+        q.epoch !== activeEpoch ||
+        q.canvasId !== activeBoard ||
+        q.version !== "selection.v1" ||
+        q.workspace !== "local" ||
+        !KEY_RE.test(q.requestId) ||
+        !textValid(q.question, 4096) ||
+        q.baseRevision < 1
+      ) {
+        throw new Error("invalid_canvas_input");
+      }
+      const b = boards.get(q.canvasId);
+      if (!b) throw new Error("canvas_not_found");
+      if (b.revision !== q.baseRevision) {
+        throw new Error("revision_conflict");
+      }
+
+      const preview: Preview = {
+        hostEpoch: "",
+        question: q.question,
+        questionDigest: sha256Hex(utf8.encode(q.question)),
+        cropDigest: "",
+        ticket: "",
+        state: "ready",
+        message: "",
+        model: agentConfig.model ?? "gpt-4.1-mini",
+        provider: agentConfig.provider ?? "openai",
+        baseUrl: agentConfig.baseUrl ?? "https://api.openai.com/v1",
+        vision: false,
+        candidates: [],
+        paths: [],
+        crop: { x: 0, y: 0, w: 1, h: 1 },
+        png: "",
+      };
+
+      const path = q.path ?? [];
+      const masks = q.masks ?? [];
+      let targetEl: CanvasElement | null = null;
+
+      const isFramelessWidget =
+        q.frameId === "" &&
+        q.intent === "widget" &&
+        path.length === 0 &&
+        masks.length === 0;
+
+      if (!isFramelessWidget) {
+        const c = q.camera;
+        if (
+          (q.intent !== "annotate" && q.intent !== "widget") ||
+          !xyValid(c.x, c.y) ||
+          !(c.zoom > 0 && c.zoom <= 1024) ||
+          !(q.width > 0 && q.width <= 512) ||
+          path.length < 2 ||
+          (q.closed && path.length < 3) ||
+          path.length > 1024 ||
+          masks.length > 64
+        ) {
+          throw new Error("invalid_canvas_input");
+        }
+
+        const rawEl = b.elements.get(q.frameId);
+        if (!rawEl) throw new Error("invalid_canvas_input");
+        const inspected = inspectElement(rawEl);
+        if (
+          inspected.hidden ||
+          inspected.stale ||
+          inspected.missing ||
+          (inspected.kind !== "image" && inspected.kind !== "frame")
+        ) {
+          throw new Error("invalid_canvas_input");
+        }
+        targetEl = inspected;
+
+        // Collect higher-z occluding elements (matching Go internal/canvas/selection.go)
+        const covers: Box[] = [];
+        for (const item of b.elements.values()) {
+          if (item.id === inspected.id) continue;
+          if (
+            item.z > inspected.z &&
+            boxValid(item.bounds) &&
+            !item.stroke &&
+            !item.edge
+          ) {
+            const cov = boxIntersect(inspected.bounds, item.bounds);
+            if (boxValid(cov)) covers.push(cov);
+          }
+        }
+
+        const worldPts: Point[] = path.map((p) => {
+          const wx = (p.x - c.x) / c.zoom;
+          const wy = (p.y - c.y) / c.zoom;
+          if (!xyValid(wx, wy)) throw new Error("invalid_canvas_input");
+          return { x: wx, y: wy };
+        });
+
+        const rWorld = q.width / (2 * c.zoom);
+        const eb = inspected.bounds;
+        if (!pathIntersectsBox(worldPts, eb, q.closed, rWorld)) {
+          throw new Error("invalid_canvas_input");
+        }
+
+        let left = 1;
+        let top = 1;
+        let right = 0;
+        let bottom = 0;
+        const addClippedLine = (line: Point[]) => {
+          if (line.length === 0) return;
+          const normLine = line.map((pt) => {
+            const ux = Math.max(0, Math.min(1, (pt.x - eb.x) / eb.w));
+            const uy = Math.max(0, Math.min(1, (pt.y - eb.y) / eb.h));
+            left = Math.min(left, ux);
+            top = Math.min(top, uy);
+            right = Math.max(right, ux);
+            bottom = Math.max(bottom, uy);
+            return { x: ux, y: uy };
+          });
+          preview.paths = [...(preview.paths ?? []), normLine];
+        };
+
+        if (q.closed) {
+          addClippedLine(clipPathToBox(worldPts, eb, true));
+        } else {
+          const expandedEb = boxExpand(eb, rWorld);
+          for (let i = 1; i < worldPts.length; i += 1) {
+            addClippedLine(clipPathToBox([worldPts[i - 1], worldPts[i]], expandedEb, false));
+          }
+          left -= rWorld / eb.w;
+          top -= rWorld / eb.h;
+          right += rWorld / eb.w;
+          bottom += rWorld / eb.h;
+        }
+        preview.crop = boxIntersect(
+          { x: 0, y: 0, w: 1, h: 1 },
+          { x: left, y: top, w: right - left, h: bottom - top },
+        );
+        if (!boxValid(preview.crop)) {
+          throw new Error("invalid_canvas_input");
+        }
+
+        if (inspected.kind === "image") {
+          const allMasks: Box[] = [];
+          for (const m of masks) {
+            if (!boxContains({ x: 0, y: 0, w: 1, h: 1 }, m)) {
+              throw new Error("invalid_canvas_input");
+            }
+            allMasks.push(m);
+          }
+          for (const cov of covers) {
+            allMasks.push(normalizeBox(eb, cov));
+          }
+          const asset = inspected.hash ? assets.get(inspected.hash) : undefined;
+          if (!asset || asset.state !== "ready") {
+            throw new Error("canvas_image_missing");
+          }
+          // Genuinely re-encode cropped & mask-baked PNG from real source pixels
+          const baked = encodeBakedCropPng(asset, preview.crop, allMasks);
+          preview.png = baked.png;
+          preview.crop = baked.crop;
+          preview.cropDigest = sha256Hex(utf8.encode(preview.png));
+        } else if (inspected.frame) {
+          if (masks.length > 0) throw new Error("invalid_canvas_input");
+          const allowedRoles = new Set([
+            "title",
+            "heading",
+            "badge",
+            "commitment",
+            "status",
+            "goal",
+            "acceptance",
+          ]);
+          const vp = inspected.frame.viewport;
+          const allHits = inspected.frame.hits ?? [];
+          const matched: Hit[] = [];
+          for (const h of allHits) {
+            if (
+              !allowedRoles.has(h.role) &&
+              !(h.role === "paragraph" && h.entityRef.kind === "document" && h.textRange)
+            ) {
+              continue;
+            }
+            let hit = false;
+            for (const rect of h.rects ?? [h.localBounds]) {
+              let parts: Box[] = [projectBox(eb, normalizeBox(vp, rect))];
+              for (const cov of covers) {
+                parts = subtractVisibleParts(parts, cov);
+              }
+              for (const other of allHits) {
+                if (other.z > h.z) {
+                  parts = subtractVisibleParts(
+                    parts,
+                    projectBox(eb, normalizeBox(vp, other.localBounds)),
+                  );
+                }
+              }
+              if (parts.some((p) => pathIntersectsBox(worldPts, p, q.closed, rWorld))) {
+                hit = true;
+                break;
+              }
+            }
+            if (hit) {
+              matched.push(structuredClone(h));
+            }
+          }
+          if (matched.length === 0) {
+            throw new Error("invalid_canvas_input");
+          }
+          preview.candidates = matched;
+        }
+      }
+
+      const mode = agentConfig.state ?? "ready";
+      if (mode === "needs_model") {
+        preview.state = "needs_model";
+        preview.message = "请先配置模型，当前仅在本机预览";
+      } else if (mode === "needs_runtime") {
+        preview.state = "needs_runtime";
+        preview.message = "Agent 暂不可用，仍可在本机预览";
+      } else {
+        preview.state = "ready";
+        if (preview.png !== "") {
+          const officialOpenAI =
+            preview.provider === "openai" &&
+            preview.baseUrl === "https://api.openai.com/v1";
+          preview.vision = officialOpenAI && (agentConfig.vision ?? true);
+          if (!preview.vision) {
+            preview.message = "当前模型看不到截图，请补一句说明或切换视觉模型";
+          }
+        }
+        if (turns.size >= 24) throw new Error("invalid_canvas_input");
+        preview.ticket = `tkt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+        preview.hostEpoch = currentHostEpoch();
+        turns.set(preview.ticket, {
+          q: structuredClone(q),
+          frame: targetEl,
+          preview: structuredClone(preview),
+          targetKey: currentTargetKey(),
+          hostEpoch: preview.hostEpoch,
+          until: Date.now() + 120_000,
+          used: false,
+          result: [],
+        });
+      }
+
+      return preview;
+    }),
+
+    ask: vi.fn(async (req: AskRequest): Promise<Answer> => {
+      const t = turns.get(req.ticketId);
+      const keyList = req.keys ?? [];
+      if (
+        !req.confirmed ||
+        !t ||
+        t.used ||
+        t.q.epoch !== activeEpoch ||
+        t.hostEpoch !== currentHostEpoch() ||
+        t.targetKey !== currentTargetKey() ||
+        Date.now() > t.until ||
+        req.ticketId !== t.preview.ticket ||
+        req.questionDigest !== t.preview.questionDigest ||
+        req.cropDigest !== t.preview.cropDigest ||
+        keyList.length > 20
+      ) {
+        throw new Error("invalid_canvas_input");
+      }
+      if (req.mode === "text_only") {
+        if (req.supplement && !textValid(req.supplement, 4096)) {
+          throw new Error("invalid_canvas_input");
+        }
+      } else if (req.mode === "image") {
+        if (
+          !t.preview.vision ||
+          t.preview.png === "" ||
+          t.preview.cropDigest !== sha256Hex(utf8.encode(t.preview.png)) ||
+          Boolean(req.supplement) ||
+          t.preview.provider !== "openai" ||
+          t.preview.baseUrl !== "https://api.openai.com/v1" ||
+          !(agentConfig.vision ?? true)
+        ) {
+          throw new Error("invalid_canvas_input");
+        }
+      } else {
+        throw new Error("invalid_canvas_input");
+      }
+
+      const b = boards.get(t.q.canvasId);
+      if (!b || b.revision !== t.q.baseRevision) {
+        throw new Error("revision_conflict");
+      }
+      const candidates = t.preview.candidates ?? [];
+      const chosenMap = new Map<string, Hit>();
+      for (const k of keyList) {
+        if (chosenMap.has(k)) throw new Error("invalid_canvas_input");
+        const hit = candidates.find((c) => c.elementKey === k);
+        if (!hit) throw new Error("invalid_canvas_input");
+        chosenMap.set(k, hit);
+      }
+      if (candidates.length > 0 && chosenMap.size === 0) {
+        throw new Error("invalid_canvas_input");
+      }
+      t.used = true;
+
+      if (sources.onAsk) {
+        const custom = await sources.onAsk(t.q, keyList, t.preview, req);
+        if (t.q.intent === "widget") {
+          if (!validateWidgetTree(custom.tree)) {
+            throw new Error("invalid_canvas_input");
+          }
+          turns.delete(req.ticketId);
+          return { elements: [], tree: custom.tree };
+        }
+        t.result = structuredClone(custom.elements ?? []);
+        return { elements: structuredClone(t.result), tree: "" };
+      }
+
+      if (t.q.intent === "widget") {
+        const treeStr = JSON.stringify(BUILTIN_WIDGET_PRESETS[0].tree);
+        turns.delete(req.ticketId);
+        return { elements: [], tree: treeStr };
+      }
+
+      const frame = t.frame;
+      if (!frame) throw new Error("invalid_canvas_input");
+      const firstHit = keyList.length > 0 ? chosenMap.get(keyList[0]) : undefined;
+      const anchorRegion: Box =
+        firstHit && frame.frame
+          ? {
+              x: firstHit.localBounds.x / frame.frame.viewport.w,
+              y: firstHit.localBounds.y / frame.frame.viewport.h,
+              w: firstHit.localBounds.w / frame.frame.viewport.w,
+              h: firstHit.localBounds.h / frame.frame.viewport.h,
+            }
+          : t.preview.crop;
+      const regionWorld: Box = {
+        x: frame.bounds.x + frame.bounds.w * anchorRegion.x,
+        y: frame.bounds.y + frame.bounds.h * anchorRegion.y,
+        w: frame.bounds.w * anchorRegion.w,
+        h: frame.bounds.h * anchorRegion.h,
+      };
+      const anchor = {
+        frameId: frame.id,
+        ref: firstHit?.entityRef ?? { kind: "", id: "", revision: 0 },
+        elementKey: firstHit?.elementKey ?? "crop",
+        region: anchorRegion,
+      };
+      const baseZ = Math.min(frame.z + 1, 1_000_000);
+      const generated: CanvasElement[] = [
+        {
+          id: `${PROPOSAL_PREFIX}box_${Math.random().toString(36).slice(2, 8)}`,
+          kind: "shape",
+          stencilId: "rect",
+          version: 1,
+          bounds: {
+            x: regionWorld.x + regionWorld.w * 0.05,
+            y: regionWorld.y + regionWorld.h * 0.05,
+            w: Math.max(48, regionWorld.w * 0.9),
+            h: Math.max(32, regionWorld.h * 0.85),
+          },
+          z: baseZ,
+          label: "重点关注区域",
+          anchor,
+        },
+        {
+          id: `${PROPOSAL_PREFIX}arrow_${Math.random().toString(36).slice(2, 8)}`,
+          kind: "edge",
+          bounds: { x: 0, y: 0, w: 0, h: 0 },
+          z: baseZ,
+          label: "需优先复核",
+          anchor,
+          edge: {
+            from: {
+              x: regionWorld.x + regionWorld.w * 0.95,
+              y: regionWorld.y + regionWorld.h * 0.5,
+            },
+            to: {
+              x: regionWorld.x + regionWorld.w + 42,
+              y: regionWorld.y + regionWorld.h * 0.35,
+            },
+            bends: [],
+          },
+        },
+        {
+          id: `${PROPOSAL_PREFIX}note_${Math.random().toString(36).slice(2, 8)}`,
+          kind: "note",
+          bounds: {
+            x: regionWorld.x + regionWorld.w + 46,
+            y: regionWorld.y,
+            w: 220,
+            h: 96,
+          },
+          z: baseZ,
+          label: `针对「${t.q.question.slice(0, 24)}」的建议：请确认当前交付节点与负责人边界。`,
+          anchor,
+        },
+      ];
+      t.result = generated;
+      return { elements: structuredClone(generated), tree: "" };
+    }),
+
+    accept: vi.fn(async (a: Acceptance): Promise<number> => {
+      if (!KEY_RE.test(a.opId)) throw new Error("invalid_canvas_input");
+      const acceptDigest = sha256Hex(utf8.encode(JSON.stringify(a)));
+      const prevAccept = acceptOps.get(a.opId);
+      if (prevAccept) {
+        if (prevAccept.digest !== acceptDigest) {
+          throw new Error("operation_id_reused");
+        }
+        return prevAccept.revision;
+      }
+
+      const items = a.items ?? [];
+      if (items.length === 0 || items.length > 24) {
+        throw new Error("invalid_canvas_input");
+      }
+      const seenTickets = new Set<string>();
+      const keptIds = new Set<string>();
+      const putAll: CanvasElement[] = [];
+
+      for (const item of items) {
+        const t = turns.get(item.ticketId);
+        const keepList = item.keepProposalIds ?? [];
+        if (
+          seenTickets.has(item.ticketId) ||
+          !t ||
+          t.q.epoch !== activeEpoch ||
+          t.hostEpoch !== currentHostEpoch() ||
+          t.hostEpoch !== a.hostEpoch ||
+          t.targetKey !== currentTargetKey() ||
+          Date.now() > t.until ||
+          t.q.canvasId !== a.canvasId ||
+          t.q.baseRevision !== a.baseRevision ||
+          t.result.length === 0 ||
+          keepList.length > t.result.length
+        ) {
+          throw new Error("invalid_canvas_input");
+        }
+        seenTickets.add(item.ticketId);
+        const authMap = new Map(t.result.map((e) => [e.id, e]));
+        for (const id of keepList) {
+          const el = authMap.get(id);
+          if (!el || keptIds.has(id)) {
+            throw new Error("invalid_canvas_input");
+          }
+          keptIds.add(id);
+          putAll.push(structuredClone(el));
+        }
+      }
+      if (putAll.length === 0) {
+        throw new Error("invalid_canvas_input");
+      }
+
+      allowProposalApply = true;
+      let rev: number;
+      try {
+        rev = await client.apply({
+          opId: a.opId,
+          canvasId: a.canvasId,
+          baseRevision: a.baseRevision,
+          action: "edit",
+          put: putAll,
+        });
+      } finally {
+        allowProposalApply = false;
+      }
+
+      for (const item of items) {
+        turns.delete(item.ticketId);
+      }
+      acceptOps.set(a.opId, { digest: acceptDigest, revision: rev });
+      return rev;
+    }),
+
+    discard: vi.fn(async (ticket: string): Promise<void> => {
+      turns.delete(ticket);
+    }),
+
+    design: vi.fn(async (): Promise<string> => {
+      return "# CoDesk v2-b · Tier 1\n";
+    }),
+
+    validateWidget: vi.fn(async (tree: string): Promise<void> => {
+      if (!validateWidgetTree(tree)) {
+        throw new Error("invalid_canvas_input");
+      }
+    }),
+
+    placeWidget: vi.fn(async (p: Placement): Promise<number> => {
+      if (
+        !p.confirmed ||
+        p.restoreRev < 0 ||
+        (p.tree === "") !== (p.restoreRev > 0)
+      ) {
+        throw new Error("invalid_canvas_input");
+      }
+      let tree = p.tree;
+      const histKey = `${p.canvasId}:${p.widgetId}`;
+      const versions = widgetHistoryStore.get(histKey) ?? [];
+      if (p.restoreRev > 0) {
+        const found = versions.find((v) => v.widgetRev === p.restoreRev);
+        if (!found) throw new Error("object_not_found");
+        tree = found.tree;
+      }
+      if (!validateWidgetTree(tree)) {
+        throw new Error("invalid_canvas_input");
+      }
+      const widgetRev = p.baseRevision + 1;
+      const rev = await client.apply({
+        opId: p.opId,
+        canvasId: p.canvasId,
+        baseRevision: p.baseRevision,
+        action: "edit",
+        put: [
+          {
+            id: p.widgetId,
+            kind: "widget",
+            bounds: p.bounds,
+            z: 10,
+            widgetRev,
+          },
+        ],
+      });
+      if (!versions.some((v) => v.widgetRev === widgetRev)) {
+        versions.push({ widgetRev, tree });
+        versions.sort((a, b) => b.widgetRev - a.widgetRev);
+        widgetHistoryStore.set(histKey, versions);
+      }
+      return rev;
+    }),
+
+    widgetHistory: vi.fn(
+      async (boardId: string, id: string): Promise<WidgetVersion[]> => {
+        const versions = widgetHistoryStore.get(`${boardId}:${id}`) ?? [];
+        return structuredClone(versions);
+      },
+    ),
+
+    subscribe: vi.fn(async (q: Subscription): Promise<Snapshot> => {
+      if (
+        !KEY_RE.test(q.requestId) ||
+        q.epoch !== activeEpoch ||
+        q.workspace !== "local" ||
+        q.canvasId !== activeBoard
+      ) {
+        throw new Error("invalid_canvas_input");
+      }
+      for (const l of subscriptions.values()) {
+        if (l.q.requestId === q.requestId) {
+          if (!deepEqual(l.q, q)) throw new Error("invalid_canvas_input");
+          return refreshLease(l);
+        }
+      }
+      if (subscriptions.size >= 128) throw new Error("invalid_canvas_input");
+      const subId = `sub_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+      const lease: StoredLease = {
+        q: structuredClone(q),
+        current: {
+          canvasId: q.canvasId,
+          elementId: q.widgetId,
+          subscriptionId: subId,
+          epoch: q.epoch,
+          seq: 0,
+          dataRev: 0,
+          rows: [],
+          revoked: false,
+        },
+        until: Date.now() + 120_000,
+      };
+      const snap = refreshLease(lease);
+      subscriptions.set(subId, lease);
+      return snap;
+    }),
+
+    snapshot: vi.fn(async (id: string, epoch: string): Promise<Snapshot> => {
+      const lease = subscriptions.get(id);
+      if (!lease || lease.q.epoch !== epoch) {
+        throw new Error("invalid_canvas_input");
+      }
+      try {
+        const snap = refreshLease(lease);
+        lease.until = Date.now() + 120_000;
+        return snap;
+      } catch (err) {
+        dropSubscription(id);
+        throw err;
+      }
+    }),
+
+    unsubscribe: vi.fn(async (id: string): Promise<void> => {
+      dropSubscription(id);
+    }),
+
+    proposeAction: vi.fn(async (a: Action): Promise<Difference> => {
+      if (actionReceiptsByReq.has(a.requestId)) {
+        throw new Error("invalid_canvas_input");
+      }
+      const targetRow = resolveActionTarget(a);
+      for (const p of proposals.values()) {
+        if (p.action.requestId === a.requestId) {
+          if (!deepEqual(p.action, a) || Date.now() > p.until) {
+            throw new Error("invalid_canvas_input");
+          }
+          return structuredClone(p.diff);
+        }
+      }
+      if (proposals.size >= 64) throw new Error("invalid_canvas_input");
+      const ticket = `act_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+      const diff: Difference = {
+        ticket,
+        before: structuredClone(targetRow),
+        after: "done",
+      };
+      proposals.set(ticket, {
+        action: structuredClone(a),
+        diff,
+        until: Date.now() + 120_000,
+      });
+      return structuredClone(diff);
+    }),
+
+    confirmAction: vi.fn(
+      async (ticket: string, confirmed: boolean): Promise<void> => {
+        const p = proposals.get(ticket);
+        if (!confirmed) {
+          proposals.delete(ticket);
+          return;
+        }
+        if (actionReceiptsByTicket.has(ticket)) {
+          return;
+        }
+        if (!p || Date.now() > p.until) {
+          throw new Error("invalid_canvas_input");
+        }
+        const currentRow = resolveActionTarget(p.action);
+        if (!deepEqual(currentRow, p.diff.before)) {
+          throw new Error("revision_conflict");
+        }
+        const target = (sources.workItems ?? []).find(
+          (w) => w.ref.id === p.action.targetRef.id,
+        );
+        if (!target) throw new Error("object_not_found");
+        target.status = "done";
+        target.ref = { ...target.ref, revision: target.ref.revision + 1 };
+        actionReceiptsByTicket.set(ticket, p.action.requestId);
+        actionReceiptsByReq.add(p.action.requestId);
+        proposals.delete(ticket);
+        notifyDataChanged();
+      },
+    ),
+
+    onWidgetEvent(
+      handler: (snapshot: Snapshot) => void,
+    ): () => void {
+      widgetListeners.add(handler);
+      return () => {
+        widgetListeners.delete(handler);
+      };
+    },
   };
 
   return {
@@ -1187,6 +2711,34 @@ export function createMockCanvasClient(
     markAssetMissing(hash: string) {
       const a = assets.get(hash);
       if (a) a.state = "missing";
+    },
+    setAgentConfig(next: MockAgentConfig) {
+      Object.assign(agentConfig, next);
+    },
+    notifyDataChanged,
+    emitRawWidgetEvent(snap: Snapshot) {
+      for (const listener of widgetListeners) {
+        listener(structuredClone(snap));
+      }
+    },
+    revokeSubscription(subId: string) {
+      const lease = subscriptions.get(subId);
+      if (!lease) return;
+      const prev = lease.current;
+      dropSubscription(subId);
+      const revEvent: Snapshot = {
+        canvasId: lease.q.canvasId,
+        elementId: lease.q.widgetId,
+        subscriptionId: subId,
+        epoch: lease.q.epoch,
+        seq: prev.seq + 1,
+        dataRev: prev.dataRev + 1,
+        rows: [],
+        revoked: true,
+      };
+      for (const listener of widgetListeners) {
+        listener(structuredClone(revEvent));
+      }
     },
   };
 }

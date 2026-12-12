@@ -14,10 +14,40 @@ import type {
   Entity,
 } from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
 import {
+  AgentAnnotationLayer,
+  AgentReviewBar,
+  type TemporaryAnnotationBatch,
+} from "../canvas/AgentAnnotationLayer";
+import {
+  AgentRequestController,
+  type AgentRequestHandle,
+} from "../canvas/agentRequestController";
+import {
   BoardSessionController,
   type BoardSessionSnapshot,
   type WriteOrigin,
 } from "../canvas/boardSession";
+import { CropConfirmModal } from "../canvas/CropConfirmModal";
+import {
+  SelectionComposer,
+  type FrameSelectionItem,
+} from "../canvas/SelectionComposer";
+import { WidgetFrame } from "../canvas/WidgetFrame";
+import {
+  WidgetLiveManager,
+  widgetQueryKey,
+  type WidgetLiveSnapshot,
+} from "../canvas/widgetLiveStore";
+import {
+  ActionConfirmModal,
+  WidgetCreatePopover,
+  WidgetHistoryModal,
+} from "../canvas/WidgetModals";
+import {
+  validateWidgetTree,
+  type WidgetPreset,
+  type WidgetQueryId,
+} from "../canvas/widgetTypes";
 import {
   buildFreezeFrameElement,
   buildInternalFrameLayout,
@@ -81,6 +111,7 @@ import {
   HandIcon,
   HighlighterIcon,
   ImageIcon,
+  LassoSparkleIcon,
   MinusIcon,
   MoreIcon,
   OrganizationIcon,
@@ -92,6 +123,7 @@ import {
   ShapesIcon,
   TextBoxIcon,
   UndoIcon,
+  WidgetLayoutIcon,
   WorkItemsIcon,
 } from "../components/Icons";
 import type { ToastMessage } from "../components/ToastStack";
@@ -99,11 +131,17 @@ import {
   CANVAS_STROKE_ALGORITHM,
   classifyImageError,
   createCanvasKey,
+  sanitizeDiagnosticError,
   uploadImageBytes,
+  type Box,
   type CanvasClient,
   type CanvasElement,
+  type Difference,
   type Point,
+  type Retention,
+  type Row,
   type Summary,
+  type WidgetVersion,
 } from "../services/canvasClient";
 import type { WorkspaceClient } from "../services/workspaceClient";
 import type {
@@ -121,7 +159,9 @@ export type CanvasTool =
   | "text"
   | "shape"
   | "edge"
-  | "insert";
+  | "insert"
+  | "lasso"
+  | "widget";
 
 export interface CanvasViewProps {
   canvasClient: CanvasClient;
@@ -420,7 +460,8 @@ export function CanvasView({
       | "stroke"
       | "edge"
       | "erase"
-      | "bend";
+      | "bend"
+      | "lasso";
     origin: WriteOrigin | null;
     startScreen: Point;
     startWorld: Point;
@@ -472,7 +513,226 @@ export function CanvasView({
     setHoveredId(null);
     setFrameMenuId(null);
     setSourceInfoElement(null);
+    reqCtrlRef.current.cancel("all");
+    actionProposalGenRef.current += 1;
+    setDraftLassoPts([]);
+    setSelectionState(null);
+    setCropConfirmOpen(null);
+    setTempBatch(null);
+    setWidgetPreview(null);
+    setActionConfirm(null);
+    setHistoryModal(null);
+    setWidgetInfoElement(null);
   }, []);
+
+  // ===== M2b State: Epoch, Live Subscriptions, Selection, Temp Annotations & Widgets =====
+  const activeEpochRef = useRef<string>("");
+  const visibleBoardIdRef = useRef<string>("");
+  const activateSeqRef = useRef<number>(0);
+  const activateChainRef = useRef<Promise<void>>(Promise.resolve());
+  const actionProposalGenRef = useRef<number>(0);
+  const reqCtrlRef = useRef<AgentRequestController>(new AgentRequestController());
+  const [activeEpoch, setActiveEpoch] = useState<string>("");
+  const liveManagerRef = useRef<WidgetLiveManager | null>(null);
+  const liveSnapshotRef = useRef<WidgetLiveSnapshot>({
+    canvasId: "",
+    epoch: "",
+    byKey: new Map(),
+  });
+  const [liveSnapshot, setLiveSnapshot] = useState<WidgetLiveSnapshot>({
+    canvasId: "",
+    epoch: "",
+    byKey: new Map(),
+  });
+  const [offline, setOffline] = useState<boolean>(
+    typeof navigator !== "undefined" ? !navigator.onLine : false,
+  );
+  const [draftLassoPts, setDraftLassoPts] = useState<Point[]>([]);
+  const [selectionState, setSelectionState] = useState<{
+    items: FrameSelectionItem[];
+    screenPts: Point[];
+    worldPts: Point[];
+    closed: boolean;
+    baseRevision: number;
+    question: string;
+    includeMargin: boolean;
+    includeOverview: boolean;
+    submitting: boolean;
+    error: string | null;
+    anchorScreen: { left: number; top: number; placeAbove: boolean };
+  } | null>(null);
+  const [cropConfirmOpen, setCropConfirmOpen] = useState<{
+    op: AgentRequestHandle;
+    stale: boolean;
+    submitting: boolean;
+    baseRevision: number;
+    supplement: string;
+    errorText: string | null;
+  } | null>(null);
+  const [tempBatch, setTempBatch] = useState<TemporaryAnnotationBatch | null>(null);
+  const [acceptingBatch, setAcceptingBatch] = useState(false);
+  const [widgetTrees, setWidgetTrees] = useState<Record<string, string>>({});
+  const [widgetCreatePrompt, setWidgetCreatePrompt] = useState("");
+  const [widgetGenerating, setWidgetGenerating] = useState(false);
+  const [widgetCreateError, setWidgetCreateError] = useState<string | null>(null);
+  const [widgetCreateUnavailable, setWidgetCreateUnavailable] = useState(false);
+  const [widgetPreview, setWidgetPreview] = useState<{
+    widgetId: string;
+    bounds: Box;
+    tree: string;
+  } | null>(null);
+  const [pendingActionKey, setPendingActionKey] = useState<string | null>(null);
+  const [actionConfirm, setActionConfirm] = useState<{
+    subscriptionId: string;
+    widgetId: string;
+    widgetRev: number;
+    difference: Difference;
+    requestId: string;
+    staleError: string | null;
+    submitting: boolean;
+  } | null>(null);
+  const [historyModal, setHistoryModal] = useState<{
+    widgetId: string;
+    currentRev: number;
+    bounds: Box;
+    versions: WidgetVersion[];
+    restoring: boolean;
+  } | null>(null);
+  const [widgetInfoElement, setWidgetInfoElement] = useState<{
+    id: string;
+    widgetRev: number;
+    queries: string[];
+  } | null>(null);
+
+  useEffect(() => {
+    const onOnline = () => setOffline(false);
+    const onOffline = () => setOffline(true);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    return () => {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+    };
+  }, []);
+
+  const reportCanvasDiagnostic = useCallback((op: string, err: unknown) => {
+    const detail = sanitizeDiagnosticError(err);
+    console.warn(`[CoDesk][canvas] ${op}: ${detail}`);
+  }, []);
+
+  const safeDiscardTicket = useCallback(
+    (ticket: string, op: string) => {
+      if (!ticket) return;
+      void canvasClient.discard(ticket).catch((err) => {
+        reportCanvasDiagnostic(op, err);
+      });
+    },
+    [canvasClient, reportCanvasDiagnostic],
+  );
+
+  // Initialize WidgetLiveManager before any Activate/Subscribe calls
+  useEffect(() => {
+    const mgr = new WidgetLiveManager(canvasClient, (diag) => {
+      console.warn(`[CoDesk][widgetLive] ${diag.op}: ${diag.detail}`);
+    });
+    liveManagerRef.current = mgr;
+    const initSnap = mgr.getSnapshot();
+    liveSnapshotRef.current = initSnap;
+    setLiveSnapshot(initSnap);
+    const unsub = mgr.subscribeListener((snap) => {
+      liveSnapshotRef.current = snap;
+      setLiveSnapshot(snap);
+    });
+    return () => {
+      unsub();
+      mgr.dispose();
+      if (liveManagerRef.current === mgr) {
+        liveManagerRef.current = null;
+      }
+      activateChainRef.current = activateChainRef.current.then(async () => {
+        try {
+          await canvasClient.activate("");
+        } catch (err) {
+          reportCanvasDiagnostic("activate_unmount", err);
+        }
+      });
+    };
+  }, [canvasClient, reportCanvasDiagnostic]);
+
+  // Serial Activate(boardId) whenever visible board changes; immediately clear old data
+  const visibleBoardId = board?.canvas.id ?? "";
+  visibleBoardIdRef.current = visibleBoardId;
+  useEffect(() => {
+    const seq = ++activateSeqRef.current;
+    actionProposalGenRef.current += 1;
+    reqCtrlRef.current.setSession("", "");
+    activeEpochRef.current = "";
+    setActiveEpoch("");
+    setWidgetTrees({});
+    liveManagerRef.current?.resetSession("", "");
+    let cancelled = false;
+    activateChainRef.current = activateChainRef.current.then(async () => {
+      if (cancelled || seq !== activateSeqRef.current) return;
+      try {
+        const epoch = await canvasClient.activate(visibleBoardId);
+        if (cancelled || seq !== activateSeqRef.current) return;
+        if (!visibleBoardId) {
+          reqCtrlRef.current.setSession("", "");
+          activeEpochRef.current = "";
+          setActiveEpoch("");
+          return;
+        }
+        reqCtrlRef.current.setSession(visibleBoardId, epoch);
+        activeEpochRef.current = epoch;
+        setActiveEpoch(epoch);
+        liveManagerRef.current?.resetSession(visibleBoardId, epoch);
+      } catch (err) {
+        reportCanvasDiagnostic(
+          visibleBoardId ? "activate_board" : "activate_clear",
+          err,
+        );
+        if (cancelled || seq !== activateSeqRef.current) return;
+        reqCtrlRef.current.setSession("", "");
+        activeEpochRef.current = "";
+        setActiveEpoch("");
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [canvasClient, reportCanvasDiagnostic, visibleBoardId]);
+
+  // Close any open ActionConfirmModal & invalidate in-flight proposals if its subscription is revoked or replaced
+  useEffect(() => {
+    if (!actionConfirm) return;
+    const st = liveSnapshot.byKey.get(
+      widgetQueryKey(actionConfirm.widgetId, actionConfirm.widgetRev, "openWork"),
+    );
+    if (!st || st.status !== "live" || st.subscriptionId !== actionConfirm.subscriptionId) {
+      actionProposalGenRef.current += 1;
+      const tkt = actionConfirm.difference.ticket;
+      setActionConfirm(null);
+      void canvasClient.confirmAction(tkt, false).catch((err) => {
+        reportCanvasDiagnostic("cancel_revoked_action_modal", err);
+      });
+    }
+  }, [actionConfirm, canvasClient, liveSnapshot, reportCanvasDiagnostic]);
+
+  // Mark pending temporary annotations or crop confirm modal stale if board revision advances
+  const visibleBoardRev = board?.canvas.revision ?? 0;
+  useEffect(() => {
+    if (!visibleBoardRev) return;
+    setTempBatch((prev) =>
+      prev && !prev.expired && prev.baseRevision !== visibleBoardRev
+        ? { ...prev, expired: true }
+        : prev,
+    );
+    setCropConfirmOpen((prev) =>
+      prev && !prev.stale && prev.baseRevision !== visibleBoardRev
+        ? { ...prev, stale: true }
+        : prev,
+    );
+  }, [visibleBoardRev]);
 
   useEffect(() => {
     const ctrl = new BoardSessionController(canvasClient);
@@ -973,6 +1233,23 @@ export function CanvasView({
         setZoomMenuOpen(false);
         setFrameMenuId(null);
         setSourceInfoElement(null);
+        setDraftLassoPts([]);
+        reqCtrlRef.current.cancel("all");
+        if (selectionState) {
+          for (const it of selectionState.items) {
+            safeDiscardTicket(it.preview.ticket, "discard_on_escape_selection");
+          }
+          setSelectionState(null);
+        }
+        setWidgetGenerating(false);
+        setCropConfirmOpen(null);
+        if (tempBatch) {
+          for (const tkt of tempBatch.allTickets) {
+            safeDiscardTicket(tkt, "discard_on_escape_batch");
+          }
+          setTempBatch(null);
+        }
+        setWidgetInfoElement(null);
         setTool("select");
         return;
       }
@@ -995,6 +1272,8 @@ export function CanvasView({
           s: "shape",
           l: "edge",
           i: "insert",
+          q: "lasso",
+          w: "widget",
         };
         if (lower in map) {
           setTool(map[lower]);
@@ -1422,6 +1701,23 @@ export function CanvasView({
       return;
     }
 
+    if (tool === "lasso") {
+      if (!gestureOrigin) return;
+      trySetPointerCapture(e.currentTarget, e.pointerId);
+      reqCtrlRef.current.cancel("selection");
+      setSelectionState(null);
+      setDraftLassoPts([screenPt]);
+      dragRef.current = {
+        mode: "lasso",
+        origin: gestureOrigin,
+        startScreen: screenPt,
+        startWorld: worldPt,
+        startCamera: { ...camera },
+        moveIds: [],
+      };
+      return;
+    }
+
     if (tool === "pen" || tool === "highlighter") {
       if (!gestureOrigin) return;
       trySetPointerCapture(e.currentTarget, e.pointerId);
@@ -1580,6 +1876,18 @@ export function CanvasView({
       return;
     }
 
+    if (d.mode === "lasso") {
+      setDraftLassoPts((prev) => {
+        if (prev.length >= 1024) return prev;
+        const last = prev[prev.length - 1];
+        if (last && Math.hypot(screenPt.x - last.x, screenPt.y - last.y) < 3) {
+          return prev;
+        }
+        return [...prev, screenPt];
+      });
+      return;
+    }
+
     if (d.mode === "stroke") {
       setDraftStroke((prev) =>
         prev
@@ -1731,6 +2039,20 @@ export function CanvasView({
     }
     const screenPt = getStageLocalPoint(e);
     const worldPt = screenToWorld(camera, screenPt);
+
+    if (d.mode === "lasso") {
+      const pts = draftLassoPts;
+      setDraftLassoPts([]);
+      if (pts.length >= 2) {
+        const first = pts[0];
+        const last = pts[pts.length - 1];
+        const closed =
+          pts.length >= 3 &&
+          Math.hypot(last.x - first.x, last.y - first.y) <= 24;
+        void prepareSelectionForPath(pts, closed);
+      }
+      return;
+    }
 
     if (d.mode === "stroke" && draftStroke) {
       const finished = draftStroke;
@@ -1961,6 +2283,968 @@ export function CanvasView({
     [elements],
   );
 
+  const widgetElements = useMemo(
+    () => elements.filter((el) => el.kind === "widget" && (el.widgetRev ?? 0) > 0),
+    [elements],
+  );
+
+  // Load persisted Tier 1 widget trees by exact (id, widgetRev) match and sync live subscriptions
+  useEffect(() => {
+    if (!visibleBoardId || widgetElements.length === 0) {
+      liveManagerRef.current?.syncSubscriptions([]);
+      return;
+    }
+    let cancelled = false;
+    const missing = widgetElements.filter(
+      (el) => !widgetTrees[`${el.id}@${el.widgetRev}`],
+    );
+    if (missing.length > 0) {
+      void Promise.all(
+        missing.map(async (el) => {
+          try {
+            const versions = await canvasClient.widgetHistory(visibleBoardId, el.id);
+            const matched = versions.find((v) => v.widgetRev === el.widgetRev);
+            return matched ? { key: `${el.id}@${el.widgetRev}`, tree: matched.tree } : null;
+          } catch {
+            return null;
+          }
+        }),
+      ).then((results) => {
+        if (cancelled) return;
+        const updates: Record<string, string> = {};
+        for (const r of results) {
+          if (r) updates[r.key] = r.tree;
+        }
+        if (Object.keys(updates).length > 0) {
+          setWidgetTrees((prev) => ({ ...prev, ...updates }));
+        }
+      });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [canvasClient, visibleBoardId, widgetElements, widgetTrees]);
+
+  // Sync live subscriptions whenever activeEpoch, placed widgets, or loaded trees update
+  useEffect(() => {
+    if (!visibleBoardId || !activeEpoch) return;
+    const desired: Array<{
+      widgetId: string;
+      widgetRev: number;
+      queryId: WidgetQueryId;
+    }> = [];
+    for (const el of widgetElements) {
+      const rev = el.widgetRev ?? 0;
+      const raw = widgetTrees[`${el.id}@${rev}`];
+      if (!raw) continue;
+      const parsed = validateWidgetTree(raw);
+      if (!parsed) continue;
+      for (const qid of parsed.queries) {
+        desired.push({ widgetId: el.id, widgetRev: rev, queryId: qid });
+      }
+    }
+    liveManagerRef.current?.syncSubscriptions(desired);
+  }, [visibleBoardId, activeEpoch, widgetElements, widgetTrees]);
+
+  // ===== M2b Handlers =====
+  const computeComposerAnchor = useCallback(
+    (screenPts: Point[]): { left: number; top: number; placeAbove: boolean } => {
+      const xs = screenPts.map((p) => p.x);
+      const ys = screenPts.map((p) => p.y);
+      const minX = Math.min(...xs);
+      const maxX = Math.max(...xs);
+      const minY = Math.min(...ys);
+      const maxY = Math.max(...ys);
+      const cardW = Math.min(392, Math.max(260, stageSize.w - 32));
+      const left = Math.max(
+        16,
+        Math.min(stageSize.w - cardW - 16, (minX + maxX) / 2 - cardW / 2),
+      );
+      const belowSpace = stageSize.h - maxY - 76;
+      if (belowSpace >= 220) {
+        return { left, top: Math.max(16, maxY + 12), placeAbove: false };
+      }
+      if (minY >= 240) {
+        return { left, top: Math.max(16, minY - 240), placeAbove: true };
+      }
+      return {
+        left: Math.max(16, (stageSize.w - cardW) / 2),
+        top: Math.max(16, stageSize.h - 360),
+        placeAbove: true,
+      };
+    },
+    [stageSize],
+  );
+
+  const prepareSelectionForPath = useCallback(
+    async (
+      screenPts: Point[],
+      closed: boolean,
+      explicitFrameIds?: string[],
+    ) => {
+      if (!board) return;
+      const epoch = activeEpochRef.current;
+      if (!epoch) {
+        onToast({
+          title: "画布会话尚未就绪",
+          detail: "请稍候片刻再发起圈选提问。",
+          tone: "warn",
+        });
+        return;
+      }
+      const worldPts = screenPts.map((p) => screenToWorld(camera, p));
+      const minWX = Math.min(...worldPts.map((p) => p.x)) - 10 / camera.zoom;
+      const maxWX = Math.max(...worldPts.map((p) => p.x)) + 10 / camera.zoom;
+      const minWY = Math.min(...worldPts.map((p) => p.y)) - 10 / camera.zoom;
+      const maxWY = Math.max(...worldPts.map((p) => p.y)) + 10 / camera.zoom;
+
+      const candidateFrames = elements.filter((el) => {
+        if (el.kind !== "frame" && el.kind !== "image") return false;
+        if (el.hidden || el.stale || el.missing) return false;
+        if (explicitFrameIds && explicitFrameIds.length > 0) {
+          return explicitFrameIds.includes(el.id);
+        }
+        const b = el.bounds;
+        return (
+          maxWX >= b.x &&
+          minWX <= b.x + b.w &&
+          maxWY >= b.y &&
+          minWY <= b.y + b.h
+        );
+      });
+
+      if (candidateFrames.length === 0) {
+        onToast({
+          title: "未命中页面帧或截图",
+          detail: "请在内部页面帧或外部截图上圈选或划线提问。",
+          tone: "warn",
+        });
+        return;
+      }
+
+      const op = reqCtrlRef.current.begin("selection", board.canvas.id, epoch);
+      const preparedItems: FrameSelectionItem[] = [];
+      for (const frameEl of candidateFrames) {
+        if (!op.isActive()) {
+          for (const item of preparedItems) {
+            safeDiscardTicket(item.preview.ticket, "discard_cancelled_selection_probe");
+          }
+          return;
+        }
+        try {
+          const preview = await canvasClient.prepare({
+            version: "selection.v1",
+            workspace: "local",
+            canvasId: op.canvasId,
+            epoch: op.epoch,
+            baseRevision: board.canvas.revision,
+            frameId: frameEl.id,
+            requestId: createCanvasKey("sel"),
+            intent: "annotate",
+            question: "请分析圈选内容",
+            camera: { x: camera.panX, y: camera.panY, zoom: camera.zoom },
+            path: screenPts,
+            width: 14,
+            closed,
+            masks: [],
+          });
+          if (!op.isActive()) {
+            safeDiscardTicket(preview.ticket, "discard_cancelled_selection_probe");
+            for (const item of preparedItems) {
+              safeDiscardTicket(item.preview.ticket, "discard_cancelled_selection_probe");
+            }
+            return;
+          }
+          const cands = preview.candidates ?? [];
+          preparedItems.push({
+            frameId: frameEl.id,
+            frameKind: frameEl.kind === "image" ? "image" : "frame",
+            frameLabel:
+              frameEl.label ||
+              (frameEl.kind === "image" ? "外部截图" : "工作台页面"),
+            sourceKind: frameEl.frame?.source.kind,
+            preview,
+            selectedKeys: cands.length === 1 ? [cands[0].elementKey] : [],
+          });
+        } catch {
+          // Skip frames that had no visible hit inside the lasso
+        }
+      }
+
+      if (!op.isActive()) {
+        for (const item of preparedItems) {
+          safeDiscardTicket(item.preview.ticket, "discard_cancelled_selection_probe");
+        }
+        return;
+      }
+
+      if (preparedItems.length === 0) {
+        onToast({
+          title: "圈选区域未命中可识别内容",
+          detail: "请尝试圈选页面帧中的标题、承诺、段落或工作事项。",
+          tone: "warn",
+        });
+        return;
+      }
+
+      setSelectionState({
+        items: preparedItems,
+        screenPts,
+        worldPts,
+        closed,
+        baseRevision: board.canvas.revision,
+        question: "",
+        includeMargin: false,
+        includeOverview: false,
+        submitting: false,
+        error: null,
+        anchorScreen: computeComposerAnchor(screenPts),
+      });
+    },
+    [
+      board,
+      camera,
+      canvasClient,
+      computeComposerAnchor,
+      elements,
+      onToast,
+      safeDiscardTicket,
+    ],
+  );
+
+  const handleAskFromSelectedFrame = useCallback(
+    (el: CanvasElement) => {
+      const tl = worldToScreen(camera, {
+        x: el.bounds.x + el.bounds.w * 0.08,
+        y: el.bounds.y + el.bounds.h * 0.08,
+      });
+      const br = worldToScreen(camera, {
+        x: el.bounds.x + el.bounds.w * 0.92,
+        y: el.bounds.y + el.bounds.h * 0.92,
+      });
+      const boxPts: Point[] = [
+        tl,
+        { x: br.x, y: tl.y },
+        br,
+        { x: tl.x, y: br.y },
+        tl,
+      ];
+      void prepareSelectionForPath(boxPts, true, [el.id]);
+    },
+    [camera, prepareSelectionForPath],
+  );
+
+  const runPrepareFreshForItems = useCallback(
+    async (
+      state: NonNullable<typeof selectionState>,
+      intent: "annotate" | "widget",
+      op: AgentRequestHandle,
+    ): Promise<FrameSelectionItem[] | null> => {
+      if (!board) throw new Error("画布未就绪");
+      const fresh: FrameSelectionItem[] = [];
+      for (const it of state.items) {
+        if (!op.isActive()) {
+          for (const f of fresh) {
+            safeDiscardTicket(f.preview.ticket, "discard_cancelled_reprepare");
+          }
+          return null;
+        }
+        safeDiscardTicket(it.preview.ticket, "discard_before_reprepare");
+        const preview = await canvasClient.prepare({
+          version: "selection.v1",
+          workspace: "local",
+          canvasId: op.canvasId,
+          epoch: op.epoch,
+          baseRevision: board.canvas.revision,
+          frameId: it.frameId,
+          requestId: createCanvasKey("sel"),
+          intent,
+          question: state.question.trim(),
+          camera: { x: camera.panX, y: camera.panY, zoom: camera.zoom },
+          path: state.screenPts,
+          width: 14,
+          closed: state.closed,
+          masks: [],
+        });
+        if (!op.isActive()) {
+          safeDiscardTicket(preview.ticket, "discard_late_reprepare");
+          for (const f of fresh) {
+            safeDiscardTicket(f.preview.ticket, "discard_late_reprepare_batch");
+          }
+          return null;
+        }
+        fresh.push({ ...it, preview });
+      }
+      return fresh;
+    },
+    [board, camera, canvasClient, safeDiscardTicket],
+  );
+
+  const executeSelectionAsk = useCallback(
+    async (
+      itemsToAsk: FrameSelectionItem[],
+      intent: "annotate" | "widget",
+      baseRevision: number,
+      disclosureMode: "image" | "text_only",
+      supplement: string,
+      op: AgentRequestHandle,
+    ) => {
+      if (!op.isActive()) {
+        for (const it of itemsToAsk) {
+          safeDiscardTicket(it.preview.ticket, "discard_inactive_before_ask");
+        }
+        return;
+      }
+
+      const allElements: CanvasElement[] = [];
+      const allTickets: string[] = [];
+      const ticketByElementId: Record<string, string> = {};
+      let batchHostEpoch = "";
+      let generatedTree = "";
+
+      for (const it of itemsToAsk) {
+        if (!op.isActive()) {
+          for (const tkt of allTickets) {
+            safeDiscardTicket(tkt, "discard_cancelled_ask_loop");
+          }
+          return;
+        }
+        if (!it.preview.ticket) continue;
+        const keys = it.frameKind === "image" ? [] : it.selectedKeys;
+        const modeForFrame: "image" | "text_only" =
+          it.frameKind === "image" && disclosureMode === "image"
+            ? "image"
+            : "text_only";
+        const trimmedSup =
+          modeForFrame === "text_only" && supplement.trim()
+            ? supplement.trim()
+            : undefined;
+        const ans = await canvasClient.ask({
+          ticketId: it.preview.ticket,
+          mode: modeForFrame,
+          keys,
+          confirmed: true,
+          questionDigest: it.preview.questionDigest,
+          cropDigest: it.preview.cropDigest,
+          ...(trimmedSup ? { supplement: trimmedSup } : {}),
+        });
+        if (!op.isActive()) {
+          safeDiscardTicket(it.preview.ticket, "discard_late_ask_result");
+          for (const tkt of allTickets) {
+            safeDiscardTicket(tkt, "discard_late_ask_batch");
+          }
+          return;
+        }
+        if (intent === "widget" && ans.tree) {
+          generatedTree = ans.tree;
+          break;
+        }
+        if (ans.elements && ans.elements.length > 0) {
+          if (!batchHostEpoch) batchHostEpoch = it.preview.hostEpoch;
+          allTickets.push(it.preview.ticket);
+          for (const el of ans.elements) {
+            allElements.push(el);
+            ticketByElementId[el.id] = it.preview.ticket;
+          }
+        }
+      }
+
+      if (!op.isActive()) {
+        for (const tkt of allTickets) {
+          safeDiscardTicket(tkt, "discard_late_ask_final");
+        }
+        return;
+      }
+
+      if (intent === "widget" && generatedTree) {
+        const centerWorld = screenToWorld(camera, {
+          x: stageSize.w / 2,
+          y: stageSize.h / 2,
+        });
+        setWidgetPreview({
+          widgetId: createCanvasKey("wgt"),
+          bounds: {
+            x: centerWorld.x - 180,
+            y: centerWorld.y - 160,
+            w: 360,
+            h: 340,
+          },
+          tree: generatedTree,
+        });
+        setSelectionState(null);
+        setCropConfirmOpen(null);
+        setTool("select");
+        return;
+      }
+
+      if (allElements.length > 0) {
+        setTempBatch({
+          opId: createCanvasKey("accept"),
+          canvasId: op.canvasId,
+          hostEpoch: batchHostEpoch,
+          baseRevision,
+          allTickets,
+          ticketByElementId,
+          elements: allElements,
+          expired: false,
+        });
+        setSelectionState(null);
+        setCropConfirmOpen(null);
+        setTool("select");
+      } else {
+        setSelectionState((prev) =>
+          prev ? { ...prev, submitting: false, error: "未收到可展示的标注建议，请换个说法再试。" } : null,
+        );
+      }
+    },
+    [camera, canvasClient, safeDiscardTicket, stageSize],
+  );
+
+  const handleSubmitSelection = useCallback(async () => {
+    if (!selectionState || !board) return;
+    const epoch = activeEpochRef.current;
+    if (!epoch) return;
+    // Synchronously establish request identity BEFORE the first await
+    const op = reqCtrlRef.current.begin("selection", board.canvas.id, epoch);
+    const hasExternal = selectionState.items.some((it) => it.frameKind === "image");
+    setSelectionState((prev) =>
+      prev ? { ...prev, submitting: true, error: null } : null,
+    );
+    try {
+      const freshItems = await runPrepareFreshForItems(selectionState, "annotate", op);
+      if (!freshItems || !op.isActive()) return;
+      setSelectionState((prev) =>
+        prev
+          ? {
+              ...prev,
+              items: freshItems,
+              baseRevision: board.canvas.revision,
+              submitting: !hasExternal,
+            }
+          : null,
+      );
+      if (hasExternal) {
+        setCropConfirmOpen({
+          op,
+          stale: false,
+          submitting: false,
+          baseRevision: board.canvas.revision,
+          supplement: "",
+          errorText: null,
+        });
+        return;
+      }
+      await executeSelectionAsk(
+        freshItems,
+        "annotate",
+        board.canvas.revision,
+        "text_only",
+        "",
+        op,
+      );
+    } catch (err) {
+      if (!op.isActive()) return;
+      setSelectionState((prev) =>
+        prev
+          ? {
+              ...prev,
+              submitting: false,
+              error: err instanceof Error ? err.message : "发送提问失败，请重试",
+            }
+          : null,
+      );
+    }
+  }, [board, executeSelectionAsk, runPrepareFreshForItems, selectionState]);
+
+  /**
+   * Submits the EXACT displayed Preview ticket + questionDigest + cropDigest.
+   * NEVER re-calls Prepare on confirm and NEVER upgrades text_only to image.
+   */
+  const handleConfirmCropSend = useCallback(
+    async (mode: "image" | "text_only") => {
+      if (!selectionState || !cropConfirmOpen || !board) return;
+      const op = cropConfirmOpen.op;
+      if (!op.isActive()) {
+        setCropConfirmOpen(null);
+        return;
+      }
+      setCropConfirmOpen((prev) =>
+        prev ? { ...prev, submitting: true, errorText: null } : null,
+      );
+      try {
+        await executeSelectionAsk(
+          selectionState.items,
+          "annotate",
+          cropConfirmOpen.baseRevision,
+          mode,
+          mode === "text_only" ? cropConfirmOpen.supplement : "",
+          op,
+        );
+      } catch (err) {
+        if (!op.isActive()) return;
+        reportCanvasDiagnostic("ask_crop_rejected", err);
+        setCropConfirmOpen((prev) =>
+          prev
+            ? {
+                ...prev,
+                submitting: false,
+                stale: true,
+                errorText: "模型配置、视觉能力或画布版本已变化，请重新生成预览并再次确认。",
+              }
+            : null,
+        );
+      }
+    },
+    [board, cropConfirmOpen, executeSelectionAsk, reportCanvasDiagnostic, selectionState],
+  );
+
+  const handleRefreshCropPreview = useCallback(async () => {
+    if (!selectionState || !board) return;
+    const epoch = activeEpochRef.current;
+    if (!epoch) return;
+    const op = reqCtrlRef.current.begin("selection", board.canvas.id, epoch);
+    setCropConfirmOpen((prev) =>
+      prev ? { ...prev, submitting: true, errorText: null } : null,
+    );
+    try {
+      const freshItems = await runPrepareFreshForItems(selectionState, "annotate", op);
+      if (!freshItems || !op.isActive()) return;
+      setSelectionState((prev) =>
+        prev ? { ...prev, items: freshItems, baseRevision: board.canvas.revision } : null,
+      );
+      setCropConfirmOpen((prev) =>
+        prev
+          ? {
+              ...prev,
+              op,
+              stale: false,
+              submitting: false,
+              baseRevision: board.canvas.revision,
+              errorText: null,
+            }
+          : null,
+      );
+    } catch (err) {
+      if (!op.isActive()) return;
+      reportCanvasDiagnostic("refresh_crop_preview", err);
+      setCropConfirmOpen((prev) =>
+        prev
+          ? {
+              ...prev,
+              submitting: false,
+              stale: true,
+              errorText: sanitizeDiagnosticError(err),
+            }
+          : null,
+      );
+    }
+  }, [board, reportCanvasDiagnostic, runPrepareFreshForItems, selectionState]);
+
+  const handleAcceptTempBatch = useCallback(async () => {
+    if (!tempBatch || tempBatch.expired || !board) return;
+    const origin = sessionRef.current?.captureOrigin() ?? null;
+    if (!origin) return;
+    setAcceptingBatch(true);
+    try {
+      const keptByTicket = new Map<string, string[]>();
+      for (const el of tempBatch.elements) {
+        const tkt = tempBatch.ticketByElementId[el.id];
+        if (!tkt) continue;
+        const arr = keptByTicket.get(tkt) ?? [];
+        arr.push(el.id);
+        keptByTicket.set(tkt, arr);
+      }
+      const items: Retention[] = [];
+      for (const tkt of tempBatch.allTickets) {
+        const ids = keptByTicket.get(tkt) ?? [];
+        if (ids.length > 0) {
+          items.push({ ticketId: tkt, keepProposalIds: ids });
+        }
+      }
+      if (items.length === 0) {
+        for (const tkt of tempBatch.allTickets) {
+          safeDiscardTicket(tkt, "discard_empty_batch_on_accept");
+        }
+        setTempBatch(null);
+        return;
+      }
+
+      await canvasClient.accept({
+        opId: tempBatch.opId,
+        canvasId: tempBatch.canvasId,
+        baseRevision: tempBatch.baseRevision,
+        hostEpoch: tempBatch.hostEpoch,
+        items,
+      });
+
+      // Discard any ticket whose proposals were completely removed by the user
+      for (const tkt of tempBatch.allTickets) {
+        if (!keptByTicket.has(tkt)) {
+          safeDiscardTicket(tkt, "discard_removed_ticket_after_accept");
+        }
+      }
+
+      await sessionRef.current?.reloadCurrentSession(origin);
+      const count = tempBatch.elements.length;
+      setTempBatch(null);
+      onToast({
+        title: `已将 ${count} 处建议保存为画布注释`,
+        tone: "ok",
+        action: {
+          label: "撤销",
+          onClick: () => void handleUndoRedo("undo"),
+        },
+      });
+    } catch (err) {
+      const msg = sanitizeDiagnosticError(err);
+      if (/conflict|revision/i.test(msg)) {
+        setTempBatch((prev) => (prev ? { ...prev, expired: true } : null));
+      } else {
+        onToast({
+          title: "保存临时标注失败",
+          detail: msg,
+          tone: "error",
+        });
+      }
+    } finally {
+      setAcceptingBatch(false);
+    }
+  }, [board, canvasClient, handleUndoRedo, onToast, safeDiscardTicket, tempBatch]);
+
+  const handleDiscardTempBatch = useCallback(() => {
+    if (!tempBatch) return;
+    for (const tkt of tempBatch.allTickets) {
+      safeDiscardTicket(tkt, "discard_temp_batch");
+    }
+    setTempBatch(null);
+  }, [safeDiscardTicket, tempBatch]);
+
+  const handleRemoveTempElement = useCallback(
+    (elementId: string) => {
+      setTempBatch((prev) => {
+        if (!prev) return null;
+        const remaining = prev.elements.filter((e) => e.id !== elementId);
+        if (remaining.length === 0) {
+          for (const tkt of prev.allTickets) {
+            safeDiscardTicket(tkt, "discard_last_removed_temp_element");
+          }
+          return null;
+        }
+        return { ...prev, elements: remaining };
+      });
+    },
+    [safeDiscardTicket],
+  );
+
+  const handleSelectWidgetPreset = useCallback(
+    (preset: WidgetPreset) => {
+      reqCtrlRef.current.cancel("widget");
+      setWidgetGenerating(false);
+      const centerWorld = screenToWorld(camera, {
+        x: stageSize.w / 2,
+        y: stageSize.h / 2,
+      });
+      setWidgetPreview({
+        widgetId: createCanvasKey("wgt"),
+        bounds: {
+          x: centerWorld.x - 180,
+          y: centerWorld.y - 160,
+          w: 360,
+          h: 340,
+        },
+        tree: JSON.stringify(preset.tree),
+      });
+      setTool("select");
+    },
+    [camera, stageSize],
+  );
+
+  const handleGenerateWidget = useCallback(async () => {
+    if (!board || !widgetCreatePrompt.trim()) return;
+    const epoch = activeEpochRef.current;
+    if (!epoch) return;
+    // Synchronously establish request identity BEFORE the first await
+    const op = reqCtrlRef.current.begin("widget", board.canvas.id, epoch);
+    setWidgetGenerating(true);
+    setWidgetCreateError(null);
+    try {
+      const preview = await canvasClient.prepare({
+        version: "selection.v1",
+        workspace: "local",
+        canvasId: op.canvasId,
+        epoch: op.epoch,
+        baseRevision: board.canvas.revision,
+        frameId: "",
+        requestId: createCanvasKey("wgen"),
+        intent: "widget",
+        question: widgetCreatePrompt.trim(),
+        camera: { x: camera.panX, y: camera.panY, zoom: camera.zoom },
+        path: [],
+        width: 14,
+        closed: false,
+        masks: [],
+      });
+      if (!op.isActive()) {
+        safeDiscardTicket(preview.ticket, "discard_cancelled_widget_prepare");
+        return;
+      }
+      if (preview.state !== "ready" || !preview.ticket) {
+        setWidgetCreateUnavailable(true);
+        setWidgetGenerating(false);
+        return;
+      }
+      const ans = await canvasClient.ask({
+        ticketId: preview.ticket,
+        mode: "text_only",
+        keys: [],
+        confirmed: true,
+        questionDigest: preview.questionDigest,
+        cropDigest: preview.cropDigest,
+      });
+      if (!op.isActive()) {
+        safeDiscardTicket(preview.ticket, "discard_cancelled_widget_ask");
+        return;
+      }
+      if (!ans.tree || !validateWidgetTree(ans.tree)) {
+        setWidgetCreateError("生成的控件结构不符合规范，可尝试内置预设或调整描述。");
+        return;
+      }
+      const centerWorld = screenToWorld(camera, {
+        x: stageSize.w / 2,
+        y: stageSize.h / 2,
+      });
+      setWidgetPreview({
+        widgetId: createCanvasKey("wgt"),
+        bounds: {
+          x: centerWorld.x - 180,
+          y: centerWorld.y - 160,
+          w: 360,
+          h: 340,
+        },
+        tree: ans.tree,
+      });
+      setWidgetCreatePrompt("");
+      setTool("select");
+    } catch (err) {
+      if (!op.isActive()) return;
+      setWidgetCreateError(
+        err instanceof Error ? err.message : "生成控件失败，可直接使用下方内置预设。",
+      );
+    } finally {
+      if (op.isActive()) {
+        setWidgetGenerating(false);
+      }
+    }
+  }, [board, camera, canvasClient, safeDiscardTicket, stageSize, widgetCreatePrompt]);
+
+  const handleConfirmPlaceWidget = useCallback(async () => {
+    if (!widgetPreview || !board) return;
+    const origin = sessionRef.current?.captureOrigin() ?? null;
+    if (!origin) return;
+    try {
+      const newRev = await canvasClient.placeWidget({
+        opId: createCanvasKey("place"),
+        canvasId: board.canvas.id,
+        baseRevision: board.canvas.revision,
+        widgetId: widgetPreview.widgetId,
+        bounds: widgetPreview.bounds,
+        tree: widgetPreview.tree,
+        restoreRev: 0,
+        confirmed: true,
+      });
+      setWidgetTrees((prev) => ({
+        ...prev,
+        [`${widgetPreview.widgetId}@${newRev}`]: widgetPreview.tree,
+      }));
+      await sessionRef.current?.reloadCurrentSession(origin);
+      setWidgetPreview(null);
+      onToast({
+        title: "已放置实时联动控件",
+        tone: "ok",
+      });
+    } catch (err) {
+      onToast({
+        title: "放置控件失败",
+        detail: err instanceof Error ? err.message : String(err),
+        tone: "error",
+      });
+    }
+  }, [board, canvasClient, onToast, widgetPreview]);
+
+  const handleProposeWidgetAction = useCallback(
+    async (
+      widgetId: string,
+      widgetRev: number,
+      subscriptionId: string,
+      row: Row,
+      actionId: "complete",
+    ) => {
+      const epoch = activeEpochRef.current;
+      const origin = sessionRef.current?.captureOrigin() ?? null;
+      const reqCanvasId = visibleBoardIdRef.current;
+      if (!epoch || !origin || !reqCanvasId) return;
+      const reqGen = ++actionProposalGenRef.current;
+      const key = `${subscriptionId}:${row.ref.id}`;
+      setPendingActionKey(key);
+      const requestId = createCanvasKey("act");
+      try {
+        const diff = await canvasClient.proposeAction({
+          subscriptionId,
+          epoch,
+          actionId,
+          targetRef: row.ref,
+          expectedRevision: row.ref.revision,
+          requestId,
+          params: { status: "done" },
+        });
+        // Discard stale/late ProposeAction response if board, epoch, session, subscription, or cancel changed
+        const currentSub = liveSnapshotRef.current.byKey.get(
+          widgetQueryKey(widgetId, widgetRev, "openWork"),
+        );
+        const subStillValid = Boolean(
+          currentSub &&
+            currentSub.status === "live" &&
+            currentSub.subscriptionId === subscriptionId,
+        );
+        if (
+          !subStillValid ||
+          reqGen !== actionProposalGenRef.current ||
+          epoch !== activeEpochRef.current ||
+          reqCanvasId !== visibleBoardIdRef.current ||
+          !sessionRef.current?.isCurrentSession(origin)
+        ) {
+          void canvasClient.confirmAction(diff.ticket, false).catch((err) => {
+            reportCanvasDiagnostic("cancel_stale_action_proposal", err);
+          });
+          return;
+        }
+        setActionConfirm({
+          subscriptionId,
+          widgetId,
+          widgetRev,
+          difference: diff,
+          requestId,
+          staleError: null,
+          submitting: false,
+        });
+      } catch (err) {
+        if (
+          reqGen !== actionProposalGenRef.current ||
+          epoch !== activeEpochRef.current ||
+          reqCanvasId !== visibleBoardIdRef.current
+        ) {
+          return;
+        }
+        onToast({
+          title: "无法发起该变更",
+          detail: sanitizeDiagnosticError(err),
+          tone: "warn",
+        });
+      } finally {
+        setPendingActionKey((prev) => (prev === key ? null : prev));
+      }
+    },
+    [canvasClient, onToast, reportCanvasDiagnostic],
+  );
+
+  const handleConfirmWidgetAction = useCallback(
+    async (confirmed: boolean) => {
+      if (!actionConfirm) return;
+      if (!confirmed) {
+        actionProposalGenRef.current += 1;
+        const tkt = actionConfirm.difference.ticket;
+        setActionConfirm(null);
+        try {
+          await canvasClient.confirmAction(tkt, false);
+        } catch (err) {
+          reportCanvasDiagnostic("cancel_action_proposal", err);
+        }
+        return;
+      }
+      setActionConfirm((prev) => (prev ? { ...prev, submitting: true } : null));
+      try {
+        await canvasClient.confirmAction(actionConfirm.difference.ticket, true);
+        const title = actionConfirm.difference.before.title;
+        setActionConfirm(null);
+        onToast({
+          title: `已更新「${title}」`,
+          tone: "ok",
+        });
+      } catch (err) {
+        const msg = sanitizeDiagnosticError(err);
+        setActionConfirm((prev) =>
+          prev ? { ...prev, submitting: false, staleError: msg } : null,
+        );
+      }
+    },
+    [actionConfirm, canvasClient, onToast, reportCanvasDiagnostic],
+  );
+
+  const handleOpenWidgetHistory = useCallback(
+    async (el: CanvasElement) => {
+      if (!board) return;
+      try {
+        const versions = await canvasClient.widgetHistory(board.canvas.id, el.id);
+        setHistoryModal({
+          widgetId: el.id,
+          currentRev: el.widgetRev ?? 0,
+          bounds: el.bounds,
+          versions,
+          restoring: false,
+        });
+      } catch (err) {
+        onToast({
+          title: "读取历史版本失败",
+          detail: err instanceof Error ? err.message : String(err),
+          tone: "error",
+        });
+      }
+    },
+    [board, canvasClient, onToast],
+  );
+
+  const handleRestoreWidgetVersion = useCallback(
+    async (restoreRev: number) => {
+      if (!historyModal || !board) return;
+      const origin = sessionRef.current?.captureOrigin() ?? null;
+      if (!origin) return;
+      setHistoryModal((prev) => (prev ? { ...prev, restoring: true } : null));
+      try {
+        const target = historyModal.versions.find((v) => v.widgetRev === restoreRev);
+        const newRev = await canvasClient.placeWidget({
+          opId: createCanvasKey("restore"),
+          canvasId: board.canvas.id,
+          baseRevision: board.canvas.revision,
+          widgetId: historyModal.widgetId,
+          bounds: historyModal.bounds,
+          tree: "",
+          restoreRev,
+          confirmed: true,
+        });
+        if (target) {
+          setWidgetTrees((prev) => ({
+            ...prev,
+            [`${historyModal.widgetId}@${newRev}`]: target.tree,
+          }));
+        }
+        await sessionRef.current?.reloadCurrentSession(origin);
+        setHistoryModal(null);
+        onToast({
+          title: `已恢复至修订 v${restoreRev}`,
+          tone: "ok",
+        });
+      } catch (err) {
+        setHistoryModal((prev) => (prev ? { ...prev, restoring: false } : null));
+        onToast({
+          title: "恢复历史版本失败",
+          detail: err instanceof Error ? err.message : String(err),
+          tone: "error",
+        });
+      }
+    },
+    [board, canvasClient, historyModal, onToast],
+  );
+
   const editingElement = editingTextId
     ? elementsById.get(editingTextId) ?? null
     : null;
@@ -1971,7 +3255,7 @@ export function CanvasView({
   return (
     <div
       ref={stageRef}
-      className="cd-canvas-stage"
+      className={`cd-canvas-stage ${tool === "lasso" ? "cd-canvas-stage--lasso" : ""}`}
       tabIndex={0}
       aria-label="无边画布工作区"
       onPointerDown={handlePointerDown}
@@ -1986,7 +3270,10 @@ export function CanvasView({
         cursor:
           tool === "pan" || spacePanning
             ? "grab"
-            : tool === "pen" || tool === "highlighter" || tool === "edge"
+            : tool === "pen" ||
+                tool === "highlighter" ||
+                tool === "edge" ||
+                tool === "lasso"
               ? "crosshair"
               : "default",
       }}
@@ -2297,6 +3584,92 @@ export function CanvasView({
                 );
               }),
             )}
+          {/* M2b: Live Lasso Path & Hit Highlights (z-index: 2) */}
+          {draftLassoPts.length >= 2 && (() => {
+            const worldPts = draftLassoPts.map((p) => screenToWorld(camera, p));
+            const closed =
+              draftLassoPts.length >= 3 &&
+              Math.hypot(
+                draftLassoPts[draftLassoPts.length - 1].x - draftLassoPts[0].x,
+                draftLassoPts[draftLassoPts.length - 1].y - draftLassoPts[0].y,
+              ) <= 24;
+            const dStr =
+              worldPts
+                .map((p, idx) => `${idx === 0 ? "M" : "L"} ${p.x} ${p.y}`)
+                .join(" ") + (closed ? " Z" : "");
+            return (
+              <path
+                d={dStr}
+                fill={closed ? "var(--cd-lasso-fill)" : "none"}
+                stroke="var(--cd-lasso-stroke)"
+                strokeWidth={2 / camera.zoom}
+                strokeDasharray={`${6 / camera.zoom} ${4 / camera.zoom}`}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            );
+          })()}
+
+          {selectionState && (
+            <g>
+              {selectionState.worldPts.length >= 2 && (
+                <path
+                  d={
+                    selectionState.worldPts
+                      .map((p, idx) => `${idx === 0 ? "M" : "L"} ${p.x} ${p.y}`)
+                      .join(" ") + (selectionState.closed ? " Z" : "")
+                  }
+                  fill={selectionState.closed ? "var(--cd-lasso-fill)" : "none"}
+                  stroke="var(--cd-lasso-stroke)"
+                  strokeWidth={2 / camera.zoom}
+                  strokeDasharray={`${6 / camera.zoom} ${4 / camera.zoom}`}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              )}
+              {selectionState.items.map((it) => {
+                const frameEl = elementsById.get(it.frameId);
+                if (!frameEl) return null;
+                const vp = frameEl.frame?.viewport;
+                return (
+                  <g key={`hit-frame-${it.frameId}`}>
+                    <rect
+                      x={frameEl.bounds.x}
+                      y={frameEl.bounds.y}
+                      width={frameEl.bounds.w}
+                      height={frameEl.bounds.h}
+                      rx={16 / camera.zoom}
+                      fill="none"
+                      stroke="var(--cd-accent)"
+                      strokeWidth={2 / camera.zoom}
+                      className="cd-m2b-hit-highlight"
+                    />
+                    {vp &&
+                      (it.preview.candidates ?? []).map((cand) => (
+                        <rect
+                          key={`cand-hl-${cand.elementKey}`}
+                          x={
+                            frameEl.bounds.x +
+                            (cand.localBounds.x / vp.w) * frameEl.bounds.w
+                          }
+                          y={
+                            frameEl.bounds.y +
+                            (cand.localBounds.y / vp.h) * frameEl.bounds.h
+                          }
+                          width={(cand.localBounds.w / vp.w) * frameEl.bounds.w}
+                          height={(cand.localBounds.h / vp.h) * frameEl.bounds.h}
+                          rx={8 / camera.zoom}
+                          fill="rgba(58, 99, 230, 0.10)"
+                          stroke="rgba(58, 99, 230, 0.45)"
+                          strokeWidth={1.5 / camera.zoom}
+                          className="cd-m2b-hit-highlight"
+                        />
+                      ))}
+                  </g>
+                );
+              })}
+            </g>
+          )}
         </g>
       </svg>
 
@@ -2573,9 +3946,195 @@ export function CanvasView({
             }}
           />
         )}
+        {/* Cross-frame sequence badges when >1 frame hit by lasso */}
+        {selectionState &&
+          selectionState.items.length > 1 &&
+          selectionState.items.map((it, idx) => {
+            const frameEl = elementsById.get(it.frameId);
+            if (!frameEl) return null;
+            const tr = worldToScreen(camera, {
+              x: frameEl.bounds.x + frameEl.bounds.w,
+              y: frameEl.bounds.y,
+            });
+            return (
+              <span
+                key={`seq-badge-${it.frameId}`}
+                className="cd-m2b-frame-seq-badge"
+                style={{ left: tr.x - 10, top: tr.y - 10 }}
+              >
+                {idx + 1}
+              </span>
+            );
+          })}
+
+        {/* Layer 3: Placed Tier 1 Live Widgets */}
+        {widgetElements.map((el) => {
+          const rev = el.widgetRev ?? 0;
+          const rawTree = widgetTrees[`${el.id}@${rev}`] ?? "";
+          if (!rawTree) return null;
+          return (
+            <WidgetFrame
+              key={el.id}
+              widgetId={el.id}
+              widgetRev={rev}
+              bounds={el.bounds}
+              rawTree={rawTree}
+              camera={camera}
+              selected={selectedIds.includes(el.id)}
+              offline={offline}
+              liveSnapshot={liveSnapshot}
+              pendingActionKey={pendingActionKey}
+              onSelect={() => setSelectedIds([el.id])}
+              onStartMove={(ev) => {
+                const origin = sessionRef.current?.captureOrigin() ?? null;
+                if (!origin) return;
+                trySetPointerCapture(stageRef.current, ev.pointerId);
+                const screenPt = getStageLocalPoint(ev);
+                dragRef.current = {
+                  mode: "move",
+                  origin,
+                  startScreen: screenPt,
+                  startWorld: screenToWorld(camera, screenPt),
+                  startCamera: { ...camera },
+                  moveIds: [el.id],
+                };
+              }}
+              onOpenHistory={() => void handleOpenWidgetHistory(el)}
+              onRefresh={() => void liveManagerRef.current?.refreshWidget(el.id, rev)}
+              onInspectInfo={() => {
+                const parsed = validateWidgetTree(rawTree);
+                setWidgetInfoElement({
+                  id: el.id,
+                  widgetRev: rev,
+                  queries: parsed?.queries ?? [],
+                });
+              }}
+              onRemove={() => {
+                const origin = sessionRef.current?.captureOrigin() ?? null;
+                const patch = buildRemoveElementsPatch(elements, [el.id]);
+                setSelectedIds((prev) => prev.filter((id) => id !== el.id));
+                void commitEdit(origin, patch.put, patch.remove);
+              }}
+              onProposeAction={(subId, row, actionId) =>
+                void handleProposeWidgetAction(el.id, rev, subId, row, actionId)
+              }
+            />
+          );
+        })}
+
+        {/* Layer 3: Sample Preview Widget (before user confirms placement) */}
+        {widgetPreview && (
+          <WidgetFrame
+            widgetId={widgetPreview.widgetId}
+            widgetRev={0}
+            bounds={widgetPreview.bounds}
+            rawTree={widgetPreview.tree}
+            camera={camera}
+            selected={true}
+            previewMode={true}
+            onSelect={() => undefined}
+            onConfirmPlace={() => void handleConfirmPlaceWidget()}
+            onDiscardPreview={() => setWidgetPreview(null)}
+          />
+        )}
       </div>
 
-      {/* Layer 10: Recoverable Error Card (e.g. after deleting visible board when fallback Get fails) */}
+      {/* Layer 4: Temporary Agent Annotation Layer (z-index: 4, never in Undo until Accept) */}
+      {tempBatch && (
+        <AgentAnnotationLayer
+          batch={tempBatch}
+          camera={camera}
+          onRemoveElement={handleRemoveTempElement}
+        />
+      )}
+
+      {/* Layer 30: Selection Anchored Composer Card */}
+      {selectionState && (
+        <SelectionComposer
+          items={selectionState.items}
+          anchorScreen={selectionState.anchorScreen}
+          question={selectionState.question}
+          onQuestionChange={(next) =>
+            setSelectionState((prev) => (prev ? { ...prev, question: next } : null))
+          }
+          includeMargin={selectionState.includeMargin}
+          onToggleMargin={() => {
+            reqCtrlRef.current.cancel("selection");
+            setSelectionState((prev) =>
+              prev ? { ...prev, submitting: false, includeMargin: !prev.includeMargin } : null,
+            );
+          }}
+          includeOverview={selectionState.includeOverview}
+          onToggleOverview={() => {
+            reqCtrlRef.current.cancel("selection");
+            setSelectionState((prev) =>
+              prev ? { ...prev, submitting: false, includeOverview: !prev.includeOverview } : null,
+            );
+          }}
+          onToggleCandidate={(frameId, elementKey) => {
+            reqCtrlRef.current.cancel("selection");
+            setSelectionState((prev) => {
+              if (!prev) return null;
+              return {
+                ...prev,
+                submitting: false,
+                items: prev.items.map((it) => {
+                  if (it.frameId !== frameId) return it;
+                  const exists = it.selectedKeys.includes(elementKey);
+                  return {
+                    ...it,
+                    selectedKeys: exists
+                      ? it.selectedKeys.filter((k) => k !== elementKey)
+                      : [...it.selectedKeys, elementKey],
+                  };
+                }),
+              };
+            });
+          }}
+          onRemoveFrame={(frameId) => {
+            reqCtrlRef.current.cancel("selection");
+            setSelectionState((prev) => {
+              if (!prev) return null;
+              const target = prev.items.find((it) => it.frameId === frameId);
+              if (target?.preview.ticket) {
+                safeDiscardTicket(target.preview.ticket, "discard_removed_frame");
+              }
+              const nextItems = prev.items.filter((it) => it.frameId !== frameId);
+              return nextItems.length === 0
+                ? null
+                : { ...prev, submitting: false, items: nextItems };
+            });
+          }}
+          onQuickIntent={(text, asWidget) => {
+            if (asWidget) {
+              setSelectionState(null);
+              setWidgetCreatePrompt(text);
+              setTool("widget");
+            } else {
+              setSelectionState((prev) => (prev ? { ...prev, question: text } : null));
+            }
+          }}
+          onSubmit={() => void handleSubmitSelection()}
+          onCancel={() => {
+            reqCtrlRef.current.cancel("selection");
+            for (const it of selectionState.items) {
+              safeDiscardTicket(it.preview.ticket, "discard_on_cancel_selection");
+            }
+            setSelectionState(null);
+          }}
+          onAbort={() => {
+            reqCtrlRef.current.cancel("selection");
+            for (const it of selectionState.items) {
+              safeDiscardTicket(it.preview.ticket, "discard_on_abort_selection");
+            }
+            setSelectionState((prev) => (prev ? { ...prev, submitting: false } : null));
+          }}
+          onOpenSettings={() => onNavigate("system", "system-model")}
+          submitting={selectionState.submitting}
+          offline={offline}
+          errorText={selectionState.error}
+        />
+      )}
       {recoveryError && !board && (
         <div className="cd-canvas-empty-wrap">
           <section
@@ -2916,6 +4475,48 @@ export function CanvasView({
         </div>
       )}
 
+      {/* Layer 30: Selected Frame/Image Quick Ask Bar (Keyboard/a11y alternative to lasso) */}
+      {singleSelected &&
+        (singleSelected.kind === "frame" || singleSelected.kind === "image") &&
+        !singleSelected.hidden &&
+        !singleSelected.missing &&
+        !selectionState && (
+          <div
+            data-canvas-ui="true"
+            className="cd-canvas-propbar"
+            role="toolbar"
+            aria-label="选中帧快捷操作"
+            style={{
+              left: Math.max(
+                160,
+                Math.min(
+                  stageSize.w - 160,
+                  worldToScreen(camera, {
+                    x: singleSelected.bounds.x + singleSelected.bounds.w / 2,
+                    y: singleSelected.bounds.y,
+                  }).x,
+                ),
+              ),
+              top: Math.max(
+                64,
+                worldToScreen(camera, {
+                  x: singleSelected.bounds.x,
+                  y: singleSelected.bounds.y,
+                }).y - 48,
+              ),
+            }}
+          >
+            <button
+              type="button"
+              className="cd-btn cd-btn--ghost cd-btn--sm"
+              onClick={() => handleAskFromSelectedFrame(singleSelected)}
+            >
+              <LassoSparkleIcon size={14} />
+              向 Agent 提问
+            </button>
+          </div>
+        )}
+
       {/* Layer 30: Selected Element Floating Property Bar */}
       {singleSelected &&
         (singleSelected.kind === "shape" ||
@@ -3199,6 +4800,45 @@ export function CanvasView({
                 ),
               )}
             </div>
+          </div>
+        )}
+
+        {tempBatch && (
+          <div className="cd-canvas-subbar-anchor">
+            <AgentReviewBar
+              count={tempBatch.elements.length}
+              expired={tempBatch.expired}
+              accepting={acceptingBatch}
+              onAccept={() => void handleAcceptTempBatch()}
+              onDiscard={handleDiscardTempBatch}
+              onReask={() => {
+                handleDiscardTempBatch();
+                setTool("lasso");
+              }}
+            />
+          </div>
+        )}
+
+        {tool === "widget" && (
+          <div className="cd-canvas-subbar-anchor">
+            <WidgetCreatePopover
+              prompt={widgetCreatePrompt}
+              onPromptChange={setWidgetCreatePrompt}
+              generating={widgetGenerating}
+              offlineOrUnavailable={offline || widgetCreateUnavailable}
+              errorText={widgetCreateError}
+              onGenerate={() => void handleGenerateWidget()}
+              onSelectPreset={handleSelectWidgetPreset}
+              onAbort={() => {
+                reqCtrlRef.current.cancel("widget");
+                setWidgetGenerating(false);
+              }}
+              onClose={() => {
+                reqCtrlRef.current.cancel("widget");
+                setWidgetGenerating(false);
+                setTool("select");
+              }}
+            />
           </div>
         )}
 
@@ -3593,6 +5233,31 @@ export function CanvasView({
             <PlusIcon size={16} />
           </button>
         </div>
+
+        <span className="cd-canvas-tool-sep" aria-hidden="true" />
+
+        <div className="cd-canvas-tool-group">
+          <button
+            type="button"
+            className="cd-canvas-tool-btn"
+            aria-label="圈选提问 (Q)"
+            title="圈选提问 (Q)"
+            aria-pressed={tool === "lasso"}
+            onClick={() => setTool((t) => (t === "lasso" ? "select" : "lasso"))}
+          >
+            <LassoSparkleIcon size={16} />
+          </button>
+          <button
+            type="button"
+            className="cd-canvas-tool-btn"
+            aria-label="添加联动控件 (W)"
+            title="添加联动控件 (W)"
+            aria-pressed={tool === "widget"}
+            onClick={() => setTool((t) => (t === "widget" ? "select" : "widget"))}
+          >
+            <WidgetLayoutIcon size={16} />
+          </button>
+        </div>
       </div>
 
       {/* Layer 40: File Dropzone Overlay */}
@@ -3636,6 +5301,97 @@ export function CanvasView({
                 onClick={() => setDeleteTarget(null)}
               >
                 取消
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Layer 180: M2b External Crop Explicit Confirmation Modal */}
+      {cropConfirmOpen && selectionState && (
+        <CropConfirmModal
+          items={selectionState.items}
+          question={selectionState.question}
+          supplement={cropConfirmOpen.supplement}
+          onSupplementChange={(next) =>
+            setCropConfirmOpen((prev) => (prev ? { ...prev, supplement: next } : null))
+          }
+          stale={cropConfirmOpen.stale}
+          errorText={cropConfirmOpen.errorText}
+          submitting={cropConfirmOpen.submitting}
+          onConfirmSendImage={() => void handleConfirmCropSend("image")}
+          onSendTextOnly={() => void handleConfirmCropSend("text_only")}
+          onRefreshPreview={() => void handleRefreshCropPreview()}
+          onSwitchModel={() => {
+            setCropConfirmOpen(null);
+            onNavigate("system", "system-model");
+          }}
+          onClose={() => {
+            reqCtrlRef.current.cancel("selection");
+            setCropConfirmOpen(null);
+          }}
+        />
+      )}
+
+      {/* Layer 180: M2b Detached ProposeAction Confirmation Modal */}
+      {actionConfirm && (
+        <ActionConfirmModal
+          difference={actionConfirm.difference}
+          requestId={actionConfirm.requestId}
+          staleError={actionConfirm.staleError}
+          submitting={actionConfirm.submitting}
+          onConfirm={() => void handleConfirmWidgetAction(true)}
+          onCancel={() => void handleConfirmWidgetAction(false)}
+          onCloseAndRefresh={() => {
+            const { widgetId, widgetRev } = actionConfirm;
+            setActionConfirm(null);
+            void liveManagerRef.current?.refreshWidget(widgetId, widgetRev);
+          }}
+        />
+      )}
+
+      {/* Layer 180: M2b Widget Revision History & Rollback Modal */}
+      {historyModal && (
+        <WidgetHistoryModal
+          currentRev={historyModal.currentRev}
+          versions={historyModal.versions}
+          restoring={historyModal.restoring}
+          onRestore={(rev) => void handleRestoreWidgetVersion(rev)}
+          onClose={() => setHistoryModal(null)}
+        />
+      )}
+
+      {/* Layer 180: Secondary Widget Info Modal */}
+      {widgetInfoElement && (
+        <div
+          data-canvas-ui="true"
+          className="cd-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="控件信息"
+        >
+          <div className="cd-modal-card">
+            <h3 className="cd-modal-title">控件信息</h3>
+            <dl style={{ margin: 0, display: "grid", gap: 8, fontSize: 13 }}>
+              <div>
+                <strong>控件标识：</strong>
+                <code>{widgetInfoElement.id}</code>
+              </div>
+              <div>
+                <strong>当前修订：</strong>v{widgetInfoElement.widgetRev}
+              </div>
+              <div>
+                <strong>声明查询：</strong>
+                {widgetInfoElement.queries.join("、") || "无"}
+              </div>
+            </dl>
+            <div className="cd-actions">
+              <button
+                type="button"
+                className="cd-btn cd-btn--primary"
+                onClick={() => setWidgetInfoElement(null)}
+              >
+                关闭
               </button>
             </div>
           </div>

@@ -10,7 +10,11 @@ const { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager,
 const cwd = await mkdtemp(join(process.cwd(), "host-"));
 const sessions = new Map();
 const pending = new Map();
-const maxFrame = 256 * 1024;
+const maxFrame = 2 * 1024 * 1024;
+async function vision(id) {
+  const runtime = await ModelRuntime.create({ modelsPath: null, allowModelNetwork: false, refreshOnCreate: false });
+  return runtime.getModel("openai", id)?.input.includes("image") === true;
+}
 let sequence = 0;
 const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
 
@@ -32,13 +36,28 @@ function authority(params) {
 async function handle(method, params) {
   if (method === "ping") return { protocol: 2, sdk: "pi" };
   if (method === "model.test") return await runModel(ModelRuntime, params?.model, null, true);
-  if (method === "model.run") {
+  if (method === "canvas.vision.v1") return vision(params.model.model);
+  if (method === "model.run" || method === "canvas.run.v1") {
     const { session, revision, epoch, prompt, model } = params ?? {};
     const ref = { session, revision, epoch };
-    if (!prompt || !await authority(ref)) {
+    if (!prompt) {
       throw Object.assign(new Error("stale revision"), { code: -32001 });
     }
-    const text = await runModel(ModelRuntime, model, prompt, false);
+    const image = params.image;
+    if (method === "canvas.run.v1") {
+      if (typeof session !== "string" || !Number.isSafeInteger(revision) || revision < 1 ||
+          typeof epoch !== "string" || typeof prompt.system !== "string" || typeof prompt.input !== "string" ||
+          Buffer.byteLength(prompt.system) + Buffer.byteLength(prompt.input) > 65536 ||
+          Object.keys(params).some(k => !["session","revision","epoch","prompt","model","image"].includes(k)) ||
+          Object.keys(prompt).some(k => !["input","system"].includes(k))) throw new Error("invalid canvas request");
+      if (image !== undefined) {
+        if (typeof image !== "string" || !image.startsWith("iVBORw0KGgo") ||
+            Buffer.byteLength(image, "base64") > 1048576 || Buffer.from(image, "base64").toString("base64") !== image ||
+            !await vision(model.model)) throw new Error("invalid image");
+      }
+    } else if (image !== undefined) throw new Error("invalid attachment");
+    if (!await authority(ref)) throw Object.assign(new Error("stale revision"), { code: -32001 });
+    const text = await runModel(ModelRuntime, model, prompt, false, image);
     if (!await authority(ref)) throw Object.assign(new Error("stale revision"), { code: -32001 });
     return text;
   }
@@ -105,6 +124,7 @@ let queue = Promise.resolve();
 function dispatch(line) {
   const request = JSON.parse(line);
   const { id, method, params, result } = request;
+  if (method !== "canvas.run.v1" && Buffer.byteLength(line) > 262144) throw new Error("oversize frame");
   if (request.jsonrpc !== "2.0") throw new Error("invalid JSON-RPC version");
   if (!method) {
     const done = pending.get(id);
@@ -118,7 +138,7 @@ function dispatch(line) {
     try {
       send({ id, result: await handle(method, params) });
     } catch (error) {
-      send({ id, error: { code: error.code ?? -32000, message: method.startsWith("model.") ? safeModelError(error) : String(error.message) } });
+      send({ id, error: { code: error.code ?? -32000, message: (method.startsWith("model.") || method.startsWith("canvas.")) ? safeModelError(error) : String(error.message) } });
     }
   };
   if (method === "ping") void run();

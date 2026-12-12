@@ -73,7 +73,19 @@ var migrations = []migration{script(initial), script(workspace), script(work), m
 
 const Filename = "workspace.sqlite"
 
-type DB struct{ *sql.DB }
+type DB struct {
+	*sql.DB
+	changes chan struct{}
+}
+
+// Coalesce commits while the desktop is refreshing its projections.
+func (d *DB) Changed() {
+	select {
+	case d.changes <- struct{}{}:
+	default:
+	}
+}
+func (d *DB) Changes() <-chan struct{} { return d.changes }
 
 func databaseURI(path string) (string, error) {
 	dsn := "file::memory:"
@@ -111,7 +123,7 @@ func Open(ctx context.Context, path string) (*DB, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	out := &DB{db}
+	out := &DB{db, make(chan struct{}, 1)}
 	if err := out.migrate(ctx); err != nil {
 		return nil, errors.Join(err, db.Close())
 	}

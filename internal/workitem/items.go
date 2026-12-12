@@ -96,6 +96,32 @@ func (s *Service) Save(d Draft) (out Item, err error) {
 			err = errors.Join(err, e)
 		}
 	}()
+	out, err = save(tx, d)
+	if err != nil {
+		return
+	}
+	if err = tx.Commit(); err == nil {
+		s.db.Changed()
+	}
+	return
+}
+
+// Complete preserves all other fields and shares the business write and index update.
+// The caller owns the transaction so confirmation and its receipt commit together.
+func Complete(tx *sql.Tx, ref workspace.Ref) error {
+	item, err := read(tx.QueryRow(projection+" AND w.id=?", ref.ID))
+	if err != nil {
+		return err
+	}
+	if item.Ref != ref || item.Status == "done" || item.Status == "cancelled" {
+		return workspace.ErrConflict
+	}
+	item.Status = "done"
+	_, err = save(tx, item.Draft)
+	return err
+}
+
+func save(tx *sql.Tx, d Draft) (out Item, err error) {
 	if d.OwnerID != "" {
 		var valid bool
 		if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM entity WHERE id=? AND deleted=0)", d.OwnerID).Scan(&valid); err != nil {
@@ -159,5 +185,5 @@ WHERE id=? AND revision=? AND deleted=0 AND ?='work_item' RETURNING id`, d.Title
 	if _, err = tx.Exec(`INSERT INTO schedule(source_key,rule_id,subject_type,subject_id,revision,snapshot,slot,next_fire_at) SELECT * FROM work_slots WHERE subject_id=? AND snapshot<>?`, id, before); err != nil {
 		return
 	}
-	return out, tx.Commit()
+	return out, nil
 }

@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -57,7 +58,11 @@ func observation(tx *sql.Tx, subject string, x Snapshot) (string, error) {
 	return string(b), err
 }
 
-func (s *Service) persist(a *Execution, x Snapshot) (err error) {
+func (s *Service) persist(a *Execution, x Snapshot) error {
+	return s.persistWithClock(a, x, time.Now)
+}
+
+func (s *Service) persistWithClock(a *Execution, x Snapshot, clock func() time.Time) (err error) {
 	raw, err := json.Marshal(x)
 	if err != nil {
 		return err
@@ -67,7 +72,8 @@ func (s *Service) persist(a *Execution, x Snapshot) (err error) {
 		return err
 	}
 	defer store.ReportRollback(tx, &err)
-	now := time.Now().UTC()
+	now := clock().UTC()
+	wallStamp := now.Format(time.RFC3339Nano)
 	cursor := ""
 	if slices.Contains(s.meta.Capabilities, EmitEvents) {
 		snap := events.Snapshot{ProviderID: s.meta.ProviderID, SourceType: "execution", Account: a.Target.Workspace, ID: a.IssueID, Observed: now, Authorized: true, WorkItemID: a.Request.Ref.ID}
@@ -76,13 +82,26 @@ func (s *Service) persist(a *Execution, x Snapshot) (err error) {
 		if err != nil {
 			return err
 		}
+		// last_sync keeps the raw clock tick even across three or more writes.
+		// Only advance the logical cursor for this execution on that exact tick.
+		// A clock rollback must reach AcceptTx unchanged.
+		var previous int64
+		err = tx.QueryRow(`SELECT c.observed FROM event_cursor c
+ JOIN external_execution e ON e.cursor_id=c.subject_id
+ WHERE c.subject_id=? AND c.authorized=1 AND e.operation_id=? AND e.last_sync=?`,
+			cursor, a.OperationID, wallStamp).Scan(&previous)
+		if err == nil {
+			snap.Observed = time.Unix(0, previous).UTC().Add(time.Nanosecond)
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
 		if err = events.AcceptTx(tx, snap); err != nil {
 			return err
 		}
 	}
 	var stamp string
 	err = tx.QueryRow(`UPDATE external_execution SET snapshot=?,last_sync=?,sync_error='',cursor_id=?
- WHERE operation_id=? AND external_provider=? AND item=? AND phase='linked' RETURNING last_sync`, string(raw), now.Format(time.RFC3339Nano), cursor, a.OperationID, s.meta.ProviderID, a.Request.Ref.ID).Scan(&stamp)
+ WHERE operation_id=? AND external_provider=? AND item=? AND phase='linked' RETURNING last_sync`, string(raw), wallStamp, cursor, a.OperationID, s.meta.ProviderID, a.Request.Ref.ID).Scan(&stamp)
 	if err != nil {
 		return err
 	}

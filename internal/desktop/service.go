@@ -110,14 +110,16 @@ func New(ctx context.Context, root, sidecar, version string, quit func(), ready 
 		s.status.SQLiteHealthy = false
 	}
 	local := workspace.New(ctx, s.db)
-	agent, err := workspace.NewAgent(local, root, func() *pi.Bridge {
+	bridgeForRun := func() *pi.Bridge {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if s.closed || s.installing {
 			return nil
 		}
 		return s.bridge
-	})
+	}
+	canvas.Attach(boards, root, bridgeForRun)
+	agent, err := workspace.NewAgent(local, root, bridgeForRun)
 	if err != nil {
 		s.status.StorageError = err.Error()
 		s.status.SQLiteHealthy = false

@@ -64,7 +64,10 @@ func (s *Service) transaction(run func(*sql.Tx) error) (err error) {
 	if err := run(tx); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err = tx.Commit(); err == nil {
+		s.db.Changed()
+	}
+	return err
 }
 
 func table(kind string) (string, error) {

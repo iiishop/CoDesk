@@ -5,6 +5,46 @@
 // @ts-ignore: Unused imports
 import * as workspace$0 from "../workspace/models.js";
 
+export interface Acceptance {
+    "opId": string;
+    "canvasId": string;
+    "baseRevision": number;
+    "hostEpoch": string;
+    "items": Retention[] | null;
+}
+
+export interface Action {
+    "subscriptionId": string;
+    "epoch": string;
+    "actionId": string;
+    "targetRef": workspace$0.Ref;
+    "expectedRevision": number;
+    "requestId": string;
+    "params": Params;
+}
+
+export interface Anchor {
+    "frameId": string;
+    "ref": workspace$0.Ref;
+    "elementKey": string;
+    "region": Box;
+}
+
+export interface Answer {
+    "elements": Element[] | null;
+    "tree": string;
+}
+
+export interface AskRequest {
+    "ticketId": string;
+    "mode": string;
+    "keys": string[] | null;
+    "confirmed": boolean;
+    "questionDigest": string;
+    "cropDigest": string;
+    "supplement"?: string;
+}
+
 export interface Asset {
     "hash": string;
     "mime": string;
@@ -27,6 +67,12 @@ export interface Box {
     "h": number;
 }
 
+export interface Camera {
+    "x": number;
+    "y": number;
+    "zoom": number;
+}
+
 export interface Command {
     "opId": string;
     "canvasId": string;
@@ -37,6 +83,12 @@ export interface Command {
     "remove"?: string[] | null;
 }
 
+export interface Difference {
+    "ticket": string;
+    "before": Row;
+    "after": string;
+}
+
 export interface Edge {
     "from": End;
     "to": End;
@@ -44,6 +96,8 @@ export interface Edge {
 }
 
 export interface Element {
+    "anchor"?: Anchor | null;
+    "widgetRev"?: number;
     "id": string;
     "kind": string;
     "bounds": Box;
@@ -93,6 +147,21 @@ export interface Hit {
     "textRange"?: TextRange | null;
 }
 
+export interface Params {
+    "status": string;
+}
+
+export interface Placement {
+    "opId": string;
+    "canvasId": string;
+    "baseRevision": number;
+    "widgetId": string;
+    "bounds": Box;
+    "tree": string;
+    "restoreRev": number;
+    "confirmed": boolean;
+}
+
 export interface Point {
     "x": number;
     "y": number;
@@ -106,10 +175,78 @@ export interface Port {
     "direction": string;
 }
 
+export interface Preview {
+    "hostEpoch": string;
+    "question": string;
+    "questionDigest": string;
+    "cropDigest": string;
+    "ticket": string;
+    "state": string;
+    "message": string;
+    "model": string;
+    "provider": string;
+    "baseUrl": string;
+    "vision": boolean;
+    "candidates": Hit[] | null;
+    "paths": (Point[] | null)[] | null;
+    "crop": Box;
+    "png": string;
+}
+
+export interface Retention {
+    "ticketId": string;
+    "keepProposalIds": string[] | null;
+}
+
+export interface Row {
+    "ref": workspace$0.Ref;
+    "title": string;
+    "status": string;
+}
+
+export interface Selection {
+    "version": string;
+    "workspace": string;
+    "canvasId": string;
+    "epoch": string;
+    "baseRevision": number;
+    "frameId": string;
+    "requestId": string;
+    "intent": string;
+    "question": string;
+    "camera": Camera;
+    "path": Point[] | null;
+    "width": number;
+    "closed": boolean;
+    "masks": Box[] | null;
+}
+
+export interface Snapshot {
+    "canvasId": string;
+    "elementId": string;
+    "subscriptionId": string;
+    "epoch": string;
+    "seq": number;
+    "dataRev": number;
+    "rows": Row[] | null;
+    "order"?: string[] | null;
+    "revoked": boolean;
+}
+
 export interface Stroke {
     "width": number;
     "algorithm": string;
     "points": Point[] | null;
+}
+
+export interface Subscription {
+    "workspace": string;
+    "canvasId": string;
+    "epoch": string;
+    "widgetId": string;
+    "widgetRev": number;
+    "queryId": string;
+    "requestId": string;
 }
 
 export interface Summary {
@@ -121,4 +258,9 @@ export interface Summary {
 export interface TextRange {
     "start": number;
     "end": number;
+}
+
+export interface WidgetVersion {
+    "widgetRev": number;
+    "tree": string;
 }

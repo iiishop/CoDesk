@@ -20,6 +20,9 @@ func (b Box) contains(r Box) bool {
 }
 
 func validate(tx *sql.Tx, action string, old, e Element) error {
+	if (e.Kind == "widget") != (e.WidgetRev > 0) || e.WidgetRev < 0 {
+		return invalid
+	}
 	if !key.MatchString(e.ID) || e.Hidden || e.Missing || e.Stale || old.ID != "" && old.Kind != e.Kind || e.Z < -1000000 || e.Z > 1000000 {
 		return invalid
 	}
@@ -69,7 +72,7 @@ func validate(tx *sql.Tx, action string, old, e Element) error {
 		if e.Hash == "" {
 			return invalid
 		}
-	case "note", "text":
+	case "widget", "note", "text":
 	case "shape":
 		if e.Version != 1 {
 			return invalid

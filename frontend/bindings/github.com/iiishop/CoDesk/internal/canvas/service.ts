@@ -9,8 +9,36 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 // @ts-ignore: Unused imports
 import * as $models from "./models.js";
 
+/**
+ * Receipt lookup precedes ephemeral authorization so even a lost response
+ * followed by a restart can be retried without replaying the edit.
+ */
+export function Accept(a: $models.Acceptance): $CancellablePromise<number> {
+    return $Call.ByID(3916614543, a);
+}
+
+export function Activate(board: string): $CancellablePromise<string> {
+    return $Call.ByID(1929702326, board);
+}
+
 export function Apply(c: $models.Command): $CancellablePromise<number> {
     return $Call.ByID(3788860333, c);
+}
+
+export function Ask(r: $models.AskRequest): $CancellablePromise<$models.Answer> {
+    return $Call.ByID(1380826260, r);
+}
+
+export function ConfirmAction(ticket: string, confirmed: boolean): $CancellablePromise<void> {
+    return $Call.ByID(4083610983, ticket, confirmed);
+}
+
+export function Design(): $CancellablePromise<string> {
+    return $Call.ByID(2534902169);
+}
+
+export function Discard(ticket: string): $CancellablePromise<void> {
+    return $Call.ByID(488127831, ticket);
 }
 
 export function Get(id: string): $CancellablePromise<$models.Board> {
@@ -21,8 +49,32 @@ export function List(): $CancellablePromise<$models.Summary[] | null> {
     return $Call.ByID(3018491187);
 }
 
+export function PlaceWidget(p: $models.Placement): $CancellablePromise<number> {
+    return $Call.ByID(3829086862, p);
+}
+
+export function Prepare(q: $models.Selection): $CancellablePromise<$models.Preview> {
+    return $Call.ByID(1020035454, q);
+}
+
+export function ProposeAction(a: $models.Action): $CancellablePromise<$models.Difference> {
+    return $Call.ByID(1485292877, a);
+}
+
 export function ReadImage(canvasID: string, elementID: string, original: boolean): $CancellablePromise<string> {
     return $Call.ByID(1260095844, canvasID, elementID, original);
+}
+
+export function Snapshot(id: string, epoch: string): $CancellablePromise<$models.Snapshot> {
+    return $Call.ByID(2734556443, id, epoch);
+}
+
+export function Subscribe(q: $models.Subscription): $CancellablePromise<$models.Snapshot> {
+    return $Call.ByID(3508648709, q);
+}
+
+export function Unsubscribe(id: string): $CancellablePromise<void> {
+    return $Call.ByID(625927548, id);
 }
 
 /**
@@ -30,4 +82,12 @@ export function ReadImage(canvasID: string, elementID: string, original: boolean
  */
 export function Upload(id: string, offset: number, total: number, data: string): $CancellablePromise<$models.Asset> {
     return $Call.ByID(91099582, id, offset, total, data);
+}
+
+export function ValidateWidget(tree: string): $CancellablePromise<void> {
+    return $Call.ByID(1520357541, tree);
+}
+
+export function WidgetHistory(board: string, id: string): $CancellablePromise<$models.WidgetVersion[] | null> {
+    return $Call.ByID(1313310277, board, id);
 }

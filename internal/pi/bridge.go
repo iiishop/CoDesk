@@ -19,6 +19,7 @@ import (
 var ErrStaleRevision = errors.New("stale revision")
 
 type reference struct {
+	Image    string       `json:"image,omitempty"`
 	Session  string       `json:"session"`
 	Revision int64        `json:"revision"`
 	Epoch    string       `json:"epoch"`
@@ -182,7 +183,7 @@ func (b *Bridge) send(ctx context.Context, message frame, beforeWrite func()) er
 	if err != nil {
 		return err
 	}
-	if len(data) > maxFrame {
+	if len(data) > maxFrame && (message.Method != "canvas.run.v1" || len(data) > 2<<20) {
 		return errors.New("Pi sidecar request exceeds the frame limit")
 	}
 	_, err = b.input.Write(append(data, '\n'))

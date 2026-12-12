@@ -23,11 +23,11 @@ class DocumentPolicy(unittest.TestCase):
 
             git("init", "-q")
             add(".gitignore", "node_modules/\ndist/\n")
-            for name in ("README.md", "AGENTS.md", "frontend/node_modules/x/README.md", "dist/build.md"):
+            for name in ("README.md", "AGENTS.md", "DESIGN.md", "frontend/node_modules/x/README.md", "dist/build.md"):
                 add(name)
             git("add", ".")
             self.assertEqual(check().returncode, 0)
-            bad = ["dist/tracked.md", "QA.md", "nested/review notes.MD", "docs/evidence/log.zip"]
+            bad = ["dist/tracked.md", "QA.md", "nested/DESIGN.md", "nested/review notes.MD", "docs/evidence/log.zip"]
             for name in bad:
                 add(name)
             git("add", "-f", *bad[:2])

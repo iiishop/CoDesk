@@ -1,5 +1,5 @@
 // Use the Pi SDK's model adapter for a bounded, tool-free turn.
-export async function runModel(ModelRuntime, config, prompt, test) {
+export async function runModel(ModelRuntime, config, prompt, test, image) {
   if (!config || typeof config.apiKey !== "string" || typeof config.model !== "string") {
     throw new Error("invalid model configuration");
   }
@@ -20,7 +20,7 @@ export async function runModel(ModelRuntime, config, prompt, test) {
   runtime.registerProvider(provider, {
     api: "openai-completions", baseUrl: config.baseUrl,
     models: [{
-      id: config.model, name: config.model, input: ["text"],
+      id: config.model, name: config.model, input: image ? ["text", "image"] : ["text"],
       reasoning: false, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       contextWindow: 32768, maxTokens: 4096,
       compat: { supportsDeveloperRole: false, maxTokensField: "max_tokens", supportsStore: false },
@@ -30,7 +30,9 @@ export async function runModel(ModelRuntime, config, prompt, test) {
   if (!model) throw new Error("model configuration could not be loaded");
   const message = await runtime.completeSimple(model, {
     systemPrompt: test ? "This is a connection check. Reply with OK." : prompt.system,
-    messages: [{ role: "user", content: test ? "OK?" : prompt.input, timestamp: Date.now() }],
+    messages: [{ role: "user", content: test ? "OK?" : image ? [
+      { type: "text", text: prompt.input }, { type: "image", data: image, mimeType: "image/png" },
+    ] : prompt.input, timestamp: Date.now() }],
   }, {
     apiKey: config.apiKey, signal, fetch: restrictedFetch,
     maxTokens: test ? 16 : 4096, cacheRetention: "none",

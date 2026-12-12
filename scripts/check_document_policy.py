@@ -3,7 +3,7 @@ import os
 import subprocess
 import sys
 
-ALLOWED = {"README.md", "AGENTS.md"}
+ALLOWED = {"README.md", "AGENTS.md", "DESIGN.md"}
 
 
 def main():

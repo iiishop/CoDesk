@@ -16,6 +16,7 @@ import (
 )
 
 type Service struct {
+	liveState
 	db       *store.DB
 	root     string
 	ctx      context.Context
@@ -122,10 +123,17 @@ func (s *Service) Get(id string) (b Board, err error) {
 var key = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
 
 func (s *Service) Apply(c Command) (revision int64, err error) {
+	return s.apply(c, nil, nil)
+}
+
+func (s *Service) apply(c Command, identity any, guard func(*sql.Tx, *Command) error) (revision int64, err error) {
 	if !key.MatchString(c.CanvasID) || !key.MatchString(c.OpID) || c.BaseRevision < 0 || len(c.Put)+len(c.Remove) > 5000 {
 		return 0, invalid
 	}
-	payload, err := json.Marshal(c)
+	if identity == nil {
+		identity = c
+	}
+	payload, err := json.Marshal(identity)
 	if err != nil || len(payload) > 16<<20 {
 		return 0, invalid
 	}
@@ -142,6 +150,29 @@ func (s *Service) Apply(c Command) (revision int64, err error) {
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
+		if guard != nil {
+			if err = guard(tx, &c); err != nil {
+				return err
+			}
+		} else {
+			for _, e := range c.Put {
+				// The client can move existing annotations and widgets. Only
+				// Accept and PlaceWidget may introduce their protected metadata.
+				if e.Anchor != nil || strings.HasPrefix(e.ID, proposalPrefix) || e.Kind == "widget" {
+					var data []byte
+					if err = tx.QueryRow("SELECT body FROM canvas_element WHERE canvas_id=? AND id=?", c.CanvasID, e.ID).Scan(&data); err != nil {
+						return err
+					}
+					var before Element
+					if err = json.Unmarshal(data, &before); err != nil {
+						return err
+					}
+					if before.WidgetRev != e.WidgetRev || e.Anchor != nil && (before.Anchor == nil || *e.Anchor != *before.Anchor) {
+						return invalid
+					}
+				}
+			}
+		}
 		revision = c.BaseRevision + 1
 		if err = mutate(tx, c); err != nil {
 			return err
@@ -152,6 +183,7 @@ func (s *Service) Apply(c Command) (revision int64, err error) {
 	if err != nil {
 		return 0, err
 	}
+	s.db.Changed()
 	return revision, nil
 }
 

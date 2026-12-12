@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/iiishop/CoDesk/internal/canvas"
 	"github.com/iiishop/CoDesk/internal/desktop"
 	"github.com/iiishop/CoDesk/internal/update"
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -23,6 +24,9 @@ var assets embed.FS
 
 //go:embed VERSION
 var versionFile string
+
+//go:embed DESIGN.md
+var design string
 
 func main() {
 	if err := run(); err != nil {
@@ -134,6 +138,7 @@ func run() error {
 	}
 	host.Configure(&options, smoke)
 	app = application.New(options)
+	canvas.Connect(boards, design, func(v canvas.Snapshot) { app.Event.Emit("codesk:widget", v) })
 	window := app.Window.NewWithOptions(application.WebviewWindowOptions{Title: "CoDesk", Width: 1000, Height: 680, URL: "/"})
 	host.Attach(app, window, smoke)
 	start(smoke)

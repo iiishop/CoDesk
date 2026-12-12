@@ -1,33 +1,75 @@
+import { Events } from "@wailsio/runtime";
 import type {
+  Acceptance,
+  Action,
+  Answer,
+  AskRequest,
   Asset,
   Board,
   Command,
+  Difference,
   Element as CanvasElement,
+  Placement,
+  Preview,
+  Selection,
+  Snapshot,
+  Subscription,
   Summary,
+  WidgetVersion,
 } from "../../bindings/github.com/iiishop/CoDesk/internal/canvas/models";
 import {
+  Accept,
+  Activate,
   Apply,
+  Ask,
+  ConfirmAction,
+  Design,
+  Discard,
   Get,
   List,
+  PlaceWidget,
+  Prepare,
+  ProposeAction,
   ReadImage,
+  Snapshot as SnapshotCall,
+  Subscribe,
+  Unsubscribe,
   Upload,
+  ValidateWidget,
+  WidgetHistory,
 } from "../../bindings/github.com/iiishop/CoDesk/internal/canvas/service";
 
 export type {
+  Acceptance,
+  Action,
+  Anchor,
+  Answer,
+  AskRequest,
   Asset,
   Board,
   Box,
+  Camera,
   Command,
+  Difference,
   Edge,
   Element as CanvasElement,
   End,
   Frame,
   Hit,
+  Params,
+  Placement,
   Point,
   Port,
+  Preview,
+  Retention,
+  Row,
+  Selection,
+  Snapshot,
   Stroke,
+  Subscription,
   Summary,
   TextRange,
+  WidgetVersion,
 } from "../../bindings/github.com/iiishop/CoDesk/internal/canvas/models";
 
 export const CANVAS_MAX_IMAGE_BYTES = 32 * 1024 * 1024;
@@ -51,6 +93,25 @@ export interface CanvasClient {
     elementId: string,
     original: boolean,
   ): Promise<string>;
+  // M2b: session, selection, annotation, widget, live subscription & action
+  activate(board: string): Promise<string>;
+  prepare(q: Selection): Promise<Preview>;
+  ask(request: AskRequest): Promise<Answer>;
+  accept(acceptance: Acceptance): Promise<number>;
+  discard(ticket: string): Promise<void>;
+  design(): Promise<string>;
+  validateWidget(tree: string): Promise<void>;
+  placeWidget(p: Placement): Promise<number>;
+  widgetHistory(board: string, id: string): Promise<WidgetVersion[]>;
+  subscribe(q: Subscription): Promise<Snapshot>;
+  snapshot(id: string, epoch: string): Promise<Snapshot>;
+  unsubscribe(id: string): Promise<void>;
+  proposeAction(a: Action): Promise<Difference>;
+  confirmAction(ticket: string, confirmed: boolean): Promise<void>;
+  onWidgetEvent(
+    handler: (snapshot: Snapshot) => void,
+    onError?: (err: unknown) => void,
+  ): () => void;
 }
 
 function normalizeBoard(board: Board): Board {
@@ -58,6 +119,82 @@ function normalizeBoard(board: Board): Board {
     ...board,
     elements: board.elements ?? [],
   };
+}
+
+function normalizePreview(p: Preview): Preview {
+  return {
+    ...p,
+    candidates: p.candidates ?? [],
+    paths: p.paths ?? [],
+  };
+}
+
+function normalizeAnswer(a: Answer): Answer {
+  return {
+    ...a,
+    elements: a.elements ?? [],
+  };
+}
+
+function normalizeSnapshot(s: Snapshot): Snapshot {
+  return {
+    ...s,
+    rows: s.rows ?? [],
+    ...(s.order !== undefined ? { order: s.order ?? [] } : {}),
+  };
+}
+
+function extractWidgetEventPayload(data: unknown): Snapshot | null {
+  const raw = Array.isArray(data) ? data[0] : data;
+  if (!raw || typeof raw !== "object") return null;
+  const s = raw as Partial<Snapshot>;
+  if (typeof s.subscriptionId !== "string" || typeof s.epoch !== "string") {
+    return null;
+  }
+  return normalizeSnapshot({
+    canvasId: typeof s.canvasId === "string" ? s.canvasId : "",
+    elementId: typeof s.elementId === "string" ? s.elementId : "",
+    subscriptionId: s.subscriptionId,
+    epoch: s.epoch,
+    seq: typeof s.seq === "number" ? s.seq : 0,
+    dataRev: typeof s.dataRev === "number" ? s.dataRev : 0,
+    rows: Array.isArray(s.rows) ? s.rows : [],
+    ...(s.order !== undefined ? { order: Array.isArray(s.order) ? s.order : [] } : {}),
+    revoked: Boolean(s.revoked),
+  });
+}
+
+const KNOWN_SAFE_ERROR_CODES = new Set([
+  "invalid_canvas_input",
+  "revision_conflict",
+  "operation_id_reused",
+  "canvas_not_found",
+  "canvas_image_missing",
+  "canvas_history_missing",
+  "object_not_found",
+  "permission_denied",
+  "unsubscribe_io_fail",
+]);
+
+/**
+ * Formats an error for structured diagnostics while strictly stripping any
+ * potentially sensitive payloads: Data URLs, standalone base64 blobs,
+ * unprefixed random Go tickets, and file paths.
+ */
+export function sanitizeDiagnosticError(err: unknown): string {
+  const raw = (err instanceof Error ? err.message : String(err)).trim();
+  if (!raw) return "unknown_error";
+  if (KNOWN_SAFE_ERROR_CODES.has(raw)) return raw;
+  for (const code of KNOWN_SAFE_ERROR_CODES) {
+    if (raw.startsWith(`${code}:`) || raw.startsWith(`${code} `)) {
+      return code;
+    }
+  }
+  return raw
+    .replace(/data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]+/g, "[redacted]")
+    .replace(/(?:file:\/\/|\/(?:home|Users|tmp|var|etc)\/)\S+/g, "[redacted-path]")
+    .replace(/\b[A-Za-z0-9+/=_-]{20,}\b/g, "[redacted-token]")
+    .slice(0, 120);
 }
 
 export const wailsCanvasClient: CanvasClient = {
@@ -84,6 +221,75 @@ export const wailsCanvasClient: CanvasClient = {
     original: boolean,
   ): Promise<string> {
     return await ReadImage(canvasId, elementId, original);
+  },
+  async activate(board: string): Promise<string> {
+    return await Activate(board);
+  },
+  async prepare(q: Selection): Promise<Preview> {
+    return normalizePreview(await Prepare(q));
+  },
+  async ask(request: AskRequest): Promise<Answer> {
+    return normalizeAnswer(await Ask(request));
+  },
+  async accept(acceptance: Acceptance): Promise<number> {
+    return await Accept(acceptance);
+  },
+  async discard(ticket: string): Promise<void> {
+    await Discard(ticket);
+  },
+  async design(): Promise<string> {
+    return await Design();
+  },
+  async validateWidget(tree: string): Promise<void> {
+    await ValidateWidget(tree);
+  },
+  async placeWidget(p: Placement): Promise<number> {
+    return await PlaceWidget(p);
+  },
+  async widgetHistory(board: string, id: string): Promise<WidgetVersion[]> {
+    return (await WidgetHistory(board, id)) ?? [];
+  },
+  async subscribe(q: Subscription): Promise<Snapshot> {
+    return normalizeSnapshot(await Subscribe(q));
+  },
+  async snapshot(id: string, epoch: string): Promise<Snapshot> {
+    return normalizeSnapshot(await SnapshotCall(id, epoch));
+  },
+  async unsubscribe(id: string): Promise<void> {
+    await Unsubscribe(id);
+  },
+  async proposeAction(a: Action): Promise<Difference> {
+    return await ProposeAction(a);
+  },
+  async confirmAction(ticket: string, confirmed: boolean): Promise<void> {
+    await ConfirmAction(ticket, confirmed);
+  },
+  onWidgetEvent(
+    handler: (snapshot: Snapshot) => void,
+    onError?: (err: unknown) => void,
+  ): () => void {
+    const report = (err: unknown) => {
+      if (onError) onError(err);
+      else console.error("[CoDesk] widget event error:", err);
+    };
+    let off: (() => void) | null = null;
+    try {
+      off = Events.On("codesk:widget", (ev) => {
+        const snap = extractWidgetEventPayload(ev?.data);
+        if (snap) handler(snap);
+      });
+    } catch (err) {
+      report(err);
+    }
+    return () => {
+      if (off) {
+        try {
+          off();
+        } catch (err) {
+          report(err);
+        }
+      }
+    };
   },
 };
 
@@ -114,6 +320,15 @@ export function sanitizeElementForApply(e: CanvasElement): CanvasElement {
     z: Math.round(e.z),
   };
   if (e.parentId) clean.parentId = e.parentId;
+  if (e.widgetRev) clean.widgetRev = e.widgetRev;
+  if (e.anchor) {
+    clean.anchor = {
+      frameId: e.anchor.frameId,
+      ref: { ...e.anchor.ref },
+      elementKey: e.anchor.elementKey,
+      region: { ...e.anchor.region },
+    };
+  }
   if (e.label) clean.label = e.label;
   if (e.token) clean.token = e.token;
   if (e.stencilId) clean.stencilId = e.stencilId;
