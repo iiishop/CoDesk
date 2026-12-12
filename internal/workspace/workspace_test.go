@@ -467,3 +467,29 @@ func TestCommitmentDirectionsExcludeTentativeFromOverdue(t *testing.T) {
 		t.Fatal("fulfilled commitment without completion evidence")
 	}
 }
+
+func TestChinesePairRefresh(t *testing.T) {
+	s := testWorkspace(t)
+	d, err := s.SaveDocument(DocumentDraft{Title: "员工入职", Markdown: "延期风险"})
+	must(t, err)
+	check := func(q string, want int) {
+		t.Helper()
+		var n int
+		must(t, s.db.QueryRow("SELECT count(*) FROM business_pair WHERE business_pair MATCH ?", q).Scan(&n))
+		hits, err := s.Search(q)
+		must(t, err)
+		if n != want || len(hits) != want {
+			t.Fatal(q, n, hits)
+		}
+	}
+	check("入职", 1)
+	check("风险", 1)
+	check("职延", 0)
+	d.Markdown = "新内容"
+	_, err = s.SaveDocument(d.DocumentDraft)
+	must(t, err)
+	check("风险", 0)
+	must(t, s.RebuildSearch())
+	check("入职", 1)
+	check("风险", 0)
+}

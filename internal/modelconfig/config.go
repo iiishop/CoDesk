@@ -22,9 +22,10 @@ type Store struct {
 const configKey = "m1.model"
 
 type Options struct {
-	Provider string `json:"provider"`
-	BaseURL  string `json:"baseUrl"`
-	Model    string `json:"model"`
+	Provider       string `json:"provider"`
+	BaseURL        string `json:"baseUrl"`
+	Model          string `json:"model"`
+	SupportsVision *bool  `json:"supportsVision,omitempty"`
 }
 
 type storedConfig struct {
@@ -116,7 +117,7 @@ func (s Store) Resolve(ctx context.Context, options Options, key string) (pi.Mod
 	if key == "" || len(key) > 4096 || strings.IndexFunc(key, func(r rune) bool { return r < 33 || r > 126 }) >= 0 {
 		return pi.ModelConfig{}, errors.New("enter a valid API key")
 	}
-	return pi.ModelConfig{BaseURL: options.BaseURL, Model: options.Model, APIKey: key}, nil
+	return pi.ModelConfig{BaseURL: options.BaseURL, Model: options.Model, APIKey: key, SupportsVision: options.SupportsVision}, nil
 }
 
 func (s Store) Prepare(ctx context.Context, options Options, key string, clearKey bool) (Options, bool, string, error) {

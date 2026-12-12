@@ -80,10 +80,10 @@ func (s *Service) Prepare(q Selection) (Preview, error) {
 	default:
 		v.State = "ready"
 		if v.PNG != "" {
-			if opts.Provider == "openai" && opts.BaseURL == "https://api.openai.com/v1" {
+			if opts.SupportsVision != nil || opts.Provider == "openai" && opts.BaseURL == "https://api.openai.com/v1" {
 				ctx, cancel := context.WithTimeout(s.ctx, 3*time.Second)
 				defer cancel()
-				v.Vision, err = b.Vision(ctx, opts.Model)
+				v.Vision, err = b.Vision(ctx, opts.Model, opts.SupportsVision)
 				if err != nil {
 					v.Vision = false
 				}
@@ -161,7 +161,7 @@ func (r AskRequest) release(v Preview) (string, error) {
 		}
 		return "", nil
 	case "image":
-		if !v.Vision || v.PNG == "" || v.CropDigest != digest([]byte(v.PNG)) || r.Supplement != "" || v.Provider != "openai" || v.BaseURL != "https://api.openai.com/v1" {
+		if !v.Vision || v.PNG == "" || v.CropDigest != digest([]byte(v.PNG)) || r.Supplement != "" {
 			return "", invalid
 		}
 		return strings.TrimPrefix(v.PNG, "data:image/png;base64,"), nil
@@ -230,7 +230,7 @@ func (s *Service) Ask(r AskRequest) (Answer, error) {
 			return Answer{}, invalid
 		}
 		probe, cancelProbe := context.WithTimeout(ctx, 3*time.Second)
-		vision, probeErr := b.Vision(probe, model.Model)
+		vision, probeErr := b.Vision(probe, model.Model, model.SupportsVision)
 		cancelProbe()
 		if probeErr != nil || !vision {
 			return Answer{}, invalid

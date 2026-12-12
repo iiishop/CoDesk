@@ -13,6 +13,25 @@ import {
 import { errorMessage, type WorkspaceClient } from "../services/workspaceClient";
 
 type PresetId = "deepseek" | "openai" | "compatible";
+type VisionMode = "auto" | "enabled" | "disabled";
+
+const VISION_OPTIONS: readonly { id: VisionMode; label: string }[] = [
+  { id: "auto", label: "自动识别" },
+  { id: "enabled", label: "显式启用" },
+  { id: "disabled", label: "强制禁用" },
+];
+
+function detectVisionMode(supportsVision?: boolean | null): VisionMode {
+  if (supportsVision === true) return "enabled";
+  if (supportsVision === false) return "disabled";
+  return "auto";
+}
+
+function visionModeToPayload(mode: VisionMode): boolean | undefined {
+  if (mode === "enabled") return true;
+  if (mode === "disabled") return false;
+  return undefined;
+}
 
 interface ModelSettingsIslandProps {
   status: Status;
@@ -112,6 +131,12 @@ export function mapModelError(raw: string, modelName: string): string {
   ) {
     return "连接模型接口超时，请检查网络连接或代理配置；本地功能不受影响。";
   }
+  if (lower.includes("re-enter the api key")) {
+    return "切换服务商或接口地址时，请重新输入 API Key。";
+  }
+  if (lower.includes("enter a valid api key")) {
+    return "请输入有效的 API Key。";
+  }
   if (
     lower.includes("sidecar") ||
     lower.includes("pi sidecar") ||
@@ -141,6 +166,9 @@ export function ModelSettingsIsland({
     modelStatus?.baseUrl || PRESETS.deepseek.baseUrl,
   );
   const [model, setModel] = useState(modelStatus?.model || "");
+  const [visionMode, setVisionMode] = useState<VisionMode>(() =>
+    detectVisionMode(modelStatus?.supportsVision),
+  );
   const [apiKey, setApiKey] = useState("");
   const [showKey, setShowKey] = useState(false);
 
@@ -171,7 +199,8 @@ export function ModelSettingsIsland({
   const isDirty = Boolean(
     apiKey.trim() ||
       baseUrl.trim() !== (modelStatus?.baseUrl || PRESETS.deepseek.baseUrl) ||
-      model.trim() !== (modelStatus?.model || ""),
+      model.trim() !== (modelStatus?.model || "") ||
+      visionMode !== detectVisionMode(modelStatus?.supportsVision),
   );
 
   const syncedOnceRef = useRef(false);
@@ -182,6 +211,7 @@ export function ModelSettingsIsland({
     setPreset(p);
     setBaseUrl(modelStatus.baseUrl || PRESETS[p].baseUrl);
     setModel(modelStatus.model || "");
+    setVisionMode(detectVisionMode(modelStatus.supportsVision));
   }, [modelStatus]);
 
   const triggerShake = (field: string) => {
@@ -200,13 +230,17 @@ export function ModelSettingsIsland({
     }
   };
 
-  const buildPayload = (clearKey = false): ModelSettings => ({
-    provider: PRESETS[preset].provider,
-    baseUrl: baseUrl.trim(),
-    model: model.trim(),
-    apiKey: clearKey ? "" : apiKey.trim(),
-    clearKey,
-  });
+  const buildPayload = (clearKey = false): ModelSettings => {
+    const supportsVision = visionModeToPayload(visionMode);
+    return {
+      provider: PRESETS[preset].provider,
+      baseUrl: baseUrl.trim(),
+      model: model.trim(),
+      ...(supportsVision !== undefined ? { supportsVision } : {}),
+      apiKey: clearKey ? "" : apiKey.trim(),
+      clearKey,
+    };
+  };
 
   const validateForm = (requireKey: boolean): boolean => {
     let ok = true;
@@ -284,7 +318,7 @@ export function ModelSettingsIsland({
         setTestBtnDone(false);
       }, 1500);
       // Also persist if user entered a new key or modified config
-      if (apiKey.trim() || !modelStatus?.hasKey) {
+      if (isDirty || !modelStatus?.hasKey) {
         const saved = await workspace.setModelConfig(buildPayload(false));
         onModelStatusChange(saved);
         setApiKey("");
@@ -378,6 +412,23 @@ export function ModelSettingsIsland({
       },
     ];
   }, [testPhase, testLatencyMs, status.node.state]);
+
+  const visionHint = useMemo(() => {
+    const normalizedBase = baseUrl.trim().replace(/\/+$/, "");
+    const isOfficialOpenAI =
+      PRESETS[preset].provider === "openai" &&
+      normalizedBase === "https://api.openai.com/v1";
+    if (visionMode === "enabled") {
+      return "显式启用：允许当前模型处理图片（适用于 deepseek-flash 等兼容视觉模型）。仅切换识图时留空 API Key 将保留原密钥，每次发送图片仍需单独确认。";
+    }
+    if (visionMode === "disabled") {
+      return "强制禁用：禁止向当前模型发送图片，即使属于已知视觉模型目录。仅切换识图时留空 API Key 将保留原密钥。";
+    }
+    if (isOfficialOpenAI) {
+      return "自动识别：按 OpenAI 已知视觉模型目录自动判断；非目录内模型请切换为「显式启用」。仅切换识图时留空 API Key 将保留原密钥，每次发送图片仍需单独确认。";
+    }
+    return "自动识别：兼容接口默认不假定支持识图；如需为 deepseek-flash 等视觉模型开启识图，请切换为「显式启用」。仅切换识图时留空 API Key 将保留原密钥，每次发送图片仍需单独确认。";
+  }, [preset, baseUrl, visionMode]);
 
   return (
     <section
@@ -510,6 +561,32 @@ export function ModelSettingsIsland({
         )}
         <p className="cd-hint">
           密钥仅保存在本机安全凭据存储中，不写入工作区文档、Git 仓库或日志。
+        </p>
+      </div>
+
+      <div className="cd-field">
+        <span id="model-vision-label" className="cd-kv-label">
+          支持识图（Vision）
+        </span>
+        <div
+          className="cd-segmented"
+          role="group"
+          aria-labelledby="model-vision-label"
+        >
+          {VISION_OPTIONS.map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              aria-pressed={visionMode === opt.id}
+              className="cd-segmented-btn"
+              onClick={() => setVisionMode(opt.id)}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+        <p className="cd-hint" aria-live="polite">
+          {visionHint}
         </p>
       </div>
 

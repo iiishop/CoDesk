@@ -15,6 +15,7 @@ import (
 	"github.com/iiishop/CoDesk/internal/canvas"
 	"github.com/iiishop/CoDesk/internal/connector"
 	"github.com/iiishop/CoDesk/internal/events"
+	"github.com/iiishop/CoDesk/internal/localipc"
 	"github.com/iiishop/CoDesk/internal/multica"
 	"github.com/iiishop/CoDesk/internal/noderuntime"
 	"github.com/iiishop/CoDesk/internal/pi"
@@ -113,6 +114,11 @@ func New(ctx context.Context, root, sidecar, version string, quit func(), ready 
 		s.status.SQLiteHealthy = false
 	}
 	local := workspace.New(ctx, s.db)
+	if s.db != nil {
+		if err := workspace.RecoverArchive(local); err != nil {
+			s.status.StorageError = strings.TrimSpace(s.status.StorageError + "\n" + err.Error())
+		}
+	}
 	bridgeForRun := func() *pi.Bridge {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -150,7 +156,19 @@ func New(ctx context.Context, root, sidecar, version string, quit func(), ready 
 			}
 		}()
 	}
+	var stopIPC func() error
+	if s.db != nil && s.status.StorageError == "" {
+		stopIPC, err = localipc.Start(root, local, s.db)
+		if err != nil {
+			s.status.StorageError = err.Error()
+		}
+	}
 	closeService := func() {
+		if stopIPC != nil {
+			if err := stopIPC(); err != nil {
+				log.Printf("IPC close: %v", err)
+			}
+		}
 		s.mu.Lock()
 		s.closed = true
 		s.mu.Unlock()

@@ -1,0 +1,17 @@
+CREATE TABLE object_ref(kind TEXT,id TEXT,head_rev INTEGER NOT NULL,deleted INTEGER NOT NULL,PRIMARY KEY(kind,id));
+CREATE TABLE knowledge_type(id TEXT PRIMARY KEY,key TEXT NOT NULL,definition TEXT NOT NULL,state TEXT NOT NULL,rev INTEGER NOT NULL);
+CREATE TABLE type_alias(normalized TEXT PRIMARY KEY,type_id TEXT NOT NULL REFERENCES knowledge_type);
+CREATE TABLE type_version(type_id TEXT REFERENCES knowledge_type,v INTEGER,schema_hash TEXT NOT NULL,PRIMARY KEY(type_id,v));
+CREATE TABLE field_def(type_id TEXT,v INTEGER,key TEXT,kind TEXT NOT NULL,required INTEGER NOT NULL,PRIMARY KEY(type_id,v,key),FOREIGN KEY(type_id,v) REFERENCES type_version);
+CREATE TABLE knowledge_record(id TEXT PRIMARY KEY,type_id TEXT NOT NULL,type_v INTEGER NOT NULL,title TEXT NOT NULL,body_md TEXT NOT NULL,attrs TEXT NOT NULL CHECK(json_valid(attrs)),rev INTEGER NOT NULL,state TEXT NOT NULL,FOREIGN KEY(type_id,type_v) REFERENCES type_version);
+CREATE TABLE field_value(record_id TEXT REFERENCES knowledge_record,rev INTEGER,key TEXT,value TEXT NOT NULL,layer TEXT NOT NULL CHECK(layer IN ('fact','inference')),PRIMARY KEY(record_id,rev,key));
+CREATE INDEX by_value ON field_value(key,value);
+CREATE TABLE evidence_ref(owner TEXT,owner_rev INTEGER,field TEXT,chunk_id TEXT REFERENCES chunk(id),quote_hash TEXT NOT NULL,stance TEXT NOT NULL,PRIMARY KEY(owner,owner_rev,field,chunk_id),FOREIGN KEY(owner,owner_rev,field) REFERENCES field_value);
+CREATE TABLE proposal_batch(id TEXT PRIMARY KEY,task TEXT NOT NULL,principal TEXT NOT NULL,rev INTEGER NOT NULL,state TEXT NOT NULL,digest TEXT NOT NULL,caused_by TEXT REFERENCES proposal_batch);
+CREATE TABLE proposal_item(batch TEXT REFERENCES proposal_batch,id TEXT,ordinal INTEGER NOT NULL,payload TEXT NOT NULL,decision TEXT NOT NULL,PRIMARY KEY(batch,id),UNIQUE(batch,ordinal));
+CREATE TABLE object_version(kind TEXT,object TEXT,rev INTEGER,batch TEXT REFERENCES proposal_batch,item TEXT,actor TEXT NOT NULL,ts INTEGER NOT NULL,snapshot TEXT NOT NULL,hash TEXT NOT NULL,PRIMARY KEY(kind,object,rev));
+CREATE TABLE change_set(event_id TEXT REFERENCES local_event,item TEXT,kind TEXT NOT NULL,object TEXT NOT NULL,from_rev INTEGER NOT NULL,to_rev INTEGER NOT NULL,inverse TEXT NOT NULL,caused_by TEXT REFERENCES local_event,PRIMARY KEY(event_id,item));
+CREATE TABLE command_receipt(principal TEXT,operation TEXT,digest TEXT NOT NULL,result TEXT NOT NULL,PRIMARY KEY(principal,operation));
+CREATE TABLE local_draft(task TEXT PRIMARY KEY,rev INTEGER NOT NULL,body TEXT NOT NULL);
+CREATE VIRTUAL TABLE record_fts USING fts5(id UNINDEXED,body,tokenize='trigram');
+CREATE INDEX object_link_forward ON object_link(source_kind,source_id,role);

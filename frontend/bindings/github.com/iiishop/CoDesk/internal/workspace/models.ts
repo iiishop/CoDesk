@@ -18,6 +18,46 @@ export interface Alias {
     "validTo": string;
 }
 
+export interface Batch {
+    "batchId": string;
+    "rev": number;
+    "task": string;
+    "state": string;
+    "digest": string;
+    "items": BatchItem[] | null;
+    "skipped": string[] | null;
+    "compensation"?: string;
+}
+
+export interface BatchItem {
+    "link"?: LinkDraft | null;
+    "current"?: string;
+    "id": string;
+    "kind": string;
+    "title": string;
+    "body": string;
+    "fields"?: Field[] | null;
+    "aliases"?: string[] | null;
+    "type"?: string;
+    "values"?: { [_ in string]?: Value } | null;
+    "depends"?: string[] | null;
+    "entry"?: string;
+    "folder"?: string;
+    "baseRev"?: number;
+}
+
+export interface Citation {
+    "chunkId": string;
+    "doc": string;
+    "rev": number;
+    "section": string;
+    "start": number;
+    "end": number;
+    "quoteHash": string;
+    "body": string;
+    "score": number;
+}
+
 export interface Claim {
     "subjectId": string;
     "predicate": string;
@@ -130,6 +170,16 @@ export interface DocumentSummary {
     "recordedAt": string;
 }
 
+export interface EmbedRequest {
+    "confirmed": boolean;
+    "baseUrl": string;
+    "model": string;
+    "version": string;
+    "budget": number;
+    "chunks": string[] | null;
+    "query": string;
+}
+
 export interface Entity {
     "ref": Ref;
     "kind": string;
@@ -162,6 +212,15 @@ export interface EvidenceAnchor {
     "stance": string;
 }
 
+export interface EvidenceWindow {
+    "watermark": number;
+    "new": Citation;
+    "history": Citation[] | null;
+    "facts": string[] | null;
+    "coverage": string;
+    "truncated": boolean;
+}
+
 export interface ExchangeDraft {
     "ref": Ref;
     "title": string;
@@ -169,6 +228,35 @@ export interface ExchangeDraft {
     "context": string;
     "occurredAt": string;
     "participants": string[] | null;
+}
+
+export interface Field {
+    "options"?: string[] | null;
+    "key": string;
+    "kind": string;
+    "required": boolean;
+}
+
+export interface FileOutcome {
+    "operationId": string;
+    "result"?: Receipt | null;
+    "error"?: string;
+}
+
+export interface ImageConsent {
+    "ref": Ref;
+    "hash": string;
+    "baseUrl": string;
+    "model": string;
+    "confirmed": boolean;
+}
+
+export interface ImportFile {
+    "operationId": string;
+    "folder": string;
+    "name": string;
+    "data": string | null;
+    "base": Ref;
 }
 
 export interface LinkDraft {
@@ -186,6 +274,7 @@ export interface ModelSettings {
     "provider": string;
     "baseUrl": string;
     "model": string;
+    "supportsVision"?: boolean | null;
     "apiKey": string;
     "clearKey": boolean;
 }
@@ -194,6 +283,7 @@ export interface ModelStatus {
     "provider": string;
     "baseUrl": string;
     "model": string;
+    "supportsVision"?: boolean | null;
     "hasKey": boolean;
     "state": string;
 }
@@ -235,14 +325,60 @@ export interface ProposalDecision {
     "edit": ProposalContent | null;
 }
 
+export interface Receipt {
+    "ref": Ref;
+    "hash": string;
+    "state": string;
+    "entry": string;
+    "watermark": number;
+}
+
 export interface Ref {
     "kind": string;
     "id": string;
     "revision": number;
 }
 
+export interface Retrieval {
+    "mode": string;
+    "space": string;
+    "hits": Citation[] | null;
+}
+
+export interface Review {
+    "operationId": string;
+    "batchId": string;
+    "rev": number;
+    "digest": string;
+    "action": string;
+    "skip": string[] | null;
+}
+
 export interface SearchHit {
     "ref": Ref;
     "title": string;
     "snippet": string;
+}
+
+export interface StageRequest {
+    "task": string;
+    "operationId": string;
+    "batchId": string;
+    "rev": number;
+    "item"?: BatchItem | null;
+    "body"?: string;
+}
+
+export interface TypeMatch {
+    "id": string;
+    "name": string;
+    "match": string;
+}
+
+export interface Value {
+    "ref"?: Ref | null;
+    "text": string;
+    "layer": string;
+    "chunkId": string;
+    "quoteHash": string;
 }

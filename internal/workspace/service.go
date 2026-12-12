@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/iiishop/CoDesk/internal/store"
@@ -25,6 +26,9 @@ type Ref struct {
 }
 
 type Service struct {
+	vectorMu       sync.Mutex
+	vectors        vectorCache
+	archive        sync.Mutex
 	ctx            context.Context
 	db             *store.DB
 	reminderChange func()
@@ -52,11 +56,14 @@ func date(raw string, fallback string) (string, error) {
 	return t.UTC().Format(timestamp), nil
 }
 
-func (s *Service) transaction(run func(*sql.Tx) error) (err error) {
+func (s *Service) transaction(run func(*sql.Tx) error) error {
+	return s.transactionContext(s.ctx, run)
+}
+func (s *Service) transactionContext(ctx context.Context, run func(*sql.Tx) error) (err error) {
 	if s.db == nil {
 		return errors.New("workspace storage is unavailable")
 	}
-	tx, err := s.db.BeginTx(s.ctx, nil)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -142,7 +149,13 @@ func (s *Service) DeleteObject(ref Ref) error {
 		if _, err := tx.ExecContext(s.ctx, "DELETE FROM object_link WHERE (source_kind=? AND source_id=?) OR (target_kind=? AND target_id=?)", ref.Kind, ref.ID, ref.Kind, ref.ID); err != nil {
 			return err
 		}
-		return s.refreshIndex(tx, ref)
+		if err := s.refreshIndex(tx, ref); err != nil {
+			return err
+		}
+		if ref.Kind == "document" {
+			return reconcileEmbeddingState(s.ctx, tx)
+		}
+		return nil
 	})
 }
 

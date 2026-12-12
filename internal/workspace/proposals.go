@@ -370,6 +370,9 @@ func (a *Agent) Decide(d ProposalDecision) (out Proposal, err error) {
 			return err
 		}
 		out.Revision++
+		if out.State == "accepted" && out.Result.Kind == "document" {
+			return reconcileEmbeddingState(a.s.ctx, tx)
+		}
 		return nil
 	})
 	return
