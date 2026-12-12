@@ -9,6 +9,14 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 // @ts-ignore: Unused imports
 import * as $models from "./models.js";
 
+export function CancelChat(task: string): $CancellablePromise<boolean> {
+    return $Call.ByID(3611980750, task);
+}
+
+export function Chat(q: $models.ChatRequest): $CancellablePromise<$models.ChatAnswer> {
+    return $Call.ByID(2635261924, q);
+}
+
 export function Decide(d: $models.ProposalDecision): $CancellablePromise<$models.Proposal> {
     return $Call.ByID(460950374, d);
 }

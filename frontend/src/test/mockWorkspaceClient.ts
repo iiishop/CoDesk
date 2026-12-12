@@ -8,23 +8,43 @@ import type {
 } from "../../bindings/github.com/iiishop/CoDesk/internal/connector/models";
 import type { Item as WorkItem } from "../../bindings/github.com/iiishop/CoDesk/internal/workitem/models";
 import type {
+  AgentEvidence,
   AgentRun,
   Alias,
+  Batch,
+  BatchEdit,
+  BatchItem,
+  BatchSummary,
+  ChatAnswer,
+  ChatRequest,
+  Citation,
   Claim,
   Commitment,
   ContextSnapshot,
   Document,
+  EmbedRequest,
   Entity,
+  EntryRow,
   Evidence,
   EvidenceAnchor,
+  EvidenceWindow,
   ExchangeDraft,
+  FileOutcome,
+  FolderRow,
+  ImportFile,
   ModelStatus,
   ObjectLink,
   Proposal,
   ProposalDecision,
   ProposalContent,
+  Receipt,
+  RecordFilter,
   Ref,
+  Retrieval,
+  Review,
   SearchHit,
+  StageRequest,
+  TypeMatch,
 } from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
 import {
   hasConnectorCapability,
@@ -66,6 +86,19 @@ export interface MockWorkspaceSeed {
   connectorSyncError?: string;
   connectorReconcileToLinked?: boolean;
   connectorNextSnapshots?: Record<string, ConnectorSnapshot>;
+  // v0.1.2 seeds
+  batches?: Batch[];
+  folders?: FolderRow[];
+  entries?: EntryRow[];
+  types?: BatchItem[];
+  records?: BatchItem[];
+  chunks?: Citation[];
+  recordHistories?: Record<string, string[]>;
+  evidenceMode?: "hybrid" | "keyword";
+  onChat?: (req: ChatRequest) => Promise<ChatAnswer> | ChatAnswer;
+  cancelChatResult?: boolean;
+  embedMode?: "hybrid" | "keyword" | "keyword_provider_unavailable" | "keyword_budget_exceeded";
+  enforceEmbedRateLimitMs?: number;
 }
 
 const DEFAULT_CONNECTORS: ConnectorMetadata[] = [
@@ -193,6 +226,38 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
       snapshot: { ...v.snapshot },
     };
   }
+  const batches: Batch[] = structuredClone(seed.batches ?? []);
+  const folders: FolderRow[] = structuredClone(
+    seed.folders ?? [{ id: "root", parent: "", name: "根目录", rev: 1 }],
+  );
+  const entries: EntryRow[] = structuredClone(seed.entries ?? []);
+  const types: BatchItem[] = structuredClone(seed.types ?? []);
+  const records: BatchItem[] = structuredClone(seed.records ?? []);
+  const chunks: Citation[] = structuredClone(seed.chunks ?? []);
+  const recordHistories: Record<string, string[]> = structuredClone(
+    seed.recordHistories ?? {},
+  );
+  const manuallyEditedRecordIds = new Set<string>();
+  const activeChatTasks = new Set<string>();
+  const cancelledChatTasks = new Set<string>();
+  let lastEmbedCallAt = 0;
+
+  const computeBatchDigest = (items: BatchItem[] | null | undefined): string => {
+    const raw = JSON.stringify(items ?? []);
+    let h = 2166136261;
+    for (let i = 0; i < raw.length; i += 1) {
+      h ^= raw.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return `dg_${(h >>> 0).toString(16).padStart(8, "0")}_${raw.length}`;
+  };
+
+  for (const b of batches) {
+    if (!b.digest) {
+      b.digest = computeBatchDigest(b.items);
+    }
+  }
+
   const mockControls = {
     connectorCheckErrors: { ...(seed.connectorCheckErrors ?? {}) },
     connectorConfirmMode: seed.connectorConfirmMode ?? "linked",
@@ -200,7 +265,28 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
     connectorSyncError: seed.connectorSyncError ?? "",
     connectorReconcileToLinked: seed.connectorReconcileToLinked ?? false,
     connectorNextSnapshots: { ...(seed.connectorNextSnapshots ?? {}) },
+    evidenceMode: seed.evidenceMode ?? ("hybrid" as "hybrid" | "keyword"),
+    onChat: seed.onChat,
+    cancelChatResult: seed.cancelChatResult as boolean | undefined,
+    embedMode: (seed.embedMode ?? "hybrid") as
+      | "hybrid"
+      | "keyword"
+      | "keyword_provider_unavailable"
+      | "keyword_budget_exceeded",
+    enforceEmbedRateLimitMs: seed.enforceEmbedRateLimitMs ?? 0,
+    manuallyEditedRecordIds,
+    conflictBatchIds: new Set<string>(),
+    staleCompensationIds: new Set<string>(),
   };
+
+  const toBatchSummary = (b: Batch): BatchSummary => ({
+    batchId: b.batchId,
+    rev: b.rev,
+    task: b.task,
+    state: b.state,
+    digest: b.digest,
+    itemCount: (b.items ?? []).length,
+  });
   let nextSeq = 100;
 
   const findConnector = (providerId: string): ConnectorMetadata => {
@@ -1359,6 +1445,550 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
         return { ...exec };
       },
     ),
+
+    // v0.1.2 Personal Agent global chat, archive batch, folders, open schema & batch review
+    chat: vi.fn(async (req: ChatRequest): Promise<ChatAnswer> => {
+      if (!req.task?.trim() || !req.question?.trim()) {
+        throw new Error("invalid_chat_request");
+      }
+      if (!req.confirmed || req.scope !== "workspace") {
+        throw new Error("consent_required");
+      }
+      activeChatTasks.add(req.task);
+      try {
+        if (mockControls.onChat) {
+          const custom = await mockControls.onChat(req);
+          if (cancelledChatTasks.has(req.task)) {
+            throw new Error("chat_cancelled");
+          }
+          if (custom.batch) {
+            const idx = batches.findIndex((b) => b.batchId === custom.batch!.batchId);
+            if (idx >= 0) batches[idx] = structuredClone(custom.batch);
+            else batches.unshift(structuredClone(custom.batch));
+          }
+          return structuredClone(custom);
+        }
+        const matchedCitations = chunks.filter((c) => {
+          if (req.chunks && req.chunks.length > 0) {
+            return req.chunks.includes(c.chunkId);
+          }
+          const q = req.question.toLowerCase();
+          return (
+            c.body.toLowerCase().includes(q) ||
+            c.section.toLowerCase().includes(q) ||
+            q.split(/\s+/).some((w) => w.length > 1 && c.body.toLowerCase().includes(w))
+          );
+        });
+        const citations = (matchedCitations.length > 0 ? matchedCitations : chunks.slice(0, 2)).slice(0, 5);
+        const citeTags = citations.map((c) => `[${c.chunkId}]`).join(" ");
+        const objects: SearchHit[] = documents.slice(0, 3).map((d) => ({
+          ref: { ...d.ref },
+          title: d.title,
+          snippet: d.markdown.slice(0, 120),
+        }));
+        let createdBatch: Batch | null = null;
+        if (req.chunks && req.chunks.length > 0) {
+          const batchId = `batch_${++nextSeq}`;
+          const items: BatchItem[] = [
+            {
+              id: `item_type_${nextSeq}`,
+              kind: "knowledge_type",
+              title: "交付风险",
+              body: "跨文档识别出的项目交付风险与冲突要点",
+              fields: [
+                { key: "severity", kind: "enum", required: true, options: ["高", "中", "低"] },
+                { key: "owner", kind: "text", required: false },
+              ],
+            },
+            {
+              id: `item_rec_${nextSeq}`,
+              kind: "knowledge_record",
+              title: "里程碑日期存在冲突",
+              body: "两份导入资料对交付窗口描述不一致，建议确认最新排期。",
+              type: `@item_type_${nextSeq}`,
+              depends: [`item_type_${nextSeq}`],
+              values: {
+                severity: {
+                  text: "高",
+                  layer: "inference",
+                  chunkId: citations[0]?.chunkId ?? "",
+                  quoteHash: citations[0]?.quoteHash ?? "",
+                },
+              },
+            },
+          ];
+          createdBatch = {
+            batchId,
+            rev: 1,
+            task: req.task,
+            state: "pending",
+            digest: computeBatchDigest(items),
+            items,
+            skipped: [],
+          };
+          batches.unshift(structuredClone(createdBatch));
+        }
+        return {
+          text: `基于工作空间检索结果，针对「${req.question}」整理如下：${citations[0]?.body ?? "已检索本地资料与记录。"}${citeTags ? ` ${citeTags}` : ""}`,
+          evidence: {
+            mode: mockControls.evidenceMode,
+            citations: structuredClone(citations),
+            objects,
+          },
+          batch: createdBatch,
+          truncated: false,
+        };
+      } finally {
+        activeChatTasks.delete(req.task);
+      }
+    }),
+    cancelChat: vi.fn(async (task: string): Promise<boolean> => {
+      if (mockControls.cancelChatResult === false) {
+        return false;
+      }
+      cancelledChatTasks.add(task);
+      const existed = activeChatTasks.has(task);
+      activeChatTasks.delete(task);
+      return mockControls.cancelChatResult ?? (existed || Boolean(task));
+    }),
+    agentEvidence: vi.fn(async (query: string): Promise<AgentEvidence> => {
+      const q = query.trim().toLowerCase();
+      const matchedChunks = chunks.filter(
+        (c) => !q || c.body.toLowerCase().includes(q) || c.section.toLowerCase().includes(q),
+      );
+      const matchedObjs: SearchHit[] = documents
+        .filter(
+          (d) => !q || d.title.toLowerCase().includes(q) || d.markdown.toLowerCase().includes(q),
+        )
+        .map((d) => ({
+          ref: { ...d.ref },
+          title: d.title,
+          snippet: d.markdown.slice(0, 140),
+        }));
+      return {
+        mode: mockControls.evidenceMode,
+        citations: structuredClone(matchedChunks.slice(0, 10)),
+        objects: matchedObjs.slice(0, 10),
+      };
+    }),
+    archive: vi.fn(async (file: ImportFile): Promise<Receipt> => {
+      const [outcome] = await client.archiveBatch([file]);
+      if (outcome.error || !outcome.result) {
+        throw new Error(outcome.error || "archive_failed");
+      }
+      return outcome.result;
+    }),
+    archiveBatch: vi.fn(async (files: ImportFile[]): Promise<FileOutcome[]> => {
+      const outcomes: FileOutcome[] = [];
+      for (const f of files) {
+        const nameLower = f.name.toLowerCase();
+        if (nameLower.includes("encrypted") || nameLower.includes("加密")) {
+          outcomes.push({
+            operationId: f.operationId,
+            error: "file_encrypted: 文件已加密，解锁后重试",
+          });
+          continue;
+        }
+        const rawBytes = f.data ? Math.floor((f.data.length * 3) / 4) : 0;
+        if (rawBytes > 100 * 1024 * 1024) {
+          outcomes.push({
+            operationId: f.operationId,
+            error: "file_too_large: 超过单文件 100 MiB 上限",
+          });
+          continue;
+        }
+        const docId = `doc_arch_${++nextSeq}`;
+        const entryId = `entry_${nextSeq}`;
+        const isImage = /\.(png|jpe?g|webp)$/i.test(f.name);
+        const isLowConf = nameLower.includes("scan") || nameLower.includes("lowconf");
+        const state = isImage ? "pending_vision" : isLowConf ? "low_confidence" : "ready";
+        let decoded = "";
+        try {
+          decoded = f.data ? atob(f.data) : "";
+        } catch {
+          decoded = f.data ?? "";
+        }
+        const title = f.name.replace(/\.[^.]+$/, "");
+        const doc: Document = {
+          ref: { kind: "document", id: docId, revision: 1 },
+          title,
+          markdown: decoded || `# ${title}\n\n已归档原件：${f.name}`,
+          recordedAt: new Date().toISOString(),
+        };
+        documents.push(doc);
+        entries.push({
+          id: entryId,
+          folder: f.folder || "root",
+          alias: f.name,
+          rev: 1,
+          doc: docId,
+        });
+        if (state !== "pending_vision") {
+          chunks.push({
+            chunkId: `chk_${docId}_1`,
+            doc: docId,
+            rev: 1,
+            section: `${f.name} · 第 1 节`,
+            start: 0,
+            end: Math.min(200, doc.markdown.length),
+            quoteHash: `qh_${docId}_1`,
+            body: doc.markdown.slice(0, 200),
+            score: 0.92,
+          });
+        }
+        outcomes.push({
+          operationId: f.operationId,
+          result: {
+            ref: { ...doc.ref },
+            hash: `sha_${docId}`,
+            state,
+            entry: entryId,
+            watermark: nextSeq,
+          },
+        });
+      }
+      return outcomes;
+    }),
+    listChunks: vi.fn(async (doc: string, offset: number): Promise<Citation[]> => {
+      const list = chunks.filter((c) => c.doc === doc);
+      return structuredClone(list.slice(offset, offset + 32));
+    }),
+    embed: vi.fn(async (req: EmbedRequest): Promise<Retrieval> => {
+      if (!req.confirmed) throw new Error("consent_required");
+      if (mockControls.enforceEmbedRateLimitMs > 0) {
+        const now = Date.now();
+        if (lastEmbedCallAt > 0 && now - lastEmbedCallAt < mockControls.enforceEmbedRateLimitMs) {
+          throw new Error("OWNER_BUSY: embedding rate limit exceeded");
+        }
+        lastEmbedCallAt = now;
+      }
+      const hits = chunks.filter((c) => !req.chunks || req.chunks.includes(c.chunkId));
+      return {
+        mode: mockControls.embedMode,
+        space: "local",
+        hits: structuredClone(hits),
+      };
+    }),
+    window: vi.fn(async (id: string): Promise<EvidenceWindow> => {
+      const found = chunks.find((c) => c.chunkId === id);
+      if (!found) throw new Error("not_found");
+      return {
+        watermark: 1,
+        new: structuredClone(found),
+        history: structuredClone(chunks.filter((c) => c.chunkId !== id).slice(0, 4)),
+        facts: [],
+        coverage: "100%",
+        truncated: false,
+      };
+    }),
+    source: vi.fn(async (id: string): Promise<Citation> => {
+      const found = chunks.find((c) => c.chunkId === id);
+      if (!found) throw new Error("source_not_found");
+      return structuredClone(found);
+    }),
+    listBatches: vi.fn(async (state: string, offset: number): Promise<BatchSummary[]> => {
+      const filtered = state ? batches.filter((b) => b.state === state) : batches;
+      return filtered.slice(offset, offset + 50).map(toBatchSummary);
+    }),
+    batchesByTask: vi.fn(async (task: string): Promise<BatchSummary[]> => {
+      return batches
+        .filter((b) => b.task === task || b.task === `revert:${task}`)
+        .map(toBatchSummary);
+    }),
+    showBatch: vi.fn(async (id: string): Promise<Batch> => {
+      const found = batches.find((b) => b.batchId === id);
+      if (!found) throw new Error("batch_not_found");
+      const out = structuredClone(found);
+      if (out.restores && mockControls.staleCompensationIds.has(out.batchId)) {
+        for (const k of Object.keys(out.restores)) {
+          if (out.restores[k]) out.restores[k]!.stale = true;
+        }
+      }
+      return out;
+    }),
+    stage: vi.fn(async (action: string, q: StageRequest): Promise<Batch> => {
+      const found = batches.find((b) => b.batchId === q.batchId);
+      if (!found) throw new Error("batch_not_found");
+      if (found.rev !== q.rev || found.state !== "draft") {
+        throw new Error("revision_conflict");
+      }
+      if (action === "proposal submit") {
+        found.state = "pending";
+        found.rev += 1;
+        found.digest = computeBatchDigest(found.items);
+        return structuredClone(found);
+      }
+      throw new Error("command denied");
+    }),
+    editBatch: vi.fn(async (q: BatchEdit): Promise<Batch> => {
+      const found = batches.find((b) => b.batchId === q.batchId);
+      if (!found) throw new Error("batch_not_found");
+      if (found.rev !== q.rev || found.digest !== q.digest || found.state !== "pending") {
+        throw new Error("revision_conflict");
+      }
+      const item = (found.items ?? []).find((it) => it.id === q.itemId);
+      if (!item) throw new Error("item_not_found");
+      item.title = q.title;
+      item.body = q.body;
+      if (q.text) {
+        item.values = item.values ?? {};
+        for (const [k, v] of Object.entries(q.text)) {
+          if (v !== undefined) {
+            const prev = item.values[k];
+            item.values[k] = {
+              text: v,
+              layer: prev?.layer ?? "fact",
+              chunkId: prev?.chunkId ?? "",
+              quoteHash: prev?.quoteHash ?? "",
+              ...(prev?.ref ? { ref: prev.ref } : {}),
+            };
+          }
+        }
+      }
+      found.rev += 1;
+      found.digest = computeBatchDigest(found.items);
+      return structuredClone(found);
+    }),
+    reviewBatch: vi.fn(async (q: Review): Promise<Batch> => {
+      const found = batches.find((b) => b.batchId === q.batchId);
+      if (!found) throw new Error("batch_not_found");
+      if (found.rev !== q.rev || found.digest !== q.digest) {
+        throw new Error("revision_conflict");
+      }
+      if (q.action === "revert" && found.state === "applied") {
+        if (q.resolutions && Object.keys(q.resolutions).length > 0) {
+          throw new Error("resolutions_not_allowed");
+        }
+        const skippedSet = new Set(found.skipped ?? []);
+        const appliedItems = (found.items ?? []).filter((it) => !skippedSet.has(it.id));
+        const touchedEdited = appliedItems.some(
+          (it) => it.kind === "knowledge_record" && manuallyEditedRecordIds.has(it.id),
+        );
+        if (touchedEdited) {
+          const compId = `comp_${++nextSeq}`;
+          const compItems: BatchItem[] = [
+            {
+              id: `comp_item_${nextSeq}`,
+              kind: "compensation",
+              title: `补偿撤销 · ${found.batchId}`,
+              body: "检测到对象在批次生效后存在手动修改，请核对现值与拟恢复值后再确认。",
+              current: found.batchId,
+            },
+          ];
+          const restores: NonNullable<Batch["restores"]> = {};
+          for (const it of appliedItems) {
+            if (it.kind === "knowledge_record") {
+              const isMod = manuallyEditedRecordIds.has(it.id);
+              const curRec = records.find((r) => r.id === (it.before?.id ?? it.id));
+              restores[it.id] = {
+                current: JSON.stringify({
+                  title: curRec?.title ?? it.title,
+                  body: curRec?.body ?? it.body,
+                  modifiedByUser: isMod,
+                }),
+                proposed: it.before
+                  ? JSON.stringify({ title: it.before.title, body: it.before.body })
+                  : JSON.stringify({ deleted: true }),
+                modified: isMod,
+                stale: mockControls.staleCompensationIds.has(compId),
+              };
+            }
+          }
+          const compBatch: Batch = {
+            batchId: compId,
+            rev: 1,
+            task: found.task,
+            state: "draft",
+            digest: computeBatchDigest(compItems),
+            items: compItems,
+            skipped: [],
+            restores,
+          };
+          batches.unshift(compBatch);
+          found.compensation = compId;
+          found.rev += 1;
+          return structuredClone(found);
+        }
+        found.state = "reverted";
+        found.rev += 1;
+        const appliedIds = new Set((found.items ?? []).map((it) => it.id));
+        for (let i = records.length - 1; i >= 0; i -= 1) {
+          if (appliedIds.has(records[i].id)) records.splice(i, 1);
+        }
+        return structuredClone(found);
+      }
+      if (found.state !== "pending") {
+        throw new Error("revision_conflict");
+      }
+      if (q.action === "reject") {
+        if (q.resolutions && Object.keys(q.resolutions).length > 0) {
+          throw new Error("resolutions_not_allowed");
+        }
+        found.state = "rejected";
+        found.rev += 1;
+        return structuredClone(found);
+      }
+      if (q.action === "apply") {
+        const items = found.items ?? [];
+        if (items.length > 0 && items[0].kind === "compensation") {
+          const hasStale = Object.values(found.restores ?? {}).some((r) => r?.stale);
+          if (hasStale || mockControls.staleCompensationIds.has(found.batchId)) {
+            throw new Error("revision_conflict");
+          }
+          const originId = items[0].current;
+          const origin = batches.find((b) => b.batchId === originId);
+          if (origin && origin.state === "applied") {
+            origin.state = "reverted";
+            origin.rev += 1;
+          }
+          found.state = "applied";
+          found.rev += 1;
+          return structuredClone(found);
+        }
+        const skipSet = new Set<string>(q.skip ?? []);
+        const resolutions = q.resolutions ?? {};
+        // Propagate manual skips AND keep_existing cascades BEFORE checking required resolutions
+        let changed = true;
+        while (changed) {
+          changed = false;
+          for (const it of items) {
+            if (skipSet.has(it.id)) continue;
+            if (it.before && resolutions[it.id] === "keep_existing") {
+              skipSet.add(it.id);
+              changed = true;
+              continue;
+            }
+            for (const dep of it.depends ?? []) {
+              if (skipSet.has(dep)) {
+                skipSet.add(it.id);
+                changed = true;
+                break;
+              }
+            }
+          }
+        }
+        for (const [id, choice] of Object.entries(resolutions)) {
+          if (choice !== "keep_both" && choice !== "keep_existing" && choice !== "use_new") {
+            throw new Error("invalid_resolution");
+          }
+          if (skipSet.has(id) && choice !== "keep_existing") {
+            throw new Error("resolution_for_skipped_item");
+          }
+        }
+        for (const it of items) {
+          if (skipSet.has(it.id)) continue;
+          if (it.before && !resolutions[it.id]) {
+            throw new Error("resolution_required");
+          }
+        }
+        // Concurrent conflict simulation (TestBatch/conflict)
+        if (mockControls.conflictBatchIds.has(found.batchId)) {
+          found.state = "conflicted";
+          found.rev += 1;
+          found.latest = found.latest ?? {};
+          for (const it of items) {
+            if (it.before) {
+              found.latest[it.id] = {
+                ...it.before,
+                rev: it.before.rev + 1,
+                body: `${it.before.body}（并发修改后的最新值）`,
+              };
+            }
+          }
+          return structuredClone(found);
+        }
+        for (const it of items) {
+          if (skipSet.has(it.id)) continue;
+          if (it.kind === "knowledge_type") {
+            const existingIdx = types.findIndex((t) => t.id === it.id);
+            if (existingIdx >= 0) types[existingIdx] = structuredClone(it);
+            else types.push(structuredClone(it));
+          } else if (it.kind === "knowledge_record") {
+            const resolvedType = it.type?.startsWith("@") ? it.type.slice(1) : it.type;
+            const choice = it.before ? resolutions[it.id] : undefined;
+            const targetId =
+              choice === "use_new" && it.before
+                ? it.before.id
+                : choice === "keep_both"
+                  ? `${it.id}_counter_${++nextSeq}`
+                  : it.id;
+            const rec: BatchItem = {
+              ...structuredClone(it),
+              id: targetId,
+              type: resolvedType,
+              baseRev: (it.before?.rev ?? it.baseRev ?? 0) + 1,
+            };
+            const existingIdx = records.findIndex((r) => r.id === rec.id);
+            if (existingIdx >= 0) records[existingIdx] = rec;
+            else records.push(rec);
+            recordHistories[rec.id] = [
+              ...(recordHistories[rec.id] ?? []),
+              JSON.stringify({ rev: rec.baseRev, title: rec.title, body: rec.body }),
+            ];
+          } else if (it.kind === "entry" && it.entry && it.folder) {
+            const ent = entries.find((e) => e.id === it.entry || e.doc === it.entry);
+            if (ent) {
+              ent.folder = it.folder;
+              ent.rev += 1;
+            }
+          }
+        }
+        found.skipped = [...skipSet];
+        found.resolutions = { ...resolutions };
+        found.state = "applied";
+        found.rev += 1;
+        return structuredClone(found);
+      }
+      throw new Error("revision_conflict");
+    }),
+    listFolders: vi.fn(async (): Promise<FolderRow[]> => structuredClone(folders)),
+    folder: vi.fn(async (id: string, parent: string, name: string, rev: number): Promise<string> => {
+      const nextId = id || `folder_${++nextSeq}`;
+      const idx = folders.findIndex((f) => f.id === nextId);
+      if (idx >= 0) {
+        if (folders[idx].rev !== rev) throw new Error("revision_conflict");
+        folders[idx] = { id: nextId, parent, name, rev: rev + 1 };
+      } else {
+        folders.push({ id: nextId, parent: parent || "root", name, rev: 1 });
+      }
+      return nextId;
+    }),
+    listEntries: vi.fn(async (folder: string): Promise<EntryRow[]> => {
+      const filtered = folder ? entries.filter((e) => e.folder === folder) : entries;
+      return structuredClone(filtered);
+    }),
+    moveEntry: vi.fn(async (id: string, folder: string, alias: string, rev: number): Promise<void> => {
+      const ent = entries.find((e) => e.id === id);
+      if (!ent) throw new Error("not_found");
+      if (ent.rev !== rev) throw new Error("revision_conflict");
+      ent.folder = folder;
+      if (alias) ent.alias = alias;
+      ent.rev += 1;
+    }),
+    listTypes: vi.fn(async (): Promise<BatchItem[]> => structuredClone(types)),
+    listRecords: vi.fn(async (filter: RecordFilter): Promise<BatchItem[]> => {
+      const q = (filter.query ?? "").trim().toLowerCase();
+      const filtered = records.filter((r) => {
+        if (filter.type && r.type !== filter.type) return false;
+        if (q && !r.title.toLowerCase().includes(q) && !r.body.toLowerCase().includes(q)) {
+          return false;
+        }
+        if (filter.key && filter.value) {
+          const val = r.values?.[filter.key]?.text ?? "";
+          if (val !== filter.value) return false;
+        }
+        return true;
+      });
+      return structuredClone(filtered.slice(filter.offset || 0, (filter.offset || 0) + 50));
+    }),
+    recordHistory: vi.fn(async (id: string): Promise<string[]> =>
+      structuredClone(recordHistories[id] ?? []),
+    ),
+    suggestType: vi.fn(async (name: string): Promise<TypeMatch[]> =>
+      types
+        .filter((t) => t.title.toLowerCase().includes(name.toLowerCase()))
+        .map((t) => ({ id: t.id, name: t.title, match: "exact" })),
+    ),
   };
 
   return {
@@ -1372,6 +2002,12 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
     connectors,
     connectorConfigs,
     externalExecutions,
+    batches,
+    folders,
+    entries,
+    types,
+    records,
+    chunks,
     mockControls,
   };
 }

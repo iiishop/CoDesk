@@ -12,6 +12,8 @@ type Camera struct {
 	Zoom float64 `json:"zoom"`
 }
 type Selection struct {
+	Placement    *Box    `json:"placement,omitempty"`
+	Search       string  `json:"search,omitempty"`
 	Version      string  `json:"version"`
 	Workspace    string  `json:"workspace"`
 	CanvasID     string  `json:"canvasId"`
@@ -28,21 +30,24 @@ type Selection struct {
 	Masks        []Box   `json:"masks"`
 }
 type Preview struct {
-	HostEpoch      string    `json:"hostEpoch"`
-	Question       string    `json:"question"`
-	QuestionDigest string    `json:"questionDigest"`
-	CropDigest     string    `json:"cropDigest"`
-	Ticket         string    `json:"ticket"`
-	State          string    `json:"state"`
-	Message        string    `json:"message"`
-	Model          string    `json:"model"`
-	Provider       string    `json:"provider"`
-	BaseURL        string    `json:"baseUrl"`
-	Vision         bool      `json:"vision"`
-	Candidates     []Hit     `json:"candidates"`
-	Paths          [][]Point `json:"paths"`
-	Crop           Box       `json:"crop"`
-	PNG            string    `json:"png"`
+	Drawing        []DrawingPart            `json:"drawing,omitempty"`
+	Evidence       *workspace.AgentEvidence `json:"evidence,omitempty"`
+	Region         *Box                     `json:"region,omitempty"`
+	HostEpoch      string                   `json:"hostEpoch"`
+	Question       string                   `json:"question"`
+	QuestionDigest string                   `json:"questionDigest"`
+	CropDigest     string                   `json:"cropDigest"`
+	Ticket         string                   `json:"ticket"`
+	State          string                   `json:"state"`
+	Message        string                   `json:"message"`
+	Model          string                   `json:"model"`
+	Provider       string                   `json:"provider"`
+	BaseURL        string                   `json:"baseUrl"`
+	Vision         bool                     `json:"vision"`
+	Candidates     []Hit                    `json:"candidates"`
+	Paths          [][]Point                `json:"paths"`
+	Crop           Box                      `json:"crop"`
+	PNG            string                   `json:"png"`
 }
 
 var unit = Box{0, 0, 1, 1}
@@ -128,11 +133,15 @@ func (s *Service) resolve(q Selection, v *Preview) (Element, error) {
 	if b.Canvas.Revision != q.BaseRevision {
 		return Element{}, workspace.ErrConflict
 	}
-	if q.FrameID == "" && q.Intent == "widget" && len(q.Path)+len(q.Masks) == 0 {
-		return Element{}, nil
+	if q.Intent != "widget" && q.Intent != "annotate" {
+		return Element{}, invalid
+	}
+	if q.FrameID == "" && len(q.Path) == 0 {
+		return s.free(q, v, nil, nil)
+
 	}
 	c := q.Camera
-	if q.Intent != "annotate" && q.Intent != "widget" || !xy(c.X, c.Y) || !(c.Zoom > 0 && c.Zoom <= 1024) || !(q.Width > 0 && q.Width <= 512) || len(q.Path) < 2 || q.Closed && len(q.Path) < 3 || len(q.Path) > 1024 || len(q.Masks) > 64 {
+	if !xy(c.X, c.Y) || !(c.Zoom > 0 && c.Zoom <= 1024) || !(q.Width > 0 && q.Width <= 512) || len(q.Path) < 2 || q.Closed && len(q.Path) < 3 || len(q.Path) > 1024 || len(q.Masks) > 64 {
 		return Element{}, invalid
 	}
 	var e Element
@@ -148,7 +157,7 @@ func (s *Service) resolve(q Selection, v *Preview) (Element, error) {
 			}
 		}
 	}
-	if e.Hidden || e.Stale || e.Missing || e.Kind != "image" && e.Kind != "frame" {
+	if q.FrameID != "" && (e.Hidden || e.Stale || e.Missing || e.Kind != "image" && e.Kind != "frame") {
 		return e, invalid
 	}
 	path := make([]Point, len(q.Path))
@@ -158,6 +167,9 @@ func (s *Service) resolve(q Selection, v *Preview) (Element, error) {
 			return e, invalid
 		}
 		path[i] = Point{x, y, 0}
+	}
+	if q.FrameID == "" {
+		return s.free(q, v, path, b.Elements)
 	}
 	r := q.Width / (2 * c.Zoom)
 	if !intersects(path, e.Bounds, q.Closed, r) {

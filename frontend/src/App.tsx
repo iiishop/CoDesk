@@ -255,12 +255,12 @@ export function App({
       }
       if (current.nodePhase !== prev.nodePhase) {
         if (current.nodePhase === "ready") {
-          pushToast({ title: "智能助理组件安装完成", tone: "ok" });
+          pushToast({ title: "Agent 运行环境安装完成", tone: "ok" });
         } else if (current.nodePhase === "cancelled") {
-          pushToast({ title: "已取消智能助理组件下载", tone: "neutral" });
+          pushToast({ title: "已取消 Agent 运行环境下载", tone: "neutral" });
         } else if (current.nodePhase === "failed") {
           pushToast({
-            title: "智能助理组件安装失败",
+            title: "Agent 运行环境安装失败",
             detail: status.nodeInstall.message || undefined,
             tone: "error",
             persistent: true,
@@ -268,7 +268,7 @@ export function App({
         }
       }
       if (current.piState !== prev.piState && current.piState === "ready") {
-        pushToast({ title: "智能助理服务已就绪", tone: "ok" });
+        pushToast({ title: "Agent 本地服务已就绪", tone: "ok" });
       }
       if (current.updatePhase !== prev.updatePhase) {
         if (current.updatePhase === "current") {

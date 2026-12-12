@@ -89,6 +89,18 @@ export interface Difference {
     "after": string;
 }
 
+export interface DrawingPart {
+    "id": string;
+    "kind": string;
+    "stencil"?: string;
+    "label"?: string;
+    "parent"?: string;
+    "from"?: string;
+    "to"?: string;
+    "bounds": Box;
+    "points"?: Point[] | null;
+}
+
 export interface Edge {
     "from": End;
     "to": End;
@@ -176,6 +188,9 @@ export interface Port {
 }
 
 export interface Preview {
+    "drawing"?: DrawingPart[] | null;
+    "evidence"?: workspace$0.AgentEvidence | null;
+    "region"?: Box | null;
     "hostEpoch": string;
     "question": string;
     "questionDigest": string;
@@ -205,6 +220,8 @@ export interface Row {
 }
 
 export interface Selection {
+    "placement"?: Box | null;
+    "search"?: string;
     "version": string;
     "workspace": string;
     "canvasId": string;

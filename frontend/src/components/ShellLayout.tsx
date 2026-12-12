@@ -307,7 +307,7 @@ export function ShellLayout({
                 }`}
                 aria-hidden="true"
               />
-              <span>智能助理：{assistantPill.label}</span>
+              <span>Agent：{assistantPill.label}</span>
             </a>
 
             {(connectorConfiguredCount > 0 || connectorHasWarning) && (

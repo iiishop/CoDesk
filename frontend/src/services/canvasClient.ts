@@ -51,6 +51,7 @@ export type {
   Camera,
   Command,
   Difference,
+  DrawingPart,
   Edge,
   Element as CanvasElement,
   End,
@@ -126,6 +127,14 @@ function normalizePreview(p: Preview): Preview {
     ...p,
     candidates: p.candidates ?? [],
     paths: p.paths ?? [],
+    drawing: p.drawing ?? [],
+    evidence: p.evidence
+      ? {
+          mode: p.evidence.mode ?? "keyword",
+          citations: p.evidence.citations ?? [],
+          objects: p.evidence.objects ?? [],
+        }
+      : null,
   };
 }
 

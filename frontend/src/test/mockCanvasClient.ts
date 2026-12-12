@@ -1088,6 +1088,7 @@ export interface MockAgentConfig {
   provider?: string;
   baseUrl?: string;
   vision?: boolean;
+  supportsVision?: boolean;
   hostEpoch?: string;
 }
 
@@ -1103,6 +1104,21 @@ export interface MockCanvasSourceProvider {
     preview: Preview,
     req: AskRequest,
   ) => Answer | Promise<Answer>;
+  onEvidence?: (query: string) => {
+    mode: string;
+    citations: Array<{
+      chunkId: string;
+      doc: string;
+      rev: number;
+      section: string;
+      start: number;
+      end: number;
+      quoteHash: string;
+      body: string;
+      score: number;
+    }>;
+    objects: Array<{ ref: Ref; title: string; snippet: string }>;
+  };
 }
 
 interface StoredAsset extends Asset {
@@ -2090,8 +2106,87 @@ export function createMockCanvasClient(
         q.intent === "widget" &&
         path.length === 0 &&
         masks.length === 0;
+      const isFreeSpace = q.frameId === "";
 
-      if (!isFramelessWidget) {
+      if (isFreeSpace) {
+        if (masks.length > 0 || (q.search && q.search.length > 256)) {
+          throw new Error("invalid_canvas_input");
+        }
+        const c = q.camera;
+        let region: Box = { x: 0, y: 0, w: 640, h: 400 };
+        let worldPts: Point[] = [];
+        let rWorld = 0;
+        if (path.length > 0) {
+          if (
+            !xyValid(c.x, c.y) ||
+            !(c.zoom > 0 && c.zoom <= 1024) ||
+            !(q.width > 0 && q.width <= 512) ||
+            path.length > 1024
+          ) {
+            throw new Error("invalid_canvas_input");
+          }
+          worldPts = path.map((p) => ({
+            x: (p.x - c.x) / c.zoom,
+            y: (p.y - c.y) / c.zoom,
+          }));
+          rWorld = q.width / (2 * c.zoom);
+          let minX = worldPts[0].x;
+          let minY = worldPts[0].y;
+          let maxX = worldPts[0].x;
+          let maxY = worldPts[0].y;
+          for (const pt of worldPts) {
+            minX = Math.min(minX, pt.x);
+            minY = Math.min(minY, pt.y);
+            maxX = Math.max(maxX, pt.x);
+            maxY = Math.max(maxY, pt.y);
+          }
+          region = boxExpand({ x: minX, y: minY, w: Math.max(1, maxX - minX), h: Math.max(1, maxY - minY) }, rWorld);
+        }
+        if (q.placement && boxValid(q.placement)) {
+          region = { ...q.placement };
+        }
+        preview.crop = { x: 0, y: 0, w: 1, h: 1 };
+        preview.region = region;
+        const drawing: NonNullable<Preview["drawing"]> = [];
+        if (worldPts.length > 0) {
+          for (const el of b.elements.values()) {
+            const inspected = inspectElement(el);
+            if (inspected.hidden || inspected.stale || inspected.missing) continue;
+            if (!["shape", "text", "note", "edge", "pen", "highlighter"].includes(inspected.kind)) {
+              continue;
+            }
+            if (pathIntersectsBox(worldPts, inspected.bounds, q.closed, rWorld)) {
+              drawing.push({
+                id: inspected.id,
+                kind: inspected.kind,
+                stencil: inspected.stencilId,
+                label: inspected.label,
+                parent: inspected.parentId,
+                from: inspected.edge?.from.nodeId,
+                to: inspected.edge?.to.nodeId,
+                bounds: normalizeBox(region, inspected.bounds),
+              });
+            }
+          }
+        }
+        preview.drawing = drawing;
+        if (drawing.length === 0 && !isFramelessWidget) {
+          const queryText = (q.search || q.question).trim();
+          preview.evidence = sources.onEvidence
+            ? sources.onEvidence(queryText)
+            : {
+                mode: "hybrid",
+                citations: [],
+                objects: [],
+              };
+        }
+        targetEl = {
+          id: "",
+          kind: "free",
+          bounds: region,
+          z: 0,
+        };
+      } else {
         const c = q.camera;
         if (
           (q.intent !== "annotate" && q.intent !== "widget") ||
@@ -2269,7 +2364,10 @@ export function createMockCanvasClient(
           const officialOpenAI =
             preview.provider === "openai" &&
             preview.baseUrl === "https://api.openai.com/v1";
-          preview.vision = officialOpenAI && (agentConfig.vision ?? true);
+          preview.vision =
+            agentConfig.supportsVision !== undefined
+              ? Boolean(agentConfig.supportsVision)
+              : officialOpenAI && (agentConfig.vision ?? true);
           if (!preview.vision) {
             preview.message = "当前模型看不到截图，请补一句说明或切换视觉模型";
           }
@@ -2319,10 +2417,7 @@ export function createMockCanvasClient(
           !t.preview.vision ||
           t.preview.png === "" ||
           t.preview.cropDigest !== sha256Hex(utf8.encode(t.preview.png)) ||
-          Boolean(req.supplement) ||
-          t.preview.provider !== "openai" ||
-          t.preview.baseUrl !== "https://api.openai.com/v1" ||
-          !(agentConfig.vision ?? true)
+          Boolean(req.supplement)
         ) {
           throw new Error("invalid_canvas_input");
         }

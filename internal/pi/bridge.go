@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -20,12 +21,16 @@ import (
 var ErrStaleRevision = errors.New("stale revision")
 
 type reference struct {
-	Image    string       `json:"image,omitempty"`
-	Session  string       `json:"session"`
-	Revision int64        `json:"revision"`
-	Epoch    string       `json:"epoch"`
-	Model    *ModelConfig `json:"model,omitempty"`
-	Prompt   *Prompt      `json:"prompt,omitempty"`
+	Task     string          `json:"task,omitempty"`
+	Name     string          `json:"name,omitempty"`
+	CallID   string          `json:"toolCallId,omitempty"`
+	Args     json.RawMessage `json:"args,omitempty"`
+	Image    string          `json:"image,omitempty"`
+	Session  string          `json:"session"`
+	Revision int64           `json:"revision"`
+	Epoch    string          `json:"epoch"`
+	Model    *ModelConfig    `json:"model,omitempty"`
+	Prompt   *Prompt         `json:"prompt,omitempty"`
 }
 
 type fault struct {
@@ -43,6 +48,8 @@ type frame struct {
 }
 
 type Bridge struct {
+	worker  *toolRun
+	workers int
 	cmd     *exec.Cmd
 	stderr  *stderrTail
 	input   io.WriteCloser
@@ -57,12 +64,46 @@ type Bridge struct {
 }
 
 func Start(ctx context.Context, node, script, workingDir string) (*Bridge, error) {
+	return start(ctx, node, script, workingDir, nil)
+}
+func start(ctx context.Context, node, script, workingDir string, w *toolRun) (*Bridge, error) {
 	if err := os.MkdirAll(workingDir, 0700); err != nil {
 		return nil, err
 	}
+	// Node resolves cwd before applying permission checks (notably /var on
+	// macOS). Authorize only the physical task directory, never its parent.
+	workingDir, err := filepath.EvalSymlinks(workingDir)
+	if err != nil {
+		return nil, err
+	}
+	workingDir, err = filepath.Abs(workingDir)
+	if err != nil {
+		return nil, err
+	}
+	if !filepath.IsAbs(script) {
+		script = filepath.Join(workingDir, script)
+	}
 	cmd := childproc.Command(node, script)
+	if w != nil {
+		// Leave primary host startup diagnostics to Node, including a
+		// missing module. Only the restricted worker needs a physical script.
+		script, err = filepath.EvalSymlinks(script)
+		if err != nil {
+			return nil, errors.New("Pi worker script unavailable")
+		}
+		cmd = childproc.CommandContext(ctx, node, "--permission", "--allow-fs-read="+filepath.Dir(script), "--allow-fs-read="+workingDir, "--allow-fs-write="+workingDir, script, "--tools")
+	}
 	cmd.Dir = workingDir
 	cmd.Env = append(noderuntime.Environment(), "NODE_USE_ENV_PROXY=1")
+	if w != nil {
+		// Proxy URLs may include credentials. The worker only uses stdio.
+		cmd.Env = nil
+		for _, name := range []string{"SystemRoot", "WINDIR", "LANG", "LC_ALL"} {
+			if v := os.Getenv(name); v != "" {
+				cmd.Env = append(cmd.Env, name+"="+v)
+			}
+		}
+	}
 	for _, name := range []string{"HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA"} {
 		cmd.Env = append(cmd.Env, name+"="+workingDir)
 	}
@@ -84,7 +125,7 @@ func Start(ctx context.Context, node, script, workingDir string) (*Bridge, error
 		out.Close()
 		return nil, err
 	}
-	b := &Bridge{cmd: cmd, stderr: tail, input: in, done: make(chan struct{}), waiting: make(map[string]chan frame),
+	b := &Bridge{worker: w, cmd: cmd, stderr: tail, input: in, done: make(chan struct{}), waiting: make(map[string]chan frame),
 		active: make(map[string]int64), checks: make(map[string]runAuthority), epoch: rand.Text()}
 	go b.read(out)
 	if err := b.Ping(ctx); err != nil {
@@ -115,13 +156,14 @@ func (b *Bridge) Close() {
 
 func (b *Bridge) Ping(ctx context.Context) error {
 	var handshake struct {
+		Tools    bool   `json:"toolsV1"`
 		Protocol int    `json:"protocol"`
 		SDK      string `json:"sdk"`
 	}
 	if err := b.call(ctx, "ping", nil, &handshake, nil); err != nil {
 		return err
 	}
-	if handshake.Protocol != 2 || handshake.SDK != "pi" {
+	if b.worker != nil && !handshake.Tools || handshake.Protocol != 2 || handshake.SDK != "pi" {
 		return errors.New("unsupported Pi sidecar handshake")
 	}
 	return nil
@@ -209,6 +251,13 @@ func (b *Bridge) read(out io.Reader) {
 		var response frame
 		if json.Unmarshal(scanner.Bytes(), &response) != nil || response.JSONRPC != "2.0" {
 			return
+		}
+		if b.worker != nil && response.Method != "" {
+			if err := b.worker.respond(b, response); err != nil {
+				b.worker.stop(err)
+				return
+			}
+			continue
 		}
 		switch response.Method {
 		case "":

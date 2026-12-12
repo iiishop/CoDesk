@@ -173,3 +173,92 @@ func TestPreventForgedAnchor(t *testing.T) {
 	apply(t, s, create("a"))
 	reject(t, s, edit("forge", 1, "edit", Element{ID: "n", Kind: "note", Bounds: unit, Anchor: &Anchor{FrameID: "fake", Region: unit}}))
 }
+
+func TestFreeAndVisionTurns(t *testing.T) {
+	root := t.TempDir()
+	s := open(t, root)
+	setup(t, s)
+	apply(t, s, create("a"))
+	w := workspace.New(t.Context(), s.db)
+	_, err := w.Archive(workspace.ImportFile{Operation: "doc", Name: "doc.txt", Data: []byte("进度延期"), Folder: "root"})
+	must(t, err)
+	img := Element{Kind: "image", ID: "entity", Hash: upload(t, s).Hash, Bounds: Box{0, 0, 4, 3}}
+	lane := Element{ID: "pool", Kind: "shape", Version: 1, StencilID: "lane", Bounds: unit, Label: "泳道"}
+	note := Element{ID: "n", Kind: "note", ParentID: "pool", Label: "便签", Bounds: unit, Ports: []Port{{"out", 1, .5, "right"}}}
+	edge := Element{ID: "e", Kind: "edge", Edge: &Edge{From: End{"n", "out", 1, .5}, To: End{X: 0, Y: 0}}}
+	pen := Element{ID: "ink", Kind: "pen", Bounds: unit, Stroke: &Stroke{Width: 1, Algorithm: "perfect-freehand@1.2.2", Points: []Point{{0, 0, 0}, {1, 1, 0}}}}
+	apply(t, s, edit("put", 1, "edit", img, lane, note, edge, pen))
+	node, err := exec.LookPath("node")
+	must(t, err)
+	script, err := filepath.Abs("../../sidecar/host.mjs")
+	must(t, err)
+	b, err := pi.Start(t.Context(), node, script, t.TempDir())
+	must(t, err)
+	defer b.Close()
+	bridge := func() *pi.Bridge { return b }
+	agent, err := workspace.NewAgent(w, root, bridge)
+	must(t, err)
+	Attach(s, root, bridge)
+	var count atomic.Int32
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, _ := io.ReadAll(r.Body)
+		body := string(data)
+		n := count.Add(1)
+		if strings.Contains(body, "iVBOR") != (n == 1) || strings.Contains(body, "便签") != (n == 2) || strings.Contains(body, "进度延期") != (n >= 3) {
+			t.Error("wrong disclosure", n)
+		}
+		mark := strings.Replace(fixtureMark, "row", "crop", 1)
+		if n != 1 {
+			mark = strings.Replace(mark, "entity", "", 1)
+		}
+		reply := "[" + mark + "]"
+		if n == 4 {
+			reply = sample
+		}
+		raw, _ := json.Marshal(reply)
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintf(w, "data: {\"id\":\"a\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":%s},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n", raw)
+	}))
+	defer api.Close()
+	yes := true
+	_, err = agent.SetModelConfig(workspace.ModelSettings{Provider: "openai-compatible", BaseURL: api.URL, Model: "deepseek-flash", SupportsVision: &yes, APIKey: "fixture-key"})
+	must(t, err)
+	q := selected(t, s)
+	for n := 1; n <= 4; n++ {
+		if n == 2 {
+			q.FrameID = ""
+		}
+		if n == 3 {
+			q.Path = nil
+			q.Search = "进度"
+			q.Placement = &Box{100, 200, 500, 400}
+		}
+		if n == 4 {
+			q.Intent = "widget"
+		}
+		v, e := s.Prepare(q)
+		must(t, e)
+		if n == 2 && len(v.Drawing) != 4 {
+			t.Fatal(v.Drawing)
+		}
+		req := textRequest(v, nil, true)
+		if n == 1 {
+			if !v.Vision {
+				t.Fatal("vision")
+			}
+			req.Mode = "image"
+		}
+		a, e := s.Ask(req)
+		must(t, e)
+		if n == 4 {
+			if a.Tree != sample {
+				t.Fatal(a)
+			}
+		} else if len(a.Elements) != 1 || n == 3 && a.Elements[0].Edge.From.X != 150 {
+			t.Fatal(a)
+		}
+	}
+	if count.Load() != 4 {
+		t.Fatal(count.Load())
+	}
+}

@@ -451,7 +451,7 @@ describe("CoDesk M1 Core Loop", () => {
     // Clicking Agent input while offline shows graceful guide (0 errors)
     await user.click(screen.getByLabelText("Personal Agent 指令输入"));
     expect(
-      await screen.findByText("启用智能助理需要先安装本地组件"),
+      await screen.findByText("启用 Agent 需要先安装本地运行环境"),
     ).toBeInTheDocument();
 
     // Switch to local FTS5 search (#21) and search 2-char Chinese word "定位"
@@ -466,7 +466,7 @@ describe("CoDesk M1 Core Loop", () => {
     });
 
     // Navigate to Model settings via status pill
-    await user.click(screen.getByRole("link", { name: /智能助理：需安装组件/ }));
+    await user.click(screen.getByRole("link", { name: /Agent：需安装组件/ }));
     expect(
       await screen.findByRole("heading", { name: "智能模型设置" }),
     ).toBeInTheDocument();
@@ -476,7 +476,7 @@ describe("CoDesk M1 Core Loop", () => {
     await user.type(screen.getByLabelText("API Key"), "sk-test-key");
     await user.click(screen.getByRole("button", { name: "测试连通性" }));
     expect(
-      await screen.findByText(/尚未检测到可用的智能助理运行环境/),
+      await screen.findByText(/尚未检测到可用的 Agent 运行环境/),
     ).toBeInTheDocument();
   });
 

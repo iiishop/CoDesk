@@ -118,19 +118,12 @@ func createType(tx *sql.Tx, id string, i BatchItem) error {
 	}
 	return nil
 }
-func createRecord(tx *sql.Tx, id string, i BatchItem) error {
-	rows, e := tx.Query("SELECT f.key,f.kind,f.required,f.enum_values FROM field_def f JOIN knowledge_type t ON t.id=f.type_id WHERE t.state='active' AND t.id=? AND f.v=1", i.Type)
-	if e != nil {
-		return e
-	}
-	fields, e := collect(rows, func(r *sql.Rows) (f Field, e error) {
-		var raw string
-		e = r.Scan(&f.Key, &f.Kind, &f.Required, &raw)
-		if e == nil {
-			e = json.Unmarshal([]byte(raw), &f.Options)
-		}
-		return
-	})
+
+// All record writes append field and evidence versions. Only the current
+// projection and its derived search/index rows are replaced.
+func writeRecord(tx *sql.Tx, id string, i BatchItem, base int64, restoring bool) error {
+	rev := base + 1
+	fields, e := typeFields(tx, i.Type)
 	if e != nil {
 		return e
 	}
@@ -141,8 +134,26 @@ func createRecord(tx *sql.Tx, id string, i BatchItem) error {
 	if e != nil {
 		return e
 	}
-	if _, e = tx.Exec("INSERT INTO knowledge_record VALUES(?,?,1,?,?,?,1,'active')", id, i.Type, i.Title, i.Body, string(attrs)); e != nil {
-		return e
+	if base == 0 {
+		if _, e = tx.Exec("INSERT INTO knowledge_record VALUES(?,?,1,?,?,?,1,'active')", id, i.Type, i.Title, i.Body, string(attrs)); e != nil {
+			return e
+		}
+	} else {
+		r, e := tx.Exec("UPDATE knowledge_record SET title=?,body_md=?,attrs=?,rev=rev+1 WHERE id=? AND type_id=? AND rev=? AND state='active'", i.Title, i.Body, string(attrs), id, i.Type, base)
+		if e != nil {
+			return e
+		}
+		if n, e := r.RowsAffected(); e != nil {
+			return e
+		} else if n != 1 {
+			return ErrConflict
+		}
+		if _, e = tx.Exec("DELETE FROM record_fts WHERE id=?", id); e != nil {
+			return e
+		}
+		if _, e = tx.Exec("DELETE FROM index_job WHERE object=?", id); e != nil {
+			return e
+		}
 	}
 	n := 0
 	for _, f := range fields {
@@ -160,7 +171,11 @@ func createRecord(tx *sql.Tx, id string, i BatchItem) error {
 		if v.Layer != "fact" && v.Layer != "inference" {
 			return ErrConflict
 		}
-		c, e := readCitation(tx.QueryRow("SELECT "+columns+" FROM current_chunk c WHERE c.id=?", v.Chunk))
+		source := "current_chunk"
+		if restoring {
+			source = "chunk"
+		}
+		c, e := readCitation(tx.QueryRow("SELECT "+columns+" FROM "+source+" c WHERE c.id=?", v.Chunk))
 		if errors.Is(e, sql.ErrNoRows) {
 			return ErrConflict
 		}
@@ -170,15 +185,15 @@ func createRecord(tx *sql.Tx, id string, i BatchItem) error {
 		if c.QuoteHash != v.Hash {
 			return ErrConflict
 		}
-		if _, e = tx.Exec("INSERT INTO field_value VALUES(?,1,?,?,?)", id, f.Key, text, v.Layer); e != nil {
+		if _, e = tx.Exec("INSERT INTO field_value VALUES(?,?,?,?,?)", id, rev, f.Key, text, v.Layer); e != nil {
 			return e
 		}
 		if v.Ref != nil {
-			if _, e = tx.Exec("INSERT INTO field_reference VALUES(?,1,?,?,?,?)", id, f.Key, v.Ref.Kind, v.Ref.ID, v.Ref.Revision); e != nil {
+			if _, e = tx.Exec("INSERT INTO field_reference VALUES(?,?,?,?,?,?)", id, rev, f.Key, v.Ref.Kind, v.Ref.ID, v.Ref.Revision); e != nil {
 				return e
 			}
 		}
-		if _, e = tx.Exec("INSERT INTO evidence_ref VALUES(?,1,?,?,?,'support')", id, f.Key, v.Chunk, v.Hash); e != nil {
+		if _, e = tx.Exec("INSERT INTO evidence_ref VALUES(?,?,?,?,?,'support')", id, rev, f.Key, v.Chunk, v.Hash); e != nil {
 			return e
 		}
 		n++
@@ -190,10 +205,10 @@ func createRecord(tx *sql.Tx, id string, i BatchItem) error {
 	if _, e = tx.Exec("INSERT INTO record_fts VALUES(?,?)", id, text); e != nil {
 		return e
 	}
-	_, e = tx.Exec("INSERT INTO index_job VALUES(?,1,?,'','embed')", id, sum([]byte(text)))
+	_, e = tx.Exec("INSERT INTO index_job VALUES(?,?,?,'','embed')", id, rev, sum([]byte(text)))
 	return e
 }
-func applyItem(tx *sql.Tx, batch, event string, i BatchItem, ids map[string]string) (string, error) {
+func applyItem(tx *sql.Tx, batch, event string, i BatchItem, ids map[string]string, choice string) (string, error) {
 	id := rand.Text()
 	before := "{}"
 	base := int64(0)
@@ -212,7 +227,36 @@ func applyItem(tx *sql.Tx, batch, event string, i BatchItem, ids map[string]stri
 				i.Values[k] = v
 			}
 		}
-		e = createRecord(tx, id, i)
+		if e = checkRecord(tx, i); e != nil {
+			return "", e
+		}
+		switch choice {
+		case "keep_both":
+			// Preserve the approved record and add a separately searchable inference.
+			i.Title = truncate("风险推理 · "+i.Title, 255)
+			i.Body = "与已有记录 " + i.Target + " 的资料不一致，需核实。" + i.Body
+			for key, v := range i.Values {
+				v.Layer = "inference"
+				i.Values[key] = v
+			}
+		case "use_new":
+			id, base = i.Target, i.Base
+			raw, err := json.Marshal(i.Before)
+			if err != nil {
+				return "", err
+			}
+			before = string(raw)
+		}
+		e = writeRecord(tx, id, i, base, false)
+		if e == nil && choice == "keep_both" {
+			for key, v := range i.Before.Values {
+				if next, ok := i.Values[key]; ok && next.Chunk != v.Chunk {
+					if _, e = tx.Exec("INSERT INTO evidence_ref VALUES(?,1,?,?,?,'contradict')", id, key, v.Chunk, v.Hash); e != nil {
+						return "", e
+					}
+				}
+			}
+		}
 	case "object_link":
 		if i.Link == nil {
 			return "", ErrConflict
@@ -387,6 +431,32 @@ func undo(tx *sql.Tx, b Batch, review *Batch) (Batch, error) {
 				_, e = tx.Exec("UPDATE knowledge_type SET state='deleted',rev=rev+1 WHERE id=?", d.id)
 			}
 		case "knowledge_record":
+			if d.inverse != "{}" {
+				var old RecordSnapshot
+				if e = json.Unmarshal([]byte(d.inverse), &old); e != nil {
+					return b, e
+				}
+				if old.ID != d.id || old.Rev != d.rev-1 {
+					return b, ErrConflict
+				}
+				item := BatchItem{ID: d.item, Kind: d.kind, Type: old.Type, Title: old.Title, Body: old.Body, Values: old.Values}
+				if e = writeRecord(tx, d.id, item, d.rev, true); e != nil {
+					return b, e
+				}
+				// Scalar attrs contain the supporting quote only. Restore all
+				// additional stances from the immutable prior field version as well.
+				if _, e = tx.Exec(`INSERT INTO evidence_ref(owner,owner_rev,field,chunk_id,quote_hash,stance)
+ SELECT owner,?,field,chunk_id,quote_hash,stance FROM evidence_ref
+ WHERE owner=? AND owner_rev=? AND stance<>'support'`, d.rev+1, d.id, old.Rev); e != nil {
+					return b, e
+				}
+				raw, err := json.Marshal(item)
+				if err != nil {
+					return b, err
+				}
+				snapshot = string(raw)
+				break
+			}
 			if _, e = tx.Exec("DELETE FROM record_fts WHERE id=?", d.id); e != nil {
 				return b, e
 			}
@@ -417,4 +487,23 @@ func undo(tx *sql.Tx, b Batch, review *Batch) (Batch, error) {
 		return loadBatch(tx, review.ID)
 	}
 	return loadBatch(tx, b.ID)
+}
+
+func typeFields(tx *sql.Tx, id string) ([]Field, error) {
+	rows, e := tx.Query("SELECT f.key,f.kind,f.required,f.enum_values FROM field_def f JOIN knowledge_type t ON t.id=f.type_id WHERE t.state='active' AND t.id=? AND f.v=1", id)
+	if e != nil {
+		return nil, e
+	}
+	fields, e := collect(rows, func(r *sql.Rows) (f Field, e error) {
+		var raw string
+		e = r.Scan(&f.Key, &f.Kind, &f.Required, &raw)
+		if e == nil {
+			e = json.Unmarshal([]byte(raw), &f.Options)
+		}
+		return
+	})
+	if e != nil {
+		return nil, e
+	}
+	return fields, nil
 }

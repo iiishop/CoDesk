@@ -129,3 +129,22 @@ func TestUnknownRoleNeverLeavesProjection(t *testing.T) {
 		t.Fatal("unknown semantic field")
 	}
 }
+
+func TestFreeSelection(t *testing.T) {
+	s := open(t, t.TempDir())
+	apply(t, s, create("a"))
+	apply(t, s, edit("draw", 1, "edit", Element{ID: "memo", Kind: "note", Label: "跟进", Bounds: Box{0, 0, 1, 1}}))
+	q := selected(t, s)
+	q.FrameID = ""
+	v, e := s.Prepare(q)
+	must(t, e)
+	if !v.Crop.valid() {
+		t.Fatal("missing free region")
+	}
+	q.Path = nil
+	v, e = s.Prepare(q)
+	must(t, e)
+	if !v.Crop.valid() {
+		t.Fatal("blank")
+	}
+}

@@ -77,6 +77,17 @@ func TestOrganizationAsOfBothClocks(t *testing.T) {
 	draft := ClaimDraft{SubjectID: person.Ref.ID, ObjectID: boss.Ref.ID, Predicate: "reports_to", Layer: "fact", Status: "confirmed", ValidFrom: from, Evidence: []EvidenceAnchor{{Source: e.Ref, Quote: "Lee manages Dana"}}}
 	first, err := s.SaveClaim(draft)
 	must(t, err)
+	hits, err := s.AgentEvidence("Dana")
+	must(t, err)
+	found := false
+	for _, h := range hits.Objects {
+		if h.Ref == first.Ref {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("Agent missed confirmed reporting history")
+	}
 	collaboration := draft
 	collaboration.Predicate, collaboration.ProjectID = "collaborates_with", project.Ref.ID
 	collaboration.ValidTo = "2026-04-01T00:00:00Z"

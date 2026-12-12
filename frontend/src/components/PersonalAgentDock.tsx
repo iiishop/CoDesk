@@ -9,6 +9,10 @@ import {
 import type { Status } from "../../bindings/github.com/iiishop/CoDesk/internal/desktop/models";
 import type {
   AgentRun,
+  Batch,
+  BatchSummary,
+  ChatAnswer,
+  Citation,
   ContextSnapshot,
   Entity,
   ModelStatus,
@@ -45,7 +49,82 @@ export interface AgentTriggerRequest {
 interface QueuedCommand {
   id: string;
   text: string;
-  kind: "extract" | "meeting_brief";
+  kind: "extract" | "meeting_brief" | "chat";
+}
+
+interface ChatMessage {
+  id: string;
+  sender: "user" | "assistant";
+  text: string;
+  task?: string;
+  scopeLabel?: string;
+  answer?: ChatAnswer;
+  statusNote?: string;
+  canRetry?: boolean;
+  retryQuestion?: string;
+  reconcileTaskId?: string;
+  reconciledBatches?: BatchSummary[] | null;
+}
+
+function summarizeBatchCounts(batch: Batch): string {
+  const items = batch.items ?? [];
+  let mounts = 0;
+  let creates = 0;
+  let updates = 0;
+  for (const it of items) {
+    if (it.kind === "entry") mounts += 1;
+    else if (it.current) updates += 1;
+    else creates += 1;
+  }
+  const parts: string[] = [];
+  if (mounts > 0) parts.push(`归档 ${mounts}`);
+  if (creates > 0) parts.push(`新建 ${creates}`);
+  if (updates > 0) parts.push(`更新 ${updates}`);
+  return parts.length > 0 ? parts.join(" · ") : `${items.length} 项变更`;
+}
+
+function renderSafeChatText(
+  text: string,
+  citations: Citation[],
+  onClickCitation: (citation: Citation) => void,
+): ReactNode {
+  const byId = new Map<string, { idx: number; citation: Citation }>();
+  citations.forEach((c, i) => byId.set(c.chunkId, { idx: i + 1, citation: c }));
+  const lines = text.split("\n");
+  return lines.map((line, lineIdx) => {
+    const tokens: ReactNode[] = [];
+    const re = /\[([A-Za-z0-9_.:-]+)\]/g;
+    let last = 0;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(line)) !== null) {
+      if (m.index > last) {
+        tokens.push(line.slice(last, m.index));
+      }
+      const hit = byId.get(m[1]);
+      if (hit) {
+        tokens.push(
+          <button
+            key={`cite-${lineIdx}-${m.index}`}
+            type="button"
+            className="cd-dock-cite-pill cd-tabular"
+            title={`定位原文：${hit.citation.section || hit.citation.doc}`}
+            onClick={() => onClickCitation(hit.citation)}
+          >
+            [{hit.idx}]
+          </button>,
+        );
+      } else {
+        tokens.push(m[0]);
+      }
+      last = m.index + m[0].length;
+    }
+    if (last < line.length) tokens.push(line.slice(last));
+    return (
+      <p key={`line-${lineIdx}`} className="cd-dock-chat-para">
+        {tokens.length > 0 ? tokens : "\u00A0"}
+      </p>
+    );
+  });
 }
 
 interface PersonalAgentDockProps {
@@ -318,13 +397,28 @@ export function PersonalAgentDock({
   >({});
   const [offlineGuideOpen, setOfflineGuideOpen] = useState(false);
   const [networkError, setNetworkError] = useState("");
+  const [contextDetached, setContextDetached] = useState(false);
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [chatSheetOpen, setChatSheetOpen] = useState(false);
+  const [expandedCiteMsgIds, setExpandedCiteMsgIds] = useState<Record<string, boolean>>({});
+  const [staleChunkIds, setStaleChunkIds] = useState<Record<string, boolean>>({});
+  const [grantedConsentKey, setGrantedConsentKey] = useState<string>("");
+  const [pendingConsentQuestion, setPendingConsentQuestion] = useState<string>("");
+  const [reconcilingMsgId, setReconcilingMsgId] = useState<string | null>(null);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const abortFlagRef = useRef(false);
+  const activeTaskRef = useRef<string | null>(null);
   const lastTriggerNonceRef = useRef<number>(0);
   const pendingOpRef = useRef<
     Record<string, { fingerprint: string; operationId: string }>
   >({});
+
+  // Reset manual context detach when user navigates to a different page object
+  const contextRefKey = `${contextSnapshot?.ref.kind ?? ""}:${contextSnapshot?.ref.id ?? ""}`;
+  useEffect(() => {
+    setContextDetached(false);
+  }, [contextRefKey]);
 
   const nodeReady = status.node.state === "ready";
   const hasModelKey = Boolean(modelStatus?.hasKey);
@@ -351,6 +445,8 @@ export function PersonalAgentDock({
           setSearchQuery("");
         } else if (offlineGuideOpen) {
           setOfflineGuideOpen(false);
+        } else if (chatSheetOpen) {
+          setChatSheetOpen(false);
         } else if (proposals.length > 0) {
           setProposals([]);
           setActiveRun(null);
@@ -359,7 +455,7 @@ export function PersonalAgentDock({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [mode, offlineGuideOpen, proposals.length]);
+  }, [mode, offlineGuideOpen, chatSheetOpen, proposals.length]);
 
   // Offline FTS5 search in search mode (150ms debounce)
   useEffect(() => {
@@ -382,6 +478,215 @@ export function PersonalAgentDock({
     return () => window.clearTimeout(timer);
   }, [workspace, mode, searchQuery]);
 
+  const hasPageObject = Boolean(contextSnapshot?.ref.kind);
+  const attachPageContext = hasPageObject && !contextDetached;
+
+  const currentConsentKey = useMemo(() => {
+    const scopePart = attachPageContext
+      ? `page:${contextSnapshot?.ref.kind ?? ""}:${contextSnapshot?.ref.id ?? ""}`
+      : "workspace";
+    return `${modelStatus?.provider ?? ""}|${modelStatus?.baseUrl ?? ""}|${modelStatus?.model ?? ""}|${scopePart}`;
+  }, [modelStatus, attachPageContext, contextSnapshot]);
+
+  // Invalidate prior consent automatically whenever model target or scope changes
+  useEffect(() => {
+    if (grantedConsentKey && grantedConsentKey !== currentConsentKey) {
+      setGrantedConsentKey("");
+    }
+  }, [currentConsentKey, grantedConsentKey]);
+
+  const handleReconcileTask = useCallback(
+    async (msgId: string, taskId: string): Promise<{ ok: boolean; count: number }> => {
+      setReconcilingMsgId(msgId);
+      try {
+        const list = await workspace.batchesByTask(taskId);
+        setChatMessages((prev) =>
+          prev.map((m) =>
+            m.id === msgId
+              ? {
+                  ...m,
+                  reconciledBatches: list,
+                  statusNote:
+                    list.length > 0
+                      ? `已查到 ${list.length} 个关联批次，请先查看后再决定是否重试`
+                      : "未查到关联批次（取消状态仍未确认，无法据此判定后台已停止，请确认后再重试）",
+                }
+              : m,
+          ),
+        );
+        return { ok: true, count: list.length };
+      } catch (err) {
+        setChatMessages((prev) =>
+          prev.map((m) =>
+            m.id === msgId
+              ? {
+                  ...m,
+                  statusNote: `按任务核查批次失败：${errorMessage(err)}（已阻止盲目重发）`,
+                }
+              : m,
+          ),
+        );
+        return { ok: false, count: -1 };
+      } finally {
+        setReconcilingMsgId(null);
+      }
+    },
+    [workspace],
+  );
+
+  const handleCancelActive = useCallback(async () => {
+    const taskId = activeTaskRef.current;
+    if (!taskId) {
+      abortFlagRef.current = true;
+      setThinking(false);
+      setQueue([]);
+      return;
+    }
+    abortFlagRef.current = true;
+    setQueue([]);
+    let confirmedCancelled = false;
+    try {
+      confirmedCancelled = await workspace.cancelChat(taskId);
+    } catch {
+      confirmedCancelled = false;
+    }
+    // Only update active state if user has not already started a newer task B
+    if (activeTaskRef.current === taskId) {
+      activeTaskRef.current = null;
+      setThinking(false);
+    }
+    setChatMessages((prev) => [
+      ...prev,
+      {
+        id: createOperationId("msg"),
+        sender: "assistant",
+        text: "",
+        task: taskId,
+        statusNote: confirmedCancelled
+          ? "已停止本次回答"
+          : "取消未确认（后台任务可能仍在运行），请先按任务核查批次状态后再重试",
+        canRetry: true,
+        retryQuestion:
+          [...prev].reverse().find((m) => m.sender === "user" && m.task === taskId)?.text ??
+          [...prev].reverse().find((m) => m.sender === "user")?.text ??
+          "",
+        ...(confirmedCancelled ? {} : { reconcileTaskId: taskId }),
+      },
+    ]);
+    setChatSheetOpen(true);
+  }, [workspace]);
+
+  const runGlobalChat = useCallback(
+    async (question: string, explicitConsent = false) => {
+      if (!nodeReady || !hasModelKey) {
+        setOfflineGuideOpen(true);
+        setNetworkError("");
+        return;
+      }
+      const trimmed = question.trim();
+      if (!trimmed) return;
+
+      if (!explicitConsent && grantedConsentKey !== currentConsentKey) {
+        setPendingConsentQuestion(trimmed);
+        setChatSheetOpen(true);
+        return;
+      }
+
+      const taskId = createOperationId("chat");
+      const scopeLabel = attachPageContext
+        ? `参考：${contextSnapshot?.label || contextSnapshot?.ref.kind || "当前对象"}`
+        : "全库检索";
+
+      abortFlagRef.current = false;
+      activeTaskRef.current = taskId;
+      setPendingConsentQuestion("");
+      setOfflineGuideOpen(false);
+      setNetworkError("");
+      setChatSheetOpen(true);
+      setChatMessages((prev) => [
+        ...prev,
+        { id: createOperationId("u"), sender: "user", text: trimmed, task: taskId, scopeLabel },
+      ]);
+      setThinking(true);
+      setThinkingLabel("正在检索相关资料…");
+
+      try {
+        const answer = await workspace.chat({
+          task: taskId,
+          question: trimmed,
+          ...(attachPageContext && contextSnapshot?.ref.kind
+            ? { page: contextSnapshot.ref }
+            : {}),
+          confirmed: true,
+          scope: "workspace",
+          baseUrl: modelStatus?.baseUrl ?? "",
+          model: modelStatus?.model ?? "",
+        });
+        // Strict taskId isolation: drop stale responses after cancel or newer request B
+        if (activeTaskRef.current !== taskId) return;
+        setChatMessages((prev) => [
+          ...prev,
+          {
+            id: createOperationId("a"),
+            sender: "assistant",
+            text: answer.text,
+            task: taskId,
+            scopeLabel,
+            answer,
+            statusNote: answer.truncated
+              ? "已达到单次检索上限，以上结论基于已查到的部分资料"
+              : undefined,
+            canRetry: Boolean(answer.truncated),
+            retryQuestion: trimmed,
+          },
+        ]);
+        if (answer.batch) {
+          onMutated();
+        }
+      } catch (err) {
+        // Strict taskId isolation: never leak late rejection from task A into task B
+        if (activeTaskRef.current !== taskId) return;
+        const msg = errorMessage(err);
+        const isCancelled = /cancel|abort/i.test(msg);
+        const isBudget = /budget|limit|timeout|deadline/i.test(msg);
+        setChatMessages((prev) => [
+          ...prev,
+          {
+            id: createOperationId("a"),
+            sender: "assistant",
+            text: "",
+            task: taskId,
+            scopeLabel,
+            statusNote: isCancelled
+              ? "已停止本次回答"
+              : isBudget
+                ? "已达到单次检索上限，以上结论基于已查到的部分资料"
+                : `无法连接模型接口，请检查网络或配置。（${msg}）`,
+            canRetry: true,
+            retryQuestion: trimmed,
+            ...(!isCancelled ? { reconcileTaskId: taskId } : {}),
+          },
+        ]);
+      } finally {
+        if (activeTaskRef.current === taskId) {
+          activeTaskRef.current = null;
+          setThinking(false);
+        }
+      }
+    },
+    [
+      nodeReady,
+      hasModelKey,
+      grantedConsentKey,
+      currentConsentKey,
+      attachPageContext,
+      contextSnapshot,
+      workspace,
+      modelStatus,
+      onMutated,
+    ],
+  );
+
   const runAgentGeneration = useCallback(
     async (kind: "extract" | "meeting_brief", labelHint?: string) => {
       if (!nodeReady || !hasModelKey) {
@@ -391,13 +696,12 @@ export function PersonalAgentDock({
       }
       const generation = contextSnapshot?.generation ?? 0;
       if (!generation || !contextSnapshot?.ref.kind) {
-        onToast?.({
-          title:
-            kind === "meeting_brief"
-              ? "请先在「组织与人」打开一位人物档案"
-              : "请先打开一条交流记录或一篇本地文档",
-          tone: "warn",
-        });
+        await runGlobalChat(
+          labelHint ||
+            (kind === "meeting_brief"
+              ? "整理最近沟通要点与会前准备"
+              : "整理工作空间中的关键事实与待办提案"),
+        );
         return;
       }
 
@@ -435,7 +739,7 @@ export function PersonalAgentDock({
         setThinking(false);
       }
     },
-    [nodeReady, hasModelKey, contextSnapshot, workspace, onToast],
+    [nodeReady, hasModelKey, contextSnapshot, workspace, onToast, runGlobalChat],
   );
 
   // Process queued commands sequentially (#19)
@@ -443,8 +747,12 @@ export function PersonalAgentDock({
     if (thinking || queue.length === 0) return;
     const [next, ...rest] = queue;
     setQueue(rest);
-    void runAgentGeneration(next.kind, next.text);
-  }, [thinking, queue, runAgentGeneration]);
+    if (next.kind === "chat") {
+      void runGlobalChat(next.text);
+    } else {
+      void runAgentGeneration(next.kind, next.text);
+    }
+  }, [thinking, queue, runAgentGeneration, runGlobalChat]);
 
   // Handle external triggers
   useEffect(() => {
@@ -480,20 +788,32 @@ export function PersonalAgentDock({
       return;
     }
     if (!trimmed) return;
-    const inferredKind: "extract" | "meeting_brief" =
-      contextSnapshot?.ref.kind === "entity" || /简报|会前|准备/.test(trimmed)
-        ? "meeting_brief"
-        : "extract";
     setInputText("");
     if (thinking) {
       setQueue((prev) => [
         ...prev,
-        { id: createOperationId("q"), text: trimmed, kind: inferredKind },
+        { id: createOperationId("q"), text: trimmed, kind: "chat" },
       ]);
       return;
     }
-    void runAgentGeneration(inferredKind, trimmed);
+    void runGlobalChat(trimmed);
   };
+
+  const handleLocateCitation = useCallback(
+    async (citation: Citation) => {
+      try {
+        const verified = await workspace.source(citation.chunkId);
+        if (!verified || verified.quoteHash !== citation.quoteHash) {
+          setStaleChunkIds((prev) => ({ ...prev, [citation.chunkId]: true }));
+          return;
+        }
+        onLocateSource("document", verified.doc, verified.start, verified.end);
+      } catch {
+        setStaleChunkIds((prev) => ({ ...prev, [citation.chunkId]: true }));
+      }
+    },
+    [workspace, onLocateSource],
+  );
 
   const getDraftContent = (p: Proposal): ProposalContent => {
     return (
@@ -671,22 +991,28 @@ export function PersonalAgentDock({
     }
   };
 
-  const contextPillText = contextSnapshot?.ref.kind
+  const attachedLabel = contextSnapshot?.label
     ? contextSnapshot.label
-      ? `当前：${contextSnapshot.label}`
-      : fallbackContextLabel(contextSnapshot.ref.kind)
-    : "全局工作空间";
+    : contextSnapshot?.ref.kind
+      ? fallbackContextLabel(contextSnapshot.ref.kind)
+      : "";
 
   const quickChip =
-    contextSnapshot?.ref.kind === "entity"
+    attachPageContext && contextSnapshot?.ref.kind === "entity"
       ? { label: "会前准备", kind: "meeting_brief" as const }
-      : contextSnapshot?.ref.kind === "exchange" ||
-          contextSnapshot?.ref.kind === "document"
+      : attachPageContext &&
+          (contextSnapshot?.ref.kind === "exchange" ||
+            contextSnapshot?.ref.kind === "document")
         ? { label: "提取提案", kind: "extract" as const }
         : null;
 
+  const latestAssistant = [...chatMessages].reverse().find((m) => m.sender === "assistant");
+  const latestMode = latestAssistant?.answer?.evidence?.mode;
+
   const isExpanded =
     mode === "search" ||
+    chatSheetOpen ||
+    Boolean(pendingConsentQuestion) ||
     proposals.length > 0 ||
     offlineGuideOpen ||
     Boolean(networkError);
@@ -700,11 +1026,7 @@ export function PersonalAgentDock({
       {thinking && (
         <ThinkingPixelPill
           label={thinkingLabel}
-          onAbort={() => {
-            abortFlagRef.current = true;
-            setThinking(false);
-            setQueue([]);
-          }}
+          onAbort={() => void handleCancelActive()}
         />
       )}
 
@@ -854,8 +1176,8 @@ export function PersonalAgentDock({
             <div className="cd-island-header">
               <strong style={{ fontSize: 15 }}>
                 {!nodeReady
-                  ? "启用智能助理需要先安装本地组件"
-                  : "连接个人智能模型后即可使用智能助理"}
+                  ? "启用 Agent 需要先安装本地运行环境"
+                  : "连接个人模型后即可使用 Agent"}
               </strong>
               <button
                 type="button"
@@ -893,7 +1215,7 @@ export function PersonalAgentDock({
                   );
                 }}
               >
-                {!nodeReady ? "安装智能助理组件" : "连接个人智能模型"}
+                {!nodeReady ? "安装 Agent 运行环境" : "配置模型"}
               </button>
               <button
                 type="button"
@@ -1438,16 +1760,330 @@ export function PersonalAgentDock({
         </div>
       )}
 
+      {/* Explicit Remote Model & Workspace Scope Consent Card (DEA-726 Decision 3) */}
+      {mode === "agent" && pendingConsentQuestion && (
+        <div className="cd-dock-sheet" role="dialog" aria-label="确认远端模型与检索范围授权">
+          <div className="cd-dock-sheet-head">
+            <div className="cd-island-header" style={{ width: "100%" }}>
+              <strong style={{ fontSize: 14.5, fontWeight: 640 }}>
+                确认向远端模型发送工作空间检索请求
+              </strong>
+              <button
+                type="button"
+                className="cd-icon-btn"
+                style={{ width: 28, height: 28 }}
+                aria-label="取消授权"
+                onClick={() => setPendingConsentQuestion("")}
+              >
+                <CloseIcon size={14} />
+              </button>
+            </div>
+          </div>
+          <div className="cd-dock-sheet-body" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            <div className="cd-tint-box" style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 13 }}>
+              <div>
+                <strong>目标模型：</strong>
+                {modelStatus?.model || "未命名模型"}（{modelStatus?.provider || "未知提供方"}）
+              </div>
+              <div style={{ fontFamily: "var(--cd-font-mono)", fontSize: 12, color: "var(--cd-text-secondary)", overflowWrap: "anywhere" }}>
+                API Base URL：{modelStatus?.baseUrl || "未配置"}
+              </div>
+              <div>
+                <strong>授权范围：</strong>
+                {attachPageContext ? `参考「${attachedLabel}」+ 全库工作空间检索` : "全库工作空间检索"}
+              </div>
+            </div>
+            <div style={{ fontSize: 12.5, color: "var(--cd-text-secondary)" }}>
+              本次提问：{pendingConsentQuestion}（模型或范围变更时将重新要求授权）
+            </div>
+          </div>
+          <div className="cd-dock-sheet-foot">
+            <div className="cd-actions" style={{ justifyContent: "flex-end" }}>
+              <button
+                type="button"
+                className="cd-btn cd-btn--ghost cd-btn--sm"
+                onClick={() => setPendingConsentQuestion("")}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="cd-btn cd-btn--primary cd-btn--sm"
+                onClick={() => {
+                  const q = pendingConsentQuestion;
+                  setGrantedConsentKey(currentConsentKey);
+                  void runGlobalChat(q, true);
+                }}
+              >
+                确认授权并发送
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Global Free-Chat Sheet (v0.1.2) */}
+      {mode === "agent" && !pendingConsentQuestion && chatSheetOpen && chatMessages.length > 0 && (
+        <div
+          className="cd-dock-sheet"
+          role="region"
+          aria-label="Personal Agent 对话面板"
+        >
+          <div className="cd-dock-sheet-head">
+            <div className="cd-island-header" style={{ width: "100%" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+                <strong style={{ fontSize: 14.5, fontWeight: 640 }}>
+                  Personal Agent
+                </strong>
+                <span className="cd-badge cd-badge--neutral">
+                  {attachPageContext ? `参考：${attachedLabel}` : "全库检索"}
+                </span>
+                {latestMode === "keyword" && (
+                  <span className="cd-badge cd-badge--warn">仅关键词检索</span>
+                )}
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                <button
+                  type="button"
+                  className="cd-btn cd-btn--ghost cd-btn--sm"
+                  onClick={() => {
+                    setChatMessages([]);
+                    setChatSheetOpen(false);
+                  }}
+                >
+                  清空对话
+                </button>
+                <button
+                  type="button"
+                  className="cd-icon-btn"
+                  style={{ width: 28, height: 28 }}
+                  aria-label="收起对话面板"
+                  title="收起对话面板 (Esc)"
+                  onClick={() => setChatSheetOpen(false)}
+                >
+                  <CloseIcon size={14} />
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="cd-dock-sheet-body cd-dock-chat-body">
+            {chatMessages.map((msg) => {
+              if (msg.sender === "user") {
+                return (
+                  <div key={msg.id} className="cd-dock-chat-user">
+                    {msg.text}
+                  </div>
+                );
+              }
+              const citations = msg.answer?.evidence?.citations ?? [];
+              const expanded = Boolean(expandedCiteMsgIds[msg.id]);
+              const visibleCites = expanded ? citations : citations.slice(0, 3);
+              const batch = msg.answer?.batch ?? null;
+              return (
+                <article key={msg.id} className="cd-dock-chat-card">
+                  {msg.text && (
+                    <div className="cd-dock-chat-text">
+                      {renderSafeChatText(msg.text, citations, (c) => {
+                        void handleLocateCitation(c);
+                      })}
+                    </div>
+                  )}
+
+                  {citations.length > 0 && (
+                    <div className="cd-dock-cite-list" aria-label="原文引文锚点">
+                      {visibleCites.map((c, idx) => {
+                        const isStale = Boolean(staleChunkIds[c.chunkId]);
+                        return (
+                          <div key={c.chunkId} className="cd-evidence-quote cd-dock-cite-item">
+                            <div style={{ flex: 1, minWidth: 0 }}>
+                              <div className="cd-dock-cite-meta">
+                                <span className="cd-dock-cite-idx cd-tabular">[{idx + 1}]</span>
+                                <span className="cd-dock-cite-source">
+                                  {c.section || c.doc}
+                                </span>
+                              </div>
+                              <p className="cd-dock-cite-excerpt">{c.body}</p>
+                            </div>
+                            {isStale ? (
+                              <span className="cd-badge cd-badge--warn" style={{ flexShrink: 0 }}>
+                                原文已变更
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                className="cd-btn cd-btn--ghost cd-btn--sm"
+                                style={{ flexShrink: 0 }}
+                                onClick={() => void handleLocateCitation(c)}
+                              >
+                                定位原文
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                      {citations.length > 3 && !expanded && (
+                        <button
+                          type="button"
+                          className="cd-btn cd-btn--ghost cd-btn--sm"
+                          style={{ alignSelf: "flex-start" }}
+                          onClick={() =>
+                            setExpandedCiteMsgIds((prev) => ({
+                              ...prev,
+                              [msg.id]: true,
+                            }))
+                          }
+                        >
+                          展开其余 {citations.length - 3} 条引文
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {batch && (
+                    <div className="cd-dock-batch-widget">
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: 13, fontWeight: 600, color: "var(--cd-text)" }}>
+                          已暂存批次提案 · {summarizeBatchCounts(batch)}
+                        </div>
+                        <div style={{ fontSize: 12, color: "var(--cd-text-muted)" }}>
+                          尚未写入本地库，确认后生效
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="cd-btn cd-btn--primary cd-btn--sm"
+                        onClick={() => {
+                          setChatSheetOpen(false);
+                          onNavigate("inbox", {
+                            params: { tab: "batches", batch: batch.batchId },
+                          });
+                        }}
+                      >
+                        前往审批
+                      </button>
+                    </div>
+                  )}
+
+                  {msg.statusNote && (
+                    <div className="cd-notice cd-notice--warn" role="status" style={{ flexWrap: "wrap" }}>
+                      <span>{msg.statusNote}</span>
+                      <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+                        {msg.reconcileTaskId && (
+                          <button
+                            type="button"
+                            className="cd-btn cd-btn--ghost cd-btn--sm"
+                            disabled={reconcilingMsgId === msg.id}
+                            onClick={() => void handleReconcileTask(msg.id, msg.reconcileTaskId!)}
+                          >
+                            {reconcilingMsgId === msg.id ? "核查中…" : "核查批次状态"}
+                          </button>
+                        )}
+                        {msg.canRetry && msg.retryQuestion && (
+                          <button
+                            type="button"
+                            className="cd-btn cd-btn--ghost cd-btn--sm"
+                            disabled={
+                              reconcilingMsgId === msg.id ||
+                              (msg.reconciledBatches != null && msg.reconciledBatches.length > 0)
+                            }
+                            onClick={async () => {
+                              if (msg.reconcileTaskId) {
+                                const check = await handleReconcileTask(msg.id, msg.reconcileTaskId);
+                                if (!check.ok || check.count > 0) return;
+                              }
+                              void runGlobalChat(msg.retryQuestion!);
+                            }}
+                          >
+                            {reconcilingMsgId === msg.id ? "核查中…" : "重试"}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {msg.reconciledBatches && msg.reconciledBatches.length > 0 && (
+                    <div className="cd-dock-batch-widget">
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: 13, fontWeight: 600 }}>
+                          已查到关联批次（{msg.reconciledBatches.length} 个）
+                        </div>
+                        <div style={{ fontSize: 12, color: "var(--cd-text-muted)" }}>
+                          状态：{msg.reconciledBatches.map((b) => b.state).join(" / ")}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="cd-btn cd-btn--primary cd-btn--sm"
+                        onClick={() => {
+                          setChatSheetOpen(false);
+                          onNavigate("inbox", {
+                            params: { tab: "batches", batch: msg.reconciledBatches![0].batchId },
+                          });
+                        }}
+                      >
+                        前往审批
+                      </button>
+                    </div>
+                  )}
+                </article>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Demoted Single-Page Quick Prompt Chip (above dock bar, never compresses input) */}
+      {mode === "agent" && !inputText && !chatSheetOpen && proposals.length === 0 && quickChip && (
+        <div className="cd-dock-quick-row">
+          <button
+            type="button"
+            className="cd-dock-quick-chip"
+            onClick={() => void runAgentGeneration(quickChip.kind)}
+          >
+            {quickChip.label}
+          </button>
+        </div>
+      )}
+
       {/* Floating Bottom Bar (#21 Agent <-> FTS5 Search In-Place Morph) */}
       <div className="cd-dock-bar">
         {mode === "agent" ? (
           <>
-            <span
-              className="cd-dock-context-pill"
-              title="已同步当前页面结构化上下文（非截图）"
-            >
-              {contextPillText}
-            </span>
+            {attachPageContext ? (
+              <span
+                className="cd-dock-context-pill cd-dock-context-pill--attached"
+                title={`已附带当前页面作为参考：${attachedLabel}`}
+              >
+                <span className="cd-dock-context-pill-text">
+                  附带：{attachedLabel}
+                </span>
+                <button
+                  type="button"
+                  className="cd-dock-context-detach"
+                  aria-label="解除当前页面限定，改为全库提问"
+                  title="解除限定，改为全库提问"
+                  onClick={() => setContextDetached(true)}
+                >
+                  <CloseIcon size={11} />
+                </button>
+              </span>
+            ) : (
+              <button
+                type="button"
+                className="cd-dock-context-pill cd-dock-context-pill--global"
+                title={
+                  hasPageObject
+                    ? "点击重新附带当前页面作为参考"
+                    : "全库检索模式"
+                }
+                onClick={() => {
+                  if (hasPageObject) setContextDetached(false);
+                }}
+              >
+                全库
+              </button>
+            )}
 
             <input
               ref={inputRef}
@@ -1459,6 +2095,8 @@ export function PersonalAgentDock({
               onFocus={() => {
                 if (!isAgentReady && !inputText) {
                   setOfflineGuideOpen(true);
+                } else if (chatMessages.length > 0 && !chatSheetOpen) {
+                  setChatSheetOpen(true);
                 }
               }}
               onKeyDown={(e) => {
@@ -1469,20 +2107,12 @@ export function PersonalAgentDock({
               }}
               placeholder={
                 isAgentReady
-                  ? "描述刚结束的交流，或向智能助理提问…"
-                  : "离线模式 · 按 ⌘K 搜索本地记录，或点击配置智能助理"
+                  ? attachPageContext
+                    ? "向 Agent 提问（参考当前对象，可全库检索）…"
+                    : "随时向 Agent 提问，或输入整理需求…"
+                  : "离线模式 · 按 ⌘K 搜索本地记录，或配置 Agent"
               }
             />
-
-            {!inputText && quickChip && (
-              <button
-                type="button"
-                className="cd-dock-quick-chip"
-                onClick={() => void runAgentGeneration(quickChip.kind)}
-              >
-                {quickChip.label}
-              </button>
-            )}
 
             <button
               type="button"
@@ -1498,15 +2128,27 @@ export function PersonalAgentDock({
               <SearchIcon size={15} />
             </button>
 
-            <button
-              type="button"
-              className="cd-dock-send-btn"
-              aria-label="发送指令"
-              disabled={!inputText.trim()}
-              onClick={handleSubmitAgent}
-            >
-              <SendIcon size={15} />
-            </button>
+            {thinking ? (
+              <button
+                type="button"
+                className="cd-dock-send-btn cd-dock-stop-btn"
+                aria-label="停止本次回答"
+                title="停止本次回答"
+                onClick={() => void handleCancelActive()}
+              >
+                <span className="cd-dock-stop-square" aria-hidden="true" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="cd-dock-send-btn"
+                aria-label="发送指令"
+                disabled={!inputText.trim()}
+                onClick={handleSubmitAgent}
+              >
+                <SendIcon size={15} />
+              </button>
+            )}
           </>
         ) : (
           <>

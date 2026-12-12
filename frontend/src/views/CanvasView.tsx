@@ -2050,6 +2050,9 @@ export function CanvasView({
           pts.length >= 3 &&
           Math.hypot(last.x - first.x, last.y - first.y) <= 24;
         void prepareSelectionForPath(pts, closed);
+      } else {
+        // Click on blank canvas in lasso mode opens blank-canvas free ask
+        void prepareSelectionForPath([screenPt], false);
       }
       return;
     }
@@ -2398,29 +2401,23 @@ export function CanvasView({
       const minWY = Math.min(...worldPts.map((p) => p.y)) - 10 / camera.zoom;
       const maxWY = Math.max(...worldPts.map((p) => p.y)) + 10 / camera.zoom;
 
-      const candidateFrames = elements.filter((el) => {
-        if (el.kind !== "frame" && el.kind !== "image") return false;
-        if (el.hidden || el.stale || el.missing) return false;
-        if (explicitFrameIds && explicitFrameIds.length > 0) {
-          return explicitFrameIds.includes(el.id);
-        }
-        const b = el.bounds;
-        return (
-          maxWX >= b.x &&
-          minWX <= b.x + b.w &&
-          maxWY >= b.y &&
-          minWY <= b.y + b.h
-        );
-      });
-
-      if (candidateFrames.length === 0) {
-        onToast({
-          title: "未命中页面帧或截图",
-          detail: "请在内部页面帧或外部截图上圈选或划线提问。",
-          tone: "warn",
-        });
-        return;
-      }
+      const isClickBlank = screenPts.length < 2;
+      const candidateFrames = isClickBlank
+        ? []
+        : elements.filter((el) => {
+            if (el.kind !== "frame" && el.kind !== "image") return false;
+            if (el.hidden || el.stale || el.missing) return false;
+            if (explicitFrameIds && explicitFrameIds.length > 0) {
+              return explicitFrameIds.includes(el.id);
+            }
+            const b = el.bounds;
+            return (
+              maxWX >= b.x &&
+              minWX <= b.x + b.w &&
+              maxWY >= b.y &&
+              minWY <= b.y + b.h
+            );
+          });
 
       const op = reqCtrlRef.current.begin("selection", board.canvas.id, epoch);
       const preparedItems: FrameSelectionItem[] = [];
@@ -2478,27 +2475,114 @@ export function CanvasView({
         return;
       }
 
-      if (preparedItems.length === 0) {
-        onToast({
-          title: "圈选区域未命中可识别内容",
-          detail: "请尝试圈选页面帧中的标题、承诺、段落或工作事项。",
-          tone: "warn",
+      // Free canvas entry: self-drawn elements (drawing) or blank space (zero rejection)
+      const hasDrawingCandidate =
+        !isClickBlank &&
+        elements.some((el) => {
+          if (el.hidden || el.stale || el.missing) return false;
+          if (!["shape", "note", "text", "edge", "pen", "highlighter"].includes(el.kind)) {
+            return false;
+          }
+          const b = el.bounds;
+          return (
+            maxWX >= b.x &&
+            minWX <= b.x + b.w &&
+            maxWY >= b.y &&
+            minWY <= b.y + b.h
+          );
         });
+
+      if (preparedItems.length === 0 || hasDrawingCandidate) {
+        try {
+          const anchorWorld =
+            worldPts.length > 0
+              ? worldPts[0]
+              : screenToWorld(camera, { x: stageSize.w / 2, y: stageSize.h / 2 });
+          const freePreview = await canvasClient.prepare({
+            version: "selection.v1",
+            workspace: "local",
+            canvasId: op.canvasId,
+            epoch: op.epoch,
+            baseRevision: board.canvas.revision,
+            frameId: "",
+            requestId: createCanvasKey("sel"),
+            intent: "annotate",
+            question: "请分析当前画布区域",
+            camera: { x: camera.panX, y: camera.panY, zoom: camera.zoom },
+            path: isClickBlank ? [] : screenPts,
+            width: 14,
+            closed: isClickBlank ? false : closed,
+            masks: [],
+            ...(isClickBlank
+              ? {
+                  placement: {
+                    x: Math.round(anchorWorld.x - 160),
+                    y: Math.round(anchorWorld.y - 100),
+                    w: 640,
+                    h: 400,
+                  },
+                }
+              : {}),
+          });
+          if (!op.isActive()) {
+            safeDiscardTicket(freePreview.ticket, "discard_cancelled_free_probe");
+            return;
+          }
+          const drawingCount = freePreview.drawing?.length ?? 0;
+          if (drawingCount > 0) {
+            preparedItems.push({
+              frameId: "",
+              frameKind: "drawing",
+              frameLabel:
+                drawingCount === 1
+                  ? freePreview.drawing?.[0]?.label || "自绘元素"
+                  : `自绘元素 (${drawingCount} 项)`,
+              preview: freePreview,
+              selectedKeys: [],
+            });
+          } else if (preparedItems.length === 0) {
+            preparedItems.push({
+              frameId: "",
+              frameKind: "blank",
+              frameLabel: "画布空白处",
+              preview: freePreview,
+              selectedKeys: [],
+            });
+          } else {
+            safeDiscardTicket(freePreview.ticket, "discard_unused_free_probe");
+          }
+        } catch (err) {
+          if (preparedItems.length === 0) {
+            onToast({
+              title: "无法打开画布提问",
+              detail: sanitizeDiagnosticError(err),
+              tone: "error",
+            });
+            return;
+          }
+        }
+      }
+
+      if (preparedItems.length === 0) {
         return;
       }
 
       setSelectionState({
         items: preparedItems,
-        screenPts,
+        screenPts: isClickBlank ? [] : screenPts,
         worldPts,
-        closed,
+        closed: isClickBlank ? false : closed,
         baseRevision: board.canvas.revision,
         question: "",
         includeMargin: false,
         includeOverview: false,
         submitting: false,
         error: null,
-        anchorScreen: computeComposerAnchor(screenPts),
+        anchorScreen: computeComposerAnchor(
+          screenPts.length > 0
+            ? screenPts
+            : [{ x: stageSize.w / 2, y: stageSize.h / 2 }],
+        ),
       });
     },
     [
@@ -2509,6 +2593,7 @@ export function CanvasView({
       elements,
       onToast,
       safeDiscardTicket,
+      stageSize,
     ],
   );
 
@@ -2550,21 +2635,24 @@ export function CanvasView({
           return null;
         }
         safeDiscardTicket(it.preview.ticket, "discard_before_reprepare");
+        const isFreeItem = it.frameKind === "drawing" || it.frameKind === "blank";
         const preview = await canvasClient.prepare({
           version: "selection.v1",
           workspace: "local",
           canvasId: op.canvasId,
           epoch: op.epoch,
           baseRevision: board.canvas.revision,
-          frameId: it.frameId,
+          frameId: isFreeItem ? "" : it.frameId,
           requestId: createCanvasKey("sel"),
           intent,
           question: state.question.trim(),
           camera: { x: camera.panX, y: camera.panY, zoom: camera.zoom },
-          path: state.screenPts,
+          path: it.frameKind === "blank" ? [] : state.screenPts,
           width: 14,
-          closed: state.closed,
+          closed: it.frameKind === "blank" ? false : state.closed,
           masks: [],
+          ...(isFreeItem && it.preview.region ? { placement: it.preview.region } : {}),
+          ...(it.frameKind === "blank" ? { search: state.question.trim() } : {}),
         });
         if (!op.isActive()) {
           safeDiscardTicket(preview.ticket, "discard_late_reprepare");
@@ -2610,7 +2698,7 @@ export function CanvasView({
           return;
         }
         if (!it.preview.ticket) continue;
-        const keys = it.frameKind === "image" ? [] : it.selectedKeys;
+        const keys = it.frameKind === "frame" ? it.selectedKeys : [];
         const modeForFrame: "image" | "text_only" =
           it.frameKind === "image" && disclosureMode === "image"
             ? "image"
@@ -4596,6 +4684,15 @@ export function CanvasView({
                 >
                   <BringForwardIcon size={14} />
                 </button>
+                <span className="cd-canvas-divider" />
+                <button
+                  type="button"
+                  className="cd-btn cd-btn--ghost cd-btn--sm"
+                  onClick={() => handleAskFromSelectedFrame(singleSelected)}
+                >
+                  <LassoSparkleIcon size={13} />
+                  向 Agent 提问
+                </button>
                 <button
                   type="button"
                   className="cd-canvas-round-btn"
@@ -4661,6 +4758,15 @@ export function CanvasView({
                   }
                 >
                   重置折点
+                </button>
+                <span className="cd-canvas-divider" />
+                <button
+                  type="button"
+                  className="cd-btn cd-btn--ghost cd-btn--sm"
+                  onClick={() => handleAskFromSelectedFrame(singleSelected)}
+                >
+                  <LassoSparkleIcon size={13} />
+                  向 Agent 提问
                 </button>
                 <button
                   type="button"
@@ -5241,11 +5347,21 @@ export function CanvasView({
             type="button"
             className="cd-canvas-tool-btn"
             aria-label="圈选提问 (Q)"
-            title="圈选提问 (Q)"
+            title="圈选或点击空白处向 Agent 提问 (Q)"
             aria-pressed={tool === "lasso"}
             onClick={() => setTool((t) => (t === "lasso" ? "select" : "lasso"))}
           >
             <LassoSparkleIcon size={16} />
+          </button>
+          <button
+            type="button"
+            className="cd-btn cd-btn--ghost cd-btn--sm"
+            style={{ height: 32, padding: "0 10px", fontSize: 12.5 }}
+            aria-label="空白处自由提问"
+            title="在画布空白处直接向 Agent 提问"
+            onClick={() => void prepareSelectionForPath([], false)}
+          >
+            空白处提问
           </button>
           <button
             type="button"

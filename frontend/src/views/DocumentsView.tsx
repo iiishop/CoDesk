@@ -1,14 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Item as WorkItem } from "../../bindings/github.com/iiishop/CoDesk/internal/workitem/models";
 import type {
+  BatchItem,
   Document,
   DocumentSummary,
   Entity,
+  EntryRow,
+  FolderRow,
   ObjectLink,
   Ref,
   SearchHit,
 } from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
 import {
+  CloseIcon,
   DownloadIcon,
   HistoryIcon,
   MoreIcon,
@@ -20,12 +24,13 @@ import {
 } from "../components/Icons";
 import { MarkdownCodeMirror } from "../components/MarkdownCodeMirror";
 import { SendToCanvasPopover } from "../components/SendToCanvasPopover";
-import { wailsCanvasClient, type CanvasClient } from "../services/canvasClient";
+import { bytesToBase64, wailsCanvasClient, type CanvasClient } from "../services/canvasClient";
 import {
   labelWorkItemStatus,
   workItemStatusBadgeClass,
 } from "../services/workItemContract";
 import {
+  createOperationId,
   emptyRef,
   errorMessage,
   formatDateTime,
@@ -130,9 +135,77 @@ export function DocumentsView({
   const [docLinks, setDocLinks] = useState<ObjectLink[]>([]);
   const [allWorkItems, setAllWorkItems] = useState<WorkItem[]>([]);
 
+  // v0.1.2: Batch archive, logical folders & open knowledge browser
+  const [railTab, setRailTab] = useState<"docs" | "knowledge">(() =>
+    params.get("tab") === "knowledge" ? "knowledge" : "docs",
+  );
+  const [folders, setFolders] = useState<FolderRow[]>([]);
+  const [entries, setEntries] = useState<EntryRow[]>([]);
+  const [activeFolderId, setActiveFolderId] = useState<string>("");
+  const [knowledgeTypes, setKnowledgeTypes] = useState<BatchItem[]>([]);
+  const [knowledgeRecords, setKnowledgeRecords] = useState<BatchItem[]>([]);
+  const [selectedTypeId, setSelectedTypeId] = useState<string>("");
+  const [attrFilterKey, setAttrFilterKey] = useState<string>("");
+  const [attrFilterVal, setAttrFilterVal] = useState<string>("");
+  const [selectedRecordId, setSelectedRecordId] = useState<string>("");
+  const [recordHistoryList, setRecordHistoryList] = useState<string[]>([]);
+  const [recordHistoryOpen, setRecordHistoryOpen] = useState(false);
+
+  interface ArchiveProgressItem {
+    name: string;
+    ext: string;
+    status: "pending" | "ready" | "low_confidence" | "pending_vision" | "error";
+    docId?: string;
+    error?: string;
+  }
+  const [archiveItems, setArchiveItems] = useState<ArchiveProgressItem[]>([]);
+  const [archiveRunning, setArchiveRunning] = useState(false);
+  const [archiveExpanded, setArchiveExpanded] = useState(false);
+  const [synthesizing, setSynthesizing] = useState(false);
+  const [synthBatchId, setSynthBatchId] = useState<string>("");
+  const [synthCoverageNote, setSynthCoverageNote] = useState<string>("");
+  const [synthConsentOpen, setSynthConsentOpen] = useState(false);
+  const [synthConsentModel, setSynthConsentModel] = useState<{
+    provider: string;
+    baseUrl: string;
+    model: string;
+  } | null>(null);
+  const [embedAuthorized, setEmbedAuthorized] = useState(false);
+  const [embedStatus, setEmbedStatus] = useState<"" | "hybrid" | "keyword_only" | "budget_paused">("");
+  const [activeArchiveBatchToken, setActiveArchiveBatchToken] = useState<number>(0);
+  const [pausedWindows, setPausedWindows] = useState<{
+    batchToken: number;
+    windows: Array<Array<{ chunkId: string; docId: string }>>;
+    totalChunks: number;
+    totalDocs: number;
+    coveredChunks: number;
+    coveredDocIds: string[];
+    uncoveredChunks: number;
+    embeddedChunkIds: string[];
+    consent: { provider: string; baseUrl: string; model: string; embedAuthorized: boolean };
+  } | null>(null);
+
+  const archiveBatchTokenRef = useRef<number>(0);
+  const lastEmbedAtRef = useRef<number>(0);
+
+  const resetArchiveSynthesisState = (nextToken: number) => {
+    archiveBatchTokenRef.current = nextToken;
+    setActiveArchiveBatchToken(nextToken);
+    setSynthesizing(false);
+    setSynthBatchId("");
+    setSynthCoverageNote("");
+    setSynthConsentOpen(false);
+    setSynthConsentModel(null);
+    setEmbedAuthorized(false);
+    setEmbedStatus("");
+    setPausedWindows(null);
+  };
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
   const autoSaveTimerRef = useRef<number | undefined>(undefined);
   const createdNewRef = useRef(false);
+  const importPromptedRef = useRef(false);
 
   // Keyboard shortcuts: Cmd+\ toggle rail, Escape close menu/modal/preview
   useEffect(() => {
@@ -191,28 +264,62 @@ export function DocumentsView({
     } else if (params.get("new") !== "1") {
       createdNewRef.current = false;
     }
+    if (params.get("import") === "1" && !importPromptedRef.current) {
+      importPromptedRef.current = true;
+      window.setTimeout(() => fileInputRef.current?.click(), 50);
+    } else if (params.get("import") !== "1") {
+      importPromptedRef.current = false;
+    }
   }, [params, handleCreateDoc]);
 
-  // Load documents & entities
+  // Load documents, entities, folders, entries & open knowledge
   useEffect(() => {
     let active = true;
     setLoadingList(true);
     Promise.all([
       workspace.listDocuments().catch(() => []),
       workspace.listEntities("").catch(() => []),
-    ]).then(([docList, entList]) => {
+      workspace.listFolders().catch(() => []),
+      workspace.listEntries("").catch(() => []),
+      workspace.listTypes().catch(() => []),
+      workspace
+        .listRecords({
+          type: selectedTypeId,
+          query: "",
+          key: attrFilterKey,
+          value: attrFilterVal,
+          offset: 0,
+        })
+        .catch(() => []),
+    ]).then(([docList, entList, folderList, entryList, typeList, recList]) => {
       if (!active) return;
       setDocs(docList);
       setEntities(entList);
+      setFolders(folderList);
+      setEntries(entryList);
+      setKnowledgeTypes(typeList);
+      setKnowledgeRecords(recList);
       setLoadingList(false);
       if (!selectedId && docList.length > 0 && params.get("new") !== "1") {
         setSelectedId(docList[0].ref.id);
+      }
+      if (!selectedRecordId && recList.length > 0) {
+        setSelectedRecordId(recList[0].id);
       }
     });
     return () => {
       active = false;
     };
-  }, [workspace, refreshTick, selectedId, params]);
+  }, [
+    workspace,
+    refreshTick,
+    selectedId,
+    selectedRecordId,
+    selectedTypeId,
+    attrFilterKey,
+    attrFilterVal,
+    params,
+  ]);
 
   // Load selected document
   useEffect(() => {
@@ -427,29 +534,474 @@ export function DocumentsView({
     }
   };
 
-  const handleImportFile = async (file: File) => {
+  const handleImportFiles = async (fileList: FileList | File[]) => {
+    const files = Array.from(fileList);
+    if (files.length === 0) return;
+
+    const myBatchToken = archiveBatchTokenRef.current + 1;
+    resetArchiveSynthesisState(myBatchToken);
+
+    const initial: ArchiveProgressItem[] = files.map((f) => ({
+      name: f.name,
+      ext: (f.name.split(".").pop() || "FILE").toUpperCase(),
+      status: "pending",
+    }));
+    setArchiveItems(initial);
+    setArchiveRunning(true);
+    setArchiveExpanded(files.length > 1);
+
     try {
-      const text = await file.text();
-      const imported = await workspace.importMarkdown({
-        filename: file.name,
-        markdown: text,
+      const payloads = await Promise.all(
+        files.map(async (f) => {
+          const buf = new Uint8Array(await f.arrayBuffer());
+          return {
+            operationId: createOperationId("arch"),
+            folder: activeFolderId || "root",
+            name: f.name,
+            data: bytesToBase64(buf),
+            base: emptyRef(),
+          };
+        }),
+      );
+      if (archiveBatchTokenRef.current !== myBatchToken) return;
+      const outcomes = await workspace.archiveBatch(payloads);
+      if (archiveBatchTokenRef.current !== myBatchToken) return;
+      const updated: ArchiveProgressItem[] = files.map((f, idx) => {
+        const out = outcomes[idx];
+        const ext = (f.name.split(".").pop() || "FILE").toUpperCase();
+        if (!out || out.error || !out.result) {
+          return {
+            name: f.name,
+            ext,
+            status: "error",
+            error: out?.error || "归档失败",
+          };
+        }
+        const st = out.result.state;
+        return {
+          name: f.name,
+          ext,
+          status:
+            st === "pending_vision"
+              ? "pending_vision"
+              : st === "low_confidence"
+                ? "low_confidence"
+                : "ready",
+          docId: out.result.ref.id,
+        };
       });
-      setSelectedId(imported.ref.id);
-      setCurrentDoc(imported);
-      setTitleDraft(imported.title);
-      setMarkdownDraft(imported.markdown);
-      setPreviewDoc(null);
-      onContextChange(imported.ref);
-      onToast?.({ title: `已导入文档「${imported.title}」`, tone: "ok" });
+      setArchiveItems(updated);
+      const firstReady = updated.find((u) => u.docId);
+      if (firstReady?.docId) {
+        setSelectedId(firstReady.docId);
+        setRailTab("docs");
+      }
       onMutated();
     } catch (err) {
+      if (archiveBatchTokenRef.current !== myBatchToken) return;
       onToast?.({
-        title: "导入 .md 文件失败",
+        title: "批量归档资料失败",
+        detail: errorMessage(err),
+        tone: "error",
+      });
+    } finally {
+      if (archiveBatchTokenRef.current === myBatchToken) {
+        setArchiveRunning(false);
+      }
+    }
+  };
+
+  const collectDroppedFiles = async (dt: DataTransfer): Promise<File[]> => {
+    const out: File[] = [];
+    const items = dt.items ? Array.from(dt.items) : [];
+    const readEntry = async (entry: FileSystemEntry): Promise<void> => {
+      if (entry.isFile) {
+        const file = await new Promise<File | null>((resolve) => {
+          (entry as FileSystemFileEntry).file(
+            (f) => resolve(f),
+            () => resolve(null),
+          );
+        });
+        if (file) out.push(file);
+      } else if (entry.isDirectory) {
+        const reader = (entry as FileSystemDirectoryEntry).createReader();
+        const readBatch = async (): Promise<FileSystemEntry[]> =>
+          new Promise((resolve) => {
+            reader.readEntries(
+              (entries) => resolve(entries),
+              () => resolve([]),
+            );
+          });
+        let batch = await readBatch();
+        while (batch.length > 0) {
+          for (const child of batch) {
+            await readEntry(child);
+          }
+          batch = await readBatch();
+        }
+      }
+    };
+    let usedEntries = false;
+    for (const item of items) {
+      const webkitEntry = (item as DataTransferItem & { webkitGetAsEntry?: () => FileSystemEntry | null }).webkitGetAsEntry?.();
+      if (webkitEntry) {
+        usedEntries = true;
+        await readEntry(webkitEntry);
+      }
+    }
+    if (!usedEntries && dt.files) {
+      return Array.from(dt.files);
+    }
+    return out;
+  };
+
+  const openSynthConsent = async () => {
+    const myBatchToken = archiveBatchTokenRef.current;
+    const cfg = await workspace.getModelConfig().catch(() => null);
+    if (archiveBatchTokenRef.current !== myBatchToken) return;
+    setSynthConsentModel({
+      provider: cfg?.provider || "未配置",
+      baseUrl: cfg?.baseUrl || "未配置",
+      model: cfg?.model || "未配置",
+    });
+    setSynthConsentOpen(true);
+  };
+
+  const verifyConsentSnapshot = async (
+    batchToken: number,
+    expected: { provider: string; baseUrl: string; model: string; embedAuthorized: boolean },
+  ): Promise<boolean> => {
+    if (archiveBatchTokenRef.current !== batchToken) return false;
+    const latest = await workspace.getModelConfig().catch(() => null);
+    if (archiveBatchTokenRef.current !== batchToken) return false;
+    const curProvider = latest?.provider || "未配置";
+    const curBaseUrl = latest?.baseUrl || "未配置";
+    const curModel = latest?.model || "未配置";
+    if (
+      curProvider !== expected.provider ||
+      curBaseUrl !== expected.baseUrl ||
+      curModel !== expected.model
+    ) {
+      setSynthConsentModel({
+        provider: curProvider,
+        baseUrl: curBaseUrl,
+        model: curModel,
+      });
+      setSynthConsentOpen(true);
+      onToast?.({
+        title: "模型配置已变更，已中止整理并失效旧授权",
+        detail: `目标已由 ${expected.model}（${expected.baseUrl}）变更为 ${curModel}（${curBaseUrl}），请重新确认授权。`,
+        tone: "warn",
+      });
+      return false;
+    }
+    return true;
+  };
+
+  const runSynthesisWindows = async (
+    batchToken: number,
+    initialWindows: Array<Array<{ chunkId: string; docId: string }>>,
+    totalChunks: number,
+    totalDocs: number,
+    initialCoveredChunks: number,
+    initialCoveredDocs: string[],
+    initialUncoveredChunks: number,
+    initialEmbeddedChunkIds: string[],
+    consent: { provider: string; baseUrl: string; model: string; embedAuthorized: boolean },
+    allowEmbed: boolean,
+  ) => {
+    if (archiveBatchTokenRef.current !== batchToken) return;
+    setSynthesizing(true);
+    setPausedWindows(null);
+    const queue = initialWindows.map((w) => w.map((c) => ({ ...c })));
+    let coveredChunks = initialCoveredChunks;
+    let uncoveredChunks = initialUncoveredChunks;
+    const coveredDocSet = new Set<string>(initialCoveredDocs);
+    const embeddedChunkIds = new Set<string>(initialEmbeddedChunkIds);
+    let lastBatchId = synthBatchId;
+    let useEmbed = allowEmbed && consent.embedAuthorized;
+    let stepNum = 0;
+
+    // Explicitly transition status when starting/resuming in keyword-only mode (clears budget_paused)
+    if (!useEmbed) {
+      setEmbedStatus("keyword_only");
+    }
+
+    try {
+      while (queue.length > 0) {
+        if (archiveBatchTokenRef.current !== batchToken) return;
+        const win = queue.shift()!;
+        const winChunkIds = win.map((c) => c.chunkId);
+        stepNum += 1;
+
+        // Re-verify live model config against bound consent snapshot before EVERY Embed/Chat call
+        if (!(await verifyConsentSnapshot(batchToken, consent))) {
+          return;
+        }
+
+        if (useEmbed) {
+          const pendingEmbedIds = winChunkIds.filter((id) => !embeddedChunkIds.has(id));
+          if (pendingEmbedIds.length > 0) {
+            // Respect backend 1s Embed rate-limit (embed.go:161-164) for subsequent unembedded windows
+            const elapsed = lastEmbedAtRef.current > 0 ? Date.now() - lastEmbedAtRef.current : 1050;
+            if (elapsed < 1050) {
+              await new Promise((resolve) => window.setTimeout(resolve, 1050 - elapsed));
+              // Re-verify batch ownership & consent snapshot immediately after cooldown before dispatching Embed
+              if (!(await verifyConsentSnapshot(batchToken, consent))) {
+                return;
+              }
+            }
+            const ret = await workspace.embed({
+              confirmed: true,
+              baseUrl: consent.baseUrl,
+              model: consent.model,
+              version: "1",
+              budget: 20000,
+              chunks: pendingEmbedIds,
+              query: "",
+            });
+            lastEmbedAtRef.current = Date.now();
+            if (archiveBatchTokenRef.current !== batchToken) return;
+            if (ret.mode === "keyword_budget_exceeded") {
+              setEmbedStatus("budget_paused");
+              setPausedWindows({
+                batchToken,
+                windows: [win, ...queue],
+                totalChunks,
+                totalDocs,
+                coveredChunks,
+                coveredDocIds: [...coveredDocSet],
+                uncoveredChunks,
+                embeddedChunkIds: [...embeddedChunkIds],
+                consent: { ...consent, embedAuthorized: false },
+              });
+              setSynthCoverageNote(
+                `已覆盖 ${coveredDocSet.size}/${totalDocs} 份文档 · ${coveredChunks}/${totalChunks} 片段，剩余 ${Math.max(0, totalChunks - coveredChunks - uncoveredChunks)} 片段（向量化达预算上限已暂停）`,
+              );
+              return;
+            }
+            if (ret.mode === "keyword_provider_unavailable" || ret.mode === "keyword") {
+              setEmbedStatus("keyword_only");
+              useEmbed = false;
+            } else {
+              for (const id of pendingEmbedIds) embeddedChunkIds.add(id);
+              setEmbedStatus("hybrid");
+            }
+          }
+        }
+
+        // Re-verify batch ownership & consent snapshot right before Chat dispatch
+        if (!(await verifyConsentSnapshot(batchToken, consent))) {
+          return;
+        }
+
+        try {
+          const ans = await workspace.chat({
+            task: createOperationId("synth"),
+            question: `请对新归档资料第 ${stepNum} 组进行跨文档增量联合整理，识别冲突并暂存变更批次`,
+            chunks: winChunkIds,
+            confirmed: true,
+            scope: "workspace",
+            baseUrl: consent.baseUrl,
+            model: consent.model,
+          });
+          if (archiveBatchTokenRef.current !== batchToken) return;
+          coveredChunks += win.length;
+          for (const c of win) coveredDocSet.add(c.docId);
+          if (ans.batch?.batchId) {
+            lastBatchId = ans.batch.batchId;
+            setSynthBatchId(ans.batch.batchId);
+          }
+        } catch (err) {
+          if (archiveBatchTokenRef.current !== batchToken) return;
+          const msg = errorMessage(err);
+          // ONLY split on deterministic pre-Pi rejection `evidence_budget_exceeded:` (never on unknown/network errors)
+          if (msg.includes("evidence_budget_exceeded:")) {
+            if (win.length > 1) {
+              const mid = Math.floor(win.length / 2);
+              const left = win.slice(0, mid);
+              const right = win.slice(mid);
+              queue.unshift(left, right);
+              continue;
+            }
+            // Single chunk exceeds 20,000 byte limit: record uncovered and continue remaining docs/windows
+            uncoveredChunks += win.length;
+          } else {
+            throw err;
+          }
+        }
+
+        if (archiveBatchTokenRef.current !== batchToken) return;
+        const remaining = Math.max(0, totalChunks - coveredChunks - uncoveredChunks);
+        const uncoveredSuffix =
+          uncoveredChunks > 0 ? ` · ${uncoveredChunks} 个单片超限未覆盖` : "";
+        setSynthCoverageNote(
+          remaining > 0
+            ? `已覆盖 ${coveredDocSet.size}/${totalDocs} 份文档 · ${coveredChunks}/${totalChunks} 片段，剩余 ${remaining} 片段${uncoveredSuffix}`
+            : `已覆盖 ${coveredDocSet.size}/${totalDocs} 份文档 · ${coveredChunks}/${totalChunks} 片段${uncoveredSuffix}`,
+        );
+      }
+
+      if (archiveBatchTokenRef.current !== batchToken) return;
+      if (coveredChunks === 0 && uncoveredChunks > 0) {
+        onToast?.({
+          title: "未能完成整理：全部片段均超出单次证据上限，未执行推理",
+          detail: `共 ${uncoveredChunks}/${totalChunks} 个片段超出单次 20KB 证据上限，请拆分原文档后重试。`,
+          tone: "error",
+        });
+      } else if (lastBatchId) {
+        onToast?.({
+          title: "已生成跨文档整理批次提案",
+          detail:
+            uncoveredChunks > 0
+              ? `已覆盖 ${coveredChunks}/${totalChunks} 片段（另有 ${uncoveredChunks} 个单片超限未覆盖），请前往收件箱核对。`
+              : "请前往收件箱核对并确认后生效。",
+          tone: "ok",
+        });
+        onMutated();
+      } else if (uncoveredChunks > 0) {
+        onToast?.({
+          title: `已整理 ${coveredChunks}/${totalChunks} 个片段，另有 ${uncoveredChunks} 个单片超限未覆盖，未生成新提案`,
+          tone: "warn",
+        });
+      } else {
+        onToast?.({
+          title: "联合整理完成，未发现需要变更的新提案",
+          tone: "neutral",
+        });
+      }
+    } catch (err) {
+      if (archiveBatchTokenRef.current !== batchToken) return;
+      onToast?.({
+        title: "跨文档整理失败",
+        detail: errorMessage(err),
+        tone: "error",
+      });
+    } finally {
+      if (archiveBatchTokenRef.current === batchToken) {
+        setSynthesizing(false);
+      }
+    }
+  };
+
+  const handleSynthesizeArchived = async (allowEmbed: boolean) => {
+    const myBatchToken = archiveBatchTokenRef.current;
+    const readyDocIds = archiveItems
+      .filter((it) => (it.status === "ready" || it.status === "low_confidence") && it.docId)
+      .map((it) => it.docId!);
+    if (readyDocIds.length === 0) return;
+
+    const boundConsent = {
+      provider: synthConsentModel?.provider || "未配置",
+      baseUrl: synthConsentModel?.baseUrl || "未配置",
+      model: synthConsentModel?.model || "未配置",
+      embedAuthorized: allowEmbed,
+    };
+    setSynthConsentOpen(false);
+    // Verify batch ownership & config has not drifted between opening consent card and clicking confirm
+    if (!(await verifyConsentSnapshot(myBatchToken, boundConsent))) {
+      return;
+    }
+
+    setSynthesizing(true);
+    setSynthCoverageNote("");
+    try {
+      // Paginate ListChunks(doc, offset) across ALL pages for EVERY ready document
+      const allChunks: Array<{ chunkId: string; docId: string; bytes: number }> = [];
+      const encoder = new TextEncoder();
+      for (const docId of readyDocIds) {
+        let offset = 0;
+        while (true) {
+          const page = await workspace.listChunks(docId, offset);
+          if (archiveBatchTokenRef.current !== myBatchToken) return;
+          for (const c of page) {
+            allChunks.push({
+              chunkId: c.chunkId,
+              docId,
+              bytes: encoder.encode(c.body).length + 320,
+            });
+          }
+          if (page.length < 32) break;
+          offset += page.length;
+        }
+      }
+
+      // Partition into conservative bounded windows (<= 32 chunks AND <= 16000 estimated bytes)
+      const windows: Array<Array<{ chunkId: string; docId: string }>> = [];
+      let curChunks: Array<{ chunkId: string; docId: string }> = [];
+      let curBytes = 0;
+      for (const ch of allChunks) {
+        if (
+          curChunks.length > 0 &&
+          (curChunks.length >= 32 || curBytes + ch.bytes > 16000)
+        ) {
+          windows.push(curChunks);
+          curChunks = [];
+          curBytes = 0;
+        }
+        curChunks.push({ chunkId: ch.chunkId, docId: ch.docId });
+        curBytes += ch.bytes;
+      }
+      if (curChunks.length > 0) {
+        windows.push(curChunks);
+      }
+      if (windows.length === 0) {
+        if (archiveBatchTokenRef.current === myBatchToken) {
+          setSynthesizing(false);
+          onToast?.({ title: "无可整理的新片段", tone: "neutral" });
+        }
+        return;
+      }
+      await runSynthesisWindows(
+        myBatchToken,
+        windows,
+        allChunks.length,
+        readyDocIds.length,
+        0,
+        [],
+        0,
+        [],
+        boundConsent,
+        allowEmbed,
+      );
+    } catch (err) {
+      if (archiveBatchTokenRef.current !== myBatchToken) return;
+      setSynthesizing(false);
+      onToast?.({
+        title: "读取文档切片失败",
         detail: errorMessage(err),
         tone: "error",
       });
     }
   };
+
+  const nonRootFolders = useMemo(
+    () => folders.filter((f) => f.id !== "root"),
+    [folders],
+  );
+  const folderNameById = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const f of folders) m.set(f.id, f.name);
+    return m;
+  }, [folders]);
+  const docFolderByDocId = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const e of entries) m.set(e.doc, e.folder);
+    return m;
+  }, [entries]);
+  const selectedTypeObj = useMemo(
+    () => knowledgeTypes.find((t) => t.id === selectedTypeId) ?? null,
+    [knowledgeTypes, selectedTypeId],
+  );
+  const selectedRecord = useMemo(
+    () => knowledgeRecords.find((r) => r.id === selectedRecordId) ?? null,
+    [knowledgeRecords, selectedRecordId],
+  );
+  const typeTitleById = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const t of knowledgeTypes) m.set(t.id, t.title);
+    return m;
+  }, [knowledgeTypes]);
 
   const handleExportMarkdown = async () => {
     if (!currentDoc) return;
@@ -576,16 +1128,50 @@ export function DocumentsView({
           onDrop={(e) => {
             e.preventDefault();
             setDragOver(false);
-            const file = e.dataTransfer.files?.[0];
-            if (file) void handleImportFile(file);
+            void collectDroppedFiles(e.dataTransfer).then((dropped) => {
+              if (dropped.length > 0) void handleImportFiles(dropped);
+            });
           }}
         >
+          {dragOver && (
+            <div className="cd-notice cd-notice--ok" style={{ fontSize: 12, padding: "8px 10px" }}>
+              松开即可批量归档原件（支持 .md / .txt / .pdf / .docx / .pptx / .xlsx / 图片）
+            </div>
+          )}
+
+          {/* Segmented Switch: 文档 | 知识记录 */}
+          <div className="cd-segmented" role="tablist" aria-label="文档与知识记录切换" style={{ width: "100%" }}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={railTab === "docs"}
+              className={`cd-segmented-btn ${railTab === "docs" ? "is-active" : ""}`}
+              style={{ flex: 1, height: 30 }}
+              onClick={() => setRailTab("docs")}
+            >
+              文档
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={railTab === "knowledge"}
+              className={`cd-segmented-btn ${railTab === "knowledge" ? "is-active" : ""}`}
+              style={{ flex: 1, height: 30 }}
+              onClick={() => setRailTab("knowledge")}
+            >
+              知识记录{knowledgeRecords.length > 0 ? ` · ${knowledgeRecords.length}` : ""}
+            </button>
+          </div>
+
           <div style={{ display: "flex", gap: 8 }}>
             <button
               type="button"
               className="cd-btn cd-btn--primary cd-btn--sm cd-btn--has-icon"
               style={{ flex: 1, height: 36 }}
-              onClick={() => void handleCreateDoc()}
+              onClick={() => {
+                setRailTab("docs");
+                void handleCreateDoc();
+              }}
             >
               <PlusIcon size={14} />
               <span>新建文档</span>
@@ -599,24 +1185,158 @@ export function DocumentsView({
                 background: "var(--cd-surface-solid)",
                 boxShadow: "var(--cd-shadow-soft)",
               }}
-              aria-label="导入文档 (.md)"
-              title="导入文档 (.md)"
+              aria-label="批量导入多格式资料"
+              title="批量导入资料（.md / .txt / .pdf / .docx / .pptx / .xlsx / 图片）"
               onClick={() => fileInputRef.current?.click()}
             >
               <UploadIcon size={15} />
             </button>
+            <button
+              type="button"
+              className="cd-btn cd-btn--ghost cd-btn--sm"
+              style={{ height: 36, padding: "0 8px", fontSize: 12 }}
+              aria-label="导入文件夹"
+              title="递归导入整个文件夹中的多格式资料"
+              onClick={() => folderInputRef.current?.click()}
+            >
+              文件夹
+            </button>
             <input
               ref={fileInputRef}
               type="file"
-              accept=".md,.markdown,text/markdown"
+              multiple
+              accept=".md,.markdown,.txt,.pdf,.docx,.pptx,.xlsx,.png,.jpg,.jpeg,.webp"
               style={{ display: "none" }}
               onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) void handleImportFile(file);
+                if (e.target.files && e.target.files.length > 0) {
+                  void handleImportFiles(e.target.files);
+                }
+                e.target.value = "";
+              }}
+            />
+            <input
+              ref={folderInputRef}
+              type="file"
+              multiple
+              {...({ webkitdirectory: "", directory: "" } as Record<string, string>)}
+              style={{ display: "none" }}
+              onChange={(e) => {
+                if (e.target.files && e.target.files.length > 0) {
+                  void handleImportFiles(e.target.files);
+                }
                 e.target.value = "";
               }}
             />
           </div>
+
+          {railTab === "docs" && nonRootFolders.length > 0 && (
+            <div className="cd-doc-folder-strip" role="group" aria-label="逻辑目录筛选">
+              <button
+                type="button"
+                className={`cd-chip-btn ${activeFolderId === "" ? "is-active" : ""}`}
+                onClick={() => setActiveFolderId("")}
+              >
+                全部
+              </button>
+              <button
+                type="button"
+                className={`cd-chip-btn ${activeFolderId === "root" ? "is-active" : ""}`}
+                onClick={() => setActiveFolderId("root")}
+              >
+                根目录
+              </button>
+              {nonRootFolders.map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  className={`cd-chip-btn ${activeFolderId === f.id ? "is-active" : ""}`}
+                  onClick={() => setActiveFolderId(f.id)}
+                >
+                  {f.name}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {railTab === "knowledge" && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }} role="group" aria-label="知识类型筛选">
+                <button
+                  type="button"
+                  className={`cd-chip-btn ${selectedTypeId === "" ? "is-active" : ""}`}
+                  onClick={() => {
+                    setSelectedTypeId("");
+                    setAttrFilterKey("");
+                    setAttrFilterVal("");
+                  }}
+                >
+                  全部类型
+                </button>
+                {knowledgeTypes.map((t) => {
+                  const count = knowledgeRecords.filter((r) => r.type === t.id).length;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      className={`cd-chip-btn cd-tabular ${selectedTypeId === t.id ? "is-active" : ""}`}
+                      onClick={() => {
+                        setSelectedTypeId(t.id);
+                        setAttrFilterKey("");
+                        setAttrFilterVal("");
+                      }}
+                    >
+                      {t.title}{count > 0 ? ` · ${count}` : ""}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {selectedTypeObj && (selectedTypeObj.fields ?? []).some((f) => (f.options?.length ?? 0) > 0) && (
+                <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                  {(selectedTypeObj.fields ?? [])
+                    .filter((f) => (f.options?.length ?? 0) > 0)
+                    .slice(0, 1)
+                    .map((f) => (
+                      <select
+                        key={f.key}
+                        aria-label={`按${f.key}筛选`}
+                        className="cd-recessed-input"
+                        style={{ height: 28, fontSize: 12, flex: 1 }}
+                        value={attrFilterKey === f.key ? attrFilterVal : ""}
+                        onChange={(e) => {
+                          if (!e.target.value) {
+                            setAttrFilterKey("");
+                            setAttrFilterVal("");
+                          } else {
+                            setAttrFilterKey(f.key);
+                            setAttrFilterVal(e.target.value);
+                          }
+                        }}
+                      >
+                        <option value="">全部 {f.key}</option>
+                        {(f.options ?? []).map((opt) => (
+                          <option key={opt} value={opt}>
+                            {opt}
+                          </option>
+                        ))}
+                      </select>
+                    ))}
+                  {attrFilterVal && (
+                    <button
+                      type="button"
+                      className="cd-btn cd-btn--ghost cd-btn--sm"
+                      onClick={() => {
+                        setAttrFilterKey("");
+                        setAttrFilterVal("");
+                      }}
+                    >
+                      清空筛选
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           <input
             type="search"
@@ -650,7 +1370,65 @@ export function DocumentsView({
                 <div className="cd-skeleton" style={{ height: 50 }} />
                 <div className="cd-skeleton" style={{ height: 50 }} />
               </>
-            ) : visibleDocs.length === 0 ? (
+            ) : railTab === "knowledge" ? (
+              knowledgeRecords.length === 0 ? (
+                <div style={{ padding: "12px 8px" }}>
+                  <p className="cd-hint">暂无已批准的知识记录</p>
+                </div>
+              ) : (
+                knowledgeRecords
+                  .filter((rec) => {
+                    const q = searchQuery.trim().toLowerCase();
+                    if (!q) return true;
+                    return (
+                      rec.title.toLowerCase().includes(q) ||
+                      rec.body.toLowerCase().includes(q)
+                    );
+                  })
+                  .map((rec) => {
+                    const isSelected = selectedRecordId === rec.id;
+                    const typeName = rec.type ? typeTitleById.get(rec.type) || rec.type : "";
+                    const summaryAttrs = Object.entries(rec.values ?? {})
+                      .filter(([, v]) => Boolean(v?.text))
+                      .slice(0, 2)
+                      .map(([k, v]) => `${k}: ${v!.text}`)
+                      .join(" · ");
+                    return (
+                      <button
+                        key={rec.id}
+                        type="button"
+                        className={`cd-doc-row ${isSelected ? "is-selected" : ""}`}
+                        onMouseEnter={(e) => {
+                          const target = e.currentTarget;
+                          setLensStyle({
+                            top: target.offsetTop,
+                            height: target.offsetHeight,
+                            visible: true,
+                          });
+                        }}
+                        onClick={() => {
+                          setSelectedRecordId(rec.id);
+                          setRecordHistoryOpen(false);
+                        }}
+                      >
+                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, width: "100%" }}>
+                          <span className="cd-ws-row-title" style={{ fontSize: 13.5, fontWeight: 580 }}>
+                            {rec.title}
+                          </span>
+                          {typeName && (
+                            <span className="cd-badge cd-badge--neutral" style={{ flexShrink: 0 }}>
+                              {typeName}
+                            </span>
+                          )}
+                        </div>
+                        <span className="cd-ws-row-sub">
+                          {summaryAttrs ? `${summaryAttrs} · ` : ""}v{rec.baseRev || 1}
+                        </span>
+                      </button>
+                    );
+                  })
+              )
+            ) : visibleDocs.filter((d) => !activeFolderId || (docFolderByDocId.get(d.ref.id) || "root") === activeFolderId).length === 0 ? (
               <div style={{ padding: "12px 8px" }}>
                 <p className="cd-hint">
                   {searchQuery.trim()
@@ -668,9 +1446,16 @@ export function DocumentsView({
                 )}
               </div>
             ) : (
-              visibleDocs.map((doc) => {
+              visibleDocs
+                .filter((d) => !activeFolderId || (docFolderByDocId.get(d.ref.id) || "root") === activeFolderId)
+                .map((doc) => {
                 const isSelected = currentDoc?.ref.id === doc.ref.id;
                 const snippet = hitSnippetMap.get(doc.ref.id);
+                const folderId = docFolderByDocId.get(doc.ref.id);
+                const folderLabel =
+                  folderId && folderId !== "root"
+                    ? folderNameById.get(folderId) || folderId
+                    : "";
                 return (
                   <button
                     key={doc.ref.id}
@@ -718,7 +1503,7 @@ export function DocumentsView({
                     <span className="cd-ws-row-sub">
                       {snippet
                         ? highlightQuerySnippet(snippet, searchQuery)
-                        : formatShortDate(doc.recordedAt)}
+                        : `${folderLabel ? `${folderLabel} · ` : ""}${formatShortDate(doc.recordedAt)}`}
                     </span>
                   </button>
                 );
@@ -728,14 +1513,371 @@ export function DocumentsView({
         </aside>
       )}
 
-      {/* Center Paper-White CodeMirror 6 Island */}
-      <section className="cd-doc-editor-island" aria-label="本地文档编辑区">
-        {!currentDoc ? (
+      {/* Center Paper-White CodeMirror 6 Island / Open Knowledge Reader */}
+      <section className="cd-doc-editor-island" aria-label={railTab === "knowledge" ? "开放知识记录详情区" : "本地文档编辑区"}>
+        {/* Non-blocking Batch Archive Progress Bar (v0.1.2) */}
+        {archiveItems.length > 0 && (
+          <div className="cd-archive-progress-bar" role="status" aria-label="批量归档进度">
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+                <span
+                  className={`cd-dot ${archiveRunning ? "cd-dot--warn cd-dot--pulse" : "cd-dot--ok"}`}
+                  aria-hidden="true"
+                />
+                <strong className="cd-tabular" style={{ fontSize: 13.5 }}>
+                  {archiveRunning
+                    ? `正在归档与解析资料 · ${archiveItems.filter((i) => i.status !== "pending").length}/${archiveItems.length}`
+                    : (() => {
+                        const readyCount = archiveItems.filter((i) => i.status === "ready").length;
+                        const warnCount = archiveItems.length - readyCount;
+                        return warnCount > 0
+                          ? `已归档 ${readyCount}/${archiveItems.length} 份 · ${warnCount} 份需关注`
+                          : `已归档 ${archiveItems.length} 份资料`;
+                      })()}
+                </strong>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                {!archiveRunning && synthBatchId ? (
+                  <button
+                    type="button"
+                    className="cd-btn cd-btn--primary cd-btn--sm"
+                    onClick={() =>
+                      onNavigate("inbox", {
+                        params: { tab: "batches", batch: synthBatchId },
+                      })
+                    }
+                  >
+                    查看批次审批单
+                  </button>
+                ) : (
+                  !archiveRunning &&
+                  archiveItems.some((i) => i.status === "ready" || i.status === "low_confidence") && (
+                    <button
+                      type="button"
+                      className="cd-btn cd-btn--primary cd-btn--sm"
+                      disabled={synthesizing}
+                      onClick={() => void openSynthConsent()}
+                    >
+                      {synthesizing ? "正在联合推理…" : "发起跨文档整理"}
+                    </button>
+                  )
+                )}
+                <button
+                  type="button"
+                  className="cd-btn cd-btn--ghost cd-btn--sm"
+                  onClick={() => setArchiveExpanded((v) => !v)}
+                >
+                  {archiveExpanded ? "收起" : "展开明细"}
+                </button>
+                <button
+                  type="button"
+                  className="cd-icon-btn"
+                  style={{ width: 26, height: 26 }}
+                  aria-label="关闭归档进度条"
+                  onClick={() => {
+                    if (archiveRunning) {
+                      setArchiveExpanded(false);
+                    } else {
+                      resetArchiveSynthesisState(archiveBatchTokenRef.current + 1);
+                      setArchiveItems([]);
+                    }
+                  }}
+                >
+                  <CloseIcon size={12} />
+                </button>
+              </div>
+            </div>
+
+            <div className="cd-archive-track" aria-hidden="true">
+              <div
+                className="cd-archive-fill"
+                style={{
+                  transform: `scaleX(${
+                    archiveItems.length > 0
+                      ? archiveItems.filter((i) => i.status !== "pending").length /
+                        archiveItems.length
+                      : 0
+                  })`,
+                }}
+              />
+            </div>
+
+            {synthConsentOpen && (
+              <div className="cd-tint-box" role="dialog" aria-label="确认跨文档整理与向量化授权" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                <div style={{ fontSize: 13, fontWeight: 600 }}>
+                  确认授权远端模型整理已归档资料
+                </div>
+                <div style={{ fontSize: 12.5, color: "var(--cd-text-secondary)" }}>
+                  目标模型：{synthConsentModel?.model}（{synthConsentModel?.provider}） · API Base URL：{synthConsentModel?.baseUrl}
+                </div>
+                <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5, cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={embedAuthorized}
+                    onChange={(e) => setEmbedAuthorized(e.target.checked)}
+                  />
+                  <span>同时授权语义向量化（Agent.Embed，不勾选则仅使用本地关键词检索）</span>
+                </label>
+                <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+                  <button
+                    type="button"
+                    className="cd-btn cd-btn--ghost cd-btn--sm"
+                    onClick={() => setSynthConsentOpen(false)}
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    className="cd-btn cd-btn--primary cd-btn--sm"
+                    onClick={() => void handleSynthesizeArchived(embedAuthorized)}
+                  >
+                    确认授权并开始整理
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {(synthCoverageNote || embedStatus) && (
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap", fontSize: 12, color: "var(--cd-text-secondary)" }}>
+                <span>{synthCoverageNote}</span>
+                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                  {embedStatus === "hybrid" && (
+                    <span className="cd-badge cd-badge--ok">混合检索已就绪</span>
+                  )}
+                  {embedStatus === "keyword_only" && (
+                    <span className="cd-badge cd-badge--neutral">仅关键词可搜</span>
+                  )}
+                  {embedStatus === "budget_paused" && (
+                    <>
+                      <span className="cd-badge cd-badge--warn">已暂停 · 达预算上限</span>
+                      {pausedWindows && pausedWindows.batchToken === activeArchiveBatchToken && (
+                        <button
+                          type="button"
+                          className="cd-btn cd-btn--ghost cd-btn--sm"
+                          onClick={() =>
+                            void runSynthesisWindows(
+                              pausedWindows.batchToken,
+                              pausedWindows.windows,
+                              pausedWindows.totalChunks,
+                              pausedWindows.totalDocs,
+                              pausedWindows.coveredChunks,
+                              pausedWindows.coveredDocIds,
+                              pausedWindows.uncoveredChunks,
+                              pausedWindows.embeddedChunkIds,
+                              pausedWindows.consent,
+                              false,
+                            )
+                          }
+                        >
+                          仅用关键词继续
+                        </button>
+                      )}
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {archiveExpanded && (
+              <div className="cd-archive-detail-list">
+                {archiveItems.map((it, idx) => (
+                  <div key={`${it.name}-${idx}`} className="cd-archive-detail-row">
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, flex: 1 }}>
+                      <span className="cd-badge cd-badge--neutral" style={{ fontFamily: "var(--cd-font-mono)", fontSize: 11 }}>
+                        {it.ext}
+                      </span>
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: 13, fontWeight: 540, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                          {it.name}
+                        </div>
+                        {it.status === "low_confidence" && (
+                          <div style={{ fontSize: 11.5, color: "var(--cd-text-muted)" }}>
+                            表格或分栏结构较复杂，建议核对原件
+                          </div>
+                        )}
+                        {it.status === "pending_vision" && (
+                          <div style={{ fontSize: 11.5, color: "var(--cd-text-muted)" }}>
+                            原件已保存，启用支持看图的模型或本地 OCR 后可补解析
+                          </div>
+                        )}
+                        {it.status === "error" && it.error && (
+                          <div style={{ fontSize: 11.5, color: "var(--cd-error-text)" }}>
+                            {it.error}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                    <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                      {it.status === "ready" && (
+                        <span className="cd-badge cd-badge--ok">已归档并索引</span>
+                      )}
+                      {it.status === "low_confidence" && (
+                        <span className="cd-badge cd-badge--warn">已归档 · 版式低置信</span>
+                      )}
+                      {it.status === "pending_vision" && (
+                        <>
+                          <span className="cd-badge cd-badge--review">待识图</span>
+                          <button
+                            type="button"
+                            className="cd-btn cd-btn--ghost cd-btn--sm"
+                            onClick={() => onNavigate("system", "system-model")}
+                          >
+                            配置模型
+                          </button>
+                        </>
+                      )}
+                      {it.status === "error" && (
+                        <span className="cd-badge cd-badge--error">未归档</span>
+                      )}
+                      {it.status === "pending" && (
+                        <span className="cd-badge cd-badge--neutral">解析中…</span>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {railTab === "knowledge" ? (
+          !selectedRecord ? (
+            <div style={{ padding: 28 }}>
+              <div className="cd-empty-state">
+                <h2 className="cd-empty-title">还没有结构化知识记录</h2>
+                <p className="cd-empty-desc">
+                  批量导入资料后，经 Agent 跨文档整理并在收件箱确认，批准的知识类型与记录会显示在这里。
+                </p>
+                <div className="cd-actions">
+                  <button
+                    type="button"
+                    className="cd-btn cd-btn--primary cd-btn--sm"
+                    onClick={() => fileInputRef.current?.click()}
+                  >
+                    批量导入资料
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="cd-knowledge-detail">
+              <header className="cd-doc-topbar">
+                <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, flex: 1 }}>
+                  <h2 style={{ margin: 0, fontSize: 17, fontWeight: 640, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {selectedRecord.title}
+                  </h2>
+                  {selectedRecord.type && (
+                    <span className="cd-badge cd-badge--accent">
+                      {typeTitleById.get(selectedRecord.type) || selectedRecord.type}
+                    </span>
+                  )}
+                  <span className="cd-badge cd-badge--neutral cd-tabular">
+                    v{selectedRecord.baseRev || 1}
+                  </span>
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                  <button
+                    type="button"
+                    className="cd-btn cd-btn--ghost cd-btn--sm"
+                    onClick={async () => {
+                      const hist = await workspace.recordHistory(selectedRecord.id).catch(() => []);
+                      setRecordHistoryList(hist);
+                      setRecordHistoryOpen((v) => !v);
+                    }}
+                  >
+                    版本历史
+                  </button>
+                  <button
+                    type="button"
+                    className="cd-btn cd-btn--ghost cd-btn--sm"
+                    onClick={() =>
+                      onNavigate("inbox", {
+                        params: {
+                          tab: "timeline",
+                          subjectType: "knowledge_record",
+                          subjectId: selectedRecord.id,
+                        },
+                      })
+                    }
+                  >
+                    查看来源脉络
+                  </button>
+                </div>
+              </header>
+
+              <div className="cd-knowledge-detail-body">
+                {selectedRecord.values && Object.keys(selectedRecord.values).length > 0 && (
+                  <div className="cd-tint-box">
+                    <div className="cd-kv-grid">
+                      {Object.entries(selectedRecord.values).map(([k, val]) => {
+                        if (!val) return null;
+                        const isInference = val.layer === "inference";
+                        return (
+                          <div key={k} style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
+                            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                              <span style={{ fontSize: 12, color: "var(--cd-text-muted)" }}>{k}</span>
+                              <span className={`cd-badge ${isInference ? "cd-badge--review" : "cd-badge--ok"}`}>
+                                {isInference ? "推理" : "事实"}
+                              </span>
+                            </div>
+                            <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                              <span style={{ fontSize: 13.5, fontWeight: 540, overflowWrap: "anywhere" }}>
+                                {val.text}
+                              </span>
+                              {val.chunkId && (
+                                <button
+                                  type="button"
+                                  className="cd-btn cd-btn--ghost cd-btn--sm"
+                                  onClick={async () => {
+                                    const src = await workspace.source(val.chunkId).catch(() => null);
+                                    if (src) {
+                                      setRailTab("docs");
+                                      setSelectedId(src.doc);
+                                    }
+                                  }}
+                                >
+                                  引文
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {selectedRecord.body && (
+                  <div style={{ fontSize: 14, lineHeight: 1.65, color: "var(--cd-text)", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+                    {selectedRecord.body}
+                  </div>
+                )}
+
+                {recordHistoryOpen && (
+                  <div className="cd-tint-box">
+                    <strong style={{ fontSize: 13 }}>版本历史（{recordHistoryList.length} 条快照）</strong>
+                    {recordHistoryList.length === 0 ? (
+                      <p className="cd-muted" style={{ margin: "6px 0 0", fontSize: 12.5 }}>
+                        暂无历史版本快照。
+                      </p>
+                    ) : (
+                      <ul style={{ margin: "8px 0 0", paddingLeft: 18, fontSize: 12.5, color: "var(--cd-text-secondary)" }}>
+                        {recordHistoryList.map((snap, idx) => (
+                          <li key={idx} style={{ overflowWrap: "anywhere" }}>{snap}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          )
+        ) : !currentDoc ? (
           <div style={{ padding: 28 }}>
             <div className="cd-empty-state">
               <h2 className="cd-empty-title">文档库还是空的</h2>
               <p className="cd-empty-desc">
-                记录会议结论、方案草稿或会前简报，所有内容保存在本地（支持快捷排版语法）。
+                记录会议结论、方案草稿或会前简报，所有内容以 Markdown 保存在本地。
               </p>
               <div className="cd-actions">
                 <button
@@ -750,7 +1892,7 @@ export function DocumentsView({
                   className="cd-btn cd-btn--sm"
                   onClick={() => fileInputRef.current?.click()}
                 >
-                  导入 .md
+                  批量导入资料
                 </button>
               </div>
             </div>

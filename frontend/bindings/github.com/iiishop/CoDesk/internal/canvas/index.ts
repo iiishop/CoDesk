@@ -18,6 +18,7 @@ export type {
     Camera,
     Command,
     Difference,
+    DrawingPart,
     Edge,
     Element,
     End,

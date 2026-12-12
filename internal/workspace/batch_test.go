@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/iiishop/CoDesk/internal/events"
+	"strings"
 	"testing"
 )
 
@@ -92,6 +93,10 @@ func TestBatch(t *testing.T) {
 				}
 				draft, e := s.ShowBatch(b.Compensation)
 				must(t, e)
+				move, risk := draft.Restores["move"], draft.Restores["risk"]
+				if len(draft.Restores) != 3 || !move.Modified || risk.Modified || move.Stale || !strings.Contains(move.Current, "manual") || !strings.Contains(move.Proposed, "A.txt") || !strings.Contains(risk.Current, "交付") || risk.Proposed != `{"deleted":true}` {
+					t.Fatal("missing compensation values", draft.Restores)
+				}
 				pending, e := s.Stage("proposal submit", StageRequest{Task: draft.Task, ID: draft.ID, Rev: draft.Rev, Operation: "resubmit"})
 				must(t, e)
 				result, e := s.ReviewBatch(Review{Action: "apply", ID: pending.ID, Rev: pending.Rev, Digest: pending.Digest, Operation: "confirm"})
@@ -169,5 +174,136 @@ func TestTypedLinks(t *testing.T) {
 	must(t, e)
 	if b.State != "reverted" || len(links) != 0 {
 		t.Fatal(b, links)
+	}
+}
+
+func TestBatchConflictChoices(t *testing.T) {
+	for _, mode := range []string{"keep_both", "keep_existing", "use_new", "stale", "nested"} {
+		t.Run(mode, func(t *testing.T) {
+			nested := mode == "nested"
+			if nested {
+				mode = "keep_both"
+			}
+			s := testWorkspace(t)
+			files, e := s.ArchiveBatch([]ImportFile{{Operation: "a", Name: "a.txt", Folder: "root", Data: []byte("承诺周五交付")}, {Operation: "b", Name: "b.txt", Folder: "root", Data: []byte("周五无法交付")}})
+			must(t, e)
+			record := func(idx int, typ string) BatchItem {
+				c, e := s.ListChunks(files[idx].Result.Ref.ID, 0)
+				must(t, e)
+				return BatchItem{ID: "ship", Kind: "knowledge_record", Type: typ, Title: "交付计划", Values: map[string]Value{"时间": {Layer: "fact", Text: c[0].Body, Chunk: c[0].ID, Hash: c[0].QuoteHash}}}
+			}
+			submit := func(task string, items ...BatchItem) Batch {
+				q := StageRequest{Task: task, Operation: task + "-begin"}
+				b, e := s.Stage("proposal begin", q)
+				must(t, e)
+				for _, i := range items {
+					b, e = s.Stage("proposal stage", StageRequest{Task: task, Operation: task + i.ID, ID: b.ID, Rev: b.Rev, Item: &i})
+					must(t, e)
+				}
+				b, e = s.Stage("proposal submit", StageRequest{Task: task, Operation: task + "-end", ID: b.ID, Rev: b.Rev})
+				must(t, e)
+				return b
+			}
+			review := func(b Batch, action, choice string) Batch {
+				q := Review{ID: b.ID, Rev: b.Rev, Digest: b.Digest, Operation: b.Task + action, Action: action}
+				if choice != "" {
+					q.Resolutions = map[string]string{"ship": choice}
+				}
+				b, e := s.ReviewBatch(q)
+				must(t, e)
+				return b
+			}
+			initial := submit("first", BatchItem{ID: "type", Kind: "knowledge_type", Title: "交付进度", Body: "计划", Fields: []Field{{Key: "时间", Kind: "text", Required: true}}}, record(0, "@type"))
+			review(initial, "apply", "")
+			list := func() []BatchItem { r, e := s.ListRecords(RecordFilter{}); must(t, e); return r }
+			old := list()[0]
+			update := record(1, old.Type)
+			b := submit("second", update)
+			detail, e := s.ShowBatch(b.ID)
+			must(t, e)
+			i := detail.Items[0]
+			if i.Before == nil || i.Before.ID != old.ID || i.Before.Rev != old.Base || detail.Citations[i.Before.Values["时间"].Chunk].Body != "承诺周五交付" || detail.Citations[i.Values["时间"].Chunk].Body != "周五无法交付" {
+				t.Fatal("missing two-sided evidence", detail)
+			}
+			for _, bad := range []map[string]string{{"ship": "overwrite"}, {"ship": "use_new", "extra": "keep_both"}} {
+				if _, e = s.ReviewBatch(Review{ID: b.ID, Rev: b.Rev, Digest: b.Digest, Operation: "invalid", Action: "apply", Resolutions: bad}); e == nil {
+					t.Fatal("accepted invalid choice")
+				}
+			}
+			if _, e = s.ReviewBatch(Review{ID: b.ID, Rev: b.Rev, Digest: b.Digest, Operation: "missing", Action: "apply"}); e == nil {
+				t.Fatal("silent overwrite")
+			}
+			if mode == "stale" {
+				next := submit("concurrent", update)
+				review(next, "apply", "use_new")
+				if review(b, "apply", "use_new").State != "conflicted" || list()[0].Base != 2 {
+					t.Fatal("lost update")
+				}
+				refreshed, e := s.ShowBatch(b.ID)
+				must(t, e)
+				if refreshed.Latest["ship"].Rev != 2 || refreshed.Items[0].Before.Rev != 1 {
+					t.Fatal("lost before/current distinction")
+				}
+				return
+			}
+			b = review(b, "apply", mode)
+			if b.State != "applied" {
+				t.Fatal(b)
+			}
+			rows := list()
+			switch mode {
+			case "keep_both":
+				if len(rows) != 2 || rows[0].Values["时间"].Layer != "inference" || rows[1].ID != old.ID {
+					t.Fatal(rows)
+				}
+			case "keep_existing":
+				if len(b.Skipped) != 1 || len(rows) != 1 || rows[0].Base != 1 {
+					t.Fatal(b, rows)
+				}
+			case "use_new":
+				if len(rows) != 1 || rows[0].ID != old.ID || rows[0].Base != 2 || rows[0].Values["时间"].Text != "周五无法交付" {
+					t.Fatal(rows)
+				}
+			}
+			result, e := s.ShowBatch(b.ID)
+			must(t, e)
+			if result.Resolutions["ship"] != mode {
+				t.Fatal("choice not persisted")
+			}
+			if nested {
+				inference := rows[0]
+				edit := record(0, inference.Type)
+				edit.Title = inference.Title
+				revised := review(submit("revise-risk", edit), "apply", "use_new")
+				review(revised, "revert", "")
+				var count int
+				must(t, s.db.QueryRow("SELECT count(*) FROM evidence_ref WHERE owner=? AND owner_rev=3 AND stance='contradict'", inference.ID).Scan(&count))
+				if count != 1 {
+					t.Fatal("lost counter-evidence on rollback")
+				}
+				// A subsequent edit invalidates the first rollback even if the content now matches.
+				if review(b, "revert", "").Compensation == "" {
+					t.Fatal("overwrote a later revision")
+				}
+				return
+			}
+			b = review(b, "revert", "")
+			rows = list()
+			if b.State != "reverted" || len(rows) != 1 || rows[0].ID != old.ID || rows[0].Values["时间"] != old.Values["时间"] {
+				t.Fatal(b, rows)
+			}
+			if mode == "use_new" {
+				hist, e := s.RecordHistory(old.ID)
+				must(t, e)
+				if len(hist) != 3 || rows[0].Base != 3 {
+					t.Fatal(hist)
+				}
+				var count int
+				must(t, s.db.QueryRow("SELECT count(*) FROM evidence_ref WHERE owner=? AND owner_rev=3 AND chunk_id=?", old.ID, old.Values["时间"].Chunk).Scan(&count))
+				if count != 1 {
+					t.Fatal("missing restored evidence")
+				}
+			}
+		})
 	}
 }

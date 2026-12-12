@@ -608,7 +608,7 @@ describe("CoDesk M3 Work Items & Multica UI", () => {
     expect(screen.getByText("report.png")).toBeInTheDocument();
     // Conditional dev metadata strip collapsed by default, expandable
     expect(screen.getByTestId("dev-metadata-strip")).toBeInTheDocument();
-    expect(screen.getByText("代码变更关联")).toBeInTheDocument();
+    expect(screen.getByText("关联 PR")).toBeInTheDocument();
     expect(screen.queryByText("查看外部链接")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "展开详情" }));
     expect(screen.getByText("查看外部链接")).toBeInTheDocument();
@@ -1077,15 +1077,15 @@ describe("CoDesk M3 Work Items & Multica UI", () => {
         "外部任务已关闭，但第 2 次后台执行仍处于「运行中」。关闭外部单据不会自动中止后台执行。",
       ),
     ).toBeInTheDocument();
-    expect(screen.getAllByText("第 2 次执行 · 运行中").length).toBeGreaterThanOrEqual(1);
-    expect(screen.queryByText("第 2 次执行 · 执行失败")).not.toBeInTheDocument();
+    expect(screen.getAllByText("Run #2 · 运行中").length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByText("Run #2 · 执行失败")).not.toBeInTheDocument();
 
     // Case 2: newest completed (#2) + oldest failed (#1) -> matrix & banner report 第 2 次执行 · 已结束
     await user.click(screen.getByRole("button", { name: /多Run反例2/ }));
     expect(
       await screen.findByText(/第 2 次后台执行已结束，本地状态仍为「进行中」/),
     ).toBeInTheDocument();
-    expect(screen.getAllByText("第 2 次执行 · 已结束").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("Run #2 · 已结束").length).toBeGreaterThanOrEqual(1);
     expect(
       screen.getByRole("button", { name: "标记已完成" }),
     ).toBeInTheDocument();
@@ -1095,7 +1095,7 @@ describe("CoDesk M3 Work Items & Multica UI", () => {
     expect(
       await screen.findByText(/第 2 次后台执行失败，本地状态仍为「进行中」/),
     ).toBeInTheDocument();
-    expect(screen.getAllByText("第 2 次执行 · 执行失败").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("Run #2 · 执行失败").length).toBeGreaterThanOrEqual(1);
     expect(
       screen.queryByRole("button", { name: "标记已完成" }),
     ).not.toBeInTheDocument();
@@ -1375,7 +1375,7 @@ describe("CoDesk M3 Work Items & Multica UI", () => {
     expect(await screen.findByDisplayValue("季度预算评审准备")).toBeInTheDocument();
     // development=false -> must NOT render PR / dev metadata strip
     expect(screen.queryByTestId("dev-metadata-strip")).not.toBeInTheDocument();
-    expect(screen.queryByText("代码变更关联")).not.toBeInTheDocument();
+    expect(screen.queryByText("关联 PR")).not.toBeInTheDocument();
 
     // Expand Island 5 via meta-bar chip
     await user.click(screen.getByRole("button", { name: /事件脉络 · 1/ }));

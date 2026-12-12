@@ -556,7 +556,7 @@ export function ExternalExecutionSlot({
         id: `run_${r.id}`,
         timestamp: r.completed_at || r.created_at,
         kind: "run",
-        title: `第 ${idx + 1} 次执行 · ${labelRunStatus(r.status)}`,
+        title: `Run #${idx + 1} · ${labelRunStatus(r.status)}`,
         body: r.completed_at
           ? `完成于 ${formatFullDateTime(r.completed_at)}`
           : r.created_at
@@ -1097,7 +1097,7 @@ export function ExternalExecutionSlot({
                       />
                     )}
                     <span>
-                      第 {matrixRunIdx + 1} 次执行 ·{" "}
+                      Run #{matrixRunIdx + 1} ·{" "}
                       {labelRunStatus(matrixRun.status)}
                     </span>
                   </>
@@ -1246,7 +1246,7 @@ export function ExternalExecutionSlot({
           <div className="cd-dev-meta-strip">
             <div className="cd-dev-meta-left">
               <BranchPrIcon size={13} />
-              <span className="cd-dev-meta-label">代码变更关联</span>
+              <span className="cd-dev-meta-label">关联 PR</span>
               <div className="cd-dev-meta-chips">
                 {prs.map((pr) => (
                   <span
@@ -1434,7 +1434,7 @@ export function ExternalExecutionSlot({
                       <span className="cd-tech-val" translate="no">
                         {r.id} · {r.status} · {r.created_at || "—"}
                       </span>
-                      <CopyButton value={r.id} label={`复制第 ${idx + 1} 次执行 ID`} />
+                      <CopyButton value={r.id} label={`复制 Run #${idx + 1} ID`} />
                     </div>
                   ))}
                   {syncErr && (

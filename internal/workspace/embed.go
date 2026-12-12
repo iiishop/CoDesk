@@ -29,6 +29,8 @@ type Retrieval struct {
 	Hits  []Citation `json:"hits"`
 }
 
+var errEmbeddingBudget = errors.New("embedding budget exceeded")
+
 func fetchVectors(ctx context.Context, req EmbedRequest, key string, input []string, authorize func() error) ([][]byte, error) {
 	payload, e := json.Marshal(map[string]any{"model": req.Model, "encoding_format": "float", "input": input})
 	if e != nil {
@@ -41,7 +43,7 @@ func fetchVectors(ctx context.Context, req EmbedRequest, key string, input []str
 			used += len(text)
 		}
 		if used > req.Budget {
-			return nil, errors.New("embedding budget exceeded")
+			return nil, errEmbeddingBudget
 		}
 		r, e := http.NewRequestWithContext(ctx, http.MethodPost, req.BaseURL+"/embeddings", bytes.NewReader(payload))
 		if e != nil {
@@ -181,6 +183,10 @@ func (a *Agent) Embed(req EmbedRequest) (out Retrieval, err error) {
 	vectors, e := fetchVectors(ctx, req, cfg.APIKey, inputs, authorize)
 	if errors.Is(e, ErrConflict) {
 		return out, e
+	}
+	if errors.Is(e, errEmbeddingBudget) {
+		out.Mode = "keyword_budget_exceeded"
+		return out, nil
 	}
 	if e != nil {
 		out.Mode = "keyword_provider_unavailable"
