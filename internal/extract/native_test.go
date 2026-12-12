@@ -9,6 +9,7 @@ import (
 	"github.com/iiishop/CoDesk/internal/childproc"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -61,7 +62,13 @@ func TestProbeWorker(t *testing.T) {
 		if e == nil {
 			e = c.Close()
 		}
-		add("tcp "+addr, e)
+		if runtime.GOOS == "windows" && e != nil {
+			var code syscall.Errno
+			errors.As(e, &code)
+			results = append(results, outcome{"tcp " + addr, fmt.Sprintf("Win32=%d %v", code, e), windowsTCPDenied(addr, e)})
+		} else {
+			add("tcp "+addr, e)
+		}
 	}
 	child := childproc.Command(exe, "-test.run=^$")
 	child.Stdin = os.Stdin
@@ -157,10 +164,13 @@ func probePermissions(t *testing.T, exe string) {
 		listeners = append(listeners, l.(*net.TCPListener))
 		q.Addresses = append(q.Addresses, l.Addr().String())
 	}
-	if os.Getenv("GITHUB_ACTIONS") == "true" {
+	if runtime.GOOS == "windows" || os.Getenv("GITHUB_ACTIONS") == "true" {
 		ips, e := net.DefaultResolver.LookupIP(t.Context(), "ip4", "github.com")
 		if e != nil || len(ips) == 0 {
 			t.Fatal(e)
+		}
+		if runtime.GOOS == "windows" && (ips[0].IsLoopback() || ips[0].IsUnspecified()) {
+			t.Fatal("expected external control", ips[0])
 		}
 		q.Addresses = append(q.Addresses, net.JoinHostPort(ips[0].String(), "443"))
 	}
@@ -202,6 +212,26 @@ func probePermissions(t *testing.T, exe string) {
 			t.Fatal(e)
 		}
 		c.Close()
+		t.Log("control accepted", l.Addr())
+	}
+	// Keep an Accept pending throughout the isolated run. An early connection
+	// must fail even if the socket closes before the worker reports its result.
+	var pending []chan error
+	if runtime.GOOS == "windows" {
+		for _, l := range listeners {
+			if e = l.SetDeadline(time.Now().Add(30 * time.Second)); e != nil {
+				t.Fatal(e)
+			}
+			ch := make(chan error, 1)
+			pending = append(pending, ch)
+			go func() {
+				c, err := l.Accept()
+				if err == nil {
+					err = errors.Join(errors.New("accepted isolated connection"), c.Close())
+				}
+				ch <- err
+			}()
+		}
 	}
 	t.Setenv("CODESK_CANARY", "not-for-worker")
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
@@ -219,6 +249,20 @@ func probePermissions(t *testing.T, exe string) {
 	})
 	if e != nil || len(after) != len(before) {
 		t.Fatal("isolated probe", after, e)
+	}
+	if runtime.GOOS == "windows" {
+		// The ready marker follows VerifyContainer (AppContainer, zero capabilities,
+		// Job membership). All TCP results come from that single worker response.
+		for i, l := range listeners {
+			if e = l.SetDeadline(time.Now().Add(30 * time.Millisecond)); e != nil {
+				t.Fatal(e)
+			}
+			if err := <-pending[i]; !errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Fatal(l.Addr(), err)
+			}
+			verifyLiveListener(t, l)
+		}
+		t.Log("verified AppContainer, zero capabilities, Job membership")
 	}
 	for i, v := range after {
 		t.Log(v)
@@ -243,6 +287,64 @@ func probePermissions(t *testing.T, exe string) {
 			t.Fatal("accepted connection")
 		} else if !errors.Is(e, os.ErrDeadlineExceeded) {
 			t.Fatal(e)
+		}
+	}
+}
+
+func verifyLiveListener(t *testing.T, l *net.TCPListener) {
+	t.Helper()
+	if err := l.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	client, err := net.DialTimeout("tcp", l.Addr().String(), 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	peer, err := l.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	if peer.RemoteAddr().String() != client.LocalAddr().String() {
+		t.Fatal("unexpected peer", peer.RemoteAddr())
+	}
+	t.Log("zero isolated accepts, host reconnected", l.Addr())
+}
+
+// This only classifies the Winsock result. Acceptance also requires live
+// controls, zero isolated accepts and external WSAEACCES in the same worker.
+func windowsTCPDenied(addr string, err error) bool {
+	target, e := netip.ParseAddrPort(addr)
+	var call *os.SyscallError
+	if e != nil || errors.Is(err, os.ErrDeadlineExceeded) || !errors.As(err, &call) || call.Syscall != "connectex" {
+		return false
+	}
+	if target.Addr().IsLoopback() {
+		return errors.Is(call, syscall.Errno(10060))
+	}
+	return errors.Is(call, syscall.Errno(10013))
+}
+
+func TestWindowsTCPVerdict(t *testing.T) {
+	const v4 = "127.0.0.1:1"
+	const v6 = "[::1]:2"
+	const remote = "192.0.2.1:443"
+	timeout := os.NewSyscallError("connectex", syscall.Errno(10060))
+	denied := os.NewSyscallError("connectex", syscall.Errno(10013))
+	for _, tc := range []struct {
+		address string
+		err     error
+		want    bool
+	}{
+		{v4, timeout, true}, {v6, timeout, true}, {remote, denied, true},
+		{v4, denied, false}, {v4, os.ErrDeadlineExceeded, false}, {v6, context.DeadlineExceeded, false},
+		{v4, os.NewSyscallError("connectex", syscall.Errno(10061)), false},
+		{v6, os.NewSyscallError("read", syscall.Errno(10060)), false},
+		{remote, timeout, false}, {remote, syscall.Errno(5), false}, {v4, nil, false},
+	} {
+		if got := windowsTCPDenied(tc.address, &net.OpError{Op: "dial", Net: "tcp", Err: tc.err}); got != tc.want {
+			t.Errorf("%s %v: got %t", tc.address, tc.err, got)
 		}
 	}
 }
