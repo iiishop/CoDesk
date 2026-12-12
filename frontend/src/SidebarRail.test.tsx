@@ -39,6 +39,7 @@ function createTestStatus(overrides: Partial<Status> = {}): Status {
 }
 
 function mockMatchMedia(queries: Record<string, boolean>) {
+  const state: Record<string, boolean> = { ...queries };
   const listeners = new Map<string, Set<(e: MediaQueryListEvent) => void>>();
   Object.defineProperty(window, "matchMedia", {
     writable: true,
@@ -48,7 +49,9 @@ function mockMatchMedia(queries: Record<string, boolean>) {
         listeners.set(query, new Set());
       }
       return {
-        matches: Boolean(queries[query]),
+        get matches() {
+          return Boolean(state[query]);
+        },
         media: query,
         onchange: null,
         addEventListener: (_: string, cb: (e: MediaQueryListEvent) => void) => {
@@ -63,6 +66,15 @@ function mockMatchMedia(queries: Record<string, boolean>) {
       };
     }),
   });
+  return {
+    setMatch(query: string, matches: boolean) {
+      state[query] = matches;
+      const event = { matches, media: query } as MediaQueryListEvent;
+      for (const cb of listeners.get(query) ?? []) {
+        cb(event);
+      }
+    },
+  };
 }
 
 function renderShell(children?: React.ReactNode, statusOverrides: Partial<Status> = {}) {
@@ -298,5 +310,44 @@ describe("Sidebar icon rail (DEA-731 / KitesMotion #27)", () => {
     expect(toggleBtn.querySelector(".cd-nav-tooltip")?.textContent).toBe(
       "展开导航栏 · Ctrl+B",
     );
+  });
+
+  it("clears inline width at <=639px and restores expanded or collapsed desktop preference across 639/640px", async () => {
+    const media = mockMatchMedia({
+      "(prefers-reduced-motion: reduce)": true,
+      "(max-width: 639px)": false,
+    });
+    const user = userEvent.setup();
+
+    renderShell();
+    const sidebar = screen.getByLabelText("工作空间导航");
+    expect(sidebar.style.width).toBe(`${SIDEBAR_EXPANDED_WIDTH}px`);
+
+    // Shrink expanded desktop -> narrow <=639px -> back to desktop >=640px
+    act(() => {
+      media.setMatch("(max-width: 639px)", true);
+    });
+    expect(sidebar.style.width).toBe("");
+
+    act(() => {
+      media.setMatch("(max-width: 639px)", false);
+    });
+    expect(sidebar.style.width).toBe(`${SIDEBAR_EXPANDED_WIDTH}px`);
+
+    // Collapse on desktop, shrink to <=639px, then return to >=640px -> restores 64px
+    await user.click(screen.getByRole("button", { name: "收起导航栏 (⌘B)" }));
+    expect(sidebar.style.width).toBe(`${SIDEBAR_COLLAPSED_WIDTH}px`);
+
+    act(() => {
+      media.setMatch("(max-width: 639px)", true);
+    });
+    expect(sidebar.style.width).toBe("");
+    expect(window.localStorage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY)).toBe("1");
+
+    act(() => {
+      media.setMatch("(max-width: 639px)", false);
+    });
+    expect(sidebar.style.width).toBe(`${SIDEBAR_COLLAPSED_WIDTH}px`);
+    expect(sidebar).toHaveAttribute("data-collapsed", "true");
   });
 });
