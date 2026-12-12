@@ -57,7 +57,7 @@ func (a *Agent) GetChatHistory() (history ChatHistory, err error) {
 	if err != nil {
 		return history, err
 	}
-	defer rows.Close()
+	defer func() { err = errors.Join(err, rows.Close()) }()
 	history.Messages = []ChatMessage{}
 	for rows.Next() {
 		var m ChatMessage
