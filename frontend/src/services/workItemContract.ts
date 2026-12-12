@@ -1,4 +1,16 @@
-import type { Config as MulticaConfig } from "../../bindings/github.com/iiishop/CoDesk/internal/multica/models";
+import type {
+  Config as ConnectorConfig,
+  Metadata as ConnectorMetadata,
+  Run as ConnectorRun,
+} from "../../bindings/github.com/iiishop/CoDesk/internal/connector/models";
+
+export const CONNECTOR_CAPABILITIES = [
+  "sync_items",
+  "dispatch_work",
+  "emit_events",
+] as const;
+
+export type ConnectorCapability = (typeof CONNECTOR_CAPABILITIES)[number];
 
 export const WORK_ITEM_STATUSES = [
   "backlog",
@@ -54,17 +66,60 @@ export function isAbsoluteCliPath(value: string): boolean {
   return false;
 }
 
-export function isEmptyMulticaConfig(c: MulticaConfig): boolean {
+export function hasConnectorCapability(
+  meta: Pick<ConnectorMetadata, "capabilities"> | null | undefined,
+  capability: ConnectorCapability,
+): boolean {
+  return (meta?.capabilities ?? []).includes(capability);
+}
+
+export function labelConnectorCapability(capability: string): string {
+  switch (capability) {
+    case "sync_items":
+      return "只读同步进展";
+    case "dispatch_work":
+      return "人工确认外发";
+    case "emit_events":
+      return "接入事件脉络";
+    default:
+      return capability;
+  }
+}
+
+export function isEmptyConnectorConfig(c: ConnectorConfig): boolean {
   return c.path === "" && c.workspace === "" && c.project === "";
 }
 
-export function isValidMulticaConfig(c: MulticaConfig): boolean {
+export function isValidConnectorId(value: string, idFormat: string): boolean {
+  if (!value || value.includes("\0")) return false;
+  if (idFormat === "uuid") {
+    return UUID_LOWER_RE.test(value);
+  }
+  return value.trim().length > 0 && utf8ByteLength(value) <= 256;
+}
+
+export function isValidConnectorConfig(
+  c: ConnectorConfig,
+  idFormat = "uuid",
+): boolean {
+  if ((c.path + c.workspace + c.project).includes("\0")) return false;
   const pathOk = c.path === "" || isAbsoluteCliPath(c.path);
   return (
     pathOk &&
-    UUID_LOWER_RE.test(c.workspace) &&
-    UUID_LOWER_RE.test(c.project)
+    isValidConnectorId(c.workspace, idFormat) &&
+    isValidConnectorId(c.project, idFormat)
   );
+}
+
+export function sortConnectorRuns(
+  runs: readonly ConnectorRun[] | null | undefined,
+): ConnectorRun[] {
+  return [...(runs ?? [])].sort((a, b) => {
+    const tA = a.created_at || a.completed_at || "";
+    const tB = b.created_at || b.completed_at || "";
+    if (tA !== tB) return tA.localeCompare(tB);
+    return a.id.localeCompare(b.id);
+  });
 }
 
 export function isActiveRunStatus(status: string): boolean {
@@ -153,7 +208,7 @@ export function labelRunStatus(status: string): string {
     case "cancelled":
       return "已取消";
     default:
-      return status || "暂无 Run";
+      return status || "暂无执行记录";
   }
 }
 
@@ -233,25 +288,37 @@ export function formatShortLocaleDate(iso: string): string {
   }).format(d);
 }
 
-export function mapMulticaError(raw: string): string {
+export function mapConnectorError(
+  raw: string,
+  displayName = "外部工具",
+): string {
   const lower = raw.toLowerCase();
-  if (lower.includes("invalid_multica_config")) {
-    return "Multica 配置格式有误：CLI 路径须为绝对路径（或留空自动探测 PATH），Workspace 与 Project 均须为完整小写 UUID。";
+  if (lower.includes("connector_not_found")) {
+    return `未找到外部连接器「${displayName}」，请刷新外部连接列表后重试。`;
+  }
+  if (lower.includes("unsupported_connector_capability")) {
+    return `外部工具「${displayName}」未声明该操作能力，当前操作已取消。`;
+  }
+  if (
+    lower.includes("invalid_connector_config") ||
+    lower.includes("invalid_multica_config")
+  ) {
+    return `「${displayName}」连接配置格式有误：请核对工作区标识、默认项目标识，及可选的本地程序绝对路径。`;
   }
   if (lower.includes("workspace_mismatch")) {
-    return "本机 multica CLI 当前工作区与配置的目标 Workspace 不一致，请核对配置或在终端切换工作区后重试。";
+    return `本机「${displayName}」当前登录工作区与配置目标不一致，请在设置页核对或重新登录后重试。`;
   }
   if (lower.includes("project_mismatch")) {
-    return "目标 Project 不存在或不属于当前 Workspace，请核对 Project UUID。";
+    return `目标项目不存在或不属于当前工作区，请核对默认项目标识后重试。`;
   }
   if (lower.includes("confirmation_required")) {
-    return "外发操作必须由你显式勾选确认当前预览后才会执行。";
+    return "外发操作必须由你显式勾选确认当前预览后才会提交。";
   }
   if (lower.includes("invalid_dispatch")) {
-    return "外发参数未通过校验：请确认已保存有效 Multica 配置、标题与 Project UUID 非空、且指派对象为空或合法小写 UUID。";
+    return `外发内容未通过校验：请确认已保存有效的「${displayName}」连接配置，且标题与目标项目格式正确。`;
   }
   if (lower.includes("revision_conflict")) {
-    return "工作事项或外部执行状态已变化（版本冲突），已停止写入，请刷新最新数据后重试。";
+    return "工作事项或外部同步状态已变化，已停止写入，请刷新最新内容后重试。";
   }
   if (
     lower.includes("401") ||
@@ -259,13 +326,20 @@ export function mapMulticaError(raw: string): string {
     lower.includes("unauthorized") ||
     lower.includes("forbidden")
   ) {
-    return "同步已暂停（权限失效）：请在终端重新登录 multica CLI 后点击重试，本地工作事项状态不受影响。";
+    return `「${displayName}」登录会话已失效或权限不足，请重新登录后点击重试，本地工作事项不受影响。`;
   }
-  if (lower.includes("multica_unavailable")) {
-    return "无法连接 multica CLI 或命令执行失败：请确认本机已安装并登录 multica，网络正常后重试；本地工作事项不受影响。";
+  if (
+    lower.includes("multica_unavailable") ||
+    lower.includes("connector_unavailable") ||
+    lower.includes("unavailable")
+  ) {
+    return `暂时无法连接「${displayName}」，请检查本机登录状态与网络后重试，本地工作事项不受影响。`;
   }
-  if (lower.includes("invalid_multica_response")) {
-    return "远端返回数据格式异常，未自动覆写本地状态，请稍后重试或前往 Multica 核查。";
+  if (
+    lower.includes("invalid_external_response") ||
+    lower.includes("invalid_multica_response")
+  ) {
+    return `「${displayName}」返回数据格式异常，未自动覆写本地状态，请稍后重试。`;
   }
-  return raw || "Multica 连接或同步未完成，请稍后重试。";
+  return raw || `「${displayName}」连接或同步未完成，请稍后重试。`;
 }

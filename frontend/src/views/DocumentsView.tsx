@@ -436,7 +436,7 @@ export function DocumentsView({
       setMarkdownDraft(imported.markdown);
       setPreviewDoc(null);
       onContextChange(imported.ref);
-      onToast?.({ title: `已导入 Markdown 文档「${imported.title}」`, tone: "ok" });
+      onToast?.({ title: `已导入文档「${imported.title}」`, tone: "ok" });
       onMutated();
     } catch (err) {
       onToast?.({
@@ -595,8 +595,8 @@ export function DocumentsView({
                 background: "var(--cd-surface-solid)",
                 boxShadow: "var(--cd-shadow-soft)",
               }}
-              aria-label="导入本地 Markdown 文件"
-              title="导入本地 Markdown 文件 (.md)"
+              aria-label="导入文档 (.md)"
+              title="导入文档 (.md)"
               onClick={() => fileInputRef.current?.click()}
             >
               <UploadIcon size={15} />
@@ -725,13 +725,13 @@ export function DocumentsView({
       )}
 
       {/* Center Paper-White CodeMirror 6 Island */}
-      <section className="cd-doc-editor-island" aria-label="Markdown 文档编辑区">
+      <section className="cd-doc-editor-island" aria-label="本地文档编辑区">
         {!currentDoc ? (
           <div style={{ padding: 28 }}>
             <div className="cd-empty-state">
               <h2 className="cd-empty-title">文档库还是空的</h2>
               <p className="cd-empty-desc">
-                用 Markdown 记录会议结论、方案草稿或会前简报，所有内容都保存在本地。
+                记录会议结论、方案草稿或会前简报，所有内容保存在本地（支持快捷排版语法）。
               </p>
               <div className="cd-actions">
                 <button

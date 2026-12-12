@@ -1,9 +1,10 @@
 import * as CoDesk from "../../bindings/github.com/iiishop/CoDesk/internal/desktop/service";
 import type {
-  Config as MulticaConfig,
-  Dispatch as MulticaDispatch,
-  Execution as MulticaExecution,
-} from "../../bindings/github.com/iiishop/CoDesk/internal/multica/models";
+  Config as ConnectorConfig,
+  Dispatch as ConnectorDispatch,
+  Execution as ConnectorExecution,
+  Metadata as ConnectorMetadata,
+} from "../../bindings/github.com/iiishop/CoDesk/internal/connector/models";
 import type {
   Draft as WorkItemDraft,
   Item as WorkItem,
@@ -89,20 +90,34 @@ export interface WorkspaceClient {
   setModelConfig(input: ModelSettings): Promise<ModelStatus>;
   testModelConfig(input: ModelSettings): Promise<void>;
 
-  // M3: Work Items & Multica external execution
+  // M3: Work Items & generic external connectors
   listWorkItems(): Promise<WorkItem[]>;
   getWorkItem(id: string): Promise<WorkItem>;
   saveWorkItem(draft: WorkItemDraft): Promise<WorkItem>;
-  getMulticaConfig(): Promise<MulticaConfig>;
-  saveMulticaConfig(config: MulticaConfig): Promise<void>;
-  checkMultica(config: MulticaConfig): Promise<void>;
-  prepareMultica(dispatch: MulticaDispatch): Promise<MulticaExecution>;
-  confirmMultica(
+  listConnectors(): Promise<ConnectorMetadata[]>;
+  getConnectorConfig(providerId: string): Promise<ConnectorConfig>;
+  saveConnectorConfig(
+    providerId: string,
+    config: ConnectorConfig,
+  ): Promise<void>;
+  checkConnector(providerId: string, config: ConnectorConfig): Promise<void>;
+  prepareExternalDispatch(
+    providerId: string,
+    dispatch: ConnectorDispatch,
+  ): Promise<ConnectorExecution>;
+  confirmExternalDispatch(
+    providerId: string,
     operationId: string,
     confirmed: boolean,
-  ): Promise<MulticaExecution>;
-  getMultica(workItemId: string): Promise<MulticaExecution>;
-  syncMultica(workItemId: string): Promise<MulticaExecution>;
+  ): Promise<ConnectorExecution>;
+  getExternalExecution(
+    providerId: string,
+    workItemId: string,
+  ): Promise<ConnectorExecution>;
+  syncExternalExecution(
+    providerId: string,
+    workItemId: string,
+  ): Promise<ConnectorExecution>;
 }
 
 export function emptyRef(): Ref {
@@ -257,12 +272,22 @@ export const wailsWorkspaceClient: WorkspaceClient = {
   listWorkItems: async () => (await CoDesk.ListWorkItems()) ?? [],
   getWorkItem: (id) => CoDesk.GetWorkItem(id),
   saveWorkItem: (draft) => CoDesk.SaveWorkItem(draft),
-  getMulticaConfig: () => CoDesk.GetMulticaConfig(),
-  saveMulticaConfig: (config) => CoDesk.SaveMulticaConfig(config),
-  checkMultica: (config) => CoDesk.CheckMultica(config),
-  prepareMultica: (dispatch) => CoDesk.PrepareMultica(dispatch),
-  confirmMultica: (operationId, confirmed) =>
-    CoDesk.ConfirmMultica(operationId, confirmed),
-  getMultica: (workItemId) => CoDesk.GetMultica(workItemId),
-  syncMultica: (workItemId) => CoDesk.SyncMultica(workItemId),
+  listConnectors: async () =>
+    ((await CoDesk.ListConnectors()) ?? []).map((item) => ({
+      ...item,
+      capabilities: item.capabilities ?? [],
+    })),
+  getConnectorConfig: (providerId) => CoDesk.GetConnectorConfig(providerId),
+  saveConnectorConfig: (providerId, config) =>
+    CoDesk.SaveConnectorConfig(providerId, config),
+  checkConnector: (providerId, config) =>
+    CoDesk.CheckConnector(providerId, config),
+  prepareExternalDispatch: (providerId, dispatch) =>
+    CoDesk.PrepareExternalDispatch(providerId, dispatch),
+  confirmExternalDispatch: (providerId, operationId, confirmed) =>
+    CoDesk.ConfirmExternalDispatch(providerId, operationId, confirmed),
+  getExternalExecution: (providerId, workItemId) =>
+    CoDesk.GetExternalExecution(providerId, workItemId),
+  syncExternalExecution: (providerId, workItemId) =>
+    CoDesk.SyncExternalExecution(providerId, workItemId),
 };

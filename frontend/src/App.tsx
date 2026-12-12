@@ -24,6 +24,7 @@ import {
   wailsWorkspaceClient,
   type WorkspaceClient,
 } from "./services/workspaceClient";
+import { isValidConnectorConfig } from "./services/workItemContract";
 import { useHashRoute } from "./state/router";
 import { useDesktopStatus } from "./state/useDesktopStatus";
 import { CanvasPlaceholderView } from "./views/CanvasPlaceholderView";
@@ -60,6 +61,8 @@ export function App({
   const [refreshTick, setRefreshTick] = useState(0);
   const [eventsTick, setEventsTick] = useState(0);
   const [inboxUnread, setInboxUnread] = useState(0);
+  const [connectorConfiguredCount, setConnectorConfiguredCount] = useState(0);
+  const [connectorHasWarning, setConnectorHasWarning] = useState(false);
   const [agentTrigger, setAgentTrigger] = useState<AgentTriggerRequest | null>(
     null,
   );
@@ -168,6 +171,26 @@ export function App({
         if (active) setAllEntities(ents);
       })
       .catch(() => undefined);
+    workspaceClient
+      .listConnectors()
+      .then(async (metas) => {
+        const checks = await Promise.all(
+          metas.map(async (m) => {
+            try {
+              const cfg = await workspaceClient.getConnectorConfig(m.providerId);
+              return isValidConnectorConfig(cfg, m.idFormat);
+            } catch {
+              return false;
+            }
+          }),
+        );
+        if (active) {
+          setConnectorConfiguredCount(checks.filter(Boolean).length);
+        }
+      })
+      .catch(() => {
+        if (active) setConnectorConfiguredCount(0);
+      });
     return () => {
       active = false;
     };
@@ -226,12 +249,12 @@ export function App({
       }
       if (current.nodePhase !== prev.nodePhase) {
         if (current.nodePhase === "ready") {
-          pushToast({ title: "Node.js 私有安装已完成", tone: "ok" });
+          pushToast({ title: "智能助理组件安装完成", tone: "ok" });
         } else if (current.nodePhase === "cancelled") {
-          pushToast({ title: "已取消 Node.js 下载", tone: "neutral" });
+          pushToast({ title: "已取消智能助理组件下载", tone: "neutral" });
         } else if (current.nodePhase === "failed") {
           pushToast({
-            title: "Node.js 安装失败",
+            title: "智能助理组件安装失败",
             detail: status.nodeInstall.message || undefined,
             tone: "error",
             persistent: true,
@@ -239,7 +262,7 @@ export function App({
         }
       }
       if (current.piState !== prev.piState && current.piState === "ready") {
-        pushToast({ title: "Pi Sidecar 已连通", tone: "ok" });
+        pushToast({ title: "智能助理服务已就绪", tone: "ok" });
       }
       if (current.updatePhase !== prev.updatePhase) {
         if (current.updatePhase === "current") {
@@ -344,6 +367,8 @@ export function App({
         viewModel={controller.viewModel}
         modelStatus={modelStatus}
         inboxUnread={inboxUnread}
+        connectorConfiguredCount={connectorConfiguredCount}
+        connectorHasWarning={connectorHasWarning}
         bottomDock={
           showDock ? (
             <PersonalAgentDock
@@ -387,8 +412,10 @@ export function App({
         ) : route === "workitems" ? (
           <WorkItemsView
             workspace={workspaceClient}
+            eventClient={eventClient}
             params={params}
             refreshTick={refreshTick}
+            eventsTick={eventsTick}
             onContextChange={syncPageContext}
             onNavigate={navigate}
             onMutated={triggerRefresh}
@@ -454,6 +481,10 @@ export function App({
             eventsTick={eventsTick}
             modelStatus={modelStatus}
             onModelStatusChange={setModelStatus}
+            onConnectorsSummaryChange={(summary) => {
+              setConnectorConfiguredCount(summary.configuredCount);
+              setConnectorHasWarning(summary.hasWarning);
+            }}
             onNavigate={navigate}
             onEventsMutated={triggerEventsRefresh}
             onToast={pushToast}

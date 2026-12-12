@@ -126,7 +126,7 @@
   border-color: rgba(176, 91, 10, 0.24);
 }
 
-.cd-wi-pill-toggle--multica[aria-pressed="true"] {
+.cd-wi-pill-toggle--external[aria-pressed="true"] {
   background: var(--cd-collab-bg);
   color: var(--cd-collab-text);
   border-color: var(--cd-collab-border);
@@ -565,6 +565,10 @@
 }
 
 .cd-exec-preview-row {
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr);
+  gap: 8px;
+  align-items: start;
   min-width: 0;
   max-width: 100%;
   overflow-wrap: anywhere;
@@ -574,6 +578,8 @@
 }
 
 .cd-exec-preview-val {
+  min-width: 0;
+  max-width: 100%;
   overflow-wrap: anywhere;
   white-space: normal;
   word-break: break-word;
@@ -583,6 +589,9 @@
   margin-top: 2px;
   min-width: 0;
   max-width: 100%;
+  max-height: 220px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   word-break: break-word;
@@ -617,7 +626,7 @@
 
 .cd-exec-matrix {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
   gap: 10px;
 }
 
@@ -906,5 +915,295 @@
   .cd-wi-spinning,
   .cd-wi-micro-dot--active {
     animation: none;
+  }
+}
+
+/* ==========================================================================
+   Generic Connector Plugin Cards (#system-connectors)
+   ========================================================================== */
+
+.cd-conn-empty {
+  padding: 24px 20px;
+  border-radius: 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+}
+
+.cd-conn-empty-icon {
+  color: var(--cd-text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.cd-conn-empty-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--cd-text);
+}
+
+.cd-conn-empty-desc {
+  margin: 0;
+  font-size: 13px;
+  color: var(--cd-text-secondary);
+  max-width: 440px;
+  line-height: 1.55;
+}
+
+.cd-conn-grid-wrap {
+  width: 100%;
+  container-type: inline-size;
+}
+
+.cd-conn-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+
+@container (min-width: 680px) {
+  .cd-conn-grid--multi {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.cd-conn-card {
+  background: var(--cd-surface-solid);
+  border-radius: 16px;
+  box-shadow: var(--cd-shadow-soft);
+  border: 1px solid transparent;
+  padding: 16px 18px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.cd-conn-card--expanded {
+  grid-column: 1 / -1;
+}
+
+.cd-conn-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.cd-conn-identity {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-width: 0;
+  flex: 1;
+}
+
+.cd-conn-avatar {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  flex-shrink: 0;
+  background: var(--cd-surface-tint);
+  color: var(--cd-text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.cd-conn-identity-text {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.cd-conn-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cd-conn-title {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 620;
+  color: var(--cd-text);
+  overflow-wrap: anywhere;
+}
+
+.cd-conn-desc {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--cd-text-secondary);
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.cd-conn-actions {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cd-conn-caps {
+  margin-top: 10px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.cd-conn-cap-badge {
+  min-height: 22px;
+  font-size: 11.5px;
+}
+
+.cd-conn-summary {
+  margin: 10px 0 0;
+  font-size: 12.5px;
+  color: var(--cd-text-muted);
+}
+
+.cd-conn-drawer {
+  margin-top: 14px;
+  border-radius: 12px;
+  gap: 12px;
+}
+
+/* ==========================================================================
+   Zero-Connector Strip, Conditional Dev Metadata & Work-Item Event Trace
+   ========================================================================== */
+
+.cd-exec-zero-strip {
+  padding: 12px 18px;
+}
+
+.cd-exec-zero-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13.5px;
+  font-weight: 580;
+  color: var(--cd-text-secondary);
+}
+
+.cd-dev-meta-wrap {
+  display: flex;
+  flex-direction: column;
+}
+
+.cd-dev-meta-strip {
+  background: var(--cd-surface-tint);
+  border-radius: 10px;
+  padding: 8px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.cd-dev-meta-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+  flex-wrap: wrap;
+}
+
+.cd-dev-meta-label {
+  font-size: 12.5px;
+  font-weight: 580;
+  color: var(--cd-text-secondary);
+}
+
+.cd-dev-meta-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.cd-wi-events-island {
+  padding: 14px 20px;
+}
+
+.cd-wi-events-head {
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.cd-wi-trace-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cd-wi-trace-row {
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--cd-surface-solid);
+  box-shadow: var(--cd-shadow-soft);
+  border: 1px solid transparent;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.cd-wi-trace-row-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.cd-wi-trace-title {
+  font-size: 13.5px;
+  font-weight: 580;
+  color: var(--cd-text);
+  overflow-wrap: anywhere;
+  min-width: 0;
+  flex: 1;
+}
+
+.cd-wi-trace-summary {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--cd-text-secondary);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.cd-wi-trace-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 460px) {
+  .cd-exec-preview-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
   }
 }

@@ -734,12 +734,12 @@ export function PersonalAgentDock({
         <div
           className="cd-dock-sheet"
           role="region"
-          aria-label="本地 FTS5 检索结果"
+          aria-label="本地搜索结果"
         >
           <div className="cd-dock-sheet-body">
             {!searchQuery.trim() ? (
               <p className="cd-hint" style={{ margin: 0 }}>
-                支持离线全文检索人物、别名、交流、双向承诺与 Markdown 文档。
+                支持离线全文搜索人物、别名、交流、双向承诺与本地文档。
               </p>
             ) : flatVisibleHits.length === 0 ? (
               <div style={{ padding: "6px 4px" }}>
@@ -837,8 +837,8 @@ export function PersonalAgentDock({
             <div className="cd-island-header">
               <strong style={{ fontSize: 15 }}>
                 {!nodeReady
-                  ? "启用 Personal Agent 需要 Node.js 运行时"
-                  : "配置个人模型 API 后即可使用 Personal Agent"}
+                  ? "启用智能助理需要先安装本地组件"
+                  : "连接个人智能模型后即可使用智能助理"}
               </strong>
               <button
                 type="button"
@@ -859,8 +859,8 @@ export function PersonalAgentDock({
               }}
             >
               {!nodeReady
-                ? "本地组织档案、Markdown 文档与全文检索可继续离线使用。"
-                : "密钥仅加密存于本机安全存储，本地读写与检索不受影响。"}
+                ? "本地组织档案、文档与搜索均可继续离线使用。"
+                : "密钥仅加密存于本机安全存储，本地读写与搜索不受影响。"}
             </p>
           </div>
           <div className="cd-dock-sheet-foot">
@@ -876,7 +876,7 @@ export function PersonalAgentDock({
                   );
                 }}
               >
-                {!nodeReady ? "一键安装 Node.js" : "配置模型 API"}
+                {!nodeReady ? "安装智能助理组件" : "连接个人智能模型"}
               </button>
               <button
                 type="button"
@@ -1101,7 +1101,7 @@ export function PersonalAgentDock({
                       >
                         {decidingId === p.id
                           ? "正在保存…"
-                          : "一键保存为 Markdown 文档"}
+                          : "保存为本地文档"}
                       </button>
                       <button
                         type="button"
@@ -1500,7 +1500,7 @@ export function PersonalAgentDock({
             <input
               ref={inputRef}
               type="search"
-              aria-label="本地 FTS5 全文搜索"
+              aria-label="本地全文搜索"
               className="cd-dock-input"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}

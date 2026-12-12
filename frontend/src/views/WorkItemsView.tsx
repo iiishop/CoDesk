@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
-  Config as MulticaConfig,
-  Execution as MulticaExecution,
-} from "../../bindings/github.com/iiishop/CoDesk/internal/multica/models";
+  Config as ConnectorConfig,
+  Execution as ConnectorExecution,
+  Metadata as ConnectorMetadata,
+} from "../../bindings/github.com/iiishop/CoDesk/internal/connector/models";
 import type { Item as WorkItem } from "../../bindings/github.com/iiishop/CoDesk/internal/workitem/models";
 import type {
   Commitment,
@@ -18,15 +19,22 @@ import {
   BlockedIcon,
   CloseIcon,
   DocumentIcon,
+  HistoryIcon,
   LinkIcon,
   MoreIcon,
   PlusIcon,
   TrashIcon,
 } from "../components/Icons";
 import {
+  wailsEventClient,
+  type Event,
+  type EventClient,
+} from "../services/eventClient";
+import {
   formatFullDateTime,
   formatShortLocaleDate,
   isActiveRunStatus,
+  isValidConnectorConfig,
   labelLinkRole,
   labelWorkItemPriority,
   labelWorkItemStatus,
@@ -48,12 +56,15 @@ import type {
   NavigateOptions,
   SystemSectionId,
 } from "../state/router";
-import { MulticaExecutionIsland } from "./workitems/MulticaExecutionIsland";
+import { ExternalExecutionSlot } from "./workitems/ExternalExecutionSlot";
+import { WorkItemEventsIsland } from "./workitems/WorkItemEventsIsland";
 
 interface WorkItemsViewProps {
   workspace: WorkspaceClient;
+  eventClient?: EventClient;
   params: URLSearchParams;
   refreshTick: number;
+  eventsTick?: number;
   onContextChange: (ref: Ref) => void;
   onNavigate: (
     next: AppRoute,
@@ -72,8 +83,10 @@ type LinkTargetKind = "entity" | "exchange" | "commitment" | "document";
 
 export function WorkItemsView({
   workspace,
+  eventClient = wailsEventClient,
   params,
   refreshTick,
+  eventsTick = 0,
   onContextChange,
   onNavigate,
   onMutated,
@@ -82,16 +95,24 @@ export function WorkItemsView({
   const [loading, setLoading] = useState(true);
   const [items, setItems] = useState<WorkItem[]>([]);
   const [executions, setExecutions] = useState<
-    Record<string, MulticaExecution>
+    Record<string, ConnectorExecution>
   >({});
-  const [multicaConfig, setMulticaConfig] = useState<MulticaConfig | null>(
-    null,
-  );
+  const [connectors, setConnectors] = useState<ConnectorMetadata[]>([]);
+  const [connectorConfigs, setConnectorConfigs] = useState<
+    Record<string, ConnectorConfig>
+  >({});
   const [entities, setEntities] = useState<Entity[]>([]);
   const [exchanges, setExchanges] = useState<ExchangeDraft[]>([]);
   const [commitments, setCommitments] = useState<Commitment[]>([]);
   const [documents, setDocuments] = useState<DocumentSummary[]>([]);
   const [links, setLinks] = useState<ObjectLink[]>([]);
+
+  // Work-item reverse event trace (Island 5)
+  const [itemEvents, setItemEvents] = useState<Event[]>([]);
+  const [itemEventsLoading, setItemEventsLoading] = useState(false);
+  const [itemEventsError, setItemEventsError] = useState("");
+  const [eventsExpanded, setEventsExpanded] = useState(false);
+  const [itemTechOpen, setItemTechOpen] = useState(false);
 
   // Selection & filter state
   const [selectedId, setSelectedId] = useState<string>(
@@ -114,7 +135,7 @@ export function WorkItemsView({
   const [onlyBlocked, setOnlyBlocked] = useState(
     () => params.get("blocked") === "1",
   );
-  const [onlyMultica, setOnlyMultica] = useState(
+  const [onlyLinkedExternal, setOnlyLinkedExternal] = useState(
     () => params.get("linked") === "1",
   );
   const [searchQuery, setSearchQuery] = useState("");
@@ -158,6 +179,7 @@ export function WorkItemsView({
   const [savingLink, setSavingLink] = useState(false);
 
   const commitmentsSectionRef = useRef<HTMLDivElement | null>(null);
+  const eventsSectionRef = useRef<HTMLElement | null>(null);
 
   // Sync URL params into local selection/filter
   const paramItem = params.get("item");
@@ -182,14 +204,14 @@ export function WorkItemsView({
       setStatusFilter(paramStatus as StatusFilterValue);
     }
     if (paramBlocked === "1") setOnlyBlocked(true);
-    if (paramLinked === "1") setOnlyMultica(true);
+    if (paramLinked === "1") setOnlyLinkedExternal(true);
   }, [paramItem, paramNew, paramStatus, paramBlocked, paramLinked]);
 
-  // Load all data (work items, M1 entities/exchanges/commitments/docs, multica config)
+  // Load all data (work items, M1 entities/exchanges/commitments/docs, generic connectors)
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [wis, ents, exs, comms, docs, mcCfg] = await Promise.all([
+      const [wis, ents, exs, comms, docs, connList] = await Promise.all([
         workspace.listWorkItems().catch(() => []),
         workspace.listEntities("").catch(() => []),
         workspace.listExchanges("").catch(() => []),
@@ -202,31 +224,53 @@ export function WorkItemsView({
           })
           .catch(() => []),
         workspace.listDocuments().catch(() => []),
-        workspace
-          .getMulticaConfig()
-          .catch(() => ({ path: "", workspace: "", project: "" })),
+        workspace.listConnectors().catch(() => []),
       ]);
       setItems(wis);
       setEntities(ents);
       setExchanges(exs);
       setCommitments(comms);
       setDocuments(docs);
-      setMulticaConfig(mcCfg);
+      setConnectors(connList);
 
-      // Load external executions for any work items that have externalPhase
-      const withExec = wis.filter((w) => Boolean(w.externalPhase));
+      const configEntries = await Promise.all(
+        connList.map(async (m) => {
+          try {
+            const cfg = await workspace.getConnectorConfig(m.providerId);
+            return [m.providerId, cfg] as const;
+          } catch {
+            return [
+              m.providerId,
+              { path: "", workspace: "", project: "" },
+            ] as const;
+          }
+        }),
+      );
+      const nextConfigs: Record<string, ConnectorConfig> = {};
+      for (const [pid, cfg] of configEntries) {
+        nextConfigs[pid] = cfg;
+      }
+      setConnectorConfigs(nextConfigs);
+
+      // Load external executions for any work items that have externalPhase and providerId
+      const withExec = wis.filter(
+        (w) => Boolean(w.externalPhase) && Boolean(w.providerId),
+      );
       if (withExec.length > 0) {
         const entries = await Promise.all(
           withExec.map(async (w) => {
             try {
-              const ex = await workspace.getMultica(w.ref.id);
+              const ex = await workspace.getExternalExecution(
+                w.providerId,
+                w.ref.id,
+              );
               return [w.ref.id, ex] as const;
             } catch {
               return null;
             }
           }),
         );
-        const nextMap: Record<string, MulticaExecution> = {};
+        const nextMap: Record<string, ConnectorExecution> = {};
         for (const entry of entries) {
           if (entry) nextMap[entry[0]] = entry[1];
         }
@@ -308,6 +352,39 @@ export function WorkItemsView({
     [items, unresolvedBlockerCount],
   );
 
+  const connectorNameMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const c of connectors) {
+      map.set(c.providerId, c.displayName);
+    }
+    return map;
+  }, [connectors]);
+
+  const hasConfiguredConnector = useMemo(
+    () =>
+      connectors.some((m) =>
+        isValidConnectorConfig(
+          connectorConfigs[m.providerId] ?? {
+            path: "",
+            workspace: "",
+            project: "",
+          },
+          m.idFormat,
+        ),
+      ),
+    [connectors, connectorConfigs],
+  );
+
+  const hasAnyExternalItem = useMemo(
+    () =>
+      items.some(
+        (w) => Boolean(w.externalPhase) || Boolean(executions[w.ref.id]),
+      ),
+    [items, executions],
+  );
+
+  const showExternalFilterPill = hasConfiguredConnector || hasAnyExternalItem;
+
   const filteredItems = useMemo(() => {
     let list = items;
     if (statusFilter === "active") {
@@ -322,7 +399,7 @@ export function WorkItemsView({
         (w) => w.status === "blocked" || unresolvedBlockerCount(w) > 0,
       );
     }
-    if (onlyMultica) {
+    if (onlyLinkedExternal) {
       list = list.filter(
         (w) => Boolean(w.externalPhase) || Boolean(executions[w.ref.id]),
       );
@@ -343,7 +420,7 @@ export function WorkItemsView({
     items,
     statusFilter,
     onlyBlocked,
-    onlyMultica,
+    onlyLinkedExternal,
     searchQuery,
     searchHits,
     executions,
@@ -371,7 +448,37 @@ export function WorkItemsView({
     setAddingBlocker(false);
     setBlockerError("");
     setAddingLink(false);
+    setEventsExpanded(false);
+    setItemTechOpen(false);
   }, [selectedItem?.ref.id]);
+
+  // Load work-item reverse events (local & authorized external sync events)
+  const loadItemEvents = useCallback(async (workItemId: string) => {
+    if (!workItemId) {
+      setItemEvents([]);
+      setItemEventsError("");
+      setItemEventsLoading(false);
+      return;
+    }
+    setItemEventsLoading(true);
+    setItemEventsError("");
+    try {
+      const rows = await eventClient.workItemEvents(workItemId);
+      setItemEvents(rows);
+    } catch (err) {
+      setItemEventsError(errorMessage(err));
+    } finally {
+      setItemEventsLoading(false);
+    }
+  }, [eventClient]);
+
+  useEffect(() => {
+    if (!selectedItem?.ref.id) {
+      setItemEvents([]);
+      return;
+    }
+    void loadItemEvents(selectedItem.ref.id);
+  }, [selectedItem?.ref.id, eventsTick, refreshTick, loadItemEvents]);
 
   // Sync detail draft & load links/execution for selectedItem
   useEffect(() => {
@@ -395,9 +502,9 @@ export function WorkItemsView({
         if (active) setLinks([]);
       });
 
-    if (selectedItem.externalPhase) {
+    if (selectedItem.externalPhase && selectedItem.providerId) {
       workspace
-        .getMultica(selectedItem.ref.id)
+        .getExternalExecution(selectedItem.providerId, selectedItem.ref.id)
         .then((ex) => {
           if (active) {
             setExecutions((prev) => ({ ...prev, [selectedItem.ref.id]: ex }));
@@ -436,13 +543,13 @@ export function WorkItemsView({
   const isFilterModified =
     statusFilter !== "active" ||
     onlyBlocked ||
-    onlyMultica ||
+    onlyLinkedExternal ||
     searchQuery.trim() !== "";
 
   const resetFilters = () => {
     setStatusFilter("active");
     setOnlyBlocked(false);
-    setOnlyMultica(false);
+    setOnlyLinkedExternal(false);
     setSearchQuery("");
   };
 
@@ -865,14 +972,16 @@ export function WorkItemsView({
               </span>
             </button>
 
-            <button
-              type="button"
-              className="cd-wi-pill-toggle cd-wi-pill-toggle--multica"
-              aria-pressed={onlyMultica}
-              onClick={() => setOnlyMultica((prev) => !prev)}
-            >
-              <span translate="no">Multica</span>
-            </button>
+            {showExternalFilterPill && (
+              <button
+                type="button"
+                className="cd-wi-pill-toggle cd-wi-pill-toggle--external"
+                aria-pressed={onlyLinkedExternal}
+                onClick={() => setOnlyLinkedExternal((prev) => !prev)}
+              >
+                <span>已关联外部</span>
+              </button>
+            )}
 
             {isFilterModified && (
               <button
@@ -985,7 +1094,11 @@ export function WorkItemsView({
                         >
                           {execPhase === "submission_unknown"
                             ? "待对账"
-                            : exec?.identifier || "Multica"}
+                            : exec?.identifier ||
+                              connectorNameMap.get(
+                                exec?.providerId || wi.providerId,
+                              ) ||
+                              "外部关联"}
                         </span>
                         <span
                           className={`cd-wi-micro-dot ${
@@ -1032,7 +1145,7 @@ export function WorkItemsView({
                 id="new-wi-title"
                 type="text"
                 className="cd-recessed-input"
-                placeholder="例如：完成 M3 Work Items 前端交付…"
+                placeholder="例如：整理下季度团队目标评审材料…"
                 value={newTitle}
                 onChange={(e) => setNewTitle(e.target.value)}
                 autoComplete="off"
@@ -1142,8 +1255,7 @@ export function WorkItemsView({
               还没有工作事项
             </h2>
             <p className="cd-empty-desc">
-              把需要推进的目标、前置依赖和相关人物文档收拢在一处；需要工程交付时再手动派发到
-              Multica。
+              集中管理要推进的目标、前置依赖和相关资料；有需要时再按需关联外部协作工具。
             </p>
             <button
               type="button"
@@ -1262,13 +1374,64 @@ export function WorkItemsView({
                   onChange={(e) => setTitleDraft(e.target.value)}
                 />
                 <div className="cd-wi-meta-bar cd-tabular">
-                  <span>本地版本 v{selectedItem.ref.revision}</span>
-                  <span>·</span>
                   <span>更新于 {formatFullDateTime(selectedItem.updatedAt)}</span>
-                  <CopyButton
-                    value={selectedItem.ref.id}
-                    label="复制工作事项稳定 ID"
-                  />
+                  <button
+                    type="button"
+                    className="cd-trace-chip"
+                    onClick={() => {
+                      setEventsExpanded(true);
+                      window.requestAnimationFrame(() => {
+                        eventsSectionRef.current?.scrollIntoView?.({
+                          behavior: "smooth",
+                          block: "start",
+                        });
+                      });
+                    }}
+                  >
+                    <HistoryIcon size={12} />
+                    <span>
+                      {itemEvents.length > 0
+                        ? `事件脉络 · ${itemEvents.length}`
+                        : "事件脉络"}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="cd-tech-toggle"
+                    aria-expanded={itemTechOpen}
+                    onClick={() => setItemTechOpen((prev) => !prev)}
+                  >
+                    {itemTechOpen ? "收起技术明细" : "查看技术明细"}
+                  </button>
+                </div>
+
+                <div
+                  className={`cd-expand ${itemTechOpen ? "cd-expand--open" : ""}`}
+                >
+                  <div className="cd-expand-inner">
+                    {itemTechOpen && (
+                      <div className="cd-expand-content" style={{ paddingTop: 8 }}>
+                        <div className="cd-tech-box">
+                          <div className="cd-tech-row">
+                            <span className="cd-tech-key">work_item_id</span>
+                            <span className="cd-tech-val" translate="no">
+                              {selectedItem.ref.id}
+                            </span>
+                            <CopyButton
+                              value={selectedItem.ref.id}
+                              label="复制工作事项稳定 ID"
+                            />
+                          </div>
+                          <div className="cd-tech-row">
+                            <span className="cd-tech-key">revision</span>
+                            <span className="cd-tech-val cd-tabular" translate="no">
+                              v{selectedItem.ref.revision}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
                 </div>
               </div>
 
@@ -1355,11 +1518,12 @@ export function WorkItemsView({
               )}
             </section>
 
-            {/* Island 2: External Execution (Multica) & Timeline */}
-            <MulticaExecutionIsland
+            {/* Island 2: Generic External Execution & Sync Slot */}
+            <ExternalExecutionSlot
               item={selectedItem}
               execution={selectedExecution}
-              multicaConfig={multicaConfig}
+              connectors={connectors}
+              connectorConfigs={connectorConfigs}
               workspace={workspace}
               onExecutionChange={(nextExec) => {
                 setExecutions((prev) => ({
@@ -1369,7 +1533,11 @@ export function WorkItemsView({
                 setItems((prev) =>
                   prev.map((w) =>
                     w.ref.id === selectedItem.ref.id
-                      ? { ...w, externalPhase: nextExec.phase }
+                      ? {
+                          ...w,
+                          externalPhase: nextExec.phase,
+                          providerId: nextExec.providerId,
+                        }
                       : w,
                   ),
                 );
@@ -1863,6 +2031,23 @@ export function WorkItemsView({
                 </div>
               )}
             </section>
+
+            {/* Island 5: Reverse Source Event Trace & Rule Snapshot */}
+            <WorkItemEventsIsland
+              workItemId={selectedItem.ref.id}
+              events={itemEvents}
+              loading={itemEventsLoading}
+              error={itemEventsError}
+              eventsTick={eventsTick}
+              eventClient={eventClient}
+              connectors={connectors}
+              expanded={eventsExpanded}
+              dimmedClass={dimLowerIslands ? "cd-island--dimmed" : ""}
+              sectionRef={eventsSectionRef}
+              onToggleExpanded={() => setEventsExpanded((prev) => !prev)}
+              onRetryLoad={() => void loadItemEvents(selectedItem.ref.id)}
+              onNavigate={onNavigate}
+            />
           </>
         )}
       </div>
@@ -1880,8 +2065,7 @@ export function WorkItemsView({
               删除工作事项「{selectedItem.title}」？
             </h3>
             <p className="cd-muted" style={{ margin: 0 }}>
-              删除后将同步清理本地全文检索索引、依赖关系与对象链接，且无法恢复。本地删除不会关闭远端
-              Multica 工单或取消正在运行的 Run。
+              删除后将同步清理本地全文搜索索引、依赖关系与对象链接，且无法恢复。本地删除不会影响外部工具中已创建的记录。
             </p>
             <div className="cd-actions">
               <button
