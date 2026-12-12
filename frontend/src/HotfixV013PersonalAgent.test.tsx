@@ -660,4 +660,298 @@ describe("DEA-732 Personal Agent hotfix regressions", () => {
       }),
     );
   });
+
+  it("blocks canvas retry when selection drifts (Region A -> Region B) or whole-canvas adds a selection, and allows retry when fingerprint is unchanged", async () => {
+    const user = userEvent.setup();
+    const { client } = createMockWorkspaceClient({ modelStatus: READY_MODEL });
+    const onSubmitPrompt = vi.fn(async () => ({
+      status: "error" as const,
+      error: "model_http_error: HTTP 401",
+    }));
+
+    const makeBridge = (
+      selectionNonce: number,
+      selectionItems: Array<{
+        frameId: string;
+        frameKind: "frame";
+        frameLabel: string;
+        selectedKeys: string[];
+        preview: {
+          hostEpoch: string;
+          question: string;
+          questionDigest: string;
+          cropDigest: string;
+          ticket: string;
+          state: string;
+          message: string;
+          model: string;
+          provider: string;
+          baseUrl: string;
+          vision: boolean;
+          candidates: Array<{
+            elementKey: string;
+            role: string;
+            excerpt: string;
+            entityRef: { kind: string; id: string; revision: number };
+            localBounds: { x: number; y: number; w: number; h: number };
+            rects: Array<{ x: number; y: number; w: number; h: number }>;
+            z: number;
+            clip: { x: number; y: number; w: number; h: number };
+          }>;
+          paths: never[];
+          crop: { x: number; y: number; w: number; h: number };
+          png: string;
+        };
+      }>,
+    ) => ({
+      canvasId: "c_fp",
+      canvasTitle: "指纹校验画布",
+      selectionItems,
+      selectionNonce,
+      includeMargin: false,
+      includeOverview: false,
+      submitting: false,
+      offline: false,
+      errorText: null,
+      onToggleMargin: vi.fn(),
+      onToggleOverview: vi.fn(),
+      onToggleCandidate: vi.fn(),
+      onRemoveFrame: vi.fn(),
+      onClearSelection: vi.fn(),
+      onAbort: vi.fn(),
+      onOpenWidgetPrompt: vi.fn(),
+      onSubmitPrompt,
+    });
+
+    const regionA = [
+      {
+        frameId: "fr_a",
+        frameKind: "frame" as const,
+        frameLabel: "甲区文档",
+        selectedKeys: ["k_a"],
+        preview: {
+          hostEpoch: "ep_1",
+          question: "",
+          questionDigest: "qd_a",
+          cropDigest: "cd_a",
+          ticket: "tkt_a",
+          state: "ready",
+          message: "",
+          model: "deepseek-chat",
+          provider: "openai-compatible",
+          baseUrl: "https://api.deepseek.com/v1",
+          vision: true,
+          candidates: [
+            {
+              elementKey: "k_a",
+              role: "paragraph",
+              excerpt: "甲区内容",
+              entityRef: { kind: "document", id: "doc_a", revision: 1 },
+              localBounds: { x: 0, y: 0, w: 100, h: 40 },
+              rects: [{ x: 0, y: 0, w: 100, h: 40 }],
+              z: 1,
+              clip: { x: 0, y: 0, w: 100, h: 40 },
+            },
+          ],
+          paths: [],
+          crop: { x: 0, y: 0, w: 100, h: 40 },
+          png: "",
+        },
+      },
+    ];
+    const regionB = [
+      {
+        ...regionA[0],
+        frameId: "fr_b",
+        frameLabel: "乙区文档",
+        selectedKeys: ["k_b"],
+      },
+    ];
+
+    const { rerender } = render(
+      <PersonalAgentDock
+        workspace={client}
+        status={READY_STATUS}
+        modelStatus={READY_MODEL}
+        contextSnapshot={null}
+        entities={[]}
+        canvasBridge={makeBridge(1, regionA)}
+        onNavigate={vi.fn()}
+        onLocateSource={vi.fn()}
+        onMutated={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    );
+
+    const input = screen.getByLabelText("Personal Agent 指令输入");
+    await user.type(input, "分析甲区{Enter}");
+    expect(await screen.findByText(/鉴权失败（HTTP 401）/)).toBeInTheDocument();
+    expect(onSubmitPrompt).toHaveBeenCalledTimes(1);
+
+    // 1. Switch selection from Region A -> Region B, then click 重试 -> MUST block
+    rerender(
+      <PersonalAgentDock
+        workspace={client}
+        status={READY_STATUS}
+        modelStatus={READY_MODEL}
+        contextSnapshot={null}
+        entities={[]}
+        canvasBridge={makeBridge(2, regionB)}
+        onNavigate={vi.fn()}
+        onLocateSource={vi.fn()}
+        onMutated={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    expect(await screen.findByText(/原画布选区已变更/)).toBeInTheDocument();
+    expect(onSubmitPrompt).toHaveBeenCalledTimes(1);
+
+    // 2. Whole-canvas fails -> user adds a selection -> clicking 重试 MUST block
+    rerender(
+      <PersonalAgentDock
+        workspace={client}
+        status={READY_STATUS}
+        modelStatus={READY_MODEL}
+        contextSnapshot={null}
+        entities={[]}
+        canvasBridge={makeBridge(2, [])}
+        onNavigate={vi.fn()}
+        onLocateSource={vi.fn()}
+        onMutated={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    );
+    await user.type(input, "全画布分析{Enter}");
+    expect(await screen.findByText(/鉴权失败（HTTP 401）/)).toBeInTheDocument();
+    expect(onSubmitPrompt).toHaveBeenCalledTimes(2);
+
+    rerender(
+      <PersonalAgentDock
+        workspace={client}
+        status={READY_STATUS}
+        modelStatus={READY_MODEL}
+        contextSnapshot={null}
+        entities={[]}
+        canvasBridge={makeBridge(3, regionA)}
+        onNavigate={vi.fn()}
+        onLocateSource={vi.fn()}
+        onMutated={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    expect(await screen.findByText(/与原全画布范围不一致/)).toBeInTheDocument();
+    expect(onSubmitPrompt).toHaveBeenCalledTimes(2);
+
+    // 3. Same fingerprint unchanged -> retry succeeds
+    await user.type(input, "同选区重试{Enter}");
+    expect(await screen.findByText(/鉴权失败（HTTP 401）/)).toBeInTheDocument();
+    expect(onSubmitPrompt).toHaveBeenCalledTimes(3);
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    await waitFor(() => expect(onSubmitPrompt).toHaveBeenCalledTimes(4));
+  });
+
+  it("enforces strict FIFO head-of-line blocking on AppendChatMessage failure so assistant never overtakes user, then replays in exact order on retry sync", async () => {
+    const user = userEvent.setup();
+    const { client } = createMockWorkspaceClient({
+      modelStatus: READY_MODEL,
+      onChat: async (req) => ({
+        text: `严格顺序回复：${req.question}`,
+        evidence: { mode: "hybrid", citations: [], objects: [] },
+        batch: null,
+        truncated: false,
+      }),
+    });
+
+    // Fail the very first AppendChatMessage (the user message)
+    vi.mocked(client.appendChatMessage).mockRejectedValueOnce(new Error("sqlite_busy"));
+
+    render(
+      <PersonalAgentDock
+        workspace={client}
+        status={READY_STATUS}
+        modelStatus={READY_MODEL}
+        contextSnapshot={null}
+        entities={[]}
+        onNavigate={vi.fn()}
+        onLocateSource={vi.fn()}
+        onMutated={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    );
+
+    const input = screen.getByLabelText("Personal Agent 指令输入");
+    await user.type(input, "第一条用户提问{Enter}");
+    await user.click(await screen.findByRole("button", { name: "确认授权并发送" }));
+    expect(await screen.findByText("严格顺序回复：第一条用户提问")).toBeInTheDocument();
+
+    // Head-of-line blocked: assistant message MUST NOT overtake the failed user message
+    expect(await screen.findByText(/后续记录已暂停写入以保持顺序/)).toBeInTheDocument();
+    expect(client.appendChatMessage).toHaveBeenCalledTimes(1);
+    const beforeRetry = await client.getChatHistory();
+    expect(beforeRetry.messages ?? []).toHaveLength(0);
+
+    // Clicking 重试同步 replays strictly user -> assistant
+    await user.click(screen.getByRole("button", { name: "重试同步" }));
+    await waitFor(() => {
+      expect(screen.queryByText(/后续记录已暂停写入以保持顺序/)).not.toBeInTheDocument();
+    });
+    const afterRetry = await client.getChatHistory();
+    expect((afterRetry.messages ?? []).map((m) => `${m.sender}:${m.text}`)).toEqual([
+      "user:第一条用户提问",
+      "assistant:严格顺序回复：第一条用户提问",
+    ]);
+  });
+
+  it("isolates late CancelChat(false) result when ClearChatHistory completes while CancelChat is in flight", async () => {
+    const user = userEvent.setup();
+    let resolveCancel!: (ok: boolean) => void;
+    const { client } = createMockWorkspaceClient({
+      modelStatus: READY_MODEL,
+      onChat: () => new Promise(() => undefined),
+    });
+    vi.mocked(client.cancelChat).mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveCancel = resolve;
+        }),
+    );
+
+    render(
+      <PersonalAgentDock
+        workspace={client}
+        status={READY_STATUS}
+        modelStatus={READY_MODEL}
+        contextSnapshot={null}
+        entities={[]}
+        onNavigate={vi.fn()}
+        onLocateSource={vi.fn()}
+        onMutated={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    );
+
+    const input = screen.getByLabelText("Personal Agent 指令输入");
+    await user.type(input, "取消后立刻清空的提问{Enter}");
+    await user.click(await screen.findByRole("button", { name: "确认授权并发送" }));
+    await waitFor(() => expect(client.chat).toHaveBeenCalledTimes(1));
+
+    // Trigger CancelChat (stays pending)
+    await user.click(screen.getByRole("button", { name: "停止本次回答" }));
+    await waitFor(() => expect(client.cancelChat).toHaveBeenCalledTimes(1));
+
+    // Clear chat history BEFORE CancelChat returns
+    await user.click(screen.getByRole("button", { name: "清空对话" }));
+    await waitFor(() => expect(client.clearChatHistory).toHaveBeenCalledTimes(1));
+
+    // Now resolve late CancelChat(false) -> MUST NOT pollute new session
+    resolveCancel(false);
+    await new Promise((r) => setTimeout(r, 30));
+
+    expect(screen.queryByText(/取消未确认/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "核查批次状态" })).not.toBeInTheDocument();
+    const afterClear = await client.getChatHistory();
+    expect(afterClear.messages ?? []).toHaveLength(0);
+  });
 });
