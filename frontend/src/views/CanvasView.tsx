@@ -2927,6 +2927,7 @@ export function CanvasView({
   const handleSubmitUnifiedCanvasPrompt = useCallback(
     async (
       question: string,
+      intent: "annotate" | "widget" = "annotate",
     ): Promise<{
       status: "ok" | "pending_confirm" | "cancelled" | "error";
       summary?: string;
@@ -2946,7 +2947,7 @@ export function CanvasView({
           prev ? { ...prev, question: trimmed, submitting: true, error: null } : null,
         );
         try {
-          const freshItems = await runPrepareFreshForItems(nextState, "annotate", op);
+          const freshItems = await runPrepareFreshForItems(nextState, intent, op);
           if (!freshItems || !op.isActive()) return { status: "cancelled" };
           setSelectionState((prev) =>
             prev
@@ -2972,7 +2973,7 @@ export function CanvasView({
           }
           const result = await executeSelectionAsk(
             freshItems,
-            "annotate",
+            intent,
             board.canvas.revision,
             "text_only",
             "",
@@ -3018,7 +3019,7 @@ export function CanvasView({
           baseRevision: board.canvas.revision,
           frameId: "",
           requestId: createCanvasKey("sel"),
-          intent: "annotate",
+          intent,
           question: trimmed,
           camera: { x: camera.panX, y: camera.panY, zoom: camera.zoom },
           path: [],
@@ -3046,7 +3047,7 @@ export function CanvasView({
         };
         const result = await executeSelectionAsk(
           [blankItem],
-          "annotate",
+          intent,
           board.canvas.revision,
           "text_only",
           "",

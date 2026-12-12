@@ -217,7 +217,7 @@ describe("DEA-732 Personal Agent hotfix regressions", () => {
         raw: "model_delivery_unknown",
         expectText: /传输结果未知/,
         expectSettings: false,
-        expectReconcile: true,
+        expectReconcile: false,
       },
     ];
 
@@ -261,6 +261,12 @@ describe("DEA-732 Personal Agent hotfix regressions", () => {
     const settingsBtn = screen.getByRole("button", { name: "检查模型设置" });
     await user.click(settingsBtn);
     expect(onNavigate).toHaveBeenCalledWith("system", "system-model");
+
+    // Verify in rendered PersonalAgentDock: model_delivery_unknown also NEVER shows 核查批次状态
+    vi.mocked(client.chat).mockRejectedValueOnce(new Error("model_delivery_unknown"));
+    await user.type(input, "测试传输未知报错{Enter}");
+    expect(await screen.findByText(/传输结果未知/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "核查批次状态" })).not.toBeInTheDocument();
   });
 
   it("mounts canvas selection onto the unified PersonalAgentDock without rendering a duplicate SelectionComposer", async () => {
@@ -409,7 +415,7 @@ describe("DEA-732 Personal Agent hotfix regressions", () => {
 
     const input = screen.getByLabelText("Personal Agent 指令输入");
     await user.type(input, "标出风险{Enter}");
-    await waitFor(() => expect(onSubmitPrompt).toHaveBeenCalledWith("标出风险"));
+    await waitFor(() => expect(onSubmitPrompt).toHaveBeenCalledWith("标出风险", "annotate"));
 
     // Detach pill clears canvas selection
     await user.click(screen.getByRole("button", { name: "取消画布选区" }));
@@ -437,5 +443,221 @@ describe("DEA-732 Personal Agent hotfix regressions", () => {
     await waitFor(() => expect(client.clearChatHistory).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(client.getChatHistory).toHaveBeenCalledTimes(2));
     expect(screen.getByText("保留的回答")).toBeInTheDocument();
+  });
+
+  it("merges delayed GetChatHistory with startup Q&A, persists both in order, and isolates late responses after ClearChatHistory", async () => {
+    const user = userEvent.setup();
+    let resolveHistory!: (h: {
+      sessionId: string;
+      messages: Array<{ id: string; sender: string; text: string; scopeLabel?: string }>;
+    }) => void;
+    const delayedHistory = new Promise<{
+      sessionId: string;
+      messages: Array<{ id: string; sender: string; text: string; scopeLabel?: string }>;
+    }>((resolve) => {
+      resolveHistory = resolve;
+    });
+
+    const { client } = createMockWorkspaceClient({
+      modelStatus: READY_MODEL,
+      chatHistory: {
+        sessionId: "sess_delayed_1",
+        messages: [{ id: "old_1", sender: "assistant", text: "启动前已存在的旧记录" }],
+      },
+      onChat: async (req) => ({
+        text: `启动中回复：${req.question}`,
+        evidence: { mode: "hybrid", citations: [], objects: [] },
+        batch: null,
+        truncated: false,
+      }),
+    });
+    vi.mocked(client.getChatHistory).mockImplementationOnce(() => delayedHistory);
+
+    render(
+      <PersonalAgentDock
+        workspace={client}
+        status={READY_STATUS}
+        modelStatus={READY_MODEL}
+        contextSnapshot={null}
+        entities={[]}
+        onNavigate={vi.fn()}
+        onLocateSource={vi.fn()}
+        onMutated={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    );
+
+    const input = screen.getByLabelText("Personal Agent 指令输入");
+    await user.type(input, "启动中先发一条{Enter}");
+    await user.click(await screen.findByRole("button", { name: "确认授权并发送" }));
+    expect(await screen.findByText("启动中回复：启动中先发一条")).toBeInTheDocument();
+
+    // Release delayed GetChatHistory after startup Q&A completed
+    resolveHistory({
+      sessionId: "sess_delayed_1",
+      messages: [{ id: "old_1", sender: "assistant", text: "启动前已存在的旧记录" }],
+    });
+
+    // Both old history and new Q&A must be visible, and both new messages persisted in order
+    expect(await screen.findByText("启动前已存在的旧记录")).toBeInTheDocument();
+    expect(screen.getByText("启动中先发一条")).toBeInTheDocument();
+    expect(screen.getByText("启动中回复：启动中先发一条")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(client.appendChatMessage).toHaveBeenCalledTimes(2);
+    });
+    expect(client.appendChatMessage).toHaveBeenNthCalledWith(
+      1,
+      "sess_delayed_1",
+      expect.objectContaining({ sender: "user", text: "启动中先发一条" }),
+    );
+    expect(client.appendChatMessage).toHaveBeenNthCalledWith(
+      2,
+      "sess_delayed_1",
+      expect.objectContaining({ sender: "assistant", text: "启动中回复：启动中先发一条" }),
+    );
+
+    // Late response after ClearChatHistory must be isolated
+    let resolveLate!: (ans: {
+      text: string;
+      evidence: { mode: string; citations: never[]; objects: never[] };
+      batch: null;
+      truncated: false;
+    }) => void;
+    vi.mocked(client.chat).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveLate = resolve;
+        }),
+    );
+    await user.type(input, "清空前的在途请求{Enter}");
+    await waitFor(() => expect(client.chat).toHaveBeenCalledTimes(2));
+    await user.click(screen.getByRole("button", { name: "清空对话" }));
+    await waitFor(() => expect(client.clearChatHistory).toHaveBeenCalledTimes(1));
+
+    resolveLate({
+      text: "绝不应泄漏到新会话的迟到回复",
+      evidence: { mode: "hybrid", citations: [], objects: [] },
+      batch: null,
+      truncated: false,
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(screen.queryByText("绝不应泄漏到新会话的迟到回复")).not.toBeInTheDocument();
+  });
+
+  it("retries failed canvas prompts on the original canvas scope instead of falling back to global chat, and supports unselected widget generation from the unified dock", async () => {
+    const user = userEvent.setup();
+    window.location.hash = "#/canvas";
+    const { client: desktopClient } = createStrictMockDesktopClient(READY_STATUS);
+    const { client: workspaceClient } = createMockWorkspaceClient({
+      modelStatus: READY_MODEL,
+    });
+    const { client: canvasClient } = createMockCanvasClient({
+      agent: {
+        state: "ready",
+        provider: "openai-compatible",
+        baseUrl: "https://api.deepseek.com/v1",
+        model: "deepseek-chat",
+        supportsVision: true,
+      },
+    });
+    const { client: eventClient } = createMockEventClient();
+
+    vi.mocked(canvasClient.ask).mockRejectedValueOnce(new Error("model_http_error: HTTP 401"));
+
+    render(
+      <App
+        client={desktopClient}
+        workspaceClient={workspaceClient}
+        canvasClient={canvasClient}
+        eventClient={eventClient}
+        activePollMs={60_000}
+        idlePollMs={60_000}
+      />,
+    );
+
+    const input = await screen.findByLabelText("Personal Agent 指令输入");
+    await waitFor(() => {
+      expect(screen.getByText(/附带：当前画布/)).toBeInTheDocument();
+    });
+
+    // 1. Canvas ask fails with 401 -> clicking 重试 must re-run canvas ask (NEVER workspace.chat)
+    await user.type(input, "画一张架构图{Enter}");
+    expect(await screen.findByText(/鉴权失败（HTTP 401）/)).toBeInTheDocument();
+    expect(canvasClient.ask).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    await waitFor(() => {
+      expect(canvasClient.ask).toHaveBeenCalledTimes(2);
+    });
+    expect(workspaceClient.chat).not.toHaveBeenCalled();
+    expect(screen.queryByText("确认向远端模型发送工作空间检索请求")).not.toBeInTheDocument();
+
+    // 2. Unselected canvas widget generation from unified dock calls prepare(intent: "widget")
+    await user.type(input, "生成实时联动控件{Enter}");
+    await waitFor(() => {
+      expect(canvasClient.prepare).toHaveBeenCalledWith(
+        expect.objectContaining({ intent: "widget", question: "生成实时联动控件" }),
+      );
+    });
+    await waitFor(() => {
+      expect(workspaceClient.appendChatMessage).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({
+          sender: "assistant",
+          text: expect.stringContaining("已生成实时联动控件预览"),
+        }),
+      );
+    });
+  });
+
+  it("reports history read/write/clear-reconcile failures explicitly and supports retry recovery", async () => {
+    const user = userEvent.setup();
+    const { client } = createMockWorkspaceClient({
+      modelStatus: READY_MODEL,
+      chatHistory: {
+        sessionId: "sess_err_1",
+        messages: [{ id: "u_old", sender: "user", text: "恢复后的历史记录" }],
+      },
+    });
+    vi.mocked(client.getChatHistory).mockRejectedValueOnce(new Error("sqlite_busy"));
+    const onToast = vi.fn();
+
+    render(
+      <PersonalAgentDock
+        workspace={client}
+        status={READY_STATUS}
+        modelStatus={READY_MODEL}
+        contextSnapshot={null}
+        entities={[]}
+        onNavigate={vi.fn()}
+        onLocateSource={vi.fn()}
+        onMutated={vi.fn()}
+        onToast={onToast}
+      />,
+    );
+
+    // Initial read failure surfaces explicitly with 重试同步 button
+    expect(await screen.findByText(/无法读取本地对话历史/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "重试同步" }));
+    await waitFor(() => {
+      expect(screen.queryByText(/无法读取本地对话历史/)).not.toBeInTheDocument();
+    });
+
+    // Clear + fallback GetChatHistory both fail -> NEVER claims 已重新同步本地记录
+    const input = screen.getByLabelText("Personal Agent 指令输入");
+    await user.click(input);
+    expect(await screen.findByText("恢复后的历史记录")).toBeInTheDocument();
+
+    vi.mocked(client.clearChatHistory).mockRejectedValueOnce(new Error("disk_io_error"));
+    vi.mocked(client.getChatHistory).mockRejectedValueOnce(new Error("disk_io_error"));
+    await user.click(screen.getByRole("button", { name: "清空对话" }));
+
+    expect(await screen.findByText(/清空对话失败且未能重新同步本地记录/)).toBeInTheDocument();
+    expect(onToast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "清空对话失败，且未能重新同步本地记录",
+        tone: "error",
+      }),
+    );
   });
 });

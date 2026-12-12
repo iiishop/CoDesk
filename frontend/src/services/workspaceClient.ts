@@ -303,9 +303,9 @@ export function classifyAgentError(err: unknown): ClassifiedAgentError {
   }
   if (lower.includes("model_delivery_unknown")) {
     return {
-      message: "模型请求传输结果未知，可能已提交至远端，请先核查批次状态后再决定是否重试。",
+      message: "模型请求传输结果未知，请稍后重试。",
       showSettings: false,
-      needsReconcile: true,
+      needsReconcile: false,
       isCancelled: false,
     };
   }
