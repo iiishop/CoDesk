@@ -12,6 +12,7 @@ import {
   buildRemovePortPatch,
   defaultFourPorts,
   encodeEdgeToken,
+  getElementWorldBounds,
   resolvePortWorld,
   routeOrthogonalEdge,
   worldToScreen,
@@ -28,6 +29,7 @@ import {
 } from "./services/canvasClient";
 import { createMockCanvasClient } from "./test/mockCanvasClient";
 import { createMockWorkspaceClient } from "./test/mockWorkspaceClient";
+import { SendToCanvasPopover } from "./components/SendToCanvasPopover";
 import { CanvasView } from "./views/CanvasView";
 import { DocumentsView } from "./views/DocumentsView";
 import { OrganizationView } from "./views/OrganizationView";
@@ -380,40 +382,60 @@ describe("CoDesk M2a Canvas geometry, strict Go-parity mock, and cache", () => {
     expect(detachedEdge.edge!.from.y).toBe(rightPt.y);
   });
 
-  it("binds single-frame strokes to parentId with local points and keeps cross-frame strokes in world space", () => {
+  it("binds single-frame strokes to parentId with local points and local bounds, and keeps cross-frame strokes in world space", () => {
     const frameA: CanvasElement = {
       id: "frame_a",
-      kind: "frame",
-      bounds: { x: 100, y: 200, w: 300, h: 200 },
+      kind: "image",
+      bounds: { x: 700.125, y: 200, w: 300, h: 200 },
       z: 1,
     };
     const frameB: CanvasElement = {
       id: "frame_b",
       kind: "frame",
-      bounds: { x: 460, y: 200, w: 300, h: 200 },
+      bounds: { x: 1060, y: 200, w: 300, h: 200 },
       z: 2,
     };
 
     const single = bindStrokeToFrameOrWorld(
       [frameA, frameB],
       [
-        { x: 120, y: 230 },
-        { x: 250, y: 260 },
+        { x: 710, y: 230 },
+        { x: 850, y: 260 },
       ],
     );
     expect(single.parentId).toBe("frame_a");
-    expect(single.points[0]).toEqual({ x: 20, y: 30 });
+    expect(single.points[0].x).toBeCloseTo(9.875, 6);
+    expect(single.bounds.x).toBeCloseTo(9.875, 6);
+    expect(single.bounds.y).toBeCloseTo(30, 6);
+
+    // Moving parent frame by +32.25 must NOT double-translate bound stroke's local bounds
+    const boundStrokeEl: CanvasElement = {
+      id: "s_bound",
+      kind: "highlighter",
+      parentId: "frame_a",
+      bounds: single.bounds,
+      z: 3,
+      stroke: { width: 22, algorithm: CANVAS_STROKE_ALGORITHM, points: single.points },
+    };
+    const movePatch = buildMoveSubtreePatch([frameA, boundStrokeEl], ["frame_a"], 32.25, 0);
+    expect(movePatch.find((e) => e.id === "s_bound")).toBeUndefined();
+    const movedParent = movePatch.find((e) => e.id === "frame_a")!;
+    const afterMap = new Map<string, CanvasElement>([
+      [movedParent.id, movedParent],
+      [boundStrokeEl.id, boundStrokeEl],
+    ]);
+    expect(getElementWorldBounds(boundStrokeEl, afterMap).x).toBeCloseTo(742.25, 6);
 
     const cross = bindStrokeToFrameOrWorld(
       [frameA, frameB],
       [
-        { x: 120, y: 230 },
-        { x: 520, y: 260 },
+        { x: 710, y: 230 },
+        { x: 1120, y: 260 },
       ],
     );
     expect(cross.parentId).toBe("");
-    expect(cross.points[0]).toEqual({ x: 120, y: 230 });
-    expect(cross.points[1]).toEqual({ x: 520, y: 260 });
+    expect(cross.points[0]).toEqual({ x: 710, y: 230 });
+    expect(cross.bounds.x).toBe(710);
   });
 
   it("keeps cursor world coordinate stationary on zoom and evicts decoded images under byte budget", async () => {
@@ -556,7 +578,9 @@ describe("CoDesk M2a UI flows: 4 internal captures, #26 highlighter, office shap
     expect(screen.getByLabelText("荧光笔色相")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "恢复默认色" }));
 
-    // Paste non-image clipboard -> calm toast with local import fallback
+    // Paste non-image clipboard (stage MUST be focused first!) -> calm toast with local import fallback
+    const stage = screen.getByLabelText("无边画布工作区");
+    stage.focus();
     const pasteEvt = new Event("paste", { bubbles: true, cancelable: true });
     Object.defineProperty(pasteEvt, "clipboardData", {
       value: {
@@ -774,5 +798,324 @@ describe("CoDesk M2a UI flows: 4 internal captures, #26 highlighter, office shap
     expect(docFrame.stale).toBe(true);
     expect(docFrame.frame!.hits!.length).toBeGreaterThan(0);
     expect(CANVAS_STROKE_ALGORITHM).toBe("perfect-freehand@1.2.2");
+  });
+
+  it("commits highlighter, eraser, image move, and edge on pointerUp, persists across reopen, and supports undo/redo", async () => {
+    const user = userEvent.setup();
+    const { client: wsClient } = createMockWorkspaceClient();
+    const { client: cvClient } = createMockCanvasClient();
+    const boardId = "gesture_board";
+    const rev1 = await cvClient.apply({
+      opId: "op_g_create",
+      canvasId: boardId,
+      baseRevision: 0,
+      action: "create",
+      title: "手势提交测试",
+    });
+    const pngAsset = await uploadImageBytes(
+      cvClient,
+      encodeSolidPng(80, 60, [200, 220, 255]),
+    );
+    await cvClient.apply({
+      opId: "op_g_seed",
+      canvasId: boardId,
+      baseRevision: rev1,
+      action: "edit",
+      put: [
+        {
+          id: "img_seed",
+          kind: "image",
+          bounds: { x: 680, y: 420, w: 80, h: 60 },
+          z: 1,
+          hash: pngAsset.hash,
+          ports: defaultFourPorts(),
+        },
+        {
+          id: "pen_seed",
+          kind: "pen",
+          bounds: { x: 200, y: 325, w: 120, h: 10 },
+          z: 2,
+          token: "#283354",
+          stroke: {
+            width: 4,
+            algorithm: CANVAS_STROKE_ALGORITHM,
+            points: [
+              { x: 200, y: 330 },
+              { x: 320, y: 330 },
+            ],
+          },
+        },
+      ],
+    });
+
+    const { unmount } = render(
+      <CanvasView
+        canvasClient={cvClient}
+        workspaceClient={wsClient}
+        params={new URLSearchParams({ id: boardId })}
+        platformOs="darwin"
+        onNavigate={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    );
+    const stage = await screen.findByLabelText("无边画布工作区");
+    await waitFor(() => {
+      expect(screen.getByText("手势提交测试")).toBeInTheDocument();
+    });
+
+    // 1. Highlighter stroke commits on pointerUp
+    await user.click(screen.getByRole("button", { name: "荧光笔 (M)" }));
+    fireEvent.pointerDown(stage, { button: 0, pointerId: 1, clientX: 620, clientY: 430 });
+    fireEvent.pointerMove(stage, { button: 0, pointerId: 1, clientX: 870, clientY: 430 });
+    fireEvent.pointerUp(stage, { button: 0, pointerId: 1, clientX: 870, clientY: 430 });
+    await waitFor(async () => {
+      const b = await cvClient.get(boardId);
+      expect(b.elements?.some((e) => e.kind === "highlighter")).toBe(true);
+    });
+
+    // 2. Eraser removes preset pen stroke on pointerUp
+    await user.click(screen.getByRole("button", { name: "橡皮擦 (E)" }));
+    fireEvent.pointerDown(stage, { button: 0, pointerId: 2, clientX: 210, clientY: 330 });
+    fireEvent.pointerMove(stage, { button: 0, pointerId: 2, clientX: 310, clientY: 330 });
+    fireEvent.pointerUp(stage, { button: 0, pointerId: 2, clientX: 310, clientY: 330 });
+    await waitFor(async () => {
+      const b = await cvClient.get(boardId);
+      expect(b.elements?.some((e) => e.id === "pen_seed")).toBe(false);
+    });
+
+    // 3. Move image commits new x on pointerUp
+    await user.click(screen.getByRole("button", { name: "选择 (V)" }));
+    fireEvent.pointerDown(stage, { button: 0, pointerId: 3, clientX: 720, clientY: 450 });
+    fireEvent.pointerMove(stage, { button: 0, pointerId: 3, clientX: 870, clientY: 450 });
+    fireEvent.pointerUp(stage, { button: 0, pointerId: 3, clientX: 870, clientY: 450 });
+    await waitFor(async () => {
+      const b = await cvClient.get(boardId);
+      const movedImg = b.elements?.find((e) => e.id === "img_seed");
+      expect(movedImg?.bounds.x).toBe(830);
+    });
+
+    // 4. Edge tool commits new edge on pointerUp
+    await user.click(screen.getByRole("button", { name: "磁吸连线 (L)" }));
+    fireEvent.pointerDown(stage, { button: 0, pointerId: 4, clientX: 100, clientY: 100 });
+    fireEvent.pointerMove(stage, { button: 0, pointerId: 4, clientX: 220, clientY: 160 });
+    fireEvent.pointerUp(stage, { button: 0, pointerId: 4, clientX: 220, clientY: 160 });
+    await waitFor(async () => {
+      const b = await cvClient.get(boardId);
+      expect(b.elements?.some((e) => e.kind === "edge")).toBe(true);
+    });
+
+    // 5. Undo removes the edge; Redo restores it; Reopen preserves all persisted elements
+    await user.click(screen.getByRole("button", { name: "撤销" }));
+    await waitFor(async () => {
+      const b = await cvClient.get(boardId);
+      expect(b.elements?.some((e) => e.kind === "edge")).toBe(false);
+    });
+    await user.click(screen.getByRole("button", { name: "重做" }));
+    await waitFor(async () => {
+      const b = await cvClient.get(boardId);
+      expect(b.elements?.some((e) => e.kind === "edge")).toBe(true);
+    });
+
+    unmount();
+    const finalBoard = await cvClient.get(boardId);
+    expect(finalBoard.elements?.find((e) => e.id === "img_seed")?.bounds.x).toBe(830);
+    expect(finalBoard.elements?.some((e) => e.kind === "highlighter")).toBe(true);
+    expect(finalBoard.elements?.some((e) => e.kind === "edge")).toBe(true);
+  });
+
+  it("handles QA counterexamples: conflict toast, stale board A response vs board B, truncated PNG, replay put:[], surrogate pair Markdown, focus-only paste, and cache limits", async () => {
+    const user = userEvent.setup();
+
+    // (1) Mock Go-parity: truncated 24-byte PNG rejected; create replay with put:[] returns rev 1
+    const { client: cv } = createMockCanvasClient();
+    const truncated = encodeSolidPng(32, 16, [44, 88, 112]).subarray(0, 24);
+    await expect(uploadImageBytes(cv, truncated)).rejects.toThrow(/PNG or JPEG/);
+    const fullPng = encodeSolidPng(32, 16, [44, 88, 112]);
+    const uploaded = await uploadImageBytes(cv, fullPng);
+    expect(uploaded.hash).toMatch(/^[0-9a-f]{64}$/);
+
+    const createCmd = {
+      opId: "op_replay_empty_put",
+      canvasId: "board_replay",
+      baseRevision: 0,
+      action: "create",
+      title: "测试",
+    };
+    expect(await cv.apply(createCmd)).toBe(1);
+    expect(await cv.apply({ ...createCmd, put: [] })).toBe(1);
+    await expect(
+      cv.apply({ ...createCmd, title: "不同标题" }),
+    ).rejects.toThrow("operation_id_reused");
+
+    // (2) Surrogate pair at char 239 (239 'a' + 😀) produces valid UTF-8 textRange accepted by Go-parity mock
+    const emojiDoc = {
+      ref: { kind: "document", id: "doc_emoji", revision: 1 },
+      title: "表情文档",
+      markdown: `${"a".repeat(239)}😀`,
+      recordedAt: "2026-12-12T00:00:00Z",
+    };
+    const cvEmoji = createMockCanvasClient({ documents: [emojiDoc] });
+    const revE = await cvEmoji.client.apply({
+      opId: "op_e_create",
+      canvasId: "board_emoji",
+      baseRevision: 0,
+      action: "create",
+      title: "表情测试",
+    });
+    const emojiFrame = await createInternalFrameElement(
+      cvEmoji.client,
+      { kind: "document", document: emojiDoc },
+      "projection",
+      { x: 40, y: 40 },
+      1,
+    );
+    await expect(
+      cvEmoji.client.apply({
+        opId: "op_e_put",
+        canvasId: "board_emoji",
+        baseRevision: revE,
+        action: "edit",
+        put: [sanitizeElementForApply(emojiFrame)],
+      }),
+    ).resolves.toBe(2);
+
+    // (3) SendToCanvasPopover: concurrent rename causes conflict -> MUST NOT report success
+    const onToast = vi.fn();
+    const conflictBoardId = "board_conflict_pop";
+    await cvEmoji.client.apply({
+      opId: "op_cp_create",
+      canvasId: conflictBoardId,
+      baseRevision: 0,
+      action: "create",
+      title: "冲突测试板",
+    });
+    let getCount = 0;
+    const origGet = vi.mocked(cvEmoji.client.get).getMockImplementation()!;
+    vi.mocked(cvEmoji.client.get).mockImplementation(async (id: string) => {
+      const b = await origGet(id);
+      if (id === conflictBoardId && getCount === 0) {
+        getCount += 1;
+        // Concurrent rename bumps revision to 2 right after Popover's Get
+        await cvEmoji.client.apply({
+          opId: "op_concurrent_rename",
+          canvasId: conflictBoardId,
+          baseRevision: 1,
+          action: "rename",
+          title: "冲突测试板改名",
+        });
+      }
+      return b;
+    });
+    const { unmount: unmountPop } = render(
+      <SendToCanvasPopover
+        canvasClient={cvEmoji.client}
+        getPayload={() => ({
+          kind: "document",
+          document: emojiDoc,
+        })}
+        onToast={onToast}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: "放入画布" }));
+    await user.click(await screen.findByText("冲突测试板"));
+    await waitFor(() => {
+      expect(onToast).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: expect.stringContaining("未能放入画布"),
+          tone: "warn",
+        }),
+      );
+    });
+    expect(onToast).not.toHaveBeenCalledWith(
+      expect.objectContaining({ title: expect.stringContaining("已放入画布") }),
+    );
+    const conflictBoardAfter = await origGet(conflictBoardId);
+    expect(conflictBoardAfter.elements).toHaveLength(0);
+    unmountPop();
+
+    // (4) Focus-only paste: focus on document.body must NOT consume PNG paste
+    const { client: ws2 } = createMockWorkspaceClient();
+    const { client: cv2 } = createMockCanvasClient();
+    const { unmount: unmountCv2 } = render(
+      <CanvasView
+        canvasClient={cv2}
+        workspaceClient={ws2}
+        params={new URLSearchParams()}
+        platformOs="darwin"
+        onNavigate={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    );
+    await screen.findByText("默认画布");
+    (document.activeElement as HTMLElement | null)?.blur();
+    const fakePngFile = new File([new Uint8Array(fullPng)], "clip.png", {
+      type: "image/png",
+    });
+    const bodyPaste = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(bodyPaste, "clipboardData", {
+      value: {
+        items: [{ kind: "file", type: "image/png", getAsFile: () => fakePngFile }],
+      },
+    });
+    fireEvent(window, bodyPaste);
+    expect(cv2.upload).not.toHaveBeenCalled();
+
+    // (5) Delayed upload on board A must NOT overwrite newly created board B
+    let releaseUpload!: () => void;
+    const origUpload = cv2.upload;
+    vi.mocked(cv2.upload).mockImplementationOnce(async (...args) => {
+      await new Promise<void>((r) => {
+        releaseUpload = r;
+      });
+      return origUpload(...args);
+    });
+    const stage2 = screen.getByLabelText("无边画布工作区");
+    stage2.focus();
+    const focusedPaste = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(focusedPaste, "clipboardData", {
+      value: {
+        items: [{ kind: "file", type: "image/png", getAsFile: () => fakePngFile }],
+      },
+    });
+    fireEvent(window, focusedPaste);
+    await user.click(screen.getByRole("button", { name: "新建画布" }));
+    await screen.findByText("未命名画布 2");
+    releaseUpload();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(screen.getByText("未命名画布 2")).toBeInTheDocument();
+    unmountCv2();
+
+    // (6) CanvasImageCache: error cooldown prevents infinite retry + bounded concurrency <= 2
+    let inFlight = 0;
+    let peakInFlight = 0;
+    let failCalls = 0;
+    const onUpdate = vi.fn();
+    const slowClient = {
+      ...cv2,
+      readImage: vi.fn(async (_c: string, elId: string) => {
+        if (elId === "bad") {
+          failCalls += 1;
+          throw new Error("canvas_image_missing");
+        }
+        inFlight += 1;
+        peakInFlight = Math.max(peakInFlight, inFlight);
+        await new Promise((r) => setTimeout(r, 15));
+        inFlight -= 1;
+        return "data:image/png;base64,AA==";
+      }),
+    };
+    const cache = new CanvasImageCache(64 * 1024 * 1024, onUpdate, 2, 60_000);
+    await cache.request(slowClient, "b", "bad", "h0", false);
+    await cache.request(slowClient, "b", "bad", "h0", false);
+    expect(failCalls).toBe(1);
+    expect(onUpdate).not.toHaveBeenCalled();
+
+    await Promise.all([
+      cache.request(slowClient, "b", "e1", "h1", false),
+      cache.request(slowClient, "b", "e2", "h2", false),
+      cache.request(slowClient, "b", "e3", "h3", false),
+      cache.request(slowClient, "b", "e4", "h4", false),
+    ]);
+    expect(peakInFlight).toBeLessThanOrEqual(2);
   });
 });

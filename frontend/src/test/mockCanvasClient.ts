@@ -75,34 +75,113 @@ function deepEqual(a: unknown, b: unknown): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
-function simpleSha256Hex(bytes: Uint8Array): string {
-  // Deterministic 64-hex hash matching SHA-256 format for mock storage/dedup.
-  // Uses four independent 64-bit-like lanes via FNV/mix so distinct payloads never collide in tests.
-  const h = new Uint32Array([
-    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
-    0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
-  ]);
+const MAX_COMMAND_BYTES = 16 << 20;
+
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n += 1) {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) {
+      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(bytes: Uint8Array): number {
+  let c = 0xffffffff;
   for (let i = 0; i < bytes.length; i += 1) {
-    const b = bytes[i];
-    const lane = i & 7;
-    h[lane] = Math.imul(h[lane] ^ b, 0x01000193) >>> 0;
-    h[(lane + 1) & 7] =
-      ((h[(lane + 1) & 7] << 5) | (h[(lane + 1) & 7] >>> 27)) ^ h[lane];
+    c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
   }
-  for (let i = 0; i < 8; i += 1) {
-    h[i] = Math.imul(h[i] ^ (bytes.length + i * 31), 0x85ebca6b) >>> 0;
-  }
-  return Array.from(h, (v) => v.toString(16).padStart(8, "0")).join("");
+  return (c ^ 0xffffffff) >>> 0;
 }
 
-function decodeImageHeader(bytes: Uint8Array): {
+const SHA256_K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+
+function sha256Hex(bytes: Uint8Array): string {
+  const bitLen = bytes.length * 8;
+  const paddedLen = Math.ceil((bytes.length + 9) / 64) * 64;
+  const buf = new Uint8Array(paddedLen);
+  buf.set(bytes);
+  buf[bytes.length] = 0x80;
+  const view = new DataView(buf.buffer);
+  view.setUint32(paddedLen - 8, Math.floor(bitLen / 0x100000000), false);
+  view.setUint32(paddedLen - 4, bitLen >>> 0, false);
+
+  let h0 = 0x6a09e667;
+  let h1 = 0xbb67ae85;
+  let h2 = 0x3c6ef372;
+  let h3 = 0xa54ff53a;
+  let h4 = 0x510e527f;
+  let h5 = 0x9b05688c;
+  let h6 = 0x1f83d9ab;
+  let h7 = 0x5be0cd19;
+  const w = new Uint32Array(64);
+
+  for (let off = 0; off < paddedLen; off += 64) {
+    for (let i = 0; i < 16; i += 1) w[i] = view.getUint32(off + i * 4, false);
+    for (let i = 16; i < 64; i += 1) {
+      const s0 =
+        ((w[i - 15] >>> 7) | (w[i - 15] << 25)) ^
+        ((w[i - 15] >>> 18) | (w[i - 15] << 14)) ^
+        (w[i - 15] >>> 3);
+      const s1 =
+        ((w[i - 2] >>> 17) | (w[i - 2] << 15)) ^
+        ((w[i - 2] >>> 19) | (w[i - 2] << 13)) ^
+        (w[i - 2] >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+    }
+    let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
+    for (let i = 0; i < 64; i += 1) {
+      const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+      const ch = (e & f) ^ (~e & g);
+      const t1 = (h + S1 + ch + SHA256_K[i] + w[i]) >>> 0;
+      const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const t2 = (S0 + maj) >>> 0;
+      h = g; g = f; f = e; e = (d + t1) >>> 0;
+      d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+    }
+    h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0; h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0; h5 = (h5 + f) >>> 0; h6 = (h6 + g) >>> 0; h7 = (h7 + h) >>> 0;
+  }
+  return [h0, h1, h2, h3, h4, h5, h6, h7]
+    .map((v) => v.toString(16).padStart(8, "0"))
+    .join("");
+}
+
+function canonicalCommandPayload(c: Command): string {
+  // Matches Go's json.Marshal(Command) with omitempty on title, put, remove.
+  const out: Record<string, unknown> = {
+    opId: c.opId,
+    canvasId: c.canvasId,
+    baseRevision: c.baseRevision,
+    action: c.action,
+  };
+  if (c.title) out.title = c.title;
+  if (c.put && c.put.length > 0) out.put = c.put;
+  if (c.remove && c.remove.length > 0) out.remove = c.remove;
+  return JSON.stringify(out);
+}
+
+function decodeImageFull(bytes: Uint8Array): {
   mime: "image/png" | "image/jpeg";
   w: number;
   h: number;
 } {
-  // PNG signature: 89 50 4E 47 0D 0A 1A 0A
+  // PNG: signature + full chunk walk with CRC32, IHDR, IDAT, and IEND
   if (
-    bytes.length >= 24 &&
+    bytes.length >= 33 &&
     bytes[0] === 0x89 &&
     bytes[1] === 0x50 &&
     bytes[2] === 0x4e &&
@@ -113,9 +192,57 @@ function decodeImageHeader(bytes: Uint8Array): {
     bytes[7] === 0x0a
   ) {
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    const w = view.getUint32(16, false);
-    const h = view.getUint32(20, false);
+    let offset = 8;
+    let w = 0;
+    let h = 0;
+    let sawIhdr = false;
+    let sawIdat = false;
+    let sawIend = false;
+
+    while (offset + 12 <= bytes.length) {
+      const chunkLen = view.getUint32(offset, false);
+      const chunkEnd = offset + 12 + chunkLen;
+      if (chunkEnd > bytes.length) {
+        throw new Error("expected PNG or JPEG within canvas image budget");
+      }
+      const type = String.fromCharCode(
+        bytes[offset + 4],
+        bytes[offset + 5],
+        bytes[offset + 6],
+        bytes[offset + 7],
+      );
+      const expectedCrc = view.getUint32(offset + 8 + chunkLen, false);
+      const actualCrc = crc32(bytes.subarray(offset + 4, offset + 8 + chunkLen));
+      if (actualCrc !== expectedCrc) {
+        throw new Error("expected PNG or JPEG within canvas image budget");
+      }
+      if (type === "IHDR") {
+        if (chunkLen !== 13 || sawIhdr) {
+          throw new Error("expected PNG or JPEG within canvas image budget");
+        }
+        w = view.getUint32(offset + 8, false);
+        h = view.getUint32(offset + 12, false);
+        sawIhdr = true;
+      } else if (type === "IDAT") {
+        if (!sawIhdr || chunkLen === 0) {
+          throw new Error("expected PNG or JPEG within canvas image budget");
+        }
+        sawIdat = true;
+      } else if (type === "IEND") {
+        if (chunkLen !== 0) {
+          throw new Error("expected PNG or JPEG within canvas image budget");
+        }
+        sawIend = true;
+        offset = chunkEnd;
+        break;
+      }
+      offset = chunkEnd;
+    }
+
     if (
+      !sawIhdr ||
+      !sawIdat ||
+      !sawIend ||
       w < 1 ||
       h < 1 ||
       w > CANVAS_MAX_IMAGE_DIM ||
@@ -127,38 +254,54 @@ function decodeImageHeader(bytes: Uint8Array): {
     return { mime: "image/png", w, h };
   }
 
-  // JPEG signature: FF D8
-  if (bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8) {
+  // JPEG: SOI (FF D8) + SOF0..3 + SOS (FF DA) + EOI (FF D9)
+  if (bytes.length >= 16 && bytes[0] === 0xff && bytes[1] === 0xd8) {
     let offset = 2;
-    while (offset + 8 < bytes.length) {
+    let w = 0;
+    let h = 0;
+    let sawSof = false;
+    let sawSos = false;
+    while (offset + 4 <= bytes.length) {
       if (bytes[offset] !== 0xff) {
         offset += 1;
         continue;
       }
       const marker = bytes[offset + 1];
-      if (
-        marker === 0xc0 ||
-        marker === 0xc1 ||
-        marker === 0xc2 ||
-        marker === 0xc3
-      ) {
-        const h = (bytes[offset + 5] << 8) | bytes[offset + 6];
-        const w = (bytes[offset + 7] << 8) | bytes[offset + 8];
-        if (
-          w < 1 ||
-          h < 1 ||
-          w > CANVAS_MAX_IMAGE_DIM ||
-          h > CANVAS_MAX_IMAGE_DIM ||
-          w * h > CANVAS_MAX_IMAGE_PIXELS
-        ) {
-          throw new Error("expected PNG or JPEG within canvas image budget");
-        }
-        return { mime: "image/jpeg", w, h };
+      if (marker === 0xd9) break;
+      if (marker === 0xda) {
+        sawSos = true;
+        break;
       }
+      if (offset + 4 > bytes.length) break;
       const segLen = (bytes[offset + 2] << 8) | bytes[offset + 3];
-      if (segLen < 2) break;
+      if (segLen < 2 || offset + 2 + segLen > bytes.length) {
+        throw new Error("expected PNG or JPEG within canvas image budget");
+      }
+      if (
+        (marker === 0xc0 || marker === 0xc1 || marker === 0xc2 || marker === 0xc3) &&
+        segLen >= 7
+      ) {
+        h = (bytes[offset + 5] << 8) | bytes[offset + 6];
+        w = (bytes[offset + 7] << 8) | bytes[offset + 8];
+        sawSof = true;
+      }
       offset += 2 + segLen;
     }
+    const hasEoi =
+      bytes[bytes.length - 2] === 0xff && bytes[bytes.length - 1] === 0xd9;
+    if (
+      !sawSof ||
+      !sawSos ||
+      !hasEoi ||
+      w < 1 ||
+      h < 1 ||
+      w > CANVAS_MAX_IMAGE_DIM ||
+      h > CANVAS_MAX_IMAGE_DIM ||
+      w * h > CANVAS_MAX_IMAGE_PIXELS
+    ) {
+      throw new Error("expected PNG or JPEG within canvas image budget");
+    }
+    return { mime: "image/jpeg", w, h };
   }
 
   throw new Error("expected PNG or JPEG within canvas image budget");
@@ -622,7 +765,12 @@ export function createMockCanvasClient(
       ) {
         throw new Error("invalid_canvas_input");
       }
-      const digest = JSON.stringify(c);
+      const payloadStr = canonicalCommandPayload(c);
+      const payloadBytes = utf8.encode(payloadStr);
+      if (payloadBytes.length > MAX_COMMAND_BYTES) {
+        throw new Error("invalid_canvas_input");
+      }
+      const digest = sha256Hex(payloadBytes);
       const prevOp = ops.get(c.opId);
       if (prevOp) {
         if (prevOp.digest !== digest) {
@@ -803,8 +951,8 @@ export function createMockCanvasClient(
         uploadBuf = [];
         uploadReceived = 0;
 
-        const { mime, w, h } = decodeImageHeader(raw);
-        const hash = simpleSha256Hex(raw);
+        const { mime, w, h } = decodeImageFull(raw);
+        const hash = sha256Hex(raw);
         const stored: StoredAsset = {
           hash,
           mime,

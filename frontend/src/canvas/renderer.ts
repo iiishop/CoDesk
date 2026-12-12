@@ -7,6 +7,13 @@ import {
 } from "./geometry";
 import type { CanvasImageCache } from "./imageCache";
 
+export interface DraftStrokeData {
+  kind: "pen" | "highlighter";
+  color: string;
+  width: number;
+  points: Point[];
+}
+
 export interface RenderOptions {
   ctx: CanvasRenderingContext2D;
   width: number;
@@ -20,12 +27,34 @@ export interface RenderOptions {
   activeDropLaneId?: string | null;
   erasingStrokeIds?: ReadonlySet<string>;
   fadingStrokeOpacities?: ReadonlyMap<string, number>;
-  draftStroke?: {
-    kind: "pen" | "highlighter";
-    color: string;
-    width: number;
-    points: Point[];
-  } | null;
+  draftStroke?: DraftStrokeData | null;
+}
+
+/**
+ * Dedicated partial-redraw pass for the active in-progress stroke on its own
+ * overlay canvas, avoiding full-scene redraws on every pointermove.
+ */
+export function renderDraftStrokeOverlay(opts: {
+  ctx: CanvasRenderingContext2D;
+  width: number;
+  height: number;
+  dpr: number;
+  camera: Camera;
+  draftStroke: DraftStrokeData | null;
+}): void {
+  const { ctx, width, height, dpr, camera, draftStroke } = opts;
+  ctx.save();
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+  if (draftStroke && draftStroke.points.length > 0) {
+    ctx.translate(camera.panX, camera.panY);
+    ctx.scale(camera.zoom, camera.zoom);
+    const isHl = draftStroke.kind === "highlighter";
+    ctx.globalAlpha = isHl ? 0.92 : 1;
+    ctx.fillStyle = draftStroke.color;
+    drawFreehandPolygon(ctx, draftStroke.points, draftStroke.width, isHl);
+  }
+  ctx.restore();
 }
 
 function drawRoundedRectPath(

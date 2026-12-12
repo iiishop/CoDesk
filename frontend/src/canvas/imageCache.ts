@@ -8,22 +8,37 @@ export interface DecodedImageEntry {
   bytes: number;
   lastUsed: number;
   status: "loading" | "ready" | "error";
+  retryAfter?: number;
 }
 
 /**
- * Thumbnail-first + near-zoom original image decode cache with strict byte-budget LRU eviction.
+ * Thumbnail-first + near-zoom original image decode cache with:
+ * - Strict byte-budget LRU eviction (originals evicted before thumbnails)
+ * - Bounded decode/read concurrency across distinct images
+ * - Error cooldown preventing infinite retry/redraw loops on persistent read failures
  */
 export class CanvasImageCache {
   private entries = new Map<string, DecodedImageEntry>();
   private inFlight = new Map<string, Promise<DecodedImageEntry>>();
   private totalBytes = 0;
   private tick = 0;
+  private activeLoads = 0;
+  private pendingQueue: Array<() => void> = [];
   private readonly maxBytes: number;
+  private readonly maxConcurrent: number;
+  private readonly errorCooldownMs: number;
   private readonly onUpdate?: () => void;
 
-  constructor(maxBytes = 64 * 1024 * 1024, onUpdate?: () => void) {
+  constructor(
+    maxBytes = 64 * 1024 * 1024,
+    onUpdate?: () => void,
+    maxConcurrent = 4,
+    errorCooldownMs = 30_000,
+  ) {
     this.maxBytes = maxBytes;
     this.onUpdate = onUpdate;
+    this.maxConcurrent = Math.max(1, maxConcurrent);
+    this.errorCooldownMs = errorCooldownMs;
   }
 
   getTotalBytes(): number {
@@ -32,6 +47,25 @@ export class CanvasImageCache {
 
   getEntryCount(): number {
     return this.entries.size;
+  }
+
+  private acquireSlot(): Promise<void> {
+    if (this.activeLoads < this.maxConcurrent) {
+      this.activeLoads += 1;
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve) => {
+      this.pendingQueue.push(() => {
+        this.activeLoads += 1;
+        resolve();
+      });
+    });
+  }
+
+  private releaseSlot(): void {
+    this.activeLoads = Math.max(0, this.activeLoads - 1);
+    const next = this.pendingQueue.shift();
+    if (next) next();
   }
 
   private cacheKey(
@@ -81,9 +115,19 @@ export class CanvasImageCache {
   ): Promise<DecodedImageEntry> {
     const key = this.cacheKey(canvasId, elementId, hash, original);
     const existing = this.entries.get(key);
-    if (existing && existing.status === "ready") {
-      existing.lastUsed = ++this.tick;
-      return Promise.resolve(existing);
+    if (existing) {
+      if (existing.status === "ready") {
+        existing.lastUsed = ++this.tick;
+        return Promise.resolve(existing);
+      }
+      if (
+        existing.status === "error" &&
+        existing.retryAfter !== undefined &&
+        Date.now() < existing.retryAfter
+      ) {
+        // Respect cooldown without re-requesting or triggering redraw loop
+        return Promise.resolve(existing);
+      }
     }
     const pending = this.inFlight.get(key);
     if (pending) return pending;
@@ -99,13 +143,14 @@ export class CanvasImageCache {
     };
     this.entries.set(key, entry);
 
-    const promise = client
-      .readImage(canvasId, elementId, original)
+    const promise = this.acquireSlot()
+      .then(() => client.readImage(canvasId, elementId, original))
       .then((dataUrl) => {
         entry.dataUrl = dataUrl;
         const estimatedBytes = Math.max(4096, Math.floor(dataUrl.length * 0.75));
         entry.bytes = estimatedBytes;
         entry.status = "ready";
+        entry.retryAfter = undefined;
         entry.lastUsed = ++this.tick;
         this.totalBytes += estimatedBytes;
         this.evictIfNeeded(key);
@@ -135,11 +180,12 @@ export class CanvasImageCache {
       })
       .catch(() => {
         entry.status = "error";
-        this.entries.delete(key);
-        this.onUpdate?.();
+        entry.retryAfter = Date.now() + this.errorCooldownMs;
+        // Keep cooled-down error entry and do NOT trigger onUpdate() to prevent retry loops
         return entry;
       })
       .finally(() => {
+        this.releaseSlot();
         this.inFlight.delete(key);
       });
 

@@ -44,6 +44,7 @@ export function SendToCanvasPopover({
   const [mode, setMode] = useState<FrameCaptureMode>(defaultMode);
   const [boards, setBoards] = useState<Summary[]>([]);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const wrapRef = useRef<HTMLDivElement | null>(null);
 
@@ -51,17 +52,36 @@ export function SendToCanvasPopover({
     setMode(defaultMode);
   }, [defaultMode]);
 
+  const reloadBoards = () => {
+    setLoading(true);
+    setLoadError(null);
+    return canvasClient
+      .list()
+      .then((list) => {
+        setBoards(list);
+      })
+      .catch((err) => {
+        setLoadError(err instanceof Error ? err.message : "读取画布列表失败");
+      })
+      .finally(() => {
+        setLoading(false);
+      });
+  };
+
   useEffect(() => {
     if (!open) return;
     let active = true;
     setLoading(true);
+    setLoadError(null);
     canvasClient
       .list()
       .then((list) => {
         if (active) setBoards(list);
       })
-      .catch(() => {
-        if (active) setBoards([]);
+      .catch((err) => {
+        if (active) {
+          setLoadError(err instanceof Error ? err.message : "读取画布列表失败");
+        }
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -134,7 +154,7 @@ export function SendToCanvasPopover({
         1,
       );
 
-      await applyAndSyncBoard(canvasClient, {
+      const result = await applyAndSyncBoard(canvasClient, {
         opId: createCanvasKey("op"),
         canvasId,
         baseRevision,
@@ -142,9 +162,23 @@ export function SendToCanvasPopover({
         put: [sanitizeElementForApply(frameEl)],
       });
 
+      if (result.status === "conflict") {
+        setBoards((prev) =>
+          prev.map((s) =>
+            s.id === result.board.canvas.id ? result.board.canvas : s,
+          ),
+        );
+        onToast?.({
+          title: "未能放入画布：内容已被更新",
+          detail: "目标画布刚刚发生了变化，请重试放入。",
+          tone: "warn",
+        });
+        return;
+      }
+
       setOpen(false);
       onToast?.({
-        title: `已放入画布「${canvasTitle}」`,
+        title: `已放入画布「${result.board.canvas.title}」`,
         tone: "ok",
         action: onNavigate
           ? {
@@ -228,6 +262,19 @@ export function SendToCanvasPopover({
           <div className="cd-send-canvas-list">
             {loading ? (
               <span className="cd-send-canvas-desc">正在读取画布…</span>
+            ) : loadError ? (
+              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                <span className="cd-field-error" role="alert">
+                  加载画布列表失败：{loadError}
+                </span>
+                <button
+                  type="button"
+                  className="cd-btn cd-btn--sm cd-btn--ghost"
+                  onClick={() => void reloadBoards()}
+                >
+                  重试读取
+                </button>
+              </div>
             ) : boards.length === 0 ? (
               <span className="cd-send-canvas-desc">暂无画布，点击下方新建并放入</span>
             ) : (

@@ -71,18 +71,34 @@ const THEME_REV = "v2-b";
 
 const utf8Encoder = new TextEncoder();
 
-function sliceUtf8Prefix(text: string, maxChars: number): {
+/**
+ * Slices a string on full Unicode scalar value (code-point) boundaries so
+ * multi-unit UTF-16 surrogate pairs (e.g. emoji like 😀) are NEVER split into
+ * invalid UTF-8 sequences.
+ */
+export function sliceUnicodeCodePoints(
+  text: string,
+  maxCodePoints: number,
+): string {
+  if (maxCodePoints <= 0 || !text) return "";
+  const chars = Array.from(text);
+  if (chars.length <= maxCodePoints) return text;
+  return chars.slice(0, maxCodePoints).join("");
+}
+
+function sliceUtf8Prefix(text: string, maxCodePoints: number): {
   excerpt: string;
   start: number;
   end: number;
 } | null {
   const trimmedStart = text.search(/\S/);
   if (trimmedStart < 0) return null;
-  const slice = text.slice(trimmedStart, trimmedStart + maxChars).trimEnd();
-  if (!slice) return null;
+  const rest = text.slice(trimmedStart);
+  const sliced = sliceUnicodeCodePoints(rest, maxCodePoints).trimEnd();
+  if (!sliced) return null;
   const startBytes = utf8Encoder.encode(text.slice(0, trimmedStart)).length;
-  const endBytes = startBytes + utf8Encoder.encode(slice).length;
-  return { excerpt: slice, start: startBytes, end: endBytes };
+  const endBytes = startBytes + utf8Encoder.encode(sliced).length;
+  return { excerpt: sliced, start: startBytes, end: endBytes };
 }
 
 /**
@@ -152,8 +168,8 @@ export function buildInternalFrameLayout(
           `comm-${comm.ref.id}`,
           comm.ref,
           "commitment",
-          comm.body.slice(0, 180),
-          comm.body.slice(0, 120),
+          sliceUnicodeCodePoints(comm.body, 180),
+          sliceUnicodeCodePoints(comm.body, 120),
           38,
         );
       }
@@ -187,7 +203,7 @@ export function buildInternalFrameLayout(
     }
     case "commitment": {
       const { primary, all = [] } = payload;
-      title = payload.title || primary.body.slice(0, 32) || "双向承诺";
+      title = payload.title || sliceUnicodeCodePoints(primary.body, 32) || "双向承诺";
       source = { ...primary.ref };
       const list = all.length > 0 ? all : [primary];
       const seen = new Set<string>();
@@ -198,8 +214,8 @@ export function buildInternalFrameLayout(
           `comm-${item.ref.id}`,
           item.ref,
           "commitment",
-          item.body.slice(0, 200),
-          `${item.body.slice(0, 120)}${item.dueAt ? ` · ${item.dueAt.slice(0, 10)}` : ""}`,
+          sliceUnicodeCodePoints(item.body, 200),
+          `${sliceUnicodeCodePoints(item.body, 120)}${item.dueAt ? ` · ${item.dueAt.slice(0, 10)}` : ""}`,
           44,
         );
       }
@@ -232,8 +248,8 @@ export function buildInternalFrameLayout(
           `wi-goal-${workItem.ref.id}`,
           workItem.ref,
           "goal",
-          workItem.goal.slice(0, 200),
-          `目标：${workItem.goal.slice(0, 140)}`,
+          sliceUnicodeCodePoints(workItem.goal, 200),
+          `目标：${sliceUnicodeCodePoints(workItem.goal, 140)}`,
           56,
         );
       }
@@ -242,8 +258,8 @@ export function buildInternalFrameLayout(
           `wi-acc-${workItem.ref.id}`,
           workItem.ref,
           "acceptance",
-          workItem.acceptance.slice(0, 200),
-          `验收：${workItem.acceptance.slice(0, 140)}`,
+          sliceUnicodeCodePoints(workItem.acceptance, 200),
+          `验收：${sliceUnicodeCodePoints(workItem.acceptance, 140)}`,
           56,
         );
       }

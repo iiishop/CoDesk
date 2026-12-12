@@ -644,8 +644,14 @@ export function buildMoveSubtreePatch(
       : el.parentId;
     if (el.kind === "edge") continue;
 
+    // Parent-bound strokes (stroke + parentId) store BOTH points and bounds in
+    // parent-local coordinates (contract rev 9). When moving their parent frame/image,
+    // local coordinates stay unchanged — do not translate them twice!
+    if (el.stroke && el.parentId && movedIds.has(el.parentId)) {
+      continue;
+    }
+
     // World-coordinate strokes (no parentId) translate points + bounds.
-    // Parent-bound strokes (parentId set) keep local points and translate bounds.
     const nextStroke =
       el.stroke && !el.parentId
         ? {
@@ -1016,7 +1022,12 @@ export function bindStrokeToFrameOrWorld(
           y: p.y - f.bounds.y,
           ...(p.pressure !== undefined ? { pressure: p.pressure } : {}),
         })),
-        bounds,
+        bounds: {
+          x: bounds.x - f.bounds.x,
+          y: bounds.y - f.bounds.y,
+          w: bounds.w,
+          h: bounds.h,
+        },
       };
     }
   }
@@ -1026,6 +1037,28 @@ export function bindStrokeToFrameOrWorld(
     points: worldPoints.map((p) => ({ ...p })),
     bounds,
   };
+}
+
+/**
+ * Resolves an element's world-space bounding box.
+ * Parent-bound strokes store local bounds relative to their parent frame/image.
+ */
+export function getElementWorldBounds(
+  el: CanvasElement,
+  elementsById: Map<string, CanvasElement>,
+): Box {
+  if (el.stroke && el.parentId) {
+    const parent = elementsById.get(el.parentId);
+    if (parent) {
+      return {
+        x: el.bounds.x + parent.bounds.x,
+        y: el.bounds.y + parent.bounds.y,
+        w: el.bounds.w,
+        h: el.bounds.h,
+      };
+    }
+  }
+  return el.bounds;
 }
 
 export function getStrokeWorldPoints(

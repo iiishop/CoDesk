@@ -34,6 +34,7 @@ import {
   encodeEdgeToken,
   findEnclosingContainer,
   findNearestPort,
+  getElementWorldBounds,
   getStrokeWorldPoints,
   resolvePortWorld,
   routeOrthogonalEdge,
@@ -55,7 +56,10 @@ import {
   HighlighterTray,
 } from "../canvas/HighlighterTray";
 import { CanvasImageCache } from "../canvas/imageCache";
-import { renderCanvasScene } from "../canvas/renderer";
+import {
+  renderCanvasScene,
+  renderDraftStrokeOverlay,
+} from "../canvas/renderer";
 import { CopyButton } from "../components/CopyButton";
 import {
   BringForwardIcon,
@@ -138,6 +142,15 @@ const PEN_COLORS = [
 ] as const;
 
 const PEN_WIDTHS = [2, 4, 7] as const;
+
+function trySetPointerCapture(el: Element | null, pointerId: number): void {
+  if (!el || typeof el.setPointerCapture !== "function") return;
+  try {
+    el.setPointerCapture(pointerId);
+  } catch {
+    // Synthetic or already-released pointers are not capturable; drag still proceeds.
+  }
+}
 
 function pointToSegmentDist(p: Point, a: Point, b: Point): number {
   const dx = b.x - a.x;
@@ -324,6 +337,8 @@ export function CanvasView({
   const [insertDocs, setInsertDocs] = useState<DocumentSummary[]>([]);
   const [insertCommitments, setInsertCommitments] = useState<Commitment[]>([]);
   const [insertWorkItems, setInsertWorkItems] = useState<WorkItem[]>([]);
+  const [insertLoadError, setInsertLoadError] = useState<string | null>(null);
+  const [insertReloadTick, setInsertReloadTick] = useState(0);
 
   // Drawing tool state
   const [penColor, setPenColor] = useState<string>(PEN_COLORS[0].hex);
@@ -370,7 +385,10 @@ export function CanvasView({
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const draftCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const activeBoardIdRef = useRef<string>("");
+  const boardLoadSeqRef = useRef<number>(0);
   const imageCacheRef = useRef<CanvasImageCache | null>(null);
   if (!imageCacheRef.current) {
     imageCacheRef.current = new CanvasImageCache(64 * 1024 * 1024, () =>
@@ -448,7 +466,12 @@ export function CanvasView({
 
   const loadBoardById = useCallback(
     async (id: string) => {
+      activeBoardIdRef.current = id;
+      const seq = ++boardLoadSeqRef.current;
       const b = await canvasClient.get(id);
+      if (seq !== boardLoadSeqRef.current || activeBoardIdRef.current !== id) {
+        return b;
+      }
       setBoard(b);
       setPreviewElements(null);
       setSelectedIds([]);
@@ -460,6 +483,7 @@ export function CanvasView({
 
   useEffect(() => {
     let active = true;
+    const seq = ++boardLoadSeqRef.current;
     setLoading(true);
     (async () => {
       try {
@@ -475,14 +499,21 @@ export function CanvasView({
           });
           list = await canvasClient.list();
         }
-        if (!active) return;
+        if (!active || seq !== boardLoadSeqRef.current) return;
         setBoards(list);
         const targetId =
           paramBoardId && list.some((b) => b.id === paramBoardId)
             ? paramBoardId
             : list[0].id;
+        activeBoardIdRef.current = targetId;
         const loaded = await canvasClient.get(targetId);
-        if (!active) return;
+        if (
+          !active ||
+          seq !== boardLoadSeqRef.current ||
+          activeBoardIdRef.current !== targetId
+        ) {
+          return;
+        }
         setBoard(loaded);
         if (paramFocusId) {
           const focusEl = (loaded.elements ?? []).find(
@@ -514,64 +545,85 @@ export function CanvasView({
     };
   }, [canvasClient, paramBoardId, paramFocusId]);
 
-  // Load workspace items when Insert panel is open
+  // Load workspace items when Insert panel is open (explicitly report read errors instead of silent empty)
   useEffect(() => {
     if (tool !== "insert") return;
     let active = true;
+    setInsertLoadError(null);
     Promise.all([
-      workspaceClient.listEntities("").catch(() => []),
-      workspaceClient.listDocuments().catch(() => []),
-      workspaceClient
-        .listCommitments({
-          personId: "",
-          direction: "all",
-          openOnly: false,
-          overdueAt: "",
-        })
-        .catch(() => []),
-      workspaceClient.listWorkItems().catch(() => []),
-    ]).then(([ents, docs, comms, wis]) => {
-      if (!active) return;
-      setInsertEntities(ents);
-      setInsertDocs(docs);
-      setInsertCommitments(comms);
-      setInsertWorkItems(wis);
-    });
+      workspaceClient.listEntities(""),
+      workspaceClient.listDocuments(),
+      workspaceClient.listCommitments({
+        personId: "",
+        direction: "all",
+        openOnly: false,
+        overdueAt: "",
+      }),
+      workspaceClient.listWorkItems(),
+    ])
+      .then(([ents, docs, comms, wis]) => {
+        if (!active) return;
+        setInsertEntities(ents);
+        setInsertDocs(docs);
+        setInsertCommitments(comms);
+        setInsertWorkItems(wis);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setInsertLoadError(
+          err instanceof Error ? err.message : "读取工作台内容失败",
+        );
+      });
     return () => {
       active = false;
     };
-  }, [tool, workspaceClient]);
+  }, [tool, workspaceClient, insertReloadTick]);
 
   const commitEdit = useCallback(
     async (
       put: CanvasElement[],
       remove: string[] = [],
       action: "edit" | "refresh" | "freeze" = "edit",
-    ) => {
-      if (!board) return;
+    ): Promise<"applied" | "replayed" | "conflict" | "error"> => {
+      if (!board) return "error";
+      const targetCanvasId = board.canvas.id;
       try {
-        const { board: nextBoard } = await applyAndSyncBoard(canvasClient, {
+        const result = await applyAndSyncBoard(canvasClient, {
           opId: createCanvasKey("op"),
-          canvasId: board.canvas.id,
+          canvasId: targetCanvasId,
           baseRevision: board.canvas.revision,
           action,
           put: put.map(sanitizeElementForApply),
           ...(remove.length > 0 ? { remove } : {}),
         });
-        setBoard(nextBoard);
-        setPreviewElements(null);
         setBoards((prev) =>
           prev.map((s) =>
-            s.id === nextBoard.canvas.id ? nextBoard.canvas : s,
+            s.id === result.board.canvas.id ? result.board.canvas : s,
           ),
         );
+        // Guard against stale async completion overwriting a newly active board
+        if (activeBoardIdRef.current === targetCanvasId) {
+          setBoard(result.board);
+          setPreviewElements(null);
+        }
+        if (result.status === "conflict") {
+          onToast({
+            title: "画布内容已变更，未能提交此次修改",
+            detail: "已同步最新状态，请重试。",
+            tone: "warn",
+          });
+        }
+        return result.status;
       } catch (err) {
-        setPreviewElements(null);
+        if (activeBoardIdRef.current === targetCanvasId) {
+          setPreviewElements(null);
+        }
         onToast({
           title: "保存画布操作失败",
           detail: err instanceof Error ? err.message : String(err),
           tone: "error",
         });
+        return "error";
       }
     },
     [board, canvasClient, onToast],
@@ -582,20 +634,33 @@ export function CanvasView({
       if (!board) return;
       if (action === "undo" && !board.canUndo) return;
       if (action === "redo" && !board.canRedo) return;
+      const targetCanvasId = board.canvas.id;
       try {
-        const { board: nextBoard } = await applyAndSyncBoard(canvasClient, {
+        const result = await applyAndSyncBoard(canvasClient, {
           opId: createCanvasKey("op"),
-          canvasId: board.canvas.id,
+          canvasId: targetCanvasId,
           baseRevision: board.canvas.revision,
           action,
         });
-        setBoard(nextBoard);
+        setBoards((prev) =>
+          prev.map((s) =>
+            s.id === result.board.canvas.id ? result.board.canvas : s,
+          ),
+        );
+        if (activeBoardIdRef.current !== targetCanvasId) return;
+        setBoard(result.board);
         setPreviewElements(null);
         setSelectedIds((prev) =>
           prev.filter((id) =>
-            (nextBoard.elements ?? []).some((e) => e.id === id),
+            (result.board.elements ?? []).some((e) => e.id === id),
           ),
         );
+        if (result.status === "conflict") {
+          onToast({
+            title: action === "undo" ? "撤销冲突，已同步最新画布" : "重做冲突，已同步最新画布",
+            tone: "warn",
+          });
+        }
       } catch (err) {
         onToast({
           title: action === "undo" ? "撤销失败" : "重做失败",
@@ -611,6 +676,8 @@ export function CanvasView({
   const handleCreateBoard = async () => {
     const newId = createCanvasKey("board");
     const title = `未命名画布 ${boards.length + 1}`;
+    activeBoardIdRef.current = newId;
+    const seq = ++boardLoadSeqRef.current;
     try {
       await canvasClient.apply({
         opId: createCanvasKey("op"),
@@ -621,7 +688,17 @@ export function CanvasView({
       });
       const list = await canvasClient.list();
       setBoards(list);
-      await loadBoardById(newId);
+      if (seq !== boardLoadSeqRef.current || activeBoardIdRef.current !== newId) {
+        return;
+      }
+      const created = await canvasClient.get(newId);
+      if (seq !== boardLoadSeqRef.current || activeBoardIdRef.current !== newId) {
+        return;
+      }
+      setBoard(created);
+      setPreviewElements(null);
+      setSelectedIds([]);
+      setEditingTextId(null);
       setBoardMenuOpen(false);
     } catch (err) {
       onToast({
@@ -640,7 +717,7 @@ export function CanvasView({
     }
     try {
       const latest = await canvasClient.get(summary.id);
-      await canvasClient.apply({
+      const result = await applyAndSyncBoard(canvasClient, {
         opId: createCanvasKey("op"),
         canvasId: summary.id,
         baseRevision: latest.canvas.revision,
@@ -649,8 +726,14 @@ export function CanvasView({
       });
       const list = await canvasClient.list();
       setBoards(list);
-      if (board?.canvas.id === summary.id) {
-        await loadBoardById(summary.id);
+      if (activeBoardIdRef.current === summary.id) {
+        setBoard(result.board);
+      }
+      if (result.status === "conflict") {
+        onToast({
+          title: "重命名冲突，已同步最新画布名称",
+          tone: "warn",
+        });
       }
       setRenamingBoardId(null);
     } catch (err) {
@@ -725,9 +808,11 @@ export function CanvasView({
       }
 
       try {
+        const targetCanvasId = board.canvas.id;
         const buf = await file.arrayBuffer();
         const bytes = new Uint8Array(buf);
         const asset = await uploadImageBytes(canvasClient, bytes);
+        if (activeBoardIdRef.current !== targetCanvasId) return;
 
         if (replaceElementId) {
           const existing = elements.find((e) => e.id === replaceElementId);
@@ -766,8 +851,13 @@ export function CanvasView({
           ports: defaultFourPorts(),
           hash: asset.hash,
         };
-        await commitEdit([imgEl]);
-        setSelectedIds([imgEl.id]);
+        const status = await commitEdit([imgEl]);
+        if (
+          (status === "applied" || status === "replayed") &&
+          activeBoardIdRef.current === targetCanvasId
+        ) {
+          setSelectedIds([imgEl.id]);
+        }
       } catch (err) {
         const info = classifyImageError(err);
         onToast({
@@ -782,24 +872,18 @@ export function CanvasView({
     [board, camera, canvasClient, commitEdit, elements, maxZ, onToast, stageSize],
   );
 
-  // Manual paste listener (strictly only when canvas has focus and not editing text)
+  // Manual paste listener (strictly only when canvas stage has focus and not editing text)
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
       if (editingTextId || renamingBoardId) return;
       const activeEl = document.activeElement as HTMLElement | null;
       if (
-        activeEl &&
-        (activeEl.tagName === "INPUT" ||
-          activeEl.tagName === "TEXTAREA" ||
-          activeEl.isContentEditable)
-      ) {
-        return;
-      }
-      if (
-        stageRef.current &&
-        activeEl &&
-        activeEl !== document.body &&
-        !stageRef.current.contains(activeEl)
+        !stageRef.current ||
+        !activeEl ||
+        !stageRef.current.contains(activeEl) ||
+        activeEl.tagName === "INPUT" ||
+        activeEl.tagName === "TEXTAREA" ||
+        activeEl.isContentEditable
       ) {
         return;
       }
@@ -917,7 +1001,7 @@ export function CanvasView({
     handleUndoRedo,
   ]);
 
-  // Render Canvas 2D layer whenever scene/camera/cache changes
+  // Render base Canvas 2D layer (excludes draftStroke so dynamic strokes only redraw draft overlay)
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || !board) return;
@@ -950,7 +1034,6 @@ export function CanvasView({
       activeDropLaneId,
       erasingStrokeIds,
       fadingStrokeOpacities,
-      draftStroke,
     });
   }, [
     board,
@@ -961,9 +1044,38 @@ export function CanvasView({
     activeDropLaneId,
     erasingStrokeIds,
     fadingStrokeOpacities,
-    draftStroke,
     renderTick,
   ]);
+
+  // Dedicated dynamic stroke overlay canvas (partial redraw on pointermove)
+  useEffect(() => {
+    const canvas = draftCanvasRef.current;
+    if (!canvas) return;
+    let ctx: CanvasRenderingContext2D | null = null;
+    try {
+      ctx = canvas.getContext("2d");
+    } catch {
+      ctx = null;
+    }
+    if (!ctx) return;
+
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const pixelW = Math.max(1, Math.round(stageSize.w * dpr));
+    const pixelH = Math.max(1, Math.round(stageSize.h * dpr));
+    if (canvas.width !== pixelW || canvas.height !== pixelH) {
+      canvas.width = pixelW;
+      canvas.height = pixelH;
+    }
+
+    renderDraftStrokeOverlay({
+      ctx,
+      width: stageSize.w,
+      height: stageSize.h,
+      dpr,
+      camera,
+      draftStroke,
+    });
+  }, [camera, stageSize, draftStroke]);
 
   // Add stencil shape or note to viewport center
   const handleAddStencil = async (def: StencilDef) => {
@@ -1030,14 +1142,12 @@ export function CanvasView({
       let payload: InternalCapturePayload | null = null;
       if (src.kind === "entity") {
         const entity = await workspaceClient.resolveEntity(src.id);
-        const comms = await workspaceClient
-          .listCommitments({
-            personId: entity.ref.id,
-            direction: "all",
-            openOnly: true,
-            overdueAt: "",
-          })
-          .catch(() => []);
+        const comms = await workspaceClient.listCommitments({
+          personId: entity.ref.id,
+          direction: "all",
+          openOnly: true,
+          overdueAt: "",
+        });
         payload = {
           kind: "entity",
           entity,
@@ -1081,8 +1191,10 @@ export function CanvasView({
           hits: layout.hits,
         },
       };
-      await commitEdit([refreshed], [], "refresh");
-      onToast({ title: "已刷新页面投影", tone: "ok" });
+      const status = await commitEdit([refreshed], [], "refresh");
+      if (status === "applied" || status === "replayed") {
+        onToast({ title: "已刷新页面投影", tone: "ok" });
+      }
     } catch (err) {
       onToast({
         title: "未能刷新此页面帧",
@@ -1099,8 +1211,10 @@ export function CanvasView({
   const handleFreezeFrame = async (el: CanvasElement) => {
     try {
       const frozen = await buildFreezeFrameElement(canvasClient, el, 1);
-      await commitEdit([frozen], [], "freeze");
-      onToast({ title: "已定格为静态快照", tone: "ok" });
+      const status = await commitEdit([frozen], [], "freeze");
+      if (status === "applied" || status === "replayed") {
+        onToast({ title: "已定格为静态快照", tone: "ok" });
+      }
     } catch (err) {
       onToast({
         title: "定格快照失败",
@@ -1227,7 +1341,7 @@ export function CanvasView({
     const worldPt = screenToWorld(camera, screenPt);
 
     if (e.button === 1 || tool === "pan" || spacePanning) {
-      e.currentTarget.setPointerCapture?.(e.pointerId);
+      trySetPointerCapture(e.currentTarget, e.pointerId);
       dragRef.current = {
         mode: "pan",
         startScreen: screenPt,
@@ -1239,7 +1353,7 @@ export function CanvasView({
     }
 
     if (tool === "pen" || tool === "highlighter") {
-      e.currentTarget.setPointerCapture?.(e.pointerId);
+      trySetPointerCapture(e.currentTarget, e.pointerId);
       const color =
         tool === "highlighter"
           ? hlPenColors[hlPenId] ?? "#FFE066"
@@ -1262,7 +1376,7 @@ export function CanvasView({
     }
 
     if (tool === "eraser") {
-      e.currentTarget.setPointerCapture?.(e.pointerId);
+      trySetPointerCapture(e.currentTarget, e.pointerId);
       const hitSet = new Set<string>();
       for (const el of elements) {
         if (
@@ -1302,7 +1416,7 @@ export function CanvasView({
     }
 
     if (tool === "edge") {
-      e.currentTarget.setPointerCapture?.(e.pointerId);
+      trySetPointerCapture(e.currentTarget, e.pointerId);
       const snap = findNearestPort(elements, worldPt, camera.zoom, 12);
       setDraftEdge({
         from: snap
@@ -1341,7 +1455,7 @@ export function CanvasView({
         : [hit.id];
     setSelectedIds(nextSel);
 
-    e.currentTarget.setPointerCapture?.(e.pointerId);
+    trySetPointerCapture(e.currentTarget, e.pointerId);
     dragRef.current = {
       mode: "move",
       startScreen: screenPt,
@@ -1506,7 +1620,8 @@ export function CanvasView({
   };
 
   const handlePointerUp = async (e: ReactPointerEvent<HTMLDivElement>) => {
-    const d = dragRef.current;
+    // Snapshot drag state BEFORE resetting dragRef.current.mode so commit branches execute!
+    const d = { ...dragRef.current };
     if (d.mode === "none") return;
     dragRef.current.mode = "none";
 
@@ -1688,10 +1803,11 @@ export function CanvasView({
     let maxY = -Infinity;
     for (const el of targetElements) {
       if (el.kind === "edge") continue;
-      minX = Math.min(minX, el.bounds.x);
-      minY = Math.min(minY, el.bounds.y);
-      maxX = Math.max(maxX, el.bounds.x + el.bounds.w);
-      maxY = Math.max(maxY, el.bounds.y + el.bounds.h);
+      const b = getElementWorldBounds(el, elementsById);
+      minX = Math.min(minX, b.x);
+      minY = Math.min(minY, b.y);
+      maxX = Math.max(maxX, b.x + b.w);
+      maxY = Math.max(maxY, b.y + b.h);
     }
     if (!Number.isFinite(minX)) return;
     const pad = 88;
@@ -1774,8 +1890,16 @@ export function CanvasView({
         }}
       />
 
-      {/* Layer 1: Canvas 2D base, frames, images, shapes & multiply highlighter */}
+      {/* Layer 1: Canvas 2D base + dedicated dynamic stroke overlay */}
       <canvas ref={canvasRef} className="cd-canvas-2d" aria-hidden="true" />
+      <canvas
+        ref={draftCanvasRef}
+        className="cd-canvas-2d-draft"
+        style={{
+          mixBlendMode: draftStroke?.kind === "highlighter" ? "multiply" : "normal",
+        }}
+        aria-hidden="true"
+      />
 
       {/* Layer 2: SVG interactive layer (edges, ports, selection, resize handles, snap guides) */}
       <svg className="cd-canvas-svg" aria-label="画布矢量交互层">
@@ -1895,7 +2019,7 @@ export function CanvasView({
                         style={{ cursor: "move" }}
                         onPointerDown={(ev) => {
                           ev.stopPropagation();
-                          stageRef.current?.setPointerCapture?.(ev.pointerId);
+                          trySetPointerCapture(stageRef.current, ev.pointerId);
                           dragRef.current = {
                             mode: "bend",
                             startScreen: getStageLocalPoint(ev),
@@ -1953,7 +2077,7 @@ export function CanvasView({
           {selectedIds.map((id) => {
             const el = elementsById.get(id);
             if (!el || el.kind === "edge") return null;
-            const b = el.bounds;
+            const b = getElementWorldBounds(el, elementsById);
             const hs = 8 / camera.zoom;
             const handles = [
               { id: "nw", x: b.x, y: b.y, cursor: "nwse-resize" },
@@ -1989,7 +2113,7 @@ export function CanvasView({
                       style={{ cursor: h.cursor }}
                       onPointerDown={(ev) => {
                         ev.stopPropagation();
-                        stageRef.current?.setPointerCapture?.(ev.pointerId);
+                        trySetPointerCapture(stageRef.current, ev.pointerId);
                         dragRef.current = {
                           mode: "resize",
                           startScreen: getStageLocalPoint(ev),
@@ -3028,6 +3152,21 @@ export function CanvasView({
               </div>
 
               <div className="cd-send-canvas-list">
+                {insertLoadError ? (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                    <span className="cd-field-error" role="alert">
+                      读取失败：{insertLoadError}
+                    </span>
+                    <button
+                      type="button"
+                      className="cd-btn cd-btn--sm cd-btn--ghost"
+                      onClick={() => setInsertReloadTick((n) => n + 1)}
+                    >
+                      重试读取
+                    </button>
+                  </div>
+                ) : (
+                  <>
                 {insertTab === "entity" &&
                   (insertEntities.length === 0 ? (
                     <span className="cd-send-canvas-desc">暂无组织档案</span>
@@ -3115,6 +3254,8 @@ export function CanvasView({
                       </button>
                     ))
                   ))}
+                  </>
+                )}
               </div>
             </div>
           </div>

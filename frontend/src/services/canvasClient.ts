@@ -227,26 +227,42 @@ export function uploadImageBytes(
   return next;
 }
 
+export type ApplySyncStatus = "applied" | "replayed" | "conflict";
+
+export interface ApplySyncResult {
+  status: ApplySyncStatus;
+  board: Board;
+  revision: number;
+}
+
 /**
- * Applies a command and syncs the latest Board via Get (including after replay/conflict).
+ * Applies a command and syncs the latest Board via Get.
+ * Explicitly distinguishes applied vs idempotent replay vs revision conflict
+ * so callers never misreport conflicts as success.
  */
 export async function applyAndSyncBoard(
   client: CanvasClient,
   command: Command,
-): Promise<{ board: Board; revision: number; replayedOrConflicted: boolean }> {
+): Promise<ApplySyncResult> {
   try {
     const revision = await client.apply(command);
     const board = await client.get(command.canvasId);
-    const replayedOrConflicted = board.canvas.revision !== revision;
-    return { board, revision, replayedOrConflicted };
+    const isReplay =
+      revision !== command.baseRevision + 1 ||
+      board.canvas.revision !== revision;
+    return {
+      status: isReplay ? "replayed" : "applied",
+      board,
+      revision,
+    };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    if (msg.includes("conflict") || msg.includes("revision")) {
+    if (/conflict|revision/i.test(msg)) {
       const board = await client.get(command.canvasId);
       return {
+        status: "conflict",
         board,
         revision: board.canvas.revision,
-        replayedOrConflicted: true,
       };
     }
     throw err;

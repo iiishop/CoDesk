@@ -76,6 +76,16 @@
   display: block;
 }
 
+.cd-canvas-2d-draft {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 1;
+  display: block;
+  pointer-events: none;
+}
+
 .cd-canvas-svg {
   position: absolute;
   inset: 0;
