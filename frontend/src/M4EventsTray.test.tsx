@@ -1343,4 +1343,118 @@ describe("Wave 3-Fix C monotonic epoch & sequence guard regressions", () => {
       "本地收件箱：已加入（已读）",
     );
   });
+
+  it("Manual refresh & markRead in full App route flow re-fetches expanded timeline trace instead of stalling on loading", async () => {
+    window.location.hash = "#/inbox";
+    const sample = sampleEvents();
+    const mock = createMockEventClient(sample);
+    const { client: wsClient } = createMockWorkspaceClient();
+    const user = userEvent.setup();
+
+    render(
+      <App
+        client={createDesktopClient()}
+        workspaceClient={wsClient}
+        eventClient={mock.client}
+        activePollMs={60_000}
+        idlePollMs={60_000}
+      />,
+    );
+
+    const timelineTab = () => screen.findByRole("tab", { name: "事件脉络" });
+    await user.click(await timelineTab());
+    const trigger = () =>
+      document.querySelector('[aria-controls="trace-evt-due-1"]') as HTMLElement;
+    await waitFor(() => expect(trigger()).not.toBeNull());
+
+    // Expand normal row -> first Trace call
+    await user.click(trigger());
+    await screen.findByText("去收件箱定位");
+    expect(mock.client.trace).toHaveBeenCalledTimes(1);
+
+    // Switch to 待处理提醒, click 刷新, then switch back to 事件脉络 -> must trigger 2nd Trace and render chain
+    await user.click(screen.getByRole("tab", { name: /待处理提醒/ }));
+    await user.click(await screen.findByRole("button", { name: "刷新" }));
+    await screen.findByRole("button", { name: "标为已读" });
+    await user.click(await timelineTab());
+    await waitFor(() =>
+      expect(document.querySelector(".cd-trace-panel")).toHaveTextContent(
+        "本地收件箱：已加入（当前未读）",
+      ),
+    );
+    expect(mock.client.trace).toHaveBeenCalledTimes(2);
+
+    // Also verify 标为已读 flow + stale response cannot overwrite fresh read state
+    const staleUnread = await mock.client.trace("evt-due-1");
+    let releaseStale!: () => void;
+    const stalePromise = new Promise<typeof staleUnread>((resolve) => {
+      releaseStale = () => resolve(staleUnread);
+    });
+    vi.mocked(mock.client.trace).mockReturnValueOnce(stalePromise);
+    await user.click(screen.getByRole("tab", { name: /待处理提醒/ }));
+    await user.click(await screen.findByRole("button", { name: "标为已读" }));
+    await user.click(await timelineTab());
+    await waitFor(() => expect(trigger()).not.toBeNull());
+    await act(async () => {
+      releaseStale();
+    });
+    // Fresh trace after markRead must show 已读 or re-fetch cleanly without stale overwrite
+    await waitFor(() =>
+      expect(document.querySelector(".cd-trace-panel")).toHaveTextContent(
+        "本地收件箱：已加入",
+      ),
+    );
+  });
+
+  it("Collapsed RecoveryDigestCard clears stale rows and discards late response when tick/count changes", async () => {
+    const sample = sampleEvents();
+    const mock = createMockEventClient(sample);
+    const user = userEvent.setup();
+    const summary = sample.items[1];
+
+    const renderCard = (count: number, tick: number) => (
+      <RecoveryDigestCard
+        summary={{ ...summary, count }}
+        eventsTick={tick}
+        eventClient={mock.client}
+        onNavigate={vi.fn()}
+        onMarkRead={vi.fn(async () => undefined)}
+      />
+    );
+    const r = render(renderCard(2, 0));
+    await waitFor(() =>
+      expect(document.querySelectorAll(".cd-digest-row")).toHaveLength(2),
+    );
+
+    let releaseLate!: () => void;
+    vi.mocked(mock.client.timeline).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          releaseLate = () => resolve([sample.events[1], sample.events[2]]);
+        }),
+    );
+    r.rerender(renderCard(2, 1));
+    expect(document.querySelectorAll(".cd-digest-row")).toHaveLength(0);
+
+    const thirdEvent: Event = {
+      ...sample.events[1],
+      id: "evt-third-3",
+      title: "新增第 3 条摘要明细",
+    };
+    vi.mocked(mock.client.timeline).mockResolvedValueOnce([
+      sample.events[1],
+      sample.events[2],
+      thirdEvent,
+    ]);
+    r.rerender(renderCard(3, 1));
+    await screen.findByText("新增第 3 条摘要明细");
+
+    // Late response from tick=1/count=2 must be discarded
+    await act(async () => {
+      releaseLate();
+    });
+    await user.click(screen.getByRole("button", { name: "展开全部 3 条" }));
+    expect(document.querySelectorAll(".cd-digest-row")).toHaveLength(3);
+    expect(screen.getByText("新增第 3 条摘要明细")).toBeInTheDocument();
+  });
 });

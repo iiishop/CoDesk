@@ -164,9 +164,8 @@ export function InboxView({
   const [expandedEventIds, setExpandedEventIds] = useState<
     Record<string, boolean>
   >({});
-  const expandedEventIdsRef = useRef<Record<string, boolean>>({});
-  expandedEventIdsRef.current = expandedEventIds;
   const [techOpenIds, setTechOpenIds] = useState<Record<string, boolean>>({});
+  const [traceEpoch, setTraceEpoch] = useState(0);
   const [traceCache, setTraceCache] = useState<Record<string, Chain>>({});
   const [traceErrors, setTraceErrors] = useState<Record<string, string>>({});
   const [traceLoadingIds, setTraceLoadingIds] = useState<
@@ -279,7 +278,9 @@ export function InboxView({
   }, [loadTimelineData, eventsTick]);
 
   const invalidateTraces = useCallback(() => {
-    traceEpochRef.current += 1;
+    const nextEpoch = traceEpochRef.current + 1;
+    traceEpochRef.current = nextEpoch;
+    setTraceEpoch(nextEpoch);
     setTraceCache({});
     setTraceErrors({});
     setTraceLoadingIds({});
@@ -328,25 +329,39 @@ export function InboxView({
     [eventClient, onToast],
   );
 
-  // Invalidate all in-flight/cached traces (including collapsed rows) and refetch open ones on codesk:events
+  // Invalidate all cached/in-flight traces (including collapsed rows) on codesk:events
   useEffect(() => {
     if (eventsTick === 0) return;
     invalidateTraces();
-    const openIds = Object.keys(expandedEventIdsRef.current).filter(
-      (id) => expandedEventIdsRef.current[id],
-    );
-    for (const id of openIds) {
-      void loadTrace(id);
+  }, [eventsTick, invalidateTraces]);
+
+  // Single invariant: on timeline tab, every expanded row lacking cache/loading/error loads its trace
+  useEffect(() => {
+    if (tab !== "timeline") return;
+    for (const [id, isOpen] of Object.entries(expandedEventIds)) {
+      if (
+        isOpen &&
+        !traceCache[id] &&
+        !traceLoadingIds[id] &&
+        !traceErrors[id]
+      ) {
+        void loadTrace(id);
+      }
     }
-  }, [eventsTick, invalidateTraces, loadTrace]);
+  }, [
+    tab,
+    expandedEventIds,
+    traceEpoch,
+    traceCache,
+    traceLoadingIds,
+    traceErrors,
+    loadTrace,
+  ]);
 
   // Auto-expand and pulse-highlight targeted event from URL
   useEffect(() => {
     if (tab !== "timeline" || !focusEventId) return;
     setExpandedEventIds((prev) => ({ ...prev, [focusEventId]: true }));
-    if (!traceCache[focusEventId]) {
-      void loadTrace(focusEventId);
-    }
     setFlashingEventId(focusEventId);
     const raf = window.requestAnimationFrame(() => {
       eventRowRefs.current[focusEventId]?.scrollIntoView?.({
@@ -359,7 +374,7 @@ export function InboxView({
       window.cancelAnimationFrame(raf);
       window.clearTimeout(timer);
     };
-  }, [tab, focusEventId, timelineEvents.length, loadTrace, traceCache]);
+  }, [tab, focusEventId, timelineEvents.length]);
 
   // Auto-highlight targeted inbox item from URL
   useEffect(() => {
@@ -572,11 +587,7 @@ export function InboxView({
   );
 
   const toggleEventExpanded = (eventId: string) => {
-    const nextOpen = !expandedEventIds[eventId];
-    setExpandedEventIds((prev) => ({ ...prev, [eventId]: nextOpen }));
-    if (nextOpen && !traceCache[eventId] && !traceLoadingIds[eventId]) {
-      void loadTrace(eventId);
-    }
+    setExpandedEventIds((prev) => ({ ...prev, [eventId]: !prev[eventId] }));
   };
 
   return (
