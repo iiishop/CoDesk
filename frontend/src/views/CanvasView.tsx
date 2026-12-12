@@ -14,6 +14,11 @@ import type {
   Entity,
 } from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
 import {
+  BoardSessionController,
+  type BoardSessionSnapshot,
+  type WriteOrigin,
+} from "../canvas/boardSession";
+import {
   buildFreezeFrameElement,
   buildInternalFrameLayout,
   createInternalFrameElement,
@@ -91,13 +96,10 @@ import {
 } from "../components/Icons";
 import type { ToastMessage } from "../components/ToastStack";
 import {
-  applyAndSyncBoard,
   CANVAS_STROKE_ALGORITHM,
   classifyImageError,
   createCanvasKey,
-  sanitizeElementForApply,
   uploadImageBytes,
-  type Board,
   type CanvasClient,
   type CanvasElement,
   type Point,
@@ -305,9 +307,26 @@ export function CanvasView({
   const isMac = platformOs === "darwin";
   const modKey = isMac ? "⌘" : "Ctrl+";
 
-  const [boards, setBoards] = useState<Summary[]>([]);
-  const [board, setBoard] = useState<Board | null>(null);
-  const [loading, setLoading] = useState(true);
+  // Single authoritative session ownership controller (no direct setBoard/setBoards in CanvasView)
+  const sessionRef = useRef<BoardSessionController | null>(null);
+  if (!sessionRef.current) {
+    sessionRef.current = new BoardSessionController(canvasClient);
+  }
+  const [sessionSnap, setSessionSnap] = useState<BoardSessionSnapshot>(() =>
+    sessionRef.current!.getSnapshot(),
+  );
+  useEffect(() => {
+    const ctrl = new BoardSessionController(canvasClient);
+    sessionRef.current = ctrl;
+    setSessionSnap(ctrl.getSnapshot());
+    return ctrl.subscribe(setSessionSnap);
+  }, [canvasClient]);
+
+  const boards = sessionSnap.boards;
+  const board = sessionSnap.visible?.board ?? null;
+  const loading = sessionSnap.loading;
+  const recoveryError = sessionSnap.recoveryError;
+
   const [tool, setTool] = useState<CanvasTool>("select");
   const [spacePanning, setSpacePanning] = useState(false);
   const [camera, setCamera] = useState<Camera>({ panX: 0, panY: 0, zoom: 1 });
@@ -387,9 +406,6 @@ export function CanvasView({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const draftCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const activeBoardIdRef = useRef<string>("");
-  const boardSessionEpochRef = useRef<number>(0);
-  const boardRef = useRef<Board | null>(null);
   const imageCacheRef = useRef<CanvasImageCache | null>(null);
   if (!imageCacheRef.current) {
     imageCacheRef.current = new CanvasImageCache(64 * 1024 * 1024, () =>
@@ -461,136 +477,45 @@ export function CanvasView({
     return () => window.removeEventListener("resize", update);
   }, []);
 
-  // Load boards list & open target or default board
+  // Load boards list & open target or default board via BoardSessionController
   const paramBoardId = params.get("id") || "";
   const paramFocusId = params.get("focus") || "";
 
-  /**
-   * Centralized board-list summary merge: never downgrades a board's revision.
-   */
-  const mergeSummaryMonotonic = useCallback((summary: Summary) => {
-    setBoards((prev) =>
-      prev.map((s) =>
-        s.id === summary.id && summary.revision >= s.revision ? summary : s,
-      ),
-    );
-  }, []);
-
-  /**
-   * Centralized active-board write guard:
-   * - Requires exact (canvasId, sessionEpoch) match (prevents A->B->A stale overwrite)
-   * - Requires monotonic revision for the same active board (prevents rev15 overwriting rev16)
-   */
-  const applyBoardIfCurrent = useCallback(
-    (
-      nextBoard: Board,
-      expectedEpoch: number,
-      opts?: { resetSelection?: boolean; filterSelection?: boolean },
-    ): boolean => {
-      if (
-        activeBoardIdRef.current !== nextBoard.canvas.id ||
-        boardSessionEpochRef.current !== expectedEpoch
-      ) {
-        return false;
-      }
-      const cur = boardRef.current;
-      if (
-        cur &&
-        cur.canvas.id === nextBoard.canvas.id &&
-        nextBoard.canvas.revision < cur.canvas.revision
-      ) {
-        return false;
-      }
-      boardRef.current = nextBoard;
-      setBoard(nextBoard);
-      setPreviewElements(null);
-      mergeSummaryMonotonic(nextBoard.canvas);
-      if (opts?.resetSelection) {
-        setSelectedIds([]);
-        setEditingTextId(null);
-      } else if (opts?.filterSelection) {
-        setSelectedIds((prev) =>
-          prev.filter((id) =>
-            (nextBoard.elements ?? []).some((e) => e.id === id),
-          ),
-        );
-      }
-      return true;
-    },
-    [mergeSummaryMonotonic],
-  );
-
   const loadBoardById = useCallback(
-    async (id: string): Promise<Board | null> => {
-      const prevId = activeBoardIdRef.current;
-      const nextEpoch = ++boardSessionEpochRef.current;
-      activeBoardIdRef.current = id;
-      try {
-        const b = await canvasClient.get(id);
-        if (
-          boardSessionEpochRef.current !== nextEpoch ||
-          activeBoardIdRef.current !== id
-        ) {
-          return null;
-        }
-        boardRef.current = b;
-        setBoard(b);
+    async (id: string) => {
+      const ctrl = sessionRef.current;
+      if (!ctrl) return null;
+      const res = await ctrl.switchBoard(id);
+      if (res.status === "opened") {
         setPreviewElements(null);
         setSelectedIds([]);
         setEditingTextId(null);
-        mergeSummaryMonotonic(b.canvas);
-        return b;
-      } catch (err) {
-        if (boardSessionEpochRef.current === nextEpoch) {
-          // Restore previous active board ownership if switch Get failed
-          activeBoardIdRef.current = prevId;
-          onToast({
-            title: "切换画布失败",
-            detail: err instanceof Error ? err.message : String(err),
-            tone: "error",
-          });
-        }
-        return null;
+        return res.board;
       }
+      if (res.status === "failed") {
+        onToast({
+          title: "切换画布失败",
+          detail: res.message,
+          tone: "error",
+        });
+      }
+      // `superseded` silently dropped without touching active board or showing misleading toast
+      return null;
     },
-    [canvasClient, mergeSummaryMonotonic, onToast],
+    [onToast],
   );
 
   useEffect(() => {
+    const ctrl = sessionRef.current;
+    if (!ctrl) return;
     let active = true;
-    const epoch = ++boardSessionEpochRef.current;
-    setLoading(true);
-    (async () => {
-      try {
-        let list = await canvasClient.list();
-        if (list.length === 0) {
-          const newId = createCanvasKey("board");
-          await canvasClient.apply({
-            opId: createCanvasKey("op"),
-            canvasId: newId,
-            baseRevision: 0,
-            action: "create",
-            title: "默认画布",
-          });
-          list = await canvasClient.list();
-        }
-        if (!active || epoch !== boardSessionEpochRef.current) return;
-        setBoards(list);
-        const targetId =
-          paramBoardId && list.some((b) => b.id === paramBoardId)
-            ? paramBoardId
-            : list[0].id;
-        activeBoardIdRef.current = targetId;
-        const loaded = await canvasClient.get(targetId);
-        if (
-          !active ||
-          epoch !== boardSessionEpochRef.current ||
-          activeBoardIdRef.current !== targetId
-        ) {
-          return;
-        }
-        boardRef.current = loaded;
-        setBoard(loaded);
+    ctrl
+      .initialize(paramBoardId)
+      .then((loaded) => {
+        if (!active || !loaded) return;
+        setPreviewElements(null);
+        setSelectedIds([]);
+        setEditingTextId(null);
         if (paramFocusId) {
           const focusEl = (loaded.elements ?? []).find(
             (e) => e.id === paramFocusId,
@@ -604,7 +529,8 @@ export function CanvasView({
             });
           }
         }
-      } catch (err) {
+      })
+      .catch((err) => {
         if (active) {
           onToast({
             title: "加载画布失败",
@@ -612,10 +538,7 @@ export function CanvasView({
             tone: "error",
           });
         }
-      } finally {
-        if (active) setLoading(false);
-      }
-    })();
+      });
     return () => {
       active = false;
     };
@@ -655,78 +578,75 @@ export function CanvasView({
     };
   }, [tool, workspaceClient, insertReloadTick]);
 
+  /**
+   * Commits an edit anchored strictly to a pre-captured immutable `WriteOrigin`.
+   * Never reads mutable board refs to decide target canvas or revision.
+   */
   const commitEdit = useCallback(
     async (
+      origin: WriteOrigin | null,
       put: CanvasElement[],
       remove: string[] = [],
       action: "edit" | "refresh" | "freeze" = "edit",
-    ): Promise<"applied" | "replayed" | "conflict" | "error"> => {
-      const curBoard = boardRef.current ?? board;
-      if (!curBoard) return "error";
-      const targetCanvasId = curBoard.canvas.id;
-      const targetEpoch = boardSessionEpochRef.current;
-      try {
-        const result = await applyAndSyncBoard(canvasClient, {
-          opId: createCanvasKey("op"),
-          canvasId: targetCanvasId,
-          baseRevision: curBoard.canvas.revision,
-          action,
-          put: put.map(sanitizeElementForApply),
-          ...(remove.length > 0 ? { remove } : {}),
-        });
-        mergeSummaryMonotonic(result.board.canvas);
-        // Guard against A->B->A stale epochs AND older revisions downgrading newer board state
-        applyBoardIfCurrent(result.board, targetEpoch);
-        if (
-          result.status === "conflict" &&
-          activeBoardIdRef.current === targetCanvasId &&
-          boardSessionEpochRef.current === targetEpoch
-        ) {
+    ): Promise<"applied" | "replayed" | "conflict" | "cancelled" | "error"> => {
+      const ctrl = sessionRef.current;
+      if (!ctrl || !origin) return "cancelled";
+      const res = await ctrl.commitEdit(origin, put, remove, action);
+      if (res.status === "cancelled") {
+        return "cancelled";
+      }
+      if (ctrl.isCurrentSession(origin)) {
+        setPreviewElements(null);
+      }
+      if (res.status === "conflict") {
+        if (ctrl.isCurrentSession(origin)) {
           onToast({
             title: "画布内容已变更，未能提交此次修改",
             detail: "已同步最新状态，请重试。",
             tone: "warn",
           });
         }
-        return result.status;
-      } catch (err) {
-        if (
-          activeBoardIdRef.current === targetCanvasId &&
-          boardSessionEpochRef.current === targetEpoch
-        ) {
-          setPreviewElements(null);
-        }
+        return "conflict";
+      }
+      if (res.status === "error") {
         onToast({
           title: "保存画布操作失败",
-          detail: err instanceof Error ? err.message : String(err),
+          detail: res.message,
           tone: "error",
         });
         return "error";
       }
+      return res.status;
     },
-    [board, canvasClient, onToast, mergeSummaryMonotonic, applyBoardIfCurrent],
+    [onToast],
   );
 
   const handleUndoRedo = useCallback(
     async (action: "undo" | "redo") => {
-      const curBoard = boardRef.current ?? board;
-      if (!curBoard) return;
+      const ctrl = sessionRef.current;
+      const origin = ctrl?.captureOrigin() ?? null;
+      const curBoard = ctrl?.getSnapshot().visible?.board ?? null;
+      if (!ctrl || !origin || !curBoard) return;
       if (action === "undo" && !curBoard.canUndo) return;
       if (action === "redo" && !curBoard.canRedo) return;
-      const targetCanvasId = curBoard.canvas.id;
-      const targetEpoch = boardSessionEpochRef.current;
-      try {
-        const result = await applyAndSyncBoard(canvasClient, {
-          opId: createCanvasKey("op"),
-          canvasId: targetCanvasId,
-          baseRevision: curBoard.canvas.revision,
-          action,
+      const res = await ctrl.undoRedo(origin, action);
+      if (res.status === "cancelled") return;
+      if (res.status === "error") {
+        onToast({
+          title: action === "undo" ? "撤销失败" : "重做失败",
+          detail: res.message,
+          tone: "error",
         });
-        mergeSummaryMonotonic(result.board.canvas);
-        const applied = applyBoardIfCurrent(result.board, targetEpoch, {
-          filterSelection: true,
-        });
-        if (applied && result.status === "conflict") {
+        return;
+      }
+      if (ctrl.isCurrentSession(origin)) {
+        setPreviewElements(null);
+        setSelectedIds((prev) =>
+          prev.filter((id) =>
+            (res.board.elements ?? []).some((e) => e.id === id),
+          ),
+        );
+        if (res.status === "conflict") {
           onToast({
             title:
               action === "undo"
@@ -735,137 +655,93 @@ export function CanvasView({
             tone: "warn",
           });
         }
-      } catch (err) {
-        onToast({
-          title: action === "undo" ? "撤销失败" : "重做失败",
-          detail: err instanceof Error ? err.message : String(err),
-          tone: "error",
-        });
       }
     },
-    [board, canvasClient, onToast, mergeSummaryMonotonic, applyBoardIfCurrent],
+    [onToast],
   );
 
-  // Canvas management actions
+  // Canvas management actions (all routed through BoardSessionController)
   const handleCreateBoard = async () => {
-    const newId = createCanvasKey("board");
-    const title = `未命名画布 ${boards.length + 1}`;
-    const startEpoch = boardSessionEpochRef.current;
-    try {
-      // Do NOT mutate activeBoardIdRef before create succeeds; failure must preserve current board!
-      await canvasClient.apply({
-        opId: createCanvasKey("op"),
-        canvasId: newId,
-        baseRevision: 0,
-        action: "create",
-        title,
-      });
-      const list = await canvasClient.list();
-      setBoards(list);
-      if (boardSessionEpochRef.current !== startEpoch) {
-        return;
-      }
-      const nextEpoch = ++boardSessionEpochRef.current;
-      activeBoardIdRef.current = newId;
-      const created = await canvasClient.get(newId);
-      if (
-        boardSessionEpochRef.current !== nextEpoch ||
-        activeBoardIdRef.current !== newId
-      ) {
-        return;
-      }
-      boardRef.current = created;
-      setBoard(created);
+    const ctrl = sessionRef.current;
+    if (!ctrl) return;
+    const res = await ctrl.createBoard();
+    if (res.status === "opened") {
       setPreviewElements(null);
       setSelectedIds([]);
       setEditingTextId(null);
       setBoardMenuOpen(false);
-    } catch (err) {
+    } else if (res.status === "created_open_failed") {
+      onToast({
+        title: `已新建画布「${res.title}」，但暂时未能打开，可从左上角画布列表重试打开`,
+        detail: res.message,
+        tone: "warn",
+      });
+    } else if (res.status === "create_failed") {
       onToast({
         title: "新建画布失败",
-        detail: err instanceof Error ? err.message : String(err),
+        detail: res.message,
         tone: "error",
       });
     }
   };
 
   const handleRenameBoard = async (summary: Summary, nextTitle: string) => {
-    const trimmed = nextTitle.trim();
-    if (!trimmed || trimmed === summary.title) {
-      setRenamingBoardId(null);
-      return;
-    }
-    const targetEpoch = boardSessionEpochRef.current;
-    try {
-      const latest = await canvasClient.get(summary.id);
-      const result = await applyAndSyncBoard(canvasClient, {
-        opId: createCanvasKey("op"),
-        canvasId: summary.id,
-        baseRevision: latest.canvas.revision,
-        action: "rename",
-        title: trimmed,
+    const ctrl = sessionRef.current;
+    if (!ctrl) return;
+    const res = await ctrl.renameBoard(summary, nextTitle);
+    setRenamingBoardId(null);
+    if (res.status === "conflict") {
+      onToast({
+        title: "重命名冲突，已同步最新画布名称",
+        tone: "warn",
       });
-      const list = await canvasClient.list();
-      setBoards(list);
-      applyBoardIfCurrent(result.board, targetEpoch);
-      if (result.status === "conflict") {
-        onToast({
-          title: "重命名冲突，已同步最新画布名称",
-          tone: "warn",
-        });
-      }
-      setRenamingBoardId(null);
-    } catch (err) {
+    } else if (res.status === "error") {
       onToast({
         title: "重命名画布失败",
-        detail: err instanceof Error ? err.message : String(err),
+        detail: res.message,
         tone: "error",
       });
     }
   };
 
   const handleConfirmDeleteBoard = async () => {
-    if (!deleteTarget) return;
+    const ctrl = sessionRef.current;
+    if (!deleteTarget || !ctrl) return;
     const target = deleteTarget;
     setDeleteTarget(null);
-    try {
-      const latest = await canvasClient.get(target.id);
-      await canvasClient.apply({
-        opId: createCanvasKey("op"),
-        canvasId: target.id,
-        baseRevision: latest.canvas.revision,
-        action: "delete",
-      });
-      let list = await canvasClient.list();
-      if (list.length === 0) {
-        const fallbackId = createCanvasKey("board");
-        await canvasClient.apply({
-          opId: createCanvasKey("op"),
-          canvasId: fallbackId,
-          baseRevision: 0,
-          action: "create",
-          title: "默认画布",
-        });
-        list = await canvasClient.list();
-      }
-      setBoards(list);
-      if (activeBoardIdRef.current === target.id) {
-        await loadBoardById(list[0].id);
+    const res = await ctrl.deleteBoard(target);
+    if (res.status === "deleted") {
+      if (res.fallbackBoard) {
+        setPreviewElements(null);
+        setSelectedIds([]);
+        setEditingTextId(null);
       }
       setBoardMenuOpen(false);
-    } catch (err) {
+    } else if (res.status === "deleted_fallback_failed") {
+      setPreviewElements(null);
+      setSelectedIds([]);
+      setEditingTextId(null);
+      setBoardMenuOpen(false);
+      onToast({
+        title: "已删除画布，但暂时未能打开替代画布",
+        detail: res.message,
+        tone: "warn",
+      });
+    } else {
       onToast({
         title: "删除画布失败",
-        detail: err instanceof Error ? err.message : String(err),
+        detail: res.message,
         tone: "error",
       });
     }
   };
 
-  // Image import (file picker, drag-drop, manual paste)
+  // Image import (file picker, drag-drop, manual paste) — freezes origin BEFORE any await!
   const importImageFile = useCallback(
     async (file: File, replaceElementId?: string | null) => {
-      if (!board) return;
+      const ctrl = sessionRef.current;
+      const origin = ctrl?.captureOrigin() ?? null;
+      if (!ctrl || !origin) return;
       const lowerName = file.name.toLowerCase();
       const mimeOk =
         file.type === "image/png" ||
@@ -887,22 +763,15 @@ export function CanvasView({
       }
 
       try {
-        const targetCanvasId = board.canvas.id;
-        const targetEpoch = boardSessionEpochRef.current;
         const buf = await file.arrayBuffer();
         const bytes = new Uint8Array(buf);
         const asset = await uploadImageBytes(canvasClient, bytes);
-        if (
-          activeBoardIdRef.current !== targetCanvasId ||
-          boardSessionEpochRef.current !== targetEpoch
-        ) {
-          return;
-        }
+        if (!ctrl.isCurrentSession(origin)) return;
 
         if (replaceElementId) {
           const existing = elements.find((e) => e.id === replaceElementId);
           if (existing) {
-            await commitEdit([
+            await commitEdit(origin, [
               {
                 ...existing,
                 hash: asset.hash,
@@ -936,15 +805,15 @@ export function CanvasView({
           ports: defaultFourPorts(),
           hash: asset.hash,
         };
-        const status = await commitEdit([imgEl]);
+        const status = await commitEdit(origin, [imgEl]);
         if (
           (status === "applied" || status === "replayed") &&
-          activeBoardIdRef.current === targetCanvasId &&
-          boardSessionEpochRef.current === targetEpoch
+          ctrl.isCurrentSession(origin)
         ) {
           setSelectedIds([imgEl.id]);
         }
       } catch (err) {
+        if (!ctrl.isCurrentSession(origin)) return;
         const info = classifyImageError(err);
         onToast({
           ...info,
@@ -955,7 +824,7 @@ export function CanvasView({
         });
       }
     },
-    [board, camera, canvasClient, commitEdit, elements, maxZ, onToast, stageSize],
+    [camera, canvasClient, commitEdit, elements, maxZ, onToast, stageSize],
   );
 
   // Manual paste listener (strictly only when canvas stage has focus and not editing text)
@@ -1047,9 +916,10 @@ export function CanvasView({
       }
       if ((e.key === "Delete" || e.key === "Backspace") && selectedIds.length > 0) {
         e.preventDefault();
+        const origin = sessionRef.current?.captureOrigin() ?? null;
         const patch = buildRemoveElementsPatch(elements, selectedIds);
         setSelectedIds([]);
-        void commitEdit(patch.put, patch.remove);
+        void commitEdit(origin, patch.put, patch.remove);
         return;
       }
       if (!mod && !e.altKey) {
@@ -1165,6 +1035,8 @@ export function CanvasView({
 
   // Add stencil shape or note to viewport center
   const handleAddStencil = async (def: StencilDef) => {
+    const origin = sessionRef.current?.captureOrigin() ?? null;
+    if (!origin) return;
     const center = screenToWorld(camera, {
       x: stageSize.w / 2,
       y: stageSize.h / 2,
@@ -1185,16 +1057,23 @@ export function CanvasView({
       ...(def.kind === "shape" ? { stencilId: def.stencilId, version: 1 } : {}),
       ports: defaultFourPorts(),
     };
-    await commitEdit([el]);
-    setSelectedIds([el.id]);
-    setTool("select");
+    const status = await commitEdit(origin, [el]);
+    if (
+      (status === "applied" || status === "replayed") &&
+      sessionRef.current?.isCurrentSession(origin)
+    ) {
+      setSelectedIds([el.id]);
+      setTool("select");
+    }
   };
 
-  // Insert internal workspace page directly from canvas toolbar
+  // Insert internal workspace page directly from canvas toolbar (origin anchored BEFORE async capture/upload!)
   const handleInsertInternalPayload = async (
     payload: InternalCapturePayload,
   ) => {
-    if (!board) return;
+    const ctrl = sessionRef.current;
+    const origin = ctrl?.captureOrigin() ?? null;
+    if (!ctrl || !origin) return;
     try {
       const center = screenToWorld(camera, {
         x: stageSize.w / 2,
@@ -1208,10 +1087,17 @@ export function CanvasView({
         maxZ + 1,
         1,
       );
-      await commitEdit([frameEl]);
-      setSelectedIds([frameEl.id]);
-      setTool("select");
+      if (!ctrl.isCurrentSession(origin)) return;
+      const status = await commitEdit(origin, [frameEl]);
+      if (
+        (status === "applied" || status === "replayed") &&
+        ctrl.isCurrentSession(origin)
+      ) {
+        setSelectedIds([frameEl.id]);
+        setTool("select");
+      }
     } catch (err) {
+      if (!ctrl.isCurrentSession(origin)) return;
       onToast({
         title: "放入工作台内容失败",
         detail: err instanceof Error ? err.message : String(err),
@@ -1220,9 +1106,11 @@ export function CanvasView({
     }
   };
 
-  // Refresh live projection frame from workspace source
+  // Refresh live projection frame from workspace source (origin anchored BEFORE async fetches!)
   const handleRefreshFrame = async (el: CanvasElement) => {
-    if (!el.frame || el.frame.mode !== "projection") return;
+    const ctrl = sessionRef.current;
+    const origin = ctrl?.captureOrigin() ?? null;
+    if (!ctrl || !origin || !el.frame || el.frame.mode !== "projection") return;
     try {
       const src = el.frame.source;
       let payload: InternalCapturePayload | null = null;
@@ -1256,6 +1144,7 @@ export function CanvasView({
         payload = { kind: "work_item", workItem: item };
       }
 
+      if (!ctrl.isCurrentSession(origin)) return;
       if (!payload) {
         onToast({
           title: "未能刷新此页面帧",
@@ -1277,11 +1166,15 @@ export function CanvasView({
           hits: layout.hits,
         },
       };
-      const status = await commitEdit([refreshed], [], "refresh");
-      if (status === "applied" || status === "replayed") {
+      const status = await commitEdit(origin, [refreshed], [], "refresh");
+      if (
+        (status === "applied" || status === "replayed") &&
+        ctrl.isCurrentSession(origin)
+      ) {
         onToast({ title: "已刷新页面投影", tone: "ok" });
       }
     } catch (err) {
+      if (!ctrl.isCurrentSession(origin)) return;
       onToast({
         title: "未能刷新此页面帧",
         detail:
@@ -1293,15 +1186,23 @@ export function CanvasView({
     }
   };
 
-  // Freeze projection frame into immutable snapshot
+  // Freeze projection frame into immutable snapshot (origin anchored BEFORE async PNG upload!)
   const handleFreezeFrame = async (el: CanvasElement) => {
+    const ctrl = sessionRef.current;
+    const origin = ctrl?.captureOrigin() ?? null;
+    if (!ctrl || !origin) return;
     try {
       const frozen = await buildFreezeFrameElement(canvasClient, el, 1);
-      const status = await commitEdit([frozen], [], "freeze");
-      if (status === "applied" || status === "replayed") {
+      if (!ctrl.isCurrentSession(origin)) return;
+      const status = await commitEdit(origin, [frozen], [], "freeze");
+      if (
+        (status === "applied" || status === "replayed") &&
+        ctrl.isCurrentSession(origin)
+      ) {
         onToast({ title: "已定格为静态快照", tone: "ok" });
       }
     } catch (err) {
+      if (!ctrl.isCurrentSession(origin)) return;
       onToast({
         title: "定格快照失败",
         detail: err instanceof Error ? err.message : String(err),
@@ -1325,15 +1226,27 @@ export function CanvasView({
     }
   };
 
-  // Double-click fade-out erase on highlighter stroke (KitesMotion #26)
+  // Double-click fade-out erase on highlighter stroke (KitesMotion #26 — origin anchored BEFORE animation!)
   const triggerFadeEraseStroke = useCallback(
     (strokeId: string) => {
+      const ctrl = sessionRef.current;
+      const origin = ctrl?.captureOrigin() ?? null;
+      if (!ctrl || !origin) return;
       const reduced =
         typeof window !== "undefined" &&
         window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
       const duration = reduced ? 120 : 160;
       const start = performance.now();
       const step = (now: number) => {
+        if (!ctrl.isCurrentSession(origin)) {
+          setFadingStrokeOpacities((prev) => {
+            if (!prev.has(strokeId)) return prev;
+            const next = new Map(prev);
+            next.delete(strokeId);
+            return next;
+          });
+          return;
+        }
         const t = Math.min(1, (now - start) / duration);
         setFadingStrokeOpacities((prev) => {
           const next = new Map(prev);
@@ -1348,7 +1261,7 @@ export function CanvasView({
             next.delete(strokeId);
             return next;
           });
-          void commitEdit([], [strokeId]);
+          void commitEdit(origin, [], [strokeId]);
         }
       };
       requestAnimationFrame(step);
@@ -1484,6 +1397,8 @@ export function CanvasView({
     }
 
     if (tool === "text") {
+      const origin = sessionRef.current?.captureOrigin() ?? null;
+      if (!origin) return;
       const noteEl: CanvasElement = {
         id: createCanvasKey("text"),
         kind: "text",
@@ -1492,11 +1407,16 @@ export function CanvasView({
         label: "文字标注",
         ports: defaultFourPorts(),
       };
-      void commitEdit([noteEl]).then(() => {
-        setSelectedIds([noteEl.id]);
-        setEditingTextId(noteEl.id);
-        setEditingTextValue(noteEl.label || "");
-        setTool("select");
+      void commitEdit(origin, [noteEl]).then((status) => {
+        if (
+          (status === "applied" || status === "replayed") &&
+          sessionRef.current?.isCurrentSession(origin)
+        ) {
+          setSelectedIds([noteEl.id]);
+          setEditingTextId(noteEl.id);
+          setEditingTextValue(noteEl.label || "");
+          setTool("select");
+        }
       });
       return;
     }
@@ -1711,13 +1631,14 @@ export function CanvasView({
     if (d.mode === "none") return;
     dragRef.current.mode = "none";
 
+    const origin = sessionRef.current?.captureOrigin() ?? null;
     const screenPt = getStageLocalPoint(e);
     const worldPt = screenToWorld(camera, screenPt);
 
     if (d.mode === "stroke" && draftStroke) {
       const finished = draftStroke;
       setDraftStroke(null);
-      if (finished.points.length >= 1) {
+      if (finished.points.length >= 1 && origin) {
         const bound = bindStrokeToFrameOrWorld(elements, finished.points);
         const strokeEl: CanvasElement = {
           id: createCanvasKey(finished.kind === "highlighter" ? "hl" : "pen"),
@@ -1732,7 +1653,7 @@ export function CanvasView({
             points: bound.points,
           },
         };
-        await commitEdit([strokeEl]);
+        await commitEdit(origin, [strokeEl]);
       }
       return;
     }
@@ -1740,8 +1661,8 @@ export function CanvasView({
     if (d.mode === "erase") {
       const toRemove = Array.from(erasingStrokeIds);
       setErasingStrokeIds(new Set());
-      if (toRemove.length > 0) {
-        await commitEdit([], toRemove);
+      if (toRemove.length > 0 && origin) {
+        await commitEdit(origin, [], toRemove);
       }
       return;
     }
@@ -1753,7 +1674,7 @@ export function CanvasView({
         finished.toWorld.x - finished.from.x,
         finished.toWorld.y - finished.from.y,
       );
-      if (dist > 6) {
+      if (dist > 6 && origin) {
         const toEnd = finished.snapTo
           ? {
               nodeId: finished.snapTo.nodeId,
@@ -1778,13 +1699,18 @@ export function CanvasView({
             bends: [],
           },
         };
-        await commitEdit([edgeEl]);
-        setSelectedIds([edgeEl.id]);
+        const status = await commitEdit(origin, [edgeEl]);
+        if (
+          (status === "applied" || status === "replayed") &&
+          sessionRef.current?.isCurrentSession(origin)
+        ) {
+          setSelectedIds([edgeEl.id]);
+        }
       }
       return;
     }
 
-    if (d.mode === "move" && board) {
+    if (d.mode === "move" && board && origin) {
       const dx = worldPt.x - d.startWorld.x;
       const dy = worldPt.y - d.startWorld.y;
       const dropLane = activeDropLaneId;
@@ -1810,20 +1736,25 @@ export function CanvasView({
         reparentMap,
       );
       if (patch.length > 0) {
-        await commitEdit(patch);
+        await commitEdit(origin, patch);
       } else {
         setPreviewElements(null);
       }
       return;
     }
 
-    if ((d.mode === "resize" || d.mode === "bend") && previewElements && board) {
+    if (
+      (d.mode === "resize" || d.mode === "bend") &&
+      previewElements &&
+      board &&
+      origin
+    ) {
       const baseMap = new Map((board.elements ?? []).map((el) => [el.id, el]));
       const changed = previewElements.filter(
         (el) => JSON.stringify(el) !== JSON.stringify(baseMap.get(el.id)),
       );
       if (changed.length > 0) {
-        await commitEdit(changed);
+        await commitEdit(origin, changed);
       } else {
         setPreviewElements(null);
       }
@@ -2392,9 +2323,10 @@ export function CanvasView({
                     type="button"
                     className="cd-canvas-menu-item cd-canvas-menu-item--danger"
                     onClick={() => {
+                      const origin = sessionRef.current?.captureOrigin() ?? null;
                       const patch = buildRemoveElementsPatch(elements, [el.id]);
                       setFrameMenuId(null);
-                      void commitEdit(patch.put, patch.remove);
+                      void commitEdit(origin, patch.put, patch.remove);
                     }}
                   >
                     删除
@@ -2437,8 +2369,9 @@ export function CanvasView({
                     type="button"
                     className="cd-btn cd-btn--sm cd-btn--ghost"
                     onClick={() => {
+                      const origin = sessionRef.current?.captureOrigin() ?? null;
                       const patch = buildRemoveElementsPatch(elements, [el.id]);
-                      void commitEdit(patch.put, patch.remove);
+                      void commitEdit(origin, patch.put, patch.remove);
                     }}
                   >
                     移除此框
@@ -2477,8 +2410,9 @@ export function CanvasView({
                   aria-label="删除图片"
                   title="删除"
                   onClick={() => {
+                    const origin = sessionRef.current?.captureOrigin() ?? null;
                     const patch = buildRemoveElementsPatch(elements, [el.id]);
-                    void commitEdit(patch.put, patch.remove);
+                    void commitEdit(origin, patch.put, patch.remove);
                   }}
                 >
                   <CloseIcon size={12} />
@@ -2514,7 +2448,8 @@ export function CanvasView({
               const trimmed = editingTextValue.trim();
               setEditingTextId(null);
               if (trimmed && trimmed !== editingElement.label) {
-                void commitEdit([{ ...editingElement, label: trimmed }]);
+                const origin = sessionRef.current?.captureOrigin() ?? null;
+                void commitEdit(origin, [{ ...editingElement, label: trimmed }]);
               }
             }}
             onKeyDown={(e) => {
@@ -2529,8 +2464,43 @@ export function CanvasView({
         )}
       </div>
 
+      {/* Layer 10: Recoverable Error Card (e.g. after deleting visible board when fallback Get fails) */}
+      {recoveryError && !board && (
+        <div className="cd-canvas-empty-wrap">
+          <section
+            data-canvas-ui="true"
+            className="cd-canvas-empty-card"
+            role="alert"
+            aria-label="画布恢复提示"
+          >
+            <h2 className="cd-canvas-empty-title">暂时未能打开画布</h2>
+            <p className="cd-canvas-empty-desc">
+              {recoveryError.message || "读取画布内容失败，可重试打开或新建画布。"}
+            </p>
+            <div className="cd-canvas-empty-actions">
+              {recoveryError.fallbackId && (
+                <button
+                  type="button"
+                  className="cd-btn cd-btn--primary"
+                  onClick={() => void loadBoardById(recoveryError.fallbackId)}
+                >
+                  重试打开
+                </button>
+              )}
+              <button
+                type="button"
+                className="cd-btn"
+                onClick={() => void handleCreateBoard()}
+              >
+                新建画布
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
+
       {/* Layer 10: Empty Canvas Center Guide Card */}
-      {isEmpty && (
+      {isEmpty && board && (
         <div className="cd-canvas-empty-wrap">
           <section
             data-canvas-ui="true"
@@ -2891,7 +2861,9 @@ export function CanvasView({
                       borderColor: tok.stroke,
                     }}
                     onClick={() =>
-                      void commitEdit([{ ...singleSelected, token: tok.id }])
+                      void commitEdit(sessionRef.current?.captureOrigin() ?? null, [
+                        { ...singleSelected, token: tok.id },
+                      ])
                     }
                   />
                 ))}
@@ -2902,7 +2874,9 @@ export function CanvasView({
                   aria-label="置于顶层"
                   title="置于顶层"
                   onClick={() =>
-                    void commitEdit([{ ...singleSelected, z: maxZ + 1 }])
+                    void commitEdit(sessionRef.current?.captureOrigin() ?? null, [
+                      { ...singleSelected, z: maxZ + 1 },
+                    ])
                   }
                 >
                   <BringForwardIcon size={14} />
@@ -2913,11 +2887,12 @@ export function CanvasView({
                   aria-label="删除选中项"
                   title="删除"
                   onClick={() => {
+                    const origin = sessionRef.current?.captureOrigin() ?? null;
                     const patch = buildRemoveElementsPatch(elements, [
                       singleSelected.id,
                     ]);
                     setSelectedIds([]);
-                    void commitEdit(patch.put, patch.remove);
+                    void commitEdit(origin, patch.put, patch.remove);
                   }}
                 >
                   <CloseIcon size={12} />
@@ -2940,12 +2915,15 @@ export function CanvasView({
                       className={`cd-btn cd-btn--sm ${cfg.arrow === a ? "cd-btn--primary" : "cd-btn--ghost"}`}
                       aria-pressed={cfg.arrow === a}
                       onClick={() =>
-                        void commitEdit([
-                          {
-                            ...singleSelected,
-                            token: encodeEdgeToken({ ...cfg, arrow: a }),
-                          },
-                        ])
+                        void commitEdit(
+                          sessionRef.current?.captureOrigin() ?? null,
+                          [
+                            {
+                              ...singleSelected,
+                              token: encodeEdgeToken({ ...cfg, arrow: a }),
+                            },
+                          ],
+                        )
                       }
                     >
                       {label}
@@ -2956,12 +2934,15 @@ export function CanvasView({
                   type="button"
                   className="cd-btn cd-btn--sm cd-btn--ghost"
                   onClick={() =>
-                    void commitEdit([
-                      {
-                        ...singleSelected,
-                        edge: { ...singleSelected.edge!, bends: [] },
-                      },
-                    ])
+                    void commitEdit(
+                      sessionRef.current?.captureOrigin() ?? null,
+                      [
+                        {
+                          ...singleSelected,
+                          edge: { ...singleSelected.edge!, bends: [] },
+                        },
+                      ],
+                    )
                   }
                 >
                   重置折点
@@ -2971,8 +2952,9 @@ export function CanvasView({
                   className="cd-canvas-round-btn"
                   aria-label="删除连线"
                   onClick={() => {
+                    const origin = sessionRef.current?.captureOrigin() ?? null;
                     setSelectedIds([]);
-                    void commitEdit([], [singleSelected.id]);
+                    void commitEdit(origin, [], [singleSelected.id]);
                   }}
                 >
                   <CloseIcon size={12} />

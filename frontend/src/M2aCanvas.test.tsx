@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import jpeg from "jpeg-js";
 import { describe, expect, it, vi } from "vitest";
 import {
   buildFreezeFrameElement,
@@ -1362,5 +1363,235 @@ describe("CoDesk M2a UI flows: 4 internal captures, #26 highlighter, office shap
     } finally {
       vi.stubGlobal("Image", OrigImage);
     }
+  });
+
+  it("enforces Orion stop-loss contracts: freeze/refresh cancel on switch, create-open-failed keeps B editable, delete-fallback-failed enters recovery, overlapping switch silent drop, and real JPEG entropy decode", async () => {
+    const user = userEvent.setup();
+
+    // (1) Real JPEG entropy decode parity (128x128 valid vs SOS+1byte+EOI vs truncated MCU)
+    const { client: cvJpeg } = createMockCanvasClient();
+    const rgba128 = new Uint8Array(128 * 128 * 4);
+    for (let i = 0; i < rgba128.length; i += 4) {
+      rgba128[i] = 60;
+      rgba128[i + 1] = 110;
+      rgba128[i + 2] = 220;
+      rgba128[i + 3] = 255;
+    }
+    const validJpeg = new Uint8Array(
+      jpeg.encode({ data: rgba128, width: 128, height: 128 }, 80).data,
+    );
+    const okJpegAsset = await uploadImageBytes(cvJpeg, validJpeg);
+    expect(okJpegAsset.mime).toBe("image/jpeg");
+    expect(okJpegAsset.w).toBe(128);
+    expect(okJpegAsset.h).toBe(128);
+    expect(okJpegAsset.hash).toMatch(/^[0-9a-f]{64}$/);
+
+    // Locate SOS (FF DA) marker in valid 128x128 JPEG and build:
+    // (a) header + SOS + 1 byte + EOI (FF D9)
+    // (b) truncated mid-scan MCU + EOI
+    let sosOffset = -1;
+    for (let i = 2; i < validJpeg.length - 4; i += 1) {
+      if (validJpeg[i] === 0xff && validJpeg[i + 1] === 0xda) {
+        const segLen = (validJpeg[i + 2] << 8) | validJpeg[i + 3];
+        sosOffset = i + 2 + segLen;
+        break;
+      }
+    }
+    expect(sosOffset).toBeGreaterThan(20);
+    const sosPlusOneEoi = new Uint8Array(sosOffset + 3);
+    sosPlusOneEoi.set(validJpeg.subarray(0, sosOffset), 0);
+    sosPlusOneEoi[sosOffset] = 0x00;
+    sosPlusOneEoi[sosOffset + 1] = 0xff;
+    sosPlusOneEoi[sosOffset + 2] = 0xd9;
+    await expect(uploadImageBytes(cvJpeg, sosPlusOneEoi)).rejects.toThrow(
+      /PNG or JPEG/,
+    );
+
+    const truncatedMcu = new Uint8Array(
+      sosOffset + Math.floor((validJpeg.length - sosOffset) / 3) + 2,
+    );
+    truncatedMcu.set(
+      validJpeg.subarray(0, truncatedMcu.length - 2),
+      0,
+    );
+    truncatedMcu[truncatedMcu.length - 2] = 0xff;
+    truncatedMcu[truncatedMcu.length - 1] = 0xd9;
+    await expect(uploadImageBytes(cvJpeg, truncatedMcu)).rejects.toThrow(
+      /PNG or JPEG/,
+    );
+
+    // (2) A freeze upload hangs -> switch to B -> release upload -> ZERO Apply on B or A & zero success toast
+    const doc = {
+      ref: { kind: "document", id: "doc_freeze", revision: 1 },
+      title: "定格测试文档",
+      markdown: "正文内容用于测试切板中止定格提交。",
+      recordedAt: "2026-12-12T00:00:00Z",
+    };
+    const ws = createMockWorkspaceClient({ documents: [doc] });
+    const cv = createMockCanvasClient({ documents: ws.documents });
+    await cv.client.apply({
+      opId: "op_init_a",
+      canvasId: "board_a",
+      baseRevision: 0,
+      action: "create",
+      title: "画布 A",
+    });
+    const frameA = await createInternalFrameElement(
+      cv.client,
+      { kind: "document", document: doc },
+      "projection",
+      { x: 60, y: 80 },
+      1,
+    );
+    await cv.client.apply({
+      opId: "op_init_a_frame",
+      canvasId: "board_a",
+      baseRevision: 1,
+      action: "edit",
+      put: [sanitizeElementForApply(frameA)],
+    });
+    await cv.client.apply({
+      opId: "op_init_b",
+      canvasId: "board_b",
+      baseRevision: 0,
+      action: "create",
+      title: "画布 B",
+    });
+
+    const onToast = vi.fn();
+    let releaseFreezeUpload!: () => void;
+    const origUpload = vi.mocked(cv.client.upload).getMockImplementation()!;
+    vi.mocked(cv.client.upload).mockImplementationOnce(async (...args) => {
+      await new Promise<void>((r) => {
+        releaseFreezeUpload = r;
+      });
+      return origUpload(...args);
+    });
+
+    const { unmount } = render(
+      <CanvasView
+        canvasClient={cv.client}
+        workspaceClient={ws.client}
+        params={new URLSearchParams({ id: "board_a" })}
+        platformOs="darwin"
+        onNavigate={vi.fn()}
+        onToast={onToast}
+      />,
+    );
+    await screen.findByText("定格测试文档");
+    const applyCallsBeforeFreeze = vi.mocked(cv.client.apply).mock.calls.length;
+
+    // Click Freeze on board A (upload hangs), then switch to board B
+    await user.click(screen.getByRole("button", { name: "定格为快照" }));
+    await user.click(screen.getByRole("button", { name: "切换画布" }));
+    await user.click(screen.getByText("画布 B"));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "切换画布" })).toHaveTextContent(
+        "画布 B",
+      );
+    });
+
+    // Release board A's freeze upload -> MUST cancel before Apply, ZERO cross-board writes!
+    releaseFreezeUpload();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(vi.mocked(cv.client.apply).mock.calls.length).toBe(
+      applyCallsBeforeFreeze,
+    );
+    expect((await cv.client.get("board_b")).elements).toHaveLength(0);
+    expect(onToast).not.toHaveBeenCalledWith(
+      expect.objectContaining({ title: "已定格为静态快照" }),
+    );
+
+    // (3) Create Apply+List succeed, Get(C) fails -> C in list, B stays visible & editable, distinct toast!
+    const origGet = vi.mocked(cv.client.get).getMockImplementation()!;
+    let failCreatedGetOnce = true;
+    vi.mocked(cv.client.get).mockImplementation(async (id: string) => {
+      if (failCreatedGetOnce && id !== "board_a" && id !== "board_b") {
+        failCreatedGetOnce = false;
+        throw new Error("transient_get_c_failed");
+      }
+      return origGet(id);
+    });
+
+    await user.click(screen.getByRole("button", { name: "新建画布" }));
+    await waitFor(() => {
+      expect(onToast).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: expect.stringContaining("但暂时未能打开"),
+          tone: "warn",
+        }),
+      );
+    });
+    // B is STILL visible and immediately editable!
+    expect(screen.getByRole("button", { name: "切换画布" })).toHaveTextContent(
+      "画布 B",
+    );
+    const stage = screen.getByLabelText("无边画布工作区");
+    await user.click(screen.getByRole("button", { name: "画笔 (P)" }));
+    fireEvent.pointerDown(stage, { button: 0, pointerId: 21, clientX: 100, clientY: 100 });
+    fireEvent.pointerMove(stage, { button: 0, pointerId: 21, clientX: 180, clientY: 120 });
+    fireEvent.pointerUp(stage, { button: 0, pointerId: 21, clientX: 180, clientY: 120 });
+    await waitFor(async () => {
+      expect((await origGet("board_b")).elements).toHaveLength(1);
+    });
+
+    // (4) Overlapping switch: B->C slow & fails while B->A succeeds -> A stays visible, ZERO error toast!
+    onToast.mockClear();
+    const listNow = await cv.client.list();
+    const boardC = listNow.find((s) => s.id !== "board_a" && s.id !== "board_b")!;
+    let rejectSlowC!: (err: Error) => void;
+    vi.mocked(cv.client.get).mockImplementation(async (id: string) => {
+      if (id === boardC.id) {
+        return await new Promise((_, rej) => {
+          rejectSlowC = rej;
+        });
+      }
+      return origGet(id);
+    });
+
+    await user.click(screen.getByRole("button", { name: "切换画布" }));
+    await user.click(screen.getByText(boardC.title));
+    // Immediately switch to A before C finishes
+    await user.click(screen.getByRole("button", { name: "切换画布" }));
+    await user.click(screen.getByText("画布 A"));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "切换画布" })).toHaveTextContent(
+        "画布 A",
+      );
+    });
+    // Now slow C fails -> MUST be silently dropped (no error toast, A remains visible)
+    rejectSlowC(new Error("slow_c_failed"));
+    await new Promise((r) => setTimeout(r, 25));
+    expect(screen.getByRole("button", { name: "切换画布" })).toHaveTextContent(
+      "画布 A",
+    );
+    expect(onToast).not.toHaveBeenCalledWith(
+      expect.objectContaining({ title: "切换画布失败" }),
+    );
+
+    // (5) Delete visible board A when fallback Get fails -> exits A, renders recovery card with 重试打开!
+    let failFallbackOnce = true;
+    vi.mocked(cv.client.get).mockImplementation(async (id: string) => {
+      if (id !== "board_a" && failFallbackOnce) {
+        failFallbackOnce = false;
+        throw new Error("fallback_get_failed");
+      }
+      return origGet(id);
+    });
+    await user.click(screen.getByRole("button", { name: "切换画布" }));
+    await user.click(screen.getByRole("button", { name: "删除画布 画布 A" }));
+    await user.click(screen.getByRole("button", { name: "删除画布" }));
+
+    expect(
+      await screen.findByRole("heading", { name: "暂时未能打开画布" }),
+    ).toBeInTheDocument();
+    // Clicking 重试打开 recovers and loads fallback board cleanly!
+    await user.click(screen.getByRole("button", { name: "重试打开" }));
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("heading", { name: "暂时未能打开画布" }),
+      ).not.toBeInTheDocument();
+    });
+    unmount();
   });
 });

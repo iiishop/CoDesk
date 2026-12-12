@@ -1,3 +1,4 @@
+import jpeg from "jpeg-js";
 import { vi } from "vitest";
 import type { Item as WorkItem } from "../../bindings/github.com/iiishop/CoDesk/internal/workitem/models";
 import type {
@@ -460,54 +461,32 @@ async function decodeImageFull(bytes: Uint8Array): Promise<{
     return { mime: "image/png", w, h };
   }
 
-  // JPEG: SOI (FF D8) + SOF0..3 + SOS (FF DA) + valid entropy scan + EOI (FF D9)
-  if (bytes.length >= 16 && bytes[0] === 0xff && bytes[1] === 0xd8) {
-    let offset = 2;
-    let w = 0;
-    let h = 0;
-    let sawSof = false;
-    let sawSos = false;
-    let scanStart = -1;
-    while (offset + 4 <= bytes.length) {
-      if (bytes[offset] !== 0xff) {
-        offset += 1;
-        continue;
-      }
-      const marker = bytes[offset + 1];
-      if (marker === 0xd9) break;
-      if (offset + 4 > bytes.length) break;
-      const segLen = (bytes[offset + 2] << 8) | bytes[offset + 3];
-      if (segLen < 2 || offset + 2 + segLen > bytes.length) {
-        throw new Error("expected PNG or JPEG within canvas image budget");
-      }
-      if (marker === 0xda) {
-        sawSos = true;
-        scanStart = offset + 2 + segLen;
-        break;
-      }
-      if (
-        (marker === 0xc0 || marker === 0xc1 || marker === 0xc2 || marker === 0xc3) &&
-        segLen >= 7
-      ) {
-        h = (bytes[offset + 5] << 8) | bytes[offset + 6];
-        w = (bytes[offset + 7] << 8) | bytes[offset + 8];
-        sawSof = true;
-      }
-      offset += 2 + segLen;
+  // JPEG: real Huffman/MCU entropy decode via pure-JS jpeg-js (no header-only heuristics)
+  if (bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8) {
+    let decoded: { width: number; height: number; data: Uint8Array };
+    try {
+      decoded = jpeg.decode(bytes, {
+        useTArray: true,
+        tolerantDecoding: false,
+        maxResolutionInMP: Math.ceil(CANVAS_MAX_IMAGE_PIXELS / 1_000_000) + 1,
+        maxMemoryUsageInMB: 128,
+      });
+    } catch {
+      throw new Error("expected PNG or JPEG within canvas image budget");
     }
+    const w = decoded.width;
+    const h = decoded.height;
+    // Also verify EOI (FF D9) terminator exists and dimensions stay strictly within Go budget
     const hasEoi =
       bytes[bytes.length - 2] === 0xff && bytes[bytes.length - 1] === 0xd9;
     if (
-      !sawSof ||
-      !sawSos ||
       !hasEoi ||
-      scanStart < 0 ||
-      scanStart >= bytes.length - 2 ||
       w < 1 ||
       h < 1 ||
       w > CANVAS_MAX_IMAGE_DIM ||
       h > CANVAS_MAX_IMAGE_DIM ||
-      w * h > CANVAS_MAX_IMAGE_PIXELS
+      w * h > CANVAS_MAX_IMAGE_PIXELS ||
+      decoded.data.length !== w * h * 4
     ) {
       throw new Error("expected PNG or JPEG within canvas image budget");
     }
