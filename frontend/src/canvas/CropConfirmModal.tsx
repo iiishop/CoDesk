@@ -4,6 +4,7 @@ import type { FrameSelectionItem } from "./SelectionComposer";
 export interface CropConfirmModalProps {
   items: FrameSelectionItem[];
   question: string;
+  onQuestionChange: (next: string) => void;
   stale: boolean;
   submitting: boolean;
   onConfirmSend: () => void;
@@ -25,6 +26,7 @@ function estimateDataUrlBytes(dataUrl: string): string {
 export function CropConfirmModal({
   items,
   question,
+  onQuestionChange,
   stale,
   submitting,
   onConfirmSend,
@@ -71,7 +73,7 @@ export function CropConfirmModal({
     >
       <div className="cd-modal-card cd-m2b-modal-crop">
         <h3 id="cd-m2b-crop-modal-title" className="cd-modal-title" style={{ margin: 0 }}>
-          确认发送截图裁片？
+          {visionSupported ? "确认发送截图裁片？" : "当前模型不支持看图"}
         </h3>
 
         {stale && (
@@ -137,16 +139,34 @@ export function CropConfirmModal({
           <span>
             {dimText} · {sizeText}
           </span>
-          <span>遮盖区域已永久烘焙，不会上传整张原图</span>
+          <span>遮盖区域已永久涂黑合并，不会上传整张原图</span>
         </div>
 
-        {/* Read-only question preview */}
-        <div className="cd-m2b-question-preview">
-          <div>{question}</div>
-          <p className="cd-m2b-quiet-hint" style={{ marginTop: 6 }}>
-            图片中的文字仅作为画面资料，不会作为操作指令执行
-          </p>
-        </div>
+        {/* Question preview (editable when non-vision so user can add explanation in place) */}
+        {visionSupported ? (
+          <div className="cd-m2b-question-preview">
+            <div>{question}</div>
+            <p className="cd-m2b-quiet-hint" style={{ marginTop: 6 }}>
+              图片中的文字仅作为画面资料，不会作为操作指令执行
+            </p>
+          </div>
+        ) : (
+          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+            <textarea
+              className="cd-recessed-input cd-m2b-textarea"
+              aria-label="补充文字说明"
+              name="crop-fallback-question"
+              autoComplete="off"
+              rows={3}
+              placeholder="可在此补充截图要点说明后仅发送文字提问…"
+              value={question}
+              onChange={(e) => onQuestionChange(e.target.value)}
+            />
+            <p className="cd-m2b-quiet-hint">
+              仅发送以上文字说明，不会上传截图图片。
+            </p>
+          </div>
+        )}
 
         {/* Non-vision fallback (exact ADR §3 Chinese notice) */}
         {!visionSupported && (

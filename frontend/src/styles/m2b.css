@@ -111,6 +111,7 @@
 
 .cd-agent-box-tag {
   position: absolute;
+  z-index: 2;
   transform-origin: top left;
   display: inline-flex;
   align-items: center;
@@ -133,6 +134,7 @@
 
 .cd-agent-arrow-label {
   position: absolute;
+  z-index: 2;
   transform: translate(-50%, -50%);
   max-width: 160px;
   padding: 2px 8px;
@@ -157,6 +159,7 @@
 
 .cd-agent-note {
   position: absolute;
+  z-index: 1;
   transform-origin: top left;
   min-width: 180px;
   max-width: 280px;
@@ -603,7 +606,7 @@
   font-size: 13.5px;
   line-height: 1.5;
   color: var(--cd-text);
-  resize: vertical;
+  resize: none;
   box-sizing: border-box;
 }
 
@@ -1178,11 +1181,13 @@
 }
 
 @keyframes cd-w-row-flash {
-  0% { background-color: var(--cd-widget-flash); }
-  100% { background-color: transparent; }
+  0% { opacity: 1; }
+  100% { opacity: 0; }
 }
 
 .cd-w-list-row {
+  position: relative;
+  overflow: hidden;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1198,8 +1203,14 @@
   background: var(--cd-surface-solid);
 }
 
-.cd-w-list-row--flashing {
-  animation: cd-w-row-flash 600ms var(--cd-ease-out) both;
+.cd-w-list-row--flashing::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--cd-widget-flash);
+  pointer-events: none;
+  animation: cd-w-row-flash 600ms var(--cd-ease-out) forwards;
 }
 
 .cd-w-list-title {
@@ -1224,6 +1235,8 @@
 }
 
 .cd-w-badge {
+  display: inline-flex;
+  align-items: center;
   min-height: 22px;
   padding: 1px 8px;
   border-radius: var(--cd-radius-pill);
@@ -1234,6 +1247,36 @@
   max-width: 140px;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* Explicit v2-b semantic badge definitions so M2b widgets never lose pill fills */
+.cd-badge--accent {
+  background: var(--cd-accent-soft);
+  color: var(--cd-accent);
+}
+.cd-badge--review {
+  background: var(--cd-review-bg);
+  color: var(--cd-review-text);
+}
+.cd-badge--collab {
+  background: var(--cd-collab-bg);
+  color: var(--cd-collab-text);
+}
+.cd-badge--ok {
+  background: var(--cd-ok-bg);
+  color: var(--cd-ok-text);
+}
+.cd-badge--warn {
+  background: var(--cd-warn-bg);
+  color: var(--cd-warn-text);
+}
+.cd-badge--error {
+  background: var(--cd-error-bg);
+  color: var(--cd-error-text);
+}
+.cd-badge--neutral {
+  background: var(--cd-neutral-bg);
+  color: var(--cd-neutral-text);
 }
 
 .cd-w-empty {
@@ -1267,6 +1310,27 @@
 
 .cd-w-action-btn:active:not(:disabled) {
   transform: scale(0.97);
+}
+
+/* Restrained airy light-blue pill for repeated list-row actions */
+.cd-w-row-action-btn {
+  background: var(--cd-accent-soft);
+  color: var(--cd-accent);
+  border: 1px solid rgba(58, 99, 230, 0.18);
+  box-shadow: none;
+}
+
+.cd-w-row-action-btn:disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .cd-w-row-action-btn:hover:not(:disabled) {
+    background: var(--cd-accent);
+    color: #FFFFFF;
+    border-color: var(--cd-accent);
+  }
 }
 
 /* Widget Create Popover (z-index: 30) */
@@ -1418,7 +1482,7 @@
     transition: none;
   }
 
-  .cd-w-list-row--flashing {
+  .cd-w-list-row--flashing::after {
     animation-duration: 240ms;
   }
 }

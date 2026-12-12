@@ -347,14 +347,14 @@ describe("M2b CanvasView End-to-End Flows", () => {
 
     const checkboxes = screen.getAllByRole("checkbox");
     await user.click(checkboxes[0]);
-    await user.type(screen.getByLabelText("向助手提问"), "标出交付风险");
+    await user.type(screen.getByLabelText("向 Agent 提问"), "标出交付风险");
     expect(sendBtn).not.toBeDisabled();
 
     await user.click(sendBtn);
 
     await waitFor(() => {
       expect(
-        screen.getByText(/助手新增 3 处临时标注（未写入撤销历史）/),
+        screen.getByText(/Agent 新增 3 处临时标注（未写入撤销历史）/),
       ).toBeInTheDocument();
     });
     expect(mock.boards.get("board_1")!.revision).toBe(2);
@@ -429,15 +429,19 @@ describe("M2b CanvasView End-to-End Flows", () => {
     const previewSendBtn = await screen.findByRole("button", {
       name: "预览并确认外发",
     });
-    await user.type(screen.getByLabelText("向助手提问"), "检查这个界面布局");
+    await user.type(screen.getByLabelText("向 Agent 提问"), "检查这个界面布局");
     await user.click(previewSendBtn);
 
     await waitFor(() => {
-      expect(screen.getByText("确认发送截图裁片？")).toBeInTheDocument();
+      expect(screen.getByText("当前模型不支持看图")).toBeInTheDocument();
       expect(
         screen.getByText("当前模型看不到截图，请补一句说明或切换视觉模型。"),
       ).toBeInTheDocument();
     });
+    // Non-vision modal allows editing explanation in place
+    const fallbackBox = screen.getByLabelText("补充文字说明");
+    await user.type(fallbackBox, "，重点看顶部间距");
+    expect(fallbackBox).toHaveValue("检查这个界面布局，重点看顶部间距");
     expect(mock.client.ask).not.toHaveBeenCalled();
     expect(
       screen.getByRole("button", { name: "仅发送文字提问" }),

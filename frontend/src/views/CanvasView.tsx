@@ -2572,10 +2572,11 @@ export function CanvasView({
     if (!selectionState || !cropConfirmOpen || !board) return;
     setCropConfirmOpen((prev) => (prev ? { ...prev, submitting: true } : null));
     try {
+      const freshItems = await runPrepareFreshForItems(selectionState, "annotate");
       await executeSelectionAsk(
-        selectionState.items,
+        freshItems,
         "annotate",
-        cropConfirmOpen.baseRevision,
+        board.canvas.revision,
       );
     } catch (err) {
       setCropConfirmOpen(null);
@@ -2589,7 +2590,7 @@ export function CanvasView({
           : null,
       );
     }
-  }, [board, cropConfirmOpen, executeSelectionAsk, selectionState]);
+  }, [board, cropConfirmOpen, executeSelectionAsk, runPrepareFreshForItems, selectionState]);
 
   const handleAcceptTempBatch = useCallback(async () => {
     if (!tempBatch || tempBatch.expired || !board) return;
@@ -4958,6 +4959,9 @@ export function CanvasView({
         <CropConfirmModal
           items={selectionState.items}
           question={selectionState.question}
+          onQuestionChange={(next) =>
+            setSelectionState((prev) => (prev ? { ...prev, question: next } : null))
+          }
           stale={cropConfirmOpen.stale}
           submitting={cropConfirmOpen.submitting}
           onConfirmSend={() => void handleConfirmCropSend()}

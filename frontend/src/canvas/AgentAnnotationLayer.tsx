@@ -76,7 +76,18 @@ export function AgentAnnotationLayer({
           ))}
           {arrows.map((arrow) => {
             const from = arrow.edge!.from;
-            const to = arrow.edge!.to;
+            const rawTo = arrow.edge!.to;
+            const dx = rawTo.x - from.x;
+            const dy = rawTo.y - from.y;
+            const len = Math.hypot(dx, dy);
+            const pullback = len > 24 / camera.zoom ? 6 / camera.zoom : 0;
+            const to =
+              len > 0 && pullback > 0
+                ? {
+                    x: rawTo.x - (dx / len) * pullback,
+                    y: rawTo.y - (dy / len) * pullback,
+                  }
+                : rawTo;
             return (
               <path
                 key={arrow.id}
@@ -94,30 +105,46 @@ export function AgentAnnotationLayer({
         </g>
       </svg>
 
-      {/* Box top-left tags */}
+      {/* Box inset top-left tags (falls back below box when box height < 52px) */}
       {boxes.map((box, idx) => {
         const pt = worldToScreen(camera, { x: box.bounds.x, y: box.bounds.y });
+        const boxHeightPx = box.bounds.h * camera.zoom;
+        const tagLeft = boxHeightPx >= 52 ? pt.x + 8 : pt.x;
+        const tagTop = boxHeightPx >= 52 ? pt.y + 6 : pt.y + boxHeightPx + 6;
         return (
           <span
             key={`tag-${box.id}`}
             className={`cd-agent-box-tag ${expired ? "cd-agent-box-tag--expired" : ""}`}
             style={{
-              left: pt.x,
-              top: pt.y - 22,
+              left: tagLeft,
+              top: tagTop,
               animationDelay: `${Math.min(idx, 4) * 40}ms`,
             }}
           >
-            {box.label ? `助手建议 · ${box.label}` : "助手建议"}
+            {box.label ? `Agent 建议 · ${box.label}` : "Agent 建议"}
           </span>
         );
       })}
 
-      {/* Arrow midpoint labels (purely visual annotation, zero business write action) */}
+      {/* Arrow midpoint labels (elevated above arrow & above note cards, zero business write action) */}
       {arrows.map((arrow, idx) => {
         if (!arrow.label) return null;
+        const from = arrow.edge!.from;
+        const rawTo = arrow.edge!.to;
+        const dx = rawTo.x - from.x;
+        const dy = rawTo.y - from.y;
+        const len = Math.hypot(dx, dy);
+        const pullback = len > 24 / camera.zoom ? 6 / camera.zoom : 0;
+        const to =
+          len > 0 && pullback > 0
+            ? {
+                x: rawTo.x - (dx / len) * pullback,
+                y: rawTo.y - (dy / len) * pullback,
+              }
+            : rawTo;
         const midWorld = {
-          x: (arrow.edge!.from.x + arrow.edge!.to.x) / 2,
-          y: (arrow.edge!.from.y + arrow.edge!.to.y) / 2,
+          x: (from.x + to.x) / 2,
+          y: (from.y + to.y) / 2,
         };
         const midScreen = worldToScreen(camera, midWorld);
         return (
@@ -127,7 +154,7 @@ export function AgentAnnotationLayer({
             title="仅保存为画布注释，不会修改业务数据"
             style={{
               left: midScreen.x,
-              top: midScreen.y - 12,
+              top: midScreen.y - 18,
               animationDelay: `${Math.min(idx, 4) * 40}ms`,
             }}
           >
@@ -156,7 +183,7 @@ export function AgentAnnotationLayer({
           >
             <div className="cd-agent-note-head">
               <span className="cd-agent-note-kicker">
-                {expired ? "助手便签 · 已过期" : "助手便签 · 待确认"}
+                {expired ? "Agent 便签 · 已过期" : "Agent 便签 · 待确认"}
               </span>
               <button
                 type="button"
@@ -209,7 +236,7 @@ export function AgentReviewBar({
         <span>
           {expired
             ? "画布内容已变更，这组临时标注已过期，无法直接保存。"
-            : `助手新增 ${count} 处临时标注（未写入撤销历史）`}
+            : `Agent 新增 ${count} 处临时标注（未写入撤销历史）`}
         </span>
       </div>
       <div className="cd-m2b-review-actions">

@@ -6,6 +6,7 @@ import {
   BUILTIN_WIDGET_PRESETS,
   extractWidgetTitle,
   labelRowStatus,
+  queryLabel,
   validateWidgetTree,
   type WidgetPreset,
 } from "./widgetTypes";
@@ -215,7 +216,7 @@ export function ActionConfirmModal({
 
         {/* Before -> After Diff Block */}
         <div className="cd-m2b-diff-card">
-          <span className="cd-m2b-diff-label">当前状态</span>
+          <span className="cd-m2b-diff-label">状态变更</span>
           <span className="cd-m2b-diff-values">
             <span className="cd-badge cd-badge--neutral">{beforeStatus.label}</span>
             <span aria-hidden="true" style={{ color: "var(--cd-text-muted)" }}>
@@ -335,7 +336,10 @@ export function WidgetHistoryModal({
                     修订 v{v.widgetRev} · {title}
                   </strong>
                   <span className="cd-m2b-quiet-hint">
-                    数据源：{parsed ? parsed.queries.length : 0} 项受控查询
+                    追踪内容：
+                    {parsed && parsed.queries.length > 0
+                      ? parsed.queries.map(queryLabel).join("、")
+                      : "无"}
                   </span>
                 </div>
                 {isCurrent && <span className="cd-badge cd-badge--ok">当前使用</span>}

@@ -234,9 +234,7 @@ function renderTier1Node(
           ? "cd-btn cd-btn--danger cd-btn--sm cd-w-action-btn"
           : btnVariant === "ghost"
             ? "cd-btn cd-btn--ghost cd-btn--sm cd-w-action-btn"
-            : btnVariant === "secondary"
-              ? "cd-btn cd-btn--secondary cd-btn--sm cd-w-action-btn"
-              : "cd-btn cd-btn--primary cd-btn--sm cd-w-action-btn";
+            : "cd-btn cd-btn--sm cd-w-action-btn cd-w-row-action-btn";
 
       return (
         <div key={pathKey} className="cd-w-list" role="list">
@@ -342,6 +340,34 @@ function renderTier1Node(
       );
     }
   }
+}
+
+/**
+ * Strips a redundant leading title Text (or horizontal Stack containing only the same title Text
+ * and status Badges) when the WidgetFrame header already renders that exact title.
+ */
+function stripDuplicateHeaderNode(root: WidgetNode, frameTitle: string): WidgetNode {
+  if (
+    (root.type !== "Stack" || root.direction === "horizontal") &&
+    root.type !== "Card"
+  ) {
+    return root;
+  }
+  const children = root.children ?? [];
+  if (children.length < 2) return root;
+  const first = children[0];
+  const isSameTitleText = first.type === "Text" && first.text === frameTitle;
+  const isHeaderStack =
+    first.type === "Stack" &&
+    first.direction === "horizontal" &&
+    (first.children ?? []).length > 0 &&
+    (first.children ?? []).some((c) => c.type === "Text" && c.text === frameTitle) &&
+    (first.children ?? []).every((c) => c.type === "Text" || c.type === "Badge");
+  if (!isSameTitleText && !isHeaderStack) return root;
+  return {
+    ...root,
+    children: children.slice(1),
+  };
 }
 
 export function WidgetFrame({
@@ -589,7 +615,7 @@ export function WidgetFrame({
             <p className="cd-w-text cd-w-text--subtitle">控件结构校验未通过，无法渲染</p>
           </div>
         ) : (
-          renderTier1Node(tree.root, renderCtx, "root")
+          renderTier1Node(stripDuplicateHeaderNode(tree.root, title), renderCtx, "root")
         )}
       </div>
 

@@ -367,10 +367,10 @@ export function SelectionComposer({
         <>
           <textarea
             className="cd-recessed-input cd-m2b-textarea"
-            aria-label="向助手提问"
+            aria-label="向 Agent 提问"
             name="canvas-selection-question"
             autoComplete="off"
-            placeholder="问问这部分内容，或让助手标出风险与要点…"
+            placeholder="问问这部分内容，或让 Agent 标出风险与要点…"
             value={question}
             onChange={(e) => onQuestionChange(e.target.value)}
             onKeyDown={handleKeyDown}
