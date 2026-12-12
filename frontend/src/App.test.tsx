@@ -909,4 +909,225 @@ describe("CoDesk v0.1 Workspace First shell", () => {
       finishInstall();
     });
   });
+
+  it("keeps live update during Node reconnect when checking updates while SetNodePath is in flight", async () => {
+    const user = userEvent.setup();
+    window.location.hash = "#/system";
+    const { client, setSnapshot, getSnapshot } = createStrictMockDesktopClient(
+      createStatus({
+        node: { state: "missing", path: "", version: "", source: "" },
+        piState: "offline",
+      }),
+    );
+
+    let finishSetNodePath!: () => void;
+    vi.mocked(client.setNodePath).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishSetNodePath = resolve;
+          setSnapshot({
+            ...getSnapshot(),
+            node: {
+              state: "ready",
+              path: "/usr/local/bin/node",
+              version: "v24.24.0",
+              source: "manual",
+            },
+            piState: "starting",
+          });
+        }),
+    );
+
+    let finishCheck!: () => void;
+    vi.mocked(client.checkUpdate).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishCheck = resolve;
+          setSnapshot({
+            ...getSnapshot(),
+            update: {
+              phase: "checking",
+              release: null,
+              receivedBytes: 0,
+              totalBytes: 0,
+              message: "checking releases",
+            },
+          });
+        }),
+    );
+
+    render(<App client={client} activePollMs={25} idlePollMs={25} />);
+
+    // Open manual node path form and save a valid absolute path (stays in flight during Pi handshake)
+    await user.click(await screen.findByRole("button", { name: "手动指定路径" }));
+    await user.type(
+      screen.getByLabelText("手动指定 Node.js 可执行文件绝对路径"),
+      "/usr/local/bin/node",
+    );
+    await user.click(screen.getByRole("button", { name: "保存路径" }));
+    expect(client.setNodePath).toHaveBeenCalledWith("/usr/local/bin/node");
+
+    // While SetNodePath Pi handshake is still in flight, click 检查更新
+    await user.click(screen.getByRole("button", { name: "检查更新" }));
+    expect(client.checkUpdate).toHaveBeenCalledTimes(1);
+
+    // Live polling must surface checking state and 取消更新 button
+    const cancelBtn = await screen.findByRole("button", { name: "取消更新" });
+    expect(cancelBtn).toBeInTheDocument();
+
+    await act(async () => {
+      finishCheck();
+      finishSetNodePath();
+    });
+  });
+
+  it("keeps live update during Node reconnect when downloading update while SetNodePath is in flight", async () => {
+    const user = userEvent.setup();
+    window.location.hash = "#/system";
+    const release = {
+      version: "0.1.2",
+      tag: "v0.1.2",
+      notes: "multithread download",
+      page: "https://github.com/iiishop/CoDesk/releases/tag/v0.1.2",
+      prerelease: false,
+      asset: "CoDesk-0.1.2-macos-arm64.zip",
+      bytes: 12 * 1024 * 1024,
+    };
+    const { client, setSnapshot, getSnapshot } = createStrictMockDesktopClient(
+      createStatus({
+        node: { state: "missing", path: "", version: "", source: "" },
+        piState: "offline",
+        update: {
+          phase: "available",
+          release,
+          receivedBytes: 0,
+          totalBytes: release.bytes,
+          message: "",
+        },
+      }),
+    );
+
+    let finishSetNodePath!: () => void;
+    vi.mocked(client.setNodePath).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishSetNodePath = resolve;
+          setSnapshot({
+            ...getSnapshot(),
+            node: {
+              state: "ready",
+              path: "/usr/local/bin/node",
+              version: "v24.24.0",
+              source: "manual",
+            },
+            piState: "starting",
+          });
+        }),
+    );
+
+    let finishDownload!: () => void;
+    vi.mocked(client.downloadUpdate).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishDownload = resolve;
+          setSnapshot({
+            ...getSnapshot(),
+            update: {
+              phase: "downloading",
+              release,
+              receivedBytes: 3 * 1024 * 1024,
+              totalBytes: release.bytes,
+              message: "downloading update",
+            },
+          });
+        }),
+    );
+
+    render(<App client={client} activePollMs={25} idlePollMs={25} />);
+
+    await user.click(await screen.findByRole("button", { name: "手动指定路径" }));
+    await user.type(
+      screen.getByLabelText("手动指定 Node.js 可执行文件绝对路径"),
+      "/usr/local/bin/node",
+    );
+    await user.click(screen.getByRole("button", { name: "保存路径" }));
+
+    await user.click(screen.getByRole("button", { name: "下载更新" }));
+    expect(client.downloadUpdate).toHaveBeenCalledTimes(1);
+
+    expect(
+      await screen.findByRole("progressbar", { name: "应用更新下载进度" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "取消更新" })).toBeInTheDocument();
+
+    await act(async () => {
+      finishDownload();
+      finishSetNodePath();
+    });
+  });
+
+  it("retains saved lanes during manual Node reconnect across subsequent status polls", async () => {
+    const user = userEvent.setup();
+    window.location.hash = "#/system";
+    const { client, setSnapshot, getSnapshot } = createStrictMockDesktopClient(
+      createStatus({
+        downloadLanes: 8,
+        node: { state: "missing", path: "", version: "", source: "" },
+        piState: "offline",
+      }),
+    );
+
+    let finishSetNodePath!: () => void;
+    vi.mocked(client.setNodePath).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishSetNodePath = resolve;
+          setSnapshot({
+            ...getSnapshot(),
+            node: {
+              state: "ready",
+              path: "/usr/local/bin/node",
+              version: "v24.24.0",
+              source: "manual",
+            },
+            piState: "starting",
+          });
+        }),
+    );
+
+    render(<App client={client} activePollMs={25} idlePollMs={25} />);
+
+    await user.click(await screen.findByRole("button", { name: "手动指定路径" }));
+    await user.type(
+      screen.getByLabelText("手动指定 Node.js 可执行文件绝对路径"),
+      "/usr/local/bin/node",
+    );
+    await user.click(screen.getByRole("button", { name: "保存路径" }));
+    expect(client.setNodePath).toHaveBeenCalledWith("/usr/local/bin/node");
+
+    // While SetNodePath Pi handshake is still in flight, switch download lanes to 16
+    const group = screen.getByRole("group", { name: "下载并发线程" });
+    const btn16 = within(group).getByRole("button", { name: "16" });
+    const btn8 = within(group).getByRole("button", { name: "8（默认）" });
+    await user.click(btn16);
+
+    await waitFor(() => {
+      expect(getSnapshot().downloadLanes).toBe(16);
+      expect(btn16).toHaveAttribute("aria-pressed", "true");
+    });
+
+    const callsAfterSave = vi.mocked(client.getStatus).mock.calls.length;
+    await waitFor(() => {
+      expect(vi.mocked(client.getStatus).mock.calls.length).toBeGreaterThanOrEqual(
+        callsAfterSave + 2,
+      );
+    });
+
+    expect(btn16).toHaveAttribute("aria-pressed", "true");
+    expect(btn8).toHaveAttribute("aria-pressed", "false");
+
+    await act(async () => {
+      finishSetNodePath();
+    });
+  });
 });

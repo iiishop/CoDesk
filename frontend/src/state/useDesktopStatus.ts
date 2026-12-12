@@ -187,10 +187,7 @@ export function useDesktopStatus(
   );
 
   const setNodePath = useCallback(
-    (path: string) =>
-      runAction("setNodePath", () => client.setNodePath(path), {
-        isSettingsWrite: true,
-      }),
+    (path: string) => runAction("setNodePath", () => client.setNodePath(path)),
     [client, runAction],
   );
 
