@@ -17,8 +17,15 @@ const profile = `(version 1)
 (deny process-fork)
 (allow process-exec (literal (param "WORKER")))
 (allow file-read* file-map-executable (literal (param "WORKER"))
-  (subpath "/usr/lib") (subpath "/System/Library"))
-(allow sysctl-read (sysctl-name "hw.ncpu") (sysctl-name "hw.pagesize"))
+  (subpath "/usr/lib") (subpath "/System/Library")
+  (subpath "/System/Volumes/Preboot/Cryptexes/OS/usr/lib")
+  (subpath "/System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld")
+  (subpath "/private/var/db/dyld"))
+(allow file-read* (literal "/dev/null") (literal "/dev/random") (literal "/dev/urandom"))
+(allow process-info* (target self))
+(allow sysctl-read (sysctl-name "hw.ncpu") (sysctl-name "hw.pagesize")
+  (sysctl-name "kern.osrelease") (sysctl-name "kern.osversion")
+  (sysctl-name "kern.ostype") (sysctl-name "hw.machine"))
 (allow signal (target self))`
 
 func launch(ctx context.Context, exe string, args []string, child []*os.File, started func() error) error {

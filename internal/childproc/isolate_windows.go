@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"unsafe"
 
@@ -200,8 +201,25 @@ func launch(ctx context.Context, exe string, args []string, child []*os.File, st
 	if e != nil {
 		return e
 	}
+	// CreateProcess builds a package environment from these known folders.
+	// Do not inherit the parent's PATH, credentials or temporary directory.
+	local, e := windows.KnownFolderPath(windows.FOLDERID_LocalAppData, 0)
+	if e != nil {
+		return e
+	}
+	roaming, e := windows.KnownFolderPath(windows.FOLDERID_RoamingAppData, 0)
+	if e != nil {
+		return e
+	}
+	home, e := windows.KnownFolderPath(windows.FOLDERID_Profile, 0)
+	if e != nil {
+		return e
+	}
+	private := filepath.Join(local, "Packages", name, "AC", "Temp")
+	vars := append(environment, "SystemRoot="+win, "windir="+win, "LOCALAPPDATA="+local, "APPDATA="+roaming, "USERPROFILE="+home, "TEMP="+private, "TMP="+private)
+	sort.Slice(vars, func(i, j int) bool { return strings.ToUpper(vars[i]) < strings.ToUpper(vars[j]) })
 	var env []uint16
-	for _, v := range append(environment, "SystemRoot="+win) {
+	for _, v := range vars {
 		s, e := windows.UTF16FromString(v)
 		if e != nil {
 			return e
