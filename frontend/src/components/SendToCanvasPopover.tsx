@@ -203,7 +203,7 @@ export function SendToCanvasPopover({
               type="button"
               role="tab"
               aria-selected={mode === "projection"}
-              className={`cd-seg-btn ${mode === "projection" ? "cd-seg-btn--active" : ""}`}
+              className="cd-segmented-btn"
               onClick={() => setMode("projection")}
             >
               实时投影
@@ -212,7 +212,7 @@ export function SendToCanvasPopover({
               type="button"
               role="tab"
               aria-selected={mode === "snapshot"}
-              className={`cd-seg-btn ${mode === "snapshot" ? "cd-seg-btn--active" : ""}`}
+              className="cd-segmented-btn"
               onClick={() => setMode("snapshot")}
             >
               定格快照

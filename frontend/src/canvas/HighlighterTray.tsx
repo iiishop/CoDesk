@@ -30,33 +30,65 @@ interface HighlighterTrayProps {
   onChangeWidth: (width: number) => void;
 }
 
-function ChiselMarkerSvg({ color }: { color: string }) {
+function ChiselMarkerSvg({ id, color }: { id: string; color: string }) {
+  const gradId = `cd-hl-barrel-${id}`;
   return (
     <svg
-      width="24"
-      height="46"
-      viewBox="0 0 24 46"
+      width="26"
+      height="60"
+      viewBox="0 0 26 60"
       fill="none"
       aria-hidden="true"
     >
-      {/* Chisel tip */}
-      <path d="M8 9 L16 3 L16 12 L8 12 Z" fill={color} />
+      <defs>
+        <linearGradient id={gradId} x1="4" y1="0" x2="22" y2="0" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#E8EDF8" />
+          <stop offset="42%" stopColor="#FFFFFF" />
+          <stop offset="100%" stopColor="#DFE6F5" />
+        </linearGradient>
+      </defs>
+      {/* Chisel felt tip */}
+      <path
+        d="M8.5 10.5 L17.5 3.5 L17.5 13.5 L8.5 13.5 Z"
+        fill={color}
+        stroke="rgba(40,51,84,0.16)"
+        strokeWidth="0.9"
+        strokeLinejoin="round"
+      />
       {/* Neck collar */}
-      <rect x="6" y="12" width="12" height="5" rx="2" fill="#E3E8F5" />
+      <rect
+        x="6.5"
+        y="13.5"
+        width="13"
+        height="5.5"
+        rx="2"
+        fill="#E3E9F7"
+        stroke="rgba(40,51,84,0.14)"
+        strokeWidth="0.9"
+      />
       {/* Color ring band */}
-      <rect x="5" y="17" width="14" height="4" rx="1.5" fill={color} />
-      {/* Frosted barrel */}
+      <rect
+        x="5"
+        y="19"
+        width="16"
+        height="4.5"
+        rx="1.5"
+        fill={color}
+        stroke="rgba(40,51,84,0.14)"
+        strokeWidth="0.8"
+      />
+      {/* Frosted cylindrical barrel extending firmly to tray bottom */}
       <rect
         x="4"
-        y="21"
-        width="16"
-        height="25"
+        y="23.5"
+        width="18"
+        height="36.5"
         rx="4"
-        fill="#F4F6FC"
-        stroke="rgba(40,51,84,0.14)"
-        strokeWidth="1"
+        fill={`url(#${gradId})`}
+        stroke="rgba(40,51,84,0.18)"
+        strokeWidth="1.1"
       />
-      <rect x="6" y="24" width="3.5" height="20" rx="1.75" fill="#FFFFFF" opacity="0.85" />
+      <rect x="7" y="27" width="3.5" height="30" rx="1.75" fill="#FFFFFF" opacity="0.88" />
     </svg>
   );
 }
@@ -186,7 +218,7 @@ export function HighlighterTray({
                 style={{ "--pen-color": color } as CSSProperties}
                 onClick={() => onSelectPen(pen.id)}
               >
-                <ChiselMarkerSvg color={color} />
+                <ChiselMarkerSvg id={pen.id} color={color} />
               </button>
             );
           })}

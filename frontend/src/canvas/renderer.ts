@@ -55,6 +55,7 @@ function drawWrappedText(
   lineHeight: number,
   maxLines: number,
   align: CanvasTextAlign = "center",
+  valign: "middle" | "top" = "middle",
 ): void {
   if (!text) return;
   const paragraphs = text.split("\n");
@@ -77,9 +78,10 @@ function drawWrappedText(
     if (lines.length >= maxLines) break;
   }
   ctx.textAlign = align;
-  ctx.textBaseline = "middle";
+  ctx.textBaseline = valign === "top" ? "top" : "middle";
   const totalH = lines.length * lineHeight;
-  const startY = y - totalH / 2 + lineHeight / 2;
+  const startY =
+    valign === "top" ? y : y - totalH / 2 + lineHeight / 2;
   for (let i = 0; i < lines.length; i += 1) {
     ctx.fillText(lines[i], x, startY + i * lineHeight, maxWidth);
   }
@@ -216,12 +218,19 @@ export function renderCanvasScene(opts: RenderOptions): void {
       ctx.stroke();
       ctx.setLineDash([]);
 
-      // 36px swimlane header bar
+      // 36px swimlane header bar + crisp 1px bottom divider
+      const headerH = Math.min(36, b.h);
       ctx.save();
       ctx.beginPath();
-      ctx.roundRect(b.x, b.y, b.w, Math.min(36, b.h), [16, 16, 0, 0]);
+      ctx.roundRect(b.x, b.y, b.w, headerH, [16, 16, 0, 0]);
       ctx.fillStyle = "rgba(58, 99, 230, 0.07)";
       ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(b.x + 1, b.y + headerH);
+      ctx.lineTo(b.x + b.w - 1, b.y + headerH);
+      ctx.strokeStyle = "rgba(40, 51, 84, 0.08)";
+      ctx.lineWidth = 1;
+      ctx.stroke();
       ctx.restore();
 
       ctx.fillStyle = "#283354";
@@ -367,16 +376,17 @@ export function renderCanvasScene(opts: RenderOptions): void {
 
       ctx.fillStyle = "#283354";
       ctx.font =
-        '500 13.5px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
+        '500 13px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
       drawWrappedText(
         ctx,
         el.label || "便签",
         b.x + 14,
-        b.y + b.h / 2,
+        b.y + 16,
         Math.max(20, b.w - 28),
         20,
-        Math.max(2, Math.floor((b.h - 20) / 20)),
+        Math.max(2, Math.floor((b.h - 28) / 20)),
         "left",
+        "top",
       );
       ctx.restore();
       continue;

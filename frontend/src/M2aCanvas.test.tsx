@@ -462,6 +462,51 @@ describe("CoDesk M2a Canvas geometry, strict Go-parity mock, and cache", () => {
     expect(cache.getTotalBytes()).toBeLessThanOrEqual(8192);
     expect(cache.peek(canvasId, "i2", a2.hash, true)?.status).toBe("ready");
   });
+
+  it("respects port exit/entry normals on orthogonal edges with manual bends", () => {
+    const topNode: CanvasElement = {
+      id: "n_decide",
+      kind: "shape",
+      stencilId: "diamond",
+      version: 1,
+      bounds: { x: 554, y: 203, w: 136, h: 96 },
+      z: 1,
+      ports: defaultFourPorts(),
+    };
+    const bottomNode: CanvasElement = {
+      id: "n_rework",
+      kind: "note",
+      bounds: { x: 410, y: 376, w: 220, h: 96 },
+      z: 2,
+      ports: defaultFourPorts(),
+    };
+    const edgeEl: CanvasElement = {
+      id: "e_bend",
+      kind: "edge",
+      bounds: { x: 0, y: 0, w: 0, h: 0 },
+      z: 3,
+      edge: {
+        from: { nodeId: "n_decide", portId: "bottom", x: 622, y: 299 },
+        to: { nodeId: "n_rework", portId: "right", x: 630, y: 424 },
+        bends: [{ x: 660, y: 360 }],
+      },
+    };
+    const byId = new Map<string, CanvasElement>([
+      [topNode.id, topNode],
+      [bottomNode.id, bottomNode],
+      [edgeEl.id, edgeEl],
+    ]);
+    const routed = routeOrthogonalEdge(edgeEl, byId);
+    const pts = routed.points;
+    // Exits bottom port vertically downward
+    expect(pts[1].x).toBe(pts[0].x);
+    expect(pts[1].y).toBeGreaterThan(pts[0].y);
+    // Enters right port horizontally from the right (never scraping border)
+    const last = pts[pts.length - 1];
+    const prev = pts[pts.length - 2];
+    expect(prev.y).toBe(last.y);
+    expect(prev.x).toBeGreaterThan(last.x);
+  });
 });
 
 describe("CoDesk M2a UI flows: 4 internal captures, #26 highlighter, office shapes, paste, and reopen recovery", () => {

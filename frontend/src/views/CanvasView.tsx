@@ -58,10 +58,31 @@ import { CanvasImageCache } from "../canvas/imageCache";
 import { renderCanvasScene } from "../canvas/renderer";
 import { CopyButton } from "../components/CopyButton";
 import {
+  BringForwardIcon,
   CanvasIcon,
+  ChevronDownIcon,
   CloseIcon,
+  CommitmentIcon,
+  ConnectorIcon,
   DocumentIcon,
+  EditIcon,
+  EraserIcon,
+  ExternalLinkIcon,
+  FreezeIcon,
+  HandIcon,
+  HighlighterIcon,
+  ImageIcon,
+  MinusIcon,
+  MoreIcon,
   OrganizationIcon,
+  PenIcon,
+  PlusIcon,
+  PointerIcon,
+  RedoIcon,
+  RefreshIcon,
+  ShapesIcon,
+  TextBoxIcon,
+  UndoIcon,
   WorkItemsIcon,
 } from "../components/Icons";
 import type { ToastMessage } from "../components/ToastStack";
@@ -157,6 +178,106 @@ function sourceKindLabel(kind: string): string {
       return "工作事项";
     default:
       return "工作台内容";
+  }
+}
+
+function renderSourceMicroIcon(kind?: string) {
+  switch (kind) {
+    case "entity":
+      return <OrganizationIcon size={14} style={{ color: "var(--cd-text-secondary)" }} />;
+    case "document":
+      return <DocumentIcon size={14} style={{ color: "var(--cd-text-secondary)" }} />;
+    case "commitment":
+      return <CommitmentIcon size={14} style={{ color: "var(--cd-text-secondary)" }} />;
+    case "work_item":
+      return <WorkItemsIcon size={14} style={{ color: "var(--cd-text-secondary)" }} />;
+    default:
+      return <CanvasIcon size={14} style={{ color: "var(--cd-text-secondary)" }} />;
+  }
+}
+
+function StencilThumbSvg({ id }: { id: string }) {
+  const props = {
+    width: 22,
+    height: 16,
+    viewBox: "0 0 22 16",
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: 1.5,
+    strokeLinecap: "round" as const,
+    strokeLinejoin: "round" as const,
+    "aria-hidden": true as const,
+  };
+  switch (id) {
+    case "rect":
+      return <svg {...props}><rect x="2" y="2.5" width="18" height="11" rx="1.5" /></svg>;
+    case "rounded":
+      return <svg {...props}><rect x="2" y="2.5" width="18" height="11" rx="4" /></svg>;
+    case "diamond":
+      return <svg {...props}><path d="M11 1.5L20 8L11 14.5L2 8L11 1.5Z" /></svg>;
+    case "step":
+      return <svg {...props}><rect x="2" y="3" width="18" height="10" rx="5" /></svg>;
+    case "lane":
+      return (
+        <svg {...props}>
+          <rect x="2" y="2" width="18" height="12" rx="2" />
+          <path d="M2 5.8H20" />
+        </svg>
+      );
+    case "role":
+      return (
+        <svg {...props}>
+          <circle cx="11" cy="5.5" r="2.5" />
+          <path d="M5.5 14C6.4 11.2 8.4 10 11 10C13.6 10 15.6 11.2 16.5 14" />
+        </svg>
+      );
+    case "team":
+      return (
+        <svg {...props}>
+          <circle cx="8" cy="5.5" r="2.2" />
+          <circle cx="15" cy="6.2" r="1.8" />
+          <path d="M3.5 14C4.2 11.5 6 10.2 8 10.2C10 10.2 11.8 11.5 12.5 14" />
+          <path d="M13 10.6C15.2 10.6 17 11.8 17.8 14" />
+        </svg>
+      );
+    case "document":
+      return (
+        <svg {...props}>
+          <path d="M5 1.8H13.5L17 5.3V14.2H5V1.8Z" />
+          <path d="M13.5 1.8V5.3H17" />
+        </svg>
+      );
+    case "note":
+      return (
+        <svg {...props}>
+          <path d="M4 2H18V10.5L14.5 14H4V2Z" />
+          <path d="M14.5 10.5V14M14.5 10.5H18" />
+        </svg>
+      );
+    case "database":
+      return (
+        <svg {...props}>
+          <ellipse cx="11" cy="4.2" rx="6.5" ry="2.2" />
+          <path d="M4.5 4.2V11.8C4.5 13 7.4 14 11 14C14.6 14 17.5 13 17.5 11.8V4.2" />
+        </svg>
+      );
+    case "queue":
+      return (
+        <svg {...props}>
+          <rect x="2.5" y="3.5" width="17" height="9" rx="2" />
+          <path d="M8 3.5V12.5M13.5 3.5V12.5" />
+        </svg>
+      );
+    case "group":
+      return <svg {...props}><rect x="2" y="2" width="18" height="12" rx="2.5" strokeDasharray="3 2" /></svg>;
+    default:
+      return (
+        <svg {...props}>
+          <rect x="2.5" y="2.5" width="17" height="11" rx="2.5" />
+          <circle cx="6.5" cy="8" r="1.2" fill="currentColor" stroke="none" />
+          <path d="M10 8H16" />
+        </svg>
+      );
   }
 }
 
@@ -1961,6 +2082,7 @@ export function CanvasView({
                 setSelectedIds([el.id]);
               }}
             >
+              {renderSourceMicroIcon(el.frame?.source.kind)}
               <span className="cd-canvas-frame-title" title={el.label || "工作台页面"}>
                 {el.label || "工作台页面"}
               </span>
@@ -2006,7 +2128,7 @@ export function CanvasView({
                     title="定格为快照"
                     onClick={() => void handleFreezeFrame(el)}
                   >
-                    ❄
+                    <FreezeIcon size={14} />
                   </button>
                 )}
                 {!isHidden && el.frame && (
@@ -2017,7 +2139,7 @@ export function CanvasView({
                     title="打开原页"
                     onClick={() => handleOpenFrameSource(el)}
                   >
-                    ↗
+                    <ExternalLinkIcon size={13} />
                   </button>
                 )}
                 <button
@@ -2029,7 +2151,7 @@ export function CanvasView({
                     setFrameMenuId((prev) => (prev === el.id ? null : el.id))
                   }
                 >
-                  ⋯
+                  <MoreIcon size={15} />
                 </button>
               </div>
 
@@ -2137,7 +2259,7 @@ export function CanvasView({
                     fileInputRef.current?.click();
                   }}
                 >
-                  ↻
+                  <RefreshIcon size={13} />
                 </button>
                 <button
                   type="button"
@@ -2251,9 +2373,7 @@ export function CanvasView({
             >
               {board?.canvas.title || "加载中…"}
             </span>
-            <span aria-hidden="true" style={{ fontSize: 11, opacity: 0.65 }}>
-              ▾
-            </span>
+            <ChevronDownIcon size={13} style={{ opacity: 0.65 }} />
           </button>
           <button
             type="button"
@@ -2262,7 +2382,7 @@ export function CanvasView({
             title="新建画布"
             onClick={() => void handleCreateBoard()}
           >
-            +
+            <PlusIcon size={14} />
           </button>
         </div>
       </div>
@@ -2283,12 +2403,6 @@ export function CanvasView({
                 <div
                   key={item.id}
                   className={`cd-canvas-board-row ${active ? "cd-canvas-board-row--active" : ""}`}
-                  onClick={() => {
-                    if (!isRenaming) {
-                      void loadBoardById(item.id);
-                      setBoardMenuOpen(false);
-                    }
-                  }}
                 >
                   <div className="cd-canvas-board-meta">
                     {isRenaming ? (
@@ -2309,7 +2423,14 @@ export function CanvasView({
                         }}
                       />
                     ) : (
-                      <>
+                      <button
+                        type="button"
+                        className="cd-canvas-board-select"
+                        onClick={() => {
+                          void loadBoardById(item.id);
+                          setBoardMenuOpen(false);
+                        }}
+                      >
                         <span className="cd-canvas-board-name" title={item.title}>
                           {item.title}
                         </span>
@@ -2318,7 +2439,7 @@ export function CanvasView({
                             ? `${elements.length} 项内容`
                             : "点击切换画布"}
                         </span>
-                      </>
+                      </button>
                     )}
                   </div>
                   {!isRenaming && (
@@ -2336,7 +2457,7 @@ export function CanvasView({
                           setRenameDraft(item.title);
                         }}
                       >
-                        ✎
+                        <EditIcon size={13} />
                       </button>
                       <button
                         type="button"
@@ -2377,7 +2498,7 @@ export function CanvasView({
             disabled={!board?.canUndo}
             onClick={() => void handleUndoRedo("undo")}
           >
-            ↶
+            <UndoIcon size={15} />
           </button>
           <button
             type="button"
@@ -2387,7 +2508,7 @@ export function CanvasView({
             disabled={!board?.canRedo}
             onClick={() => void handleUndoRedo("redo")}
           >
-            ↷
+            <RedoIcon size={15} />
           </button>
           <span className="cd-canvas-divider" aria-hidden="true" />
           <button
@@ -2400,7 +2521,7 @@ export function CanvasView({
               fileInputRef.current?.click();
             }}
           >
-            <span aria-hidden="true">🖼</span>
+            <ImageIcon size={15} />
             <span className="cd-canvas-import-label">导入图片</span>
           </button>
         </div>
@@ -2421,7 +2542,7 @@ export function CanvasView({
               )
             }
           >
-            −
+            <MinusIcon size={14} />
           </button>
           <button
             type="button"
@@ -2447,7 +2568,7 @@ export function CanvasView({
               )
             }
           >
-            +
+            <PlusIcon size={14} />
           </button>
         </div>
       </div>
@@ -2574,7 +2695,7 @@ export function CanvasView({
                     void commitEdit([{ ...singleSelected, z: maxZ + 1 }])
                   }
                 >
-                  ↑
+                  <BringForwardIcon size={14} />
                 </button>
                 <button
                   type="button"
@@ -2606,7 +2727,7 @@ export function CanvasView({
                     <button
                       key={a}
                       type="button"
-                      className="cd-btn cd-btn--sm cd-btn--ghost"
+                      className={`cd-btn cd-btn--sm ${cfg.arrow === a ? "cd-btn--primary" : "cd-btn--ghost"}`}
                       aria-pressed={cfg.arrow === a}
                       onClick={() =>
                         void commitEdit([
@@ -2787,7 +2908,7 @@ export function CanvasView({
                   type="button"
                   role="tab"
                   aria-selected={shapeCategory === "office"}
-                  className={`cd-seg-btn ${shapeCategory === "office" ? "cd-seg-btn--active" : ""}`}
+                  className="cd-segmented-btn"
                   onClick={() => setShapeCategory("office")}
                 >
                   常用办公
@@ -2796,7 +2917,7 @@ export function CanvasView({
                   type="button"
                   role="tab"
                   aria-selected={shapeCategory === "tech"}
-                  className={`cd-seg-btn ${shapeCategory === "tech" ? "cd-seg-btn--active" : ""}`}
+                  className="cd-segmented-btn"
                   onClick={() => setShapeCategory("tech")}
                 >
                   技术架构
@@ -2814,6 +2935,7 @@ export function CanvasView({
                         className="cd-shape-card"
                         onClick={() => void handleAddStencil(def)}
                       >
+                        <StencilThumbSvg id={def.id} />
                         <span>{def.label}</span>
                       </button>
                     ))}
@@ -2828,6 +2950,7 @@ export function CanvasView({
                           className="cd-shape-card"
                           onClick={() => void handleAddStencil(def)}
                         >
+                          <StencilThumbSvg id={def.id} />
                           <span>{def.label}</span>
                         </button>
                       ),
@@ -2843,6 +2966,7 @@ export function CanvasView({
                       className="cd-shape-card"
                       onClick={() => void handleAddStencil(def)}
                     >
+                      <StencilThumbSvg id={def.id} />
                       <span>{def.label}</span>
                     </button>
                   ))}
@@ -2865,7 +2989,7 @@ export function CanvasView({
                   type="button"
                   role="tab"
                   aria-selected={insertMode === "projection"}
-                  className={`cd-seg-btn ${insertMode === "projection" ? "cd-seg-btn--active" : ""}`}
+                  className="cd-segmented-btn"
                   onClick={() => setInsertMode("projection")}
                 >
                   实时投影
@@ -2874,7 +2998,7 @@ export function CanvasView({
                   type="button"
                   role="tab"
                   aria-selected={insertMode === "snapshot"}
-                  className={`cd-seg-btn ${insertMode === "snapshot" ? "cd-seg-btn--active" : ""}`}
+                  className="cd-segmented-btn"
                   onClick={() => setInsertMode("snapshot")}
                 >
                   定格快照
@@ -2895,7 +3019,7 @@ export function CanvasView({
                     type="button"
                     role="tab"
                     aria-selected={insertTab === k}
-                    className={`cd-seg-btn ${insertTab === k ? "cd-seg-btn--active" : ""}`}
+                    className="cd-segmented-btn"
                     onClick={() => setInsertTab(k)}
                   >
                     {label}
@@ -3013,7 +3137,7 @@ export function CanvasView({
             aria-pressed={tool === "select"}
             onClick={() => setTool("select")}
           >
-            ↖
+            <PointerIcon size={16} />
           </button>
           <button
             type="button"
@@ -3023,7 +3147,7 @@ export function CanvasView({
             aria-pressed={tool === "pan"}
             onClick={() => setTool("pan")}
           >
-            ✋
+            <HandIcon size={16} />
           </button>
         </div>
 
@@ -3038,7 +3162,7 @@ export function CanvasView({
             aria-pressed={tool === "pen"}
             onClick={() => setTool("pen")}
           >
-            ✎
+            <PenIcon size={16} />
           </button>
           <button
             type="button"
@@ -3057,7 +3181,7 @@ export function CanvasView({
             }
             onClick={() => setTool("highlighter")}
           >
-            🖍
+            <HighlighterIcon size={16} />
           </button>
           <button
             type="button"
@@ -3067,7 +3191,7 @@ export function CanvasView({
             aria-pressed={tool === "eraser"}
             onClick={() => setTool("eraser")}
           >
-            ⌫
+            <EraserIcon size={16} />
           </button>
         </div>
 
@@ -3082,7 +3206,7 @@ export function CanvasView({
             aria-pressed={tool === "text"}
             onClick={() => setTool("text")}
           >
-            T
+            <TextBoxIcon size={16} />
           </button>
           <button
             type="button"
@@ -3092,7 +3216,7 @@ export function CanvasView({
             aria-pressed={tool === "shape"}
             onClick={() => setTool((t) => (t === "shape" ? "select" : "shape"))}
           >
-            ▢
+            <ShapesIcon size={16} />
           </button>
           <button
             type="button"
@@ -3102,7 +3226,7 @@ export function CanvasView({
             aria-pressed={tool === "edge"}
             onClick={() => setTool("edge")}
           >
-            ⤳
+            <ConnectorIcon size={16} />
           </button>
         </div>
 
@@ -3117,7 +3241,7 @@ export function CanvasView({
             aria-pressed={tool === "insert"}
             onClick={() => setTool((t) => (t === "insert" ? "select" : "insert"))}
           >
-            +
+            <PlusIcon size={16} />
           </button>
         </div>
       </div>

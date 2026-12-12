@@ -201,8 +201,8 @@ export const STENCIL_DEFS: readonly StencilDef[] = [
     defaultLabel: "记下想法或待办",
     category: "office",
     group: "people",
-    w: 184,
-    h: 128,
+    w: 220,
+    h: 132,
     defaultToken: "amber",
   },
   {
@@ -436,33 +436,71 @@ export function routeOrthogonalEdge(
   const manualBends = edge.bends ?? [];
   let rawPoints: Point[];
 
+  const stub = 20;
+  const fromOff = directionOffset(fromResolved.direction, stub);
+  const toOff = directionOffset(toResolved.direction, stub);
+  const p1: Point = { x: start.x + fromOff.x, y: start.y + fromOff.y };
+  const p2: Point = { x: end.x + toOff.x, y: end.y + toOff.y };
+
+  const fromHoriz =
+    fromResolved.direction === "left" || fromResolved.direction === "right";
+  const toHoriz =
+    toResolved.direction === "left" || toResolved.direction === "right";
+
   if (manualBends.length > 0) {
-    // Respect user-defined bends while guaranteeing orthogonal entry/exit.
+    // Respect port exit/entry normals so the arrow NEVER scrapes along a node border.
     rawPoints = [start];
-    let prev = start;
-    for (const bend of manualBends) {
-      if (Math.abs(prev.x - bend.x) > 1e-3 && Math.abs(prev.y - bend.y) > 1e-3) {
+    if (fromResolved.direction) {
+      rawPoints.push(p1);
+    }
+    let prev = rawPoints[rawPoints.length - 1];
+
+    // Connect from exit stub to first manual bend respecting exit orientation
+    const firstBend = manualBends[0];
+    if (
+      Math.abs(prev.x - firstBend.x) > 1e-3 &&
+      Math.abs(prev.y - firstBend.y) > 1e-3
+    ) {
+      if (fromHoriz) {
+        rawPoints.push({ x: firstBend.x, y: prev.y });
+      } else {
+        rawPoints.push({ x: prev.x, y: firstBend.y });
+      }
+    }
+    rawPoints.push({ x: firstBend.x, y: firstBend.y });
+    prev = firstBend;
+
+    for (let i = 1; i < manualBends.length; i += 1) {
+      const bend = manualBends[i];
+      if (
+        Math.abs(prev.x - bend.x) > 1e-3 &&
+        Math.abs(prev.y - bend.y) > 1e-3
+      ) {
         rawPoints.push({ x: bend.x, y: prev.y });
       }
       rawPoints.push({ x: bend.x, y: bend.y });
       prev = bend;
     }
-    if (Math.abs(prev.x - end.x) > 1e-3 && Math.abs(prev.y - end.y) > 1e-3) {
-      rawPoints.push({ x: end.x, y: prev.y });
+
+    // Connect from last manual bend to entry stub respecting target port normal
+    const targetEntry = toResolved.direction ? p2 : end;
+    if (
+      Math.abs(prev.x - targetEntry.x) > 1e-3 &&
+      Math.abs(prev.y - targetEntry.y) > 1e-3
+    ) {
+      if (toHoriz) {
+        // Horizontal port enters horizontally from targetEntry -> end, so approach targetEntry vertically
+        rawPoints.push({ x: targetEntry.x, y: prev.y });
+      } else {
+        // Vertical port enters vertically from targetEntry -> end, so approach targetEntry horizontally
+        rawPoints.push({ x: prev.x, y: targetEntry.y });
+      }
+    }
+    if (toResolved.direction) {
+      rawPoints.push(p2);
     }
     rawPoints.push(end);
   } else {
-    const stub = 20;
-    const fromOff = directionOffset(fromResolved.direction, stub);
-    const toOff = directionOffset(toResolved.direction, stub);
-    const p1: Point = { x: start.x + fromOff.x, y: start.y + fromOff.y };
-    const p2: Point = { x: end.x + toOff.x, y: end.y + toOff.y };
-
-    const fromHoriz =
-      fromResolved.direction === "left" || fromResolved.direction === "right";
-    const toHoriz =
-      toResolved.direction === "left" || toResolved.direction === "right";
-
     if (fromHoriz && toHoriz) {
       const midX = (p1.x + p2.x) / 2;
       rawPoints = [start, p1, { x: midX, y: p1.y }, { x: midX, y: p2.y }, p2, end];
