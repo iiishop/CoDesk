@@ -173,14 +173,17 @@ export function DocumentsView({
   const [embedAuthorized, setEmbedAuthorized] = useState(false);
   const [embedStatus, setEmbedStatus] = useState<"" | "hybrid" | "keyword_only" | "budget_paused">("");
   const [pausedWindows, setPausedWindows] = useState<{
-    windows: Array<{ chunkIds: string[]; docIds: string[] }>;
+    windows: Array<Array<{ chunkId: string; docId: string }>>;
     totalChunks: number;
     totalDocs: number;
     coveredChunks: number;
     coveredDocIds: string[];
     uncoveredChunks: number;
+    embeddedChunkIds: string[];
     consent: { provider: string; baseUrl: string; model: string; embedAuthorized: boolean };
   } | null>(null);
+
+  const lastEmbedAtRef = useRef<number>(0);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
@@ -669,31 +672,36 @@ export function DocumentsView({
   };
 
   const runSynthesisWindows = async (
-    initialWindows: Array<{ chunkIds: string[]; docIds: string[] }>,
+    initialWindows: Array<Array<{ chunkId: string; docId: string }>>,
     totalChunks: number,
     totalDocs: number,
     initialCoveredChunks: number,
     initialCoveredDocs: string[],
     initialUncoveredChunks: number,
+    initialEmbeddedChunkIds: string[],
     consent: { provider: string; baseUrl: string; model: string; embedAuthorized: boolean },
     allowEmbed: boolean,
   ) => {
     setSynthesizing(true);
     setPausedWindows(null);
-    const queue = initialWindows.map((w) => ({
-      chunkIds: [...w.chunkIds],
-      docIds: [...w.docIds],
-    }));
+    const queue = initialWindows.map((w) => w.map((c) => ({ ...c })));
     let coveredChunks = initialCoveredChunks;
     let uncoveredChunks = initialUncoveredChunks;
     const coveredDocSet = new Set<string>(initialCoveredDocs);
+    const embeddedChunkIds = new Set<string>(initialEmbeddedChunkIds);
     let lastBatchId = synthBatchId;
     let useEmbed = allowEmbed && consent.embedAuthorized;
     let stepNum = 0;
 
+    // Explicitly transition status when starting/resuming in keyword-only mode (clears budget_paused)
+    if (!useEmbed) {
+      setEmbedStatus("keyword_only");
+    }
+
     try {
       while (queue.length > 0) {
         const win = queue.shift()!;
+        const winChunkIds = win.map((c) => c.chunkId);
         stepNum += 1;
 
         // Re-verify live model config against bound consent snapshot before EVERY Embed/Chat call
@@ -702,39 +710,52 @@ export function DocumentsView({
         }
 
         if (useEmbed) {
-          const ret = await workspace.embed({
-            confirmed: true,
-            baseUrl: consent.baseUrl,
-            model: consent.model,
-            version: "1",
-            budget: 20000,
-            chunks: win.chunkIds,
-            query: "",
-          });
-          if (ret.mode === "keyword_budget_exceeded") {
-            setEmbedStatus("budget_paused");
-            setPausedWindows({
-              windows: [win, ...queue],
-              totalChunks,
-              totalDocs,
-              coveredChunks,
-              coveredDocIds: [...coveredDocSet],
-              uncoveredChunks,
-              consent: { ...consent, embedAuthorized: false },
+          const pendingEmbedIds = winChunkIds.filter((id) => !embeddedChunkIds.has(id));
+          if (pendingEmbedIds.length > 0) {
+            // Respect backend 1s Embed rate-limit (embed.go:161-164) for subsequent unembedded windows
+            const elapsed = lastEmbedAtRef.current > 0 ? Date.now() - lastEmbedAtRef.current : 1050;
+            if (elapsed < 1050) {
+              await new Promise((resolve) => window.setTimeout(resolve, 1050 - elapsed));
+              // Re-verify consent snapshot immediately after cooldown before dispatching Embed
+              if (!(await verifyConsentSnapshot(consent))) {
+                return;
+              }
+            }
+            const ret = await workspace.embed({
+              confirmed: true,
+              baseUrl: consent.baseUrl,
+              model: consent.model,
+              version: "1",
+              budget: 20000,
+              chunks: pendingEmbedIds,
+              query: "",
             });
-            setSynthCoverageNote(
-              `已覆盖 ${coveredDocSet.size}/${totalDocs} 份文档 · ${coveredChunks}/${totalChunks} 片段，剩余 ${Math.max(0, totalChunks - coveredChunks - uncoveredChunks)} 片段（向量化达预算上限已暂停）`,
-            );
-            return;
+            lastEmbedAtRef.current = Date.now();
+            if (ret.mode === "keyword_budget_exceeded") {
+              setEmbedStatus("budget_paused");
+              setPausedWindows({
+                windows: [win, ...queue],
+                totalChunks,
+                totalDocs,
+                coveredChunks,
+                coveredDocIds: [...coveredDocSet],
+                uncoveredChunks,
+                embeddedChunkIds: [...embeddedChunkIds],
+                consent: { ...consent, embedAuthorized: false },
+              });
+              setSynthCoverageNote(
+                `已覆盖 ${coveredDocSet.size}/${totalDocs} 份文档 · ${coveredChunks}/${totalChunks} 片段，剩余 ${Math.max(0, totalChunks - coveredChunks - uncoveredChunks)} 片段（向量化达预算上限已暂停）`,
+              );
+              return;
+            }
+            if (ret.mode === "keyword_provider_unavailable" || ret.mode === "keyword") {
+              setEmbedStatus("keyword_only");
+              useEmbed = false;
+            } else {
+              for (const id of pendingEmbedIds) embeddedChunkIds.add(id);
+              setEmbedStatus("hybrid");
+            }
           }
-          if (ret.mode === "keyword_provider_unavailable" || ret.mode === "keyword") {
-            setEmbedStatus("keyword_only");
-            useEmbed = false;
-          } else {
-            setEmbedStatus("hybrid");
-          }
-        } else if (!embedStatus) {
-          setEmbedStatus("keyword_only");
         }
 
         // Re-verify consent snapshot right before Chat dispatch
@@ -746,14 +767,14 @@ export function DocumentsView({
           const ans = await workspace.chat({
             task: createOperationId("synth"),
             question: `请对新归档资料第 ${stepNum} 组进行跨文档增量联合整理，识别冲突并暂存变更批次`,
-            chunks: win.chunkIds,
+            chunks: winChunkIds,
             confirmed: true,
             scope: "workspace",
             baseUrl: consent.baseUrl,
             model: consent.model,
           });
-          coveredChunks += win.chunkIds.length;
-          for (const d of win.docIds) coveredDocSet.add(d);
+          coveredChunks += win.length;
+          for (const c of win) coveredDocSet.add(c.docId);
           if (ans.batch?.batchId) {
             lastBatchId = ans.batch.batchId;
             setSynthBatchId(ans.batch.batchId);
@@ -762,15 +783,15 @@ export function DocumentsView({
           const msg = errorMessage(err);
           // ONLY split on deterministic pre-Pi rejection `evidence_budget_exceeded:` (never on unknown/network errors)
           if (msg.includes("evidence_budget_exceeded:")) {
-            if (win.chunkIds.length > 1) {
-              const mid = Math.floor(win.chunkIds.length / 2);
-              const left = { chunkIds: win.chunkIds.slice(0, mid), docIds: [...win.docIds] };
-              const right = { chunkIds: win.chunkIds.slice(mid), docIds: [...win.docIds] };
+            if (win.length > 1) {
+              const mid = Math.floor(win.length / 2);
+              const left = win.slice(0, mid);
+              const right = win.slice(mid);
               queue.unshift(left, right);
               continue;
             }
             // Single chunk exceeds 20,000 byte limit: record uncovered and continue remaining docs/windows
-            uncoveredChunks += win.chunkIds.length;
+            uncoveredChunks += win.length;
           } else {
             throw err;
           }
@@ -786,13 +807,27 @@ export function DocumentsView({
         );
       }
 
-      if (lastBatchId) {
+      if (coveredChunks === 0 && uncoveredChunks > 0) {
+        onToast?.({
+          title: "未能完成整理：全部片段均超出单次证据上限，未执行推理",
+          detail: `共 ${uncoveredChunks}/${totalChunks} 个片段超出单次 20KB 证据上限，请拆分原文档后重试。`,
+          tone: "error",
+        });
+      } else if (lastBatchId) {
         onToast?.({
           title: "已生成跨文档整理批次提案",
-          detail: "请前往收件箱核对并确认后生效。",
+          detail:
+            uncoveredChunks > 0
+              ? `已覆盖 ${coveredChunks}/${totalChunks} 片段（另有 ${uncoveredChunks} 个单片超限未覆盖），请前往收件箱核对。`
+              : "请前往收件箱核对并确认后生效。",
           tone: "ok",
         });
         onMutated();
+      } else if (uncoveredChunks > 0) {
+        onToast?.({
+          title: `已整理 ${coveredChunks}/${totalChunks} 个片段，另有 ${uncoveredChunks} 个单片超限未覆盖，未生成新提案`,
+          tone: "warn",
+        });
       } else {
         onToast?.({
           title: "联合整理完成，未发现需要变更的新提案",
@@ -851,26 +886,23 @@ export function DocumentsView({
       }
 
       // Partition into conservative bounded windows (<= 32 chunks AND <= 16000 estimated bytes)
-      const windows: Array<{ chunkIds: string[]; docIds: string[] }> = [];
-      let curIds: string[] = [];
-      let curDocs = new Set<string>();
+      const windows: Array<Array<{ chunkId: string; docId: string }>> = [];
+      let curChunks: Array<{ chunkId: string; docId: string }> = [];
       let curBytes = 0;
       for (const ch of allChunks) {
         if (
-          curIds.length > 0 &&
-          (curIds.length >= 32 || curBytes + ch.bytes > 16000)
+          curChunks.length > 0 &&
+          (curChunks.length >= 32 || curBytes + ch.bytes > 16000)
         ) {
-          windows.push({ chunkIds: curIds, docIds: [...curDocs] });
-          curIds = [];
-          curDocs = new Set<string>();
+          windows.push(curChunks);
+          curChunks = [];
           curBytes = 0;
         }
-        curIds.push(ch.chunkId);
-        curDocs.add(ch.docId);
+        curChunks.push({ chunkId: ch.chunkId, docId: ch.docId });
         curBytes += ch.bytes;
       }
-      if (curIds.length > 0) {
-        windows.push({ chunkIds: curIds, docIds: [...curDocs] });
+      if (curChunks.length > 0) {
+        windows.push(curChunks);
       }
       if (windows.length === 0) {
         setSynthesizing(false);
@@ -884,6 +916,7 @@ export function DocumentsView({
         0,
         [],
         0,
+        [],
         boundConsent,
         allowEmbed,
       );
@@ -1580,6 +1613,7 @@ export function DocumentsView({
                               pausedWindows.coveredChunks,
                               pausedWindows.coveredDocIds,
                               pausedWindows.uncoveredChunks,
+                              pausedWindows.embeddedChunkIds,
                               pausedWindows.consent,
                               false,
                             )

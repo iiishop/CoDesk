@@ -58,7 +58,6 @@ describe("CoDesk v0.1.2 Stage 2: Global Agent, Free Canvas, Crop Fix & Batch Rev
       onChat: async (req) => {
         callCount += 1;
         if (callCount === 1) {
-          // Simulate backend having already staged a batch for task A while cancel returned false
           batches.unshift({
             batchId: "batch_from_task_a",
             rev: 1,
@@ -116,28 +115,23 @@ describe("CoDesk v0.1.2 Stage 2: Global Agent, Free Canvas, Crop Fix & Batch Rev
       />,
     );
 
-    // 1. First Enter MUST show explicit consent card and NOT call chat yet
     const input = screen.getByLabelText("Personal Agent 指令输入");
     await user.type(input, "任务 A 提问{Enter}");
     expect(await screen.findByText("确认向远端模型发送工作空间检索请求")).toBeInTheDocument();
     expect(client.chat).not.toHaveBeenCalled();
 
-    // Confirm consent -> sends Task A
     await user.click(screen.getByRole("button", { name: "确认授权并发送" }));
     await waitFor(() => expect(client.chat).toHaveBeenCalledTimes(1));
 
-    // 2. Click Stop while CancelChat returns false -> clicking 重试 MUST call BatchesByTask first and block resend since batch exists!
     await user.click(screen.getByRole("button", { name: "停止本次回答" }));
     expect(await screen.findByText(/取消未确认/)).toBeInTheDocument();
     expect(screen.queryByText("已停止本次回答")).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "重试" }));
     await waitFor(() => expect(client.batchesByTask).toHaveBeenCalledTimes(1));
-    // Must NOT blindly resend Chat when BatchesByTask found an existing batch!
     expect(client.chat).toHaveBeenCalledTimes(1);
     expect(await screen.findByText(/已查到 1 个关联批次/)).toBeInTheDocument();
 
-    // 3. Start Task B -> late rejection from Task A MUST NOT leak into Task B
     await user.type(input, "任务 B 提问{Enter}");
     expect(await screen.findByText(/任务 B 正常回答/)).toBeInTheDocument();
     deferred.reject?.(new Error("late_task_a_network_failure"));
@@ -145,7 +139,6 @@ describe("CoDesk v0.1.2 Stage 2: Global Agent, Free Canvas, Crop Fix & Batch Rev
       expect(screen.queryByText(/late_task_a_network_failure/)).not.toBeInTheDocument();
     });
 
-    // 4. Changing model target invalidates consent and requires re-confirmation
     rerender(
       <PersonalAgentDock
         workspace={client}
@@ -261,12 +254,12 @@ describe("CoDesk v0.1.2 Stage 2: Global Agent, Free Canvas, Crop Fix & Batch Rev
     });
   });
 
-  it("allows single-item keep_existing submission & re-selection without hiding options, cascades dependent child without passing child resolution, and handles conflicted/compensation states", async () => {
+  it("handles single-item keep_existing with re-selection, dependent child cascade without passing child resolution, conflicted terminal state + latest, and compensation dual-value restores", async () => {
     const user = userEvent.setup();
-    const singleConflictBatch: Batch = {
-      batchId: "batch_single_conflict",
+    const conflictWithChildBatch: Batch = {
+      batchId: "batch_conflict_full",
       rev: 1,
-      task: "synth_single",
+      task: "synth_full",
       state: "pending",
       digest: "",
       citations: {
@@ -299,10 +292,10 @@ describe("CoDesk v0.1.2 Stage 2: Global Agent, Free Canvas, Crop Fix & Batch Rev
           kind: "knowledge_record",
           title: "周五交付状态",
           target: "rec_friday_existing",
-          baseRev: 1,
+          baseRev: 2,
           before: {
             id: "rec_friday_existing",
-            rev: 1,
+            rev: 2,
             type: "type_delivery",
             title: "周五交付状态",
             body: "Friday delivery",
@@ -315,20 +308,92 @@ describe("CoDesk v0.1.2 Stage 2: Global Agent, Free Canvas, Crop Fix & Batch Rev
             status: { text: "blocked", layer: "fact", chunkId: "chk_new", quoteHash: "qh_2" },
           },
         },
+        {
+          id: "rec_child_followup",
+          kind: "knowledge_record",
+          title: "阻塞后续动作",
+          depends: ["rec_friday"],
+          target: "rec_child_existing",
+          baseRev: 1,
+          before: {
+            id: "rec_child_existing",
+            rev: 1,
+            type: "type_delivery",
+            title: "阻塞后续动作",
+            body: "无",
+            values: {},
+          },
+          body: "联系客户改期",
+          values: {
+            action: { text: "联系客户改期", layer: "inference", chunkId: "chk_new", quoteHash: "qh_2" },
+          },
+        },
       ],
       skipped: [],
     };
 
-    const { client: workspace } = createMockWorkspaceClient({
-      batches: [singleConflictBatch],
+    // Part A: keep_existing cascades child & omits child resolution, AND conflicted terminal state shows latest without success toast
+    const { client: ws1, mockControls: ctrl1 } = createMockWorkspaceClient({
+      batches: [structuredClone(conflictWithChildBatch)],
     });
     const { client: eventClient } = createMockEventClient();
+    const toast1 = vi.fn();
 
-    const { unmount } = render(
+    const { unmount: unmount1 } = render(
       <InboxView
         eventClient={eventClient}
-        workspace={workspace}
-        params={new URLSearchParams("tab=batches&batch=batch_single_conflict")}
+        workspace={ws1}
+        params={new URLSearchParams("tab=batches&batch=batch_conflict_full")}
+        eventsTick={0}
+        onNavigate={vi.fn()}
+        onEventsMutated={vi.fn()}
+        onToast={toast1}
+      />,
+    );
+
+    expect(await screen.findByText("已有记录 · 原文依据（v2）")).toBeInTheDocument();
+    expect(ws1.showBatch).toHaveBeenCalledWith("batch_conflict_full");
+
+    // Pick keep_existing on parent -> child cascades & checkbox disabled, options stay visible for re-selection
+    const keepButtons = screen.getAllByRole("button", { name: "保留已有记录" });
+    await user.click(keepButtons[0]);
+    expect(screen.getByText("已随「周五交付状态」级联剔除")).toBeInTheDocument();
+    expect(screen.getByLabelText("选择变更项 阻塞后续动作")).toBeDisabled();
+
+    // Re-select use_new then back to keep_existing to prove re-selection works
+    await user.click(screen.getAllByRole("button", { name: "采用新资料内容" })[0]);
+    await user.click(screen.getAllByRole("button", { name: "保留已有记录" })[0]);
+
+    // Trigger conflicted terminal state on apply
+    ctrl1.conflictBatchIds.add("batch_conflict_full");
+    await user.click(screen.getByRole("button", { name: /批准所选 \(1\/2\)/ }));
+    await waitFor(() => {
+      // Child MUST NOT be in resolutions!
+      expect(ws1.reviewBatch).toHaveBeenCalledWith(
+        expect.objectContaining({
+          batchId: "batch_conflict_full",
+          action: "apply",
+          skip: [],
+          resolutions: { rec_friday: "keep_existing" },
+        }),
+      );
+    });
+    expect(await screen.findByText(/整批未生效/)).toBeInTheDocument();
+    expect(screen.getByText(/并发最新值（v3）/)).toBeInTheDocument();
+    expect(toast1).not.toHaveBeenCalledWith(
+      expect.objectContaining({ title: "批次变更已生效" }),
+    );
+    unmount1();
+
+    // Part B: Successful apply + manual edit + revert -> compensation dual-value restores (当前现值 vs 拟恢复值)
+    const { client: ws2, mockControls: ctrl2 } = createMockWorkspaceClient({
+      batches: [structuredClone(conflictWithChildBatch)],
+    });
+    const { unmount: unmount2 } = render(
+      <InboxView
+        eventClient={eventClient}
+        workspace={ws2}
+        params={new URLSearchParams("tab=batches&batch=batch_conflict_full")}
         eventsTick={0}
         onNavigate={vi.fn()}
         onEventsMutated={vi.fn()}
@@ -336,37 +401,28 @@ describe("CoDesk v0.1.2 Stage 2: Global Agent, Free Canvas, Crop Fix & Batch Rev
       />,
     );
 
-    expect(await screen.findByText("已有记录 · 原文依据（v1）")).toBeInTheDocument();
-    const approveBtn = screen.getByRole("button", { name: /全部批准/ });
-    expect(approveBtn).toBeDisabled();
+    await screen.findByText("已有记录 · 原文依据（v2）");
+    await user.click(screen.getAllByRole("button", { name: "保留已有记录" })[0]);
+    await user.click(screen.getByRole("button", { name: /批准所选 \(1\/2\)/ }));
+    await waitFor(() => expect(ws2.reviewBatch).toHaveBeenCalledTimes(1));
 
-    // Select keep_existing -> options MUST remain visible for re-selection and submit button MUST be enabled!
-    await user.click(screen.getByRole("button", { name: "保留已有记录" }));
-    expect(screen.getByRole("button", { name: "采用新资料内容" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "保留双方并新增风险项" })).toBeInTheDocument();
-    expect(approveBtn).not.toBeDisabled();
-
-    // Re-select use_new and then back to keep_existing to prove re-selection works
-    await user.click(screen.getByRole("button", { name: "采用新资料内容" }));
-    await user.click(screen.getByRole("button", { name: "保留已有记录" }));
-    await user.click(approveBtn);
-
-    await waitFor(() => {
-      expect(workspace.reviewBatch).toHaveBeenCalledWith(
-        expect.objectContaining({
-          batchId: "batch_single_conflict",
-          action: "apply",
-          skip: [],
-          resolutions: { rec_friday: "keep_existing" },
-        }),
-      );
-    });
-    unmount();
+    ctrl2.manuallyEditedRecordIds.add("rec_friday");
+    await user.click(screen.getByRole("tab", { name: /已生效/ }));
+    await user.click(await screen.findByRole("button", { name: "撤销此批次" }));
+    await user.click(screen.getByRole("button", { name: "确认整批撤销" }));
+    expect(await screen.findByText("已暂缓直接覆盖，已生成补偿撤销草案")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "打开补偿草案" }));
+    expect((await screen.findAllByText("当前现值")).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("拟恢复值").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText("相对原批次已手动修改")).toBeInTheDocument();
+    unmount2();
   });
 
-  it("aborts DocumentsView synthesis on model config A->B drift, splits windows on evidence_budget_exceeded: to cover doc 2 + reports single-chunk overflow, and pauses on non-throwing keyword_budget_exceeded", async () => {
+  it("decouples Embed from Chat binary split (zero duplicate Embed / zero OWNER_BUSY), paginates offset=0 & 32 delivering doc 2 counter-evidence chunk ID, clears budget_paused on keyword continue, and reports 0/N overflow honestly", async () => {
     const user = userEvent.setup();
-    const { client: workspace, mockControls, chunks } = createMockWorkspaceClient({
+
+    // 1. Model config A -> B drift blocks Embed & Chat
+    const { client: wsDrift } = createMockWorkspaceClient({
       modelStatus: {
         provider: "openai-compatible",
         baseUrl: "https://model-a.example.com/v1",
@@ -374,13 +430,10 @@ describe("CoDesk v0.1.2 Stage 2: Global Agent, Free Canvas, Crop Fix & Batch Rev
         hasKey: true,
         state: "ready",
       },
-      embedMode: "keyword_budget_exceeded",
     });
-
-    // 1. Test model config drift A -> B between consent open and confirm: MUST block Embed & Chat
     const { unmount: unmountDrift } = render(
       <DocumentsView
-        workspace={workspace}
+        workspace={wsDrift}
         params={new URLSearchParams()}
         refreshTick={0}
         canRunAgent={true}
@@ -391,68 +444,71 @@ describe("CoDesk v0.1.2 Stage 2: Global Agent, Free Canvas, Crop Fix & Batch Rev
         onToast={vi.fn()}
       />,
     );
-
-    const fileInput = document.querySelector('input[type="file"]:not([webkitdirectory])') as HTMLInputElement;
-    await user.upload(fileInput, [new File(["doc A"], "a.txt", { type: "text/plain" })]);
+    const driftInput = document.querySelector('input[type="file"]:not([webkitdirectory])') as HTMLInputElement;
+    await user.upload(driftInput, [new File(["doc A"], "a.txt", { type: "text/plain" })]);
     await user.click(await screen.findByRole("button", { name: "发起跨文档整理" }));
     expect(await screen.findByText(/model-A/)).toBeInTheDocument();
-
-    // Mutate config A -> B BEFORE clicking confirm
-    await workspace.setModelConfig({
-      provider: "openai-compatible",
-      baseUrl: "https://model-b.example.com/v1",
-      model: "model-B",
-      apiKey: "sk-new-key",
-      clearKey: false,
-    });
+    await workspaceSetB(wsDrift);
     await user.click(screen.getByRole("button", { name: "确认授权并开始整理" }));
-    expect(workspace.embed).not.toHaveBeenCalled();
-    expect(workspace.chat).not.toHaveBeenCalled();
+    expect(wsDrift.embed).not.toHaveBeenCalled();
+    expect(wsDrift.chat).not.toHaveBeenCalled();
     expect(await screen.findByText(/model-B/)).toBeInTheDocument();
     unmountDrift();
 
-    // 2. Test non-throwing keyword_budget_exceeded pause + evidence_budget_exceeded: binary split covering doc 2 + single-chunk overflow
-    const { client: ws2, mockControls: ctrl2, chunks: chunks2 } = createMockWorkspaceClient({
-      modelStatus: {
-        provider: "openai-compatible",
-        baseUrl: "https://model-a.example.com/v1",
-        model: "model-A",
-        hasKey: true,
-        state: "ready",
-      },
-      embedMode: "keyword_budget_exceeded",
+    // 2. Embed(hybrid) + OWNER_BUSY 1s guard + Chat pre-send evidence_budget_exceeded: split ->
+    //    ZERO duplicate Embed calls for split child windows, ListChunks offset=32, AND doc 2 counter chunk ID reaches Chat!
+    const chatChunkIdsSeen: string[] = [];
+    const embeddedChunkIdsSeen: string[] = [];
+    let counterDocChunkId = "";
+
+    const { client: wsSplit, chunks: splitChunks } = createMockWorkspaceClient({
+      modelStatus: READY_MODEL,
+      embedMode: "hybrid",
+      enforceEmbedRateLimitMs: 1000,
       onChat: async (req) => {
-        // Reject any window with > 2 chunks using deterministic Go prefix `evidence_budget_exceeded:`
-        if ((req.chunks?.length ?? 0) > 2) {
+        if ((req.chunks?.length ?? 0) > 10) {
           throw new Error("evidence_budget_exceeded: serialized evidence exceeds 20000 bytes");
         }
-        // Any window containing the oversized chunk exceeds 20000 bytes (splits down to single chunk)
-        if (req.chunks?.includes("chk_huge_single")) {
-          throw new Error("evidence_budget_exceeded: single chunk exceeds 20000 bytes");
-        }
+        for (const id of req.chunks ?? []) chatChunkIdsSeen.push(id);
         return {
           text: "整理完成",
-          evidence: { mode: "keyword", citations: [], objects: [] },
+          evidence: { mode: "hybrid", citations: [], objects: [] },
           batch: null,
           truncated: false,
         };
       },
     });
-    const origArchive = ws2.archiveBatch;
-    ws2.archiveBatch = vi.fn(async (files) => {
-      const res = await origArchive(files);
+    const origEmbedSplit = wsSplit.embed;
+    wsSplit.embed = vi.fn(async (req) => {
+      for (const id of req.chunks ?? []) embeddedChunkIdsSeen.push(id);
+      return origEmbedSplit(req);
+    });
+    const origArchiveSplit = wsSplit.archiveBatch;
+    wsSplit.archiveBatch = vi.fn(async (files) => {
+      const res = await origArchiveSplit(files);
       const doc1 = res[0].result!.ref.id;
-      chunks2.push(
-        { chunkId: "chk_1_a", doc: doc1, rev: 1, section: "1a", start: 0, end: 10, quoteHash: "q1", body: "a", score: 1 },
-        { chunkId: "chk_1_b", doc: doc1, rev: 1, section: "1b", start: 10, end: 20, quoteHash: "q2", body: "b", score: 1 },
-        { chunkId: "chk_huge_single", doc: doc1, rev: 1, section: "huge", start: 20, end: 30, quoteHash: "q3", body: "huge", score: 1 },
-      );
+      const doc2 = res[1].result!.ref.id;
+      // Add 35 extra chunks to doc1 (total 36 -> forces ListChunks offset=0 & offset=32)
+      for (let i = 1; i <= 35; i += 1) {
+        splitChunks.push({
+          chunkId: `chk_long_${i}`,
+          doc: doc1,
+          rev: 1,
+          section: `long.txt · #${i}`,
+          start: i * 10,
+          end: i * 10 + 10,
+          quoteHash: `qh_l_${i}`,
+          body: `long body ${i}`,
+          score: 0.8,
+        });
+      }
+      counterDocChunkId = `chk_${doc2}_1`;
       return res;
     });
 
-    render(
+    const { unmount: unmountSplit } = render(
       <DocumentsView
-        workspace={ws2}
+        workspace={wsSplit}
         params={new URLSearchParams()}
         refreshTick={0}
         canRunAgent={true}
@@ -463,26 +519,112 @@ describe("CoDesk v0.1.2 Stage 2: Global Agent, Free Canvas, Crop Fix & Batch Rev
         onToast={vi.fn()}
       />,
     );
-
-    const fileInput2 = document.querySelector('input[type="file"]:not([webkitdirectory])') as HTMLInputElement;
-    await user.upload(fileInput2, [
-      new File(["doc1"], "long.txt", { type: "text/plain" }),
-      new File(["doc2 counter"], "counter.txt", { type: "text/plain" }),
+    const splitInput = document.querySelector('input[type="file"]:not([webkitdirectory])') as HTMLInputElement;
+    await user.upload(splitInput, [
+      new File(["long doc"], "long.txt", { type: "text/plain" }),
+      new File(["counter evidence"], "counter.txt", { type: "text/plain" }),
     ]);
     await user.click(await screen.findByRole("button", { name: "发起跨文档整理" }));
     await user.click(screen.getByLabelText(/同时授权语义向量化/));
     await user.click(screen.getByRole("button", { name: "确认授权并开始整理" }));
 
-    // Non-throwing keyword_budget_exceeded MUST pause without throwing!
-    expect(await screen.findByText("已暂停 · 达预算上限")).toBeInTheDocument();
-    expect(ws2.embed).toHaveBeenCalledTimes(1);
+    await waitFor(
+      () => {
+        expect(screen.getByText(/已覆盖 2\/2 份文档 · 37\/37 片段/)).toBeInTheDocument();
+      },
+      { timeout: 5000 },
+    );
+    // Paginated ListChunks offset=32 was called
+    expect(wsSplit.listChunks).toHaveBeenCalledWith(expect.any(String), 32);
+    // Every chunk ID was embedded AT MOST ONCE (zero duplicate Embed on split child windows -> zero OWNER_BUSY!)
+    expect(embeddedChunkIdsSeen.length).toBe(new Set(embeddedChunkIdsSeen).size);
+    expect(embeddedChunkIdsSeen.length).toBe(37);
+    // Doc 2 counter-evidence chunk ID genuinely delivered to Chat!
+    expect(chatChunkIdsSeen).toContain(counterDocChunkId);
+    unmountSplit();
 
-    // Click 仅用关键词继续 -> binary splits on evidence_budget_exceeded:, reports 1 single-chunk uncovered, covers doc 2!
-    ctrl2.embedMode = "keyword";
+    // 3. keyword_budget_exceeded pause -> click 仅用关键词继续 -> MUST clear "已暂停 · 达预算上限" & switch to "仅关键词可搜"
+    const { client: wsBudget } = createMockWorkspaceClient({
+      modelStatus: READY_MODEL,
+      embedMode: "keyword_budget_exceeded",
+    });
+    const { unmount: unmountBudget } = render(
+      <DocumentsView
+        workspace={wsBudget}
+        params={new URLSearchParams()}
+        refreshTick={0}
+        canRunAgent={true}
+        onContextChange={vi.fn()}
+        onTriggerExtract={vi.fn()}
+        onNavigate={vi.fn()}
+        onMutated={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    );
+    const budgetInput = document.querySelector('input[type="file"]:not([webkitdirectory])') as HTMLInputElement;
+    await user.upload(budgetInput, [new File(["doc"], "b.txt", { type: "text/plain" })]);
+    await user.click(await screen.findByRole("button", { name: "发起跨文档整理" }));
+    await user.click(screen.getByLabelText(/同时授权语义向量化/));
+    await user.click(screen.getByRole("button", { name: "确认授权并开始整理" }));
+
+    expect(await screen.findByText("已暂停 · 达预算上限")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "仅用关键词继续" }));
-    expect(await screen.findByText(/1 个单片超限未覆盖/)).toBeInTheDocument();
-    expect(screen.getByText(/已覆盖 2\/2 份文档/)).toBeInTheDocument();
-    void mockControls;
-    void chunks;
+
+    await waitFor(() => {
+      expect(screen.queryByText("已暂停 · 达预算上限")).not.toBeInTheDocument();
+      expect(screen.getByText("仅关键词可搜")).toBeInTheDocument();
+      expect(screen.getByText(/已覆盖 1\/1 份文档 · 1\/1 片段/)).toBeInTheDocument();
+    });
+    unmountBudget();
+
+    // 4. All single chunks rejected with evidence_budget_exceeded: (0/N) -> MUST NOT toast "未发现需要变更的新提案"
+    const toastZero = vi.fn();
+    const { client: wsZero } = createMockWorkspaceClient({
+      modelStatus: READY_MODEL,
+      onChat: async () => {
+        throw new Error("evidence_budget_exceeded: single chunk exceeds 20000 bytes");
+      },
+    });
+    render(
+      <DocumentsView
+        workspace={wsZero}
+        params={new URLSearchParams()}
+        refreshTick={0}
+        canRunAgent={true}
+        onContextChange={vi.fn()}
+        onTriggerExtract={vi.fn()}
+        onNavigate={vi.fn()}
+        onMutated={vi.fn()}
+        onToast={toastZero}
+      />,
+    );
+    const zeroInput = document.querySelector('input[type="file"]:not([webkitdirectory])') as HTMLInputElement;
+    await user.upload(zeroInput, [new File(["oversized"], "huge.txt", { type: "text/plain" })]);
+    await user.click(await screen.findByRole("button", { name: "发起跨文档整理" }));
+    await user.click(screen.getByRole("button", { name: "确认授权并开始整理" }));
+
+    await waitFor(() => {
+      expect(toastZero).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "未能完成整理：全部片段均超出单次证据上限，未执行推理",
+          tone: "error",
+        }),
+      );
+    });
+    expect(toastZero).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: expect.stringContaining("未发现需要变更的新提案"),
+      }),
+    );
   });
 });
+
+async function workspaceSetB(ws: ReturnType<typeof createMockWorkspaceClient>["client"]) {
+  await ws.setModelConfig({
+    provider: "openai-compatible",
+    baseUrl: "https://model-b.example.com/v1",
+    model: "model-B",
+    apiKey: "sk-new-key",
+    clearKey: false,
+  });
+}

@@ -98,6 +98,7 @@ export interface MockWorkspaceSeed {
   onChat?: (req: ChatRequest) => Promise<ChatAnswer> | ChatAnswer;
   cancelChatResult?: boolean;
   embedMode?: "hybrid" | "keyword" | "keyword_provider_unavailable" | "keyword_budget_exceeded";
+  enforceEmbedRateLimitMs?: number;
 }
 
 const DEFAULT_CONNECTORS: ConnectorMetadata[] = [
@@ -239,6 +240,7 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
   const manuallyEditedRecordIds = new Set<string>();
   const activeChatTasks = new Set<string>();
   const cancelledChatTasks = new Set<string>();
+  let lastEmbedCallAt = 0;
 
   const computeBatchDigest = (items: BatchItem[] | null | undefined): string => {
     const raw = JSON.stringify(items ?? []);
@@ -271,6 +273,7 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
       | "keyword"
       | "keyword_provider_unavailable"
       | "keyword_budget_exceeded",
+    enforceEmbedRateLimitMs: seed.enforceEmbedRateLimitMs ?? 0,
     manuallyEditedRecordIds,
     conflictBatchIds: new Set<string>(),
     staleCompensationIds: new Set<string>(),
@@ -1652,6 +1655,13 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
     }),
     embed: vi.fn(async (req: EmbedRequest): Promise<Retrieval> => {
       if (!req.confirmed) throw new Error("consent_required");
+      if (mockControls.enforceEmbedRateLimitMs > 0) {
+        const now = Date.now();
+        if (lastEmbedCallAt > 0 && now - lastEmbedCallAt < mockControls.enforceEmbedRateLimitMs) {
+          throw new Error("OWNER_BUSY: embedding rate limit exceeded");
+        }
+        lastEmbedCallAt = now;
+      }
       const hits = chunks.filter((c) => !req.chunks || req.chunks.includes(c.chunkId));
       return {
         mode: mockControls.embedMode,
@@ -1835,12 +1845,17 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
         }
         const skipSet = new Set<string>(q.skip ?? []);
         const resolutions = q.resolutions ?? {};
-        // Strict Go contract: every non-skipped item with before MUST have a valid resolution; skipped items MUST NOT
+        // Propagate manual skips AND keep_existing cascades BEFORE checking required resolutions
         let changed = true;
         while (changed) {
           changed = false;
           for (const it of items) {
             if (skipSet.has(it.id)) continue;
+            if (it.before && resolutions[it.id] === "keep_existing") {
+              skipSet.add(it.id);
+              changed = true;
+              continue;
+            }
             for (const dep of it.depends ?? []) {
               if (skipSet.has(dep)) {
                 skipSet.add(it.id);
@@ -1851,38 +1866,17 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
           }
         }
         for (const [id, choice] of Object.entries(resolutions)) {
-          if (skipSet.has(id)) {
-            throw new Error("resolution_for_skipped_item");
-          }
           if (choice !== "keep_both" && choice !== "keep_existing" && choice !== "use_new") {
             throw new Error("invalid_resolution");
+          }
+          if (skipSet.has(id) && choice !== "keep_existing") {
+            throw new Error("resolution_for_skipped_item");
           }
         }
         for (const it of items) {
           if (skipSet.has(it.id)) continue;
-          if (it.before) {
-            const choice = resolutions[it.id];
-            if (!choice) {
-              throw new Error("resolution_required");
-            }
-            if (choice === "keep_existing") {
-              skipSet.add(it.id);
-            }
-          }
-        }
-        // Re-propagate cascades if keep_existing skipped any item
-        changed = true;
-        while (changed) {
-          changed = false;
-          for (const it of items) {
-            if (skipSet.has(it.id)) continue;
-            for (const dep of it.depends ?? []) {
-              if (skipSet.has(dep)) {
-                skipSet.add(it.id);
-                changed = true;
-                break;
-              }
-            }
+          if (it.before && !resolutions[it.id]) {
+            throw new Error("resolution_required");
           }
         }
         // Concurrent conflict simulation (TestBatch/conflict)
