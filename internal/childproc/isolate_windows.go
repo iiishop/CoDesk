@@ -77,7 +77,7 @@ func copyWorker(exe, dir string, sid *windows.SID) (string, error) {
 		return "", e
 	}
 	// Only this new directory and its one child get the per-launch RX grant.
-	sd, e := windows.SecurityDescriptorFromString("D:P(A;OICI;FA;;;" + user.User.Sid.String() + ")(A;OICI;FA;;;SY)(A;OICI;GRGX;;;" + sid.String() + ")")
+	sd, e := windows.SecurityDescriptorFromString("D:P(A;OICI;FA;;;" + user.User.Sid.String() + ")(A;OICI;FA;;;SY)(A;OICI;FRFX;;;" + sid.String() + ")")
 	if e != nil {
 		return "", e
 	}
@@ -269,7 +269,9 @@ func launch(ctx context.Context, exe string, args []string, child []*os.File, st
 		return errors.Join(err, e)
 	}
 	if code != 0 {
-		return errors.Join(err, fmt.Errorf("worker status %#x", code))
+		var session uint32
+		sessionErr := windows.ProcessIdToSessionId(windows.GetCurrentProcessId(), &session)
+		return errors.Join(err, fmt.Errorf("worker status %#x (session %d, verified container and job)", code, session), sessionErr)
 	}
 	return err
 }

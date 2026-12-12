@@ -2,6 +2,7 @@ package childproc
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -38,6 +39,12 @@ func TestSandboxBootstrap(t *testing.T) {
 	cmd.Env = environment
 	cmd.Dir = "/"
 	if out, e := cmd.CombinedOutput(); e != nil {
+		if cmd.Process != nil && os.Getenv("GITHUB_ACTIONS") == "true" {
+			predicate := fmt.Sprintf(`eventMessage CONTAINS "childproc.test(%d)" AND eventMessage CONTAINS "deny"`, cmd.Process.Pid)
+			log := CommandContext(ctx, "/usr/bin/log", "show", "--last", "5s", "--style", "compact", "--predicate", predicate)
+			data, err := log.CombinedOutput()
+			t.Logf("sandbox denials: %v %.3000s", err, data)
+		}
 		t.Fatalf("sandbox bootstrap: %v %.2048s", e, out)
 	}
 }
