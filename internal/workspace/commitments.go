@@ -31,6 +31,7 @@ type CommitmentQuery struct {
 }
 
 func (s *Service) SaveCommitment(draft CommitmentDraft) (out Commitment, err error) {
+	defer s.signalReminder()
 	err = s.transaction(func(tx *sql.Tx) error { out, err = s.saveCommitment(tx, draft); return err })
 	return
 }

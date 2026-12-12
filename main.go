@@ -34,6 +34,8 @@ func run() error {
 	var updateReady string
 	smoke := false
 	switch {
+	case runtime.GOOS == "windows" && len(os.Args) == 2 && os.Args[1] == "--tray-helper":
+		return desktop.TrayHelper()
 	case len(os.Args) == 3 && os.Args[1] == "--apply-update":
 		return update.Apply(os.Args[2])
 	case len(os.Args) == 3 && os.Args[1] == "--update-ready":
@@ -67,7 +69,9 @@ func run() error {
 	var guard *os.File
 	defer func() {
 		if guard != nil {
-			guard.Close()
+			if err := guard.Close(); err != nil {
+				log.Printf("workspace lock release: %v", err)
+			}
 		}
 	}()
 	if updateReady == "" {
@@ -111,8 +115,11 @@ func run() error {
 	if smoke {
 		ready = func() error { close(smokeReady); return nil }
 	}
-	service, local, agent, boards, start, stop := desktop.New(context.Background(), root, sidecar, version, func() { app.Quit() }, ready)
+	var host *desktop.Host
+	service, local, agent, boards, start, stop := desktop.New(context.Background(), root, sidecar, version, func() { host.Quit() }, ready)
 	defer stop()
+	host = desktop.NewHost(service, local)
+	defer host.Close()
 	options := application.Options{
 		Name: "CoDesk",
 		// Wails debug logging includes binding arguments such as API keys.
@@ -125,8 +132,10 @@ func run() error {
 	if !smoke {
 		options.SingleInstance = &application.SingleInstanceOptions{UniqueID: "com.iiishop.codesk"}
 	}
+	host.Configure(&options, smoke)
 	app = application.New(options)
-	app.Window.NewWithOptions(application.WebviewWindowOptions{Title: "CoDesk", Width: 1000, Height: 680, URL: "/"})
+	window := app.Window.NewWithOptions(application.WebviewWindowOptions{Title: "CoDesk", Width: 1000, Height: 680, URL: "/"})
+	host.Attach(app, window, smoke)
 	start(smoke)
 	if smoke {
 		timer := time.AfterFunc(30*time.Second, func() { app.Quit() })

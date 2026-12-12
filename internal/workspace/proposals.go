@@ -293,6 +293,7 @@ func (a *Agent) ListActiveProposals() (out []Proposal, err error) {
 }
 
 func (a *Agent) Decide(d ProposalDecision) (out Proposal, err error) {
+	defer a.s.signalReminder()
 	if !required(d.OperationID, 128) || d.Revision < 1 || (d.Decision != "accept" && d.Decision != "reject") || (d.Decision == "reject" && d.Edit != nil) {
 		return out, errors.New("invalid proposal decision")
 	}

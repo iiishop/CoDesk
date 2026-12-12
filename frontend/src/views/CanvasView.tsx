@@ -69,7 +69,7 @@ import { CopyButton } from "../components/CopyButton";
 import {
   BringForwardIcon,
   CanvasIcon,
-  ChevronDownIcon,
+  CanvasChevronDownIcon,
   CloseIcon,
   CommitmentIcon,
   ConnectorIcon,
@@ -2664,7 +2664,7 @@ export function CanvasView({
             >
               {board?.canvas.title || "加载中…"}
             </span>
-            <ChevronDownIcon size={13} style={{ opacity: 0.65 }} />
+            <CanvasChevronDownIcon size={13} style={{ opacity: 0.65 }} />
           </button>
           <button
             type="button"

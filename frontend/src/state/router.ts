@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 
 export type AppRoute =
   | "workspace"
+  | "inbox"
   | "workitems"
   | "organization"
   | "documents"
@@ -11,6 +12,7 @@ export type AppRoute =
 export type SystemSectionId =
   | "system-storage"
   | "system-model"
+  | "system-events-tray"
   | "system-node"
   | "system-pi"
   | "system-multica"
@@ -24,6 +26,7 @@ export interface RouteMeta {
 
 export const APP_ROUTES: readonly RouteMeta[] = [
   { id: "workspace", label: "工作台", hash: "#/workspace" },
+  { id: "inbox", label: "收件箱", hash: "#/inbox" },
   { id: "workitems", label: "工作事项", hash: "#/workitems" },
   { id: "organization", label: "组织与记忆", hash: "#/organization" },
   { id: "documents", label: "文档", hash: "#/documents" },
