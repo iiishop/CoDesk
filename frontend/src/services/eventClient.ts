@@ -12,6 +12,12 @@ import type {
   Organization,
   Settings,
 } from "../../bindings/github.com/iiishop/CoDesk/internal/events/models";
+import type {
+  AppRoute,
+  NavigateOptions,
+  SystemSectionId,
+} from "../state/router";
+import { errorMessage, type WorkspaceClient } from "./workspaceClient";
 
 export type {
   Box,
@@ -43,6 +49,7 @@ export interface EventClient {
   subscribe(handlers: {
     onEvents?: () => void;
     onInbox?: (deliveryId: string) => void;
+    onError?: (err: unknown) => void;
   }): () => void;
 }
 
@@ -169,8 +176,15 @@ export const wailsEventClient: EventClient = {
   getSettings: () => EventService.GetSettings(),
   saveSettings: (settings) => EventService.SaveSettings(settings),
   channels: () => EventService.Channels(),
-  subscribe: ({ onEvents, onInbox }) => {
+  subscribe: ({ onEvents, onInbox, onError }) => {
     const cleanups: Array<() => void> = [];
+    const report = (err: unknown) => {
+      if (onError) {
+        onError(err);
+      } else {
+        console.error("[CoDesk] event subscription error:", err);
+      }
+    };
     try {
       if (onEvents) {
         cleanups.push(
@@ -186,15 +200,15 @@ export const wailsEventClient: EventClient = {
           }),
         );
       }
-    } catch {
-      // Browser preview / test environments without Wails runtime
+    } catch (err) {
+      report(err);
     }
     return () => {
       for (const off of cleanups) {
         try {
           off();
-        } catch {
-          // ignore cleanup errors
+        } catch (err) {
+          report(err);
         }
       }
     };
@@ -262,8 +276,17 @@ export function labelSourceCategory(providerId: string, sourceType: string): str
     }
   }
   const readableProvider = providerId.replace(/[_-]+/g, " ").trim();
-  if (!readableProvider) return "外部来源";
-  return readableProvider.charAt(0).toUpperCase() + readableProvider.slice(1);
+  const providerTitle = readableProvider
+    ? readableProvider.charAt(0).toUpperCase() + readableProvider.slice(1)
+    : "外部来源";
+  const readableSource = sourceType.replace(/[_-]+/g, " ").trim();
+  if (
+    readableSource &&
+    readableSource.toLowerCase() !== readableProvider.toLowerCase()
+  ) {
+    return `${providerTitle} · ${readableSource}`;
+  }
+  return providerTitle;
 }
 
 export function labelEventKindCategory(event: Pick<Event, "providerId" | "sourceType" | "kind">): string {
@@ -299,7 +322,10 @@ export function categoryBadgeClass(kind: string, providerId: string): string {
   }
 }
 
-export function labelDeliveryState(state: string): {
+export function labelDeliveryState(
+  state: string,
+  errorCode = "",
+): {
   label: string;
   badgeClass: string;
   description: string;
@@ -318,6 +344,20 @@ export function labelDeliveryState(state: string): {
         description: "已提交给系统，是否显示横幅取决于系统勿扰设置，请以本地收件箱为准",
       };
     case "failed":
+      if (errorCode === "permission_denied") {
+        return {
+          label: "权限未开启",
+          badgeClass: "cd-badge--warn",
+          description: "系统未允许通知，提醒仍完整保留在本地收件箱",
+        };
+      }
+      if (errorCode === "unavailable") {
+        return {
+          label: "环境不支持",
+          badgeClass: "cd-badge--neutral",
+          description: "当前环境不支持系统通知，提醒已保留在本地收件箱",
+        };
+      }
       return {
         label: "投递失败",
         badgeClass: "cd-badge--error",
@@ -330,11 +370,44 @@ export function labelDeliveryState(state: string): {
         description: "上次发送未获系统回执，为免重复打扰未再重发",
       };
     case "skipped":
-      return {
-        label: "未弹窗",
-        badgeClass: "cd-badge--neutral",
-        description: "前台使用中或频控生效，仅保留在本地收件箱",
-      };
+      switch (errorCode) {
+        case "native_off":
+          return {
+            label: "未开启",
+            badgeClass: "cd-badge--neutral",
+            description: "系统通知未开启，提醒已保存在收件箱",
+          };
+        case "foreground":
+          return {
+            label: "前台静默",
+            badgeClass: "cd-badge--neutral",
+            description: "你正在使用工作台，无需额外弹窗",
+          };
+        case "rate_limit":
+          return {
+            label: "频控静默",
+            badgeClass: "cd-badge--neutral",
+            description: "过去 15 分钟内已尝试过系统通知，本次仅保留在收件箱",
+          };
+        case "invalidated":
+          return {
+            label: "已失效",
+            badgeClass: "cd-badge--neutral",
+            description: "提醒已读或最新记录已变化，无需再发系统弹窗",
+          };
+        case "quiet":
+          return {
+            label: "静默时段",
+            badgeClass: "cd-badge--neutral",
+            description: "处于静默时段，稍后统一检查通知",
+          };
+        default:
+          return {
+            label: "未弹窗",
+            badgeClass: "cd-badge--neutral",
+            description: "未发送系统弹窗，提醒仅保留在本地收件箱",
+          };
+      }
     case "merged":
       return {
         label: "已合并通知",
@@ -504,4 +577,50 @@ export function labelSubjectShort(subjectType: string): string {
     default:
       return "工作对象";
   }
+}
+
+export async function openVerifiedSubject(
+  workspace: WorkspaceClient,
+  subjectType: string,
+  subjectId: string,
+  onNavigate: (
+    next: AppRoute,
+    options?: NavigateOptions | SystemSectionId,
+  ) => void,
+  onError?: (message: string) => void,
+): Promise<boolean> {
+  if (!subjectId) return false;
+  if (subjectType === "commitment") {
+    try {
+      const comm = await workspace.getCommitment(subjectId);
+      onNavigate("organization", {
+        params: {
+          entity: comm.promisorId || comm.promiseeId,
+          tab: "commitments",
+          commitment: subjectId,
+        },
+      });
+      return true;
+    } catch (err) {
+      onError?.(`无法打开承诺对象（可能已删除或不可访问）：${errorMessage(err)}`);
+      return false;
+    }
+  }
+  if (subjectType === "exchange") {
+    try {
+      const ex = await workspace.getExchange(subjectId);
+      onNavigate("organization", {
+        params: {
+          entity: ex.participants?.[0] ?? "",
+          tab: "exchanges",
+          exchange: subjectId,
+        },
+      });
+      return true;
+    } catch (err) {
+      onError?.(`无法打开交流记录（可能已删除或不可访问）：${errorMessage(err)}`);
+      return false;
+    }
+  }
+  return false;
 }

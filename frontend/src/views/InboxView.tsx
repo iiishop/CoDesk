@@ -20,6 +20,7 @@ import {
   labelSourceCategory,
   labelSubjectAction,
   labelSubjectShort,
+  openVerifiedSubject,
   type Chain,
   type Event,
   type EventClient,
@@ -56,7 +57,7 @@ type OutcomeFilter = "" | "triggered" | "merged" | "skipped" | "failed";
 const PAGE_SIZE = 50;
 
 function formatSourceOptionKey(providerId: string, sourceType: string): string {
-  return `${providerId}::${sourceType}`;
+  return JSON.stringify([providerId, sourceType]);
 }
 
 function parseSourceOptionKey(key: string): {
@@ -64,12 +65,19 @@ function parseSourceOptionKey(key: string): {
   sourceType: string;
 } {
   if (!key) return { providerId: "", sourceType: "" };
-  const idx = key.indexOf("::");
-  if (idx < 0) return { providerId: key, sourceType: "" };
-  return {
-    providerId: key.slice(0, idx),
-    sourceType: key.slice(idx + 2),
-  };
+  try {
+    const parsed = JSON.parse(key);
+    if (
+      Array.isArray(parsed) &&
+      typeof parsed[0] === "string" &&
+      typeof parsed[1] === "string"
+    ) {
+      return { providerId: parsed[0], sourceType: parsed[1] };
+    }
+  } catch {
+    // fallback for malformed query param
+  }
+  return { providerId: key, sourceType: "" };
 }
 
 function summarizeEventLine(event: Event, chain?: Chain): string {
@@ -131,6 +139,7 @@ export function InboxView({
   const outcomeParam = (parsedParams.get("outcome") ?? "") as OutcomeFilter;
   const providerParam = parsedParams.get("providerId") ?? "";
   const sourceTypeParam = parsedParams.get("sourceType") ?? "";
+  const kindParam = parsedParams.get("kind") ?? "";
   const subjectTypeParam = parsedParams.get("subjectType") ?? "";
   const subjectIdParam = parsedParams.get("subjectId") ?? "";
   const targetTypeParam = parsedParams.get("targetType") ?? "";
@@ -155,8 +164,11 @@ export function InboxView({
   const [expandedEventIds, setExpandedEventIds] = useState<
     Record<string, boolean>
   >({});
+  const expandedEventIdsRef = useRef<Record<string, boolean>>({});
+  expandedEventIdsRef.current = expandedEventIds;
   const [techOpenIds, setTechOpenIds] = useState<Record<string, boolean>>({});
   const [traceCache, setTraceCache] = useState<Record<string, Chain>>({});
+  const [traceErrors, setTraceErrors] = useState<Record<string, string>>({});
   const [traceLoadingIds, setTraceLoadingIds] = useState<
     Record<string, boolean>
   >({});
@@ -218,6 +230,7 @@ export function InboxView({
         ...emptyEventFilter(),
         providerId: providerParam,
         sourceType: sourceTypeParam,
+        kind: kindParam,
         subjectType: subjectTypeParam,
         subjectId: subjectIdParam,
         outcome: outcomeParam,
@@ -226,7 +239,13 @@ export function InboxView({
       };
       const rows = await eventClient.timeline(filter);
       setTimelineEvents(rows);
-      setVisibleCount(PAGE_SIZE);
+      setVisibleCount((prev) => {
+        if (focusEventId) {
+          const idx = rows.findIndex((e) => e.id === focusEventId);
+          if (idx >= 0) return Math.max(PAGE_SIZE, prev, idx + 1);
+        }
+        return PAGE_SIZE;
+      });
     } catch (err) {
       setTimelineError(errorMessage(err));
     } finally {
@@ -236,34 +255,38 @@ export function InboxView({
     eventClient,
     providerParam,
     sourceTypeParam,
+    kindParam,
     subjectTypeParam,
     subjectIdParam,
     outcomeParam,
     targetTypeParam,
     targetIdParam,
+    focusEventId,
   ]);
 
   useEffect(() => {
     void loadTimelineData();
   }, [loadTimelineData, eventsTick]);
 
-  // Clear trace cache when backend emits codesk:events so expanded traces stay fresh
-  useEffect(() => {
-    if (eventsTick === 0) return;
-    setTraceCache({});
-  }, [eventsTick]);
-
   const loadTrace = useCallback(
     async (eventId: string) => {
       if (!eventId) return;
       setTraceLoadingIds((prev) => ({ ...prev, [eventId]: true }));
+      setTraceErrors((prev) => {
+        if (!prev[eventId]) return prev;
+        const next = { ...prev };
+        delete next[eventId];
+        return next;
+      });
       try {
         const chain = await eventClient.trace(eventId);
         setTraceCache((prev) => ({ ...prev, [eventId]: chain }));
       } catch (err) {
+        const msg = errorMessage(err);
+        setTraceErrors((prev) => ({ ...prev, [eventId]: msg }));
         onToast?.({
           title: "读取因果详情失败",
-          detail: errorMessage(err),
+          detail: msg,
           tone: "error",
         });
       } finally {
@@ -272,6 +295,19 @@ export function InboxView({
     },
     [eventClient, onToast],
   );
+
+  // Refresh all currently expanded traces when backend emits codesk:events
+  useEffect(() => {
+    if (eventsTick === 0) return;
+    setTraceCache({});
+    setTraceErrors({});
+    const openIds = Object.keys(expandedEventIdsRef.current).filter(
+      (id) => expandedEventIdsRef.current[id],
+    );
+    for (const id of openIds) {
+      void loadTrace(id);
+    }
+  }, [eventsTick, loadTrace]);
 
   // Auto-expand and pulse-highlight targeted event from URL
   useEffect(() => {
@@ -314,42 +350,21 @@ export function InboxView({
 
   const handleOpenSubject = useCallback(
     async (subjectType: string, subjectId: string) => {
-      if (!subjectId) return;
-      if (subjectType === "commitment") {
-        try {
-          const comm = await workspace.getCommitment(subjectId);
-          onNavigate("organization", {
-            params: {
-              entity: comm.promisorId || comm.promiseeId,
-              tab: "commitments",
-              commitment: subjectId,
-            },
+      await openVerifiedSubject(
+        workspace,
+        subjectType,
+        subjectId,
+        onNavigate,
+        (msg) => {
+          onToast?.({
+            title: "无法打开关联对象",
+            detail: msg,
+            tone: "error",
           });
-        } catch {
-          onNavigate("organization", {
-            params: { tab: "commitments", commitment: subjectId },
-          });
-        }
-        return;
-      }
-      if (subjectType === "exchange") {
-        try {
-          const ex = await workspace.getExchange(subjectId);
-          onNavigate("organization", {
-            params: {
-              entity: ex.participants?.[0] ?? "",
-              tab: "exchanges",
-              exchange: subjectId,
-            },
-          });
-        } catch {
-          onNavigate("organization", {
-            params: { tab: "exchanges", exchange: subjectId },
-          });
-        }
-      }
+        },
+      );
     },
-    [workspace, onNavigate],
+    [workspace, onNavigate, onToast],
   );
 
   const handleMarkRead = useCallback(
@@ -412,9 +427,13 @@ export function InboxView({
     return unreadSummary ?? (readFilter === "all" ? summaries[0] : null);
   }, [boxItems, focusSummaryId, readFilter]);
 
+  // Keep historical summaries (other than the 1 top featured card) accessible in the list
   const regularItems = useMemo(
-    () => boxItems.filter((it) => !isSummaryItem(it)),
-    [boxItems],
+    () =>
+      boxItems.filter(
+        (it) => !activeSummary || it.id !== activeSummary.id,
+      ),
+    [boxItems, activeSummary],
   );
 
   const regularUnreadCount = useMemo(
@@ -469,10 +488,29 @@ export function InboxView({
     });
   }, [timelineEvents, keywordParam]);
 
-  const pagedTimeline = useMemo(
-    () => keywordFilteredTimeline.slice(0, visibleCount),
-    [keywordFilteredTimeline, visibleCount],
+  const hasExternalEvents = useMemo(
+    () =>
+      allEvents.some(
+        (ev) => ev.providerId !== "" && ev.providerId !== "local",
+      ),
+    [allEvents],
   );
+
+  const pagedTimeline = useMemo(() => {
+    const slice = keywordFilteredTimeline.slice(0, visibleCount);
+    if (
+      focusEventId &&
+      !slice.some((ev) => ev.id === focusEventId)
+    ) {
+      const target = keywordFilteredTimeline.find(
+        (ev) => ev.id === focusEventId,
+      );
+      if (target) {
+        return [...slice, target];
+      }
+    }
+    return slice;
+  }, [keywordFilteredTimeline, visibleCount, focusEventId]);
 
   const groupedTimeline = useMemo(() => {
     const groups: Array<{ dateLabel: string; events: Event[] }> = [];
@@ -492,6 +530,7 @@ export function InboxView({
     outcomeParam ||
       providerParam ||
       sourceTypeParam ||
+      kindParam ||
       subjectTypeParam ||
       subjectIdParam ||
       targetTypeParam ||
@@ -559,6 +598,7 @@ export function InboxView({
             <RecoveryDigestCard
               summary={activeSummary}
               eventClient={eventClient}
+              eventsTick={eventsTick}
               defaultExpanded={focusSummaryId === activeSummary.id}
               onMarkRead={handleMarkRead}
               onNavigate={onNavigate}
@@ -647,10 +687,13 @@ export function InboxView({
               <div className="cd-inbox-list">
                 {visibleInboxItems.map((item) => {
                   const isUnread = item.readAt === 0;
+                  const itemIsSummary = isSummaryItem(item);
                   const ev = item.eventId ? eventById.get(item.eventId) : undefined;
-                  const sourceLabel = ev
-                    ? labelSourceCategory(ev.providerId, ev.sourceType)
-                    : "本地提醒";
+                  const sourceLabel = itemIsSummary
+                    ? "恢复摘要"
+                    : ev
+                      ? labelSourceCategory(ev.providerId, ev.sourceType)
+                      : "本地提醒";
                   const subjectAction = ev
                     ? labelSubjectAction(ev.subjectType)
                     : null;
@@ -676,16 +719,24 @@ export function InboxView({
                         <div className="cd-inbox-card-main">
                           <h4 className="cd-inbox-card-title">{item.title}</h4>
                           <p className="cd-inbox-card-sub">
-                            {ev
-                              ? summarizeEventLine(ev)
-                              : "已记入本地收件箱，可查看来龙去脉"}
+                            {itemIsSummary
+                              ? `离线期间汇总的历史摘要（共 ${item.count} 条），可展开或前往事件脉络追溯`
+                              : ev
+                                ? summarizeEventLine(ev)
+                                : "已记入本地收件箱，可查看来龙去脉"}
                           </p>
                         </div>
                         <div className="cd-inbox-card-aside">
                           <span className="cd-inbox-time cd-tabular">
                             {formatNaturalTime(item.createdAt)}
                           </span>
-                          <span className="cd-badge cd-badge--neutral">
+                          <span
+                            className={`cd-badge ${
+                              itemIsSummary
+                                ? "cd-badge--accent"
+                                : "cd-badge--neutral"
+                            }`}
+                          >
                             {sourceLabel}
                           </span>
                         </div>
@@ -711,12 +762,36 @@ export function InboxView({
                         )}
 
                         <div className="cd-inbox-card-actions">
+                          {itemIsSummary && (
+                            <button
+                              type="button"
+                              className="cd-btn cd-btn--ghost cd-btn--sm"
+                              onClick={() =>
+                                onNavigate("inbox", {
+                                  params: {
+                                    tab: "inbox",
+                                    summary: item.id,
+                                  },
+                                })
+                              }
+                            >
+                              展开该摘要
+                            </button>
+                          )}
                           <button
                             type="button"
                             className="cd-btn cd-btn--ghost cd-btn--sm"
                             title="查看该提醒是如何触发的"
                             onClick={() => {
-                              if (item.eventId) {
+                              if (itemIsSummary) {
+                                onNavigate("inbox", {
+                                  params: {
+                                    tab: "timeline",
+                                    targetType: "summary",
+                                    targetId: item.id,
+                                  },
+                                });
+                              } else if (item.eventId) {
                                 onNavigate("inbox", {
                                   params: {
                                     tab: "timeline",
@@ -809,6 +884,26 @@ export function InboxView({
                   {opt.label}
                 </option>
               ))}
+            </select>
+
+            <select
+              aria-label="按事件类型筛选"
+              className="cd-select cd-m4-select"
+              value={kindParam}
+              onChange={(e) =>
+                updateRouteParams({
+                  tab: "timeline",
+                  kind: e.target.value || undefined,
+                  event: undefined,
+                })
+              }
+            >
+              <option value="">全部类型</option>
+              <option value="due">承诺临期</option>
+              <option value="overdue">承诺逾期</option>
+              <option value="daily">交流汇总</option>
+              <option value="notification">通知通道</option>
+              {hasExternalEvents && <option value="change">外部进展变化</option>}
             </select>
 
             {subjectTypeParam && subjectIdParam && (
@@ -932,6 +1027,7 @@ export function InboxView({
                       const isOpen = Boolean(expandedEventIds[ev.id]);
                       const isTechOpen = Boolean(techOpenIds[ev.id]);
                       const chain = traceCache[ev.id];
+                      const traceError = traceErrors[ev.id] ?? "";
                       const loadingTrace = Boolean(traceLoadingIds[ev.id]);
                       const isFlashing = flashingEventId === ev.id;
                       const dotTone = eventOutcomeDotTone(ev.outcome);
@@ -946,8 +1042,15 @@ export function InboxView({
                       const primarySummaryItem = chainItems.find((it) =>
                         isSummaryItem(it),
                       );
+                      const childSummaryRef = chainItems.find(
+                        (it) => it.summaryId !== "",
+                      );
+                      const targetSummaryId =
+                        primarySummaryItem?.id || childSummaryRef?.summaryId || "";
+                      const targetSummaryReadAt =
+                        primarySummaryItem?.readAt ?? childSummaryRef?.readAt ?? 0;
                       const primaryInboxItem = chainItems.find(
-                        (it) => !isSummaryItem(it),
+                        (it) => !isSummaryItem(it) && it.summaryId === "",
                       );
 
                       return (
@@ -1015,8 +1118,31 @@ export function InboxView({
                               {isOpen && (
                                 <div className="cd-expand-content">
                                   <div className="cd-trace-panel">
-                                    {loadingTrace && !chain ? (
-                                      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                                    {traceError ? (
+                                      <div
+                                        className="cd-notice cd-notice--error"
+                                        role="alert"
+                                      >
+                                        <span>读取因果详情失败：{traceError}</span>
+                                        <button
+                                          type="button"
+                                          className="cd-btn cd-btn--sm"
+                                          onClick={() => void loadTrace(ev.id)}
+                                        >
+                                          重试
+                                        </button>
+                                      </div>
+                                    ) : !chain || loadingTrace ? (
+                                      <div
+                                        role="status"
+                                        aria-live="polite"
+                                        style={{
+                                          display: "flex",
+                                          flexDirection: "column",
+                                          gap: 8,
+                                        }}
+                                      >
+                                        <span className="cd-hint">正在加载因果脉络…</span>
                                         <div className="cd-skeleton" style={{ width: "60%" }} />
                                         <div className="cd-skeleton" style={{ width: "85%" }} />
                                       </div>
@@ -1083,7 +1209,9 @@ export function InboxView({
                                                     >
                                                       {edge.ruleTitle && (
                                                         <strong className="cd-trace-rule-name">
-                                                          {edge.ruleTitle}
+                                                          {edge.targetType === "delivery"
+                                                            ? `系统通知 · ${edge.ruleTitle}`
+                                                            : edge.ruleTitle}
                                                         </strong>
                                                       )}
                                                       <span>{edge.explanation}</span>
@@ -1105,7 +1233,31 @@ export function InboxView({
                                                 最终去向与触达情况
                                               </div>
                                               <div className="cd-trace-outcomes">
-                                                {primaryInboxItem ? (
+                                                {targetSummaryId ? (
+                                                  <div className="cd-trace-outcome-row">
+                                                    <span>
+                                                      本地收件箱：已并入离线恢复摘要（
+                                                      {targetSummaryReadAt === 0
+                                                        ? "当前未读"
+                                                        : "已读"}
+                                                      ）
+                                                    </span>
+                                                    <button
+                                                      type="button"
+                                                      className="cd-btn cd-btn--ghost cd-btn--sm"
+                                                      onClick={() =>
+                                                        onNavigate("inbox", {
+                                                          params: {
+                                                            tab: "inbox",
+                                                            summary: targetSummaryId,
+                                                          },
+                                                        })
+                                                      }
+                                                    >
+                                                      查看该摘要
+                                                    </button>
+                                                  </div>
+                                                ) : primaryInboxItem ? (
                                                   <div className="cd-trace-outcome-row">
                                                     <span>
                                                       本地收件箱：已加入（
@@ -1129,31 +1281,6 @@ export function InboxView({
                                                       去收件箱定位
                                                     </button>
                                                   </div>
-                                                ) : primarySummaryItem ? (
-                                                  <div className="cd-trace-outcome-row">
-                                                    <span>
-                                                      本地收件箱：已并入离线恢复摘要（
-                                                      {primarySummaryItem.readAt === 0
-                                                        ? "当前未读"
-                                                        : "已读"}
-                                                      ）
-                                                    </span>
-                                                    <button
-                                                      type="button"
-                                                      className="cd-btn cd-btn--ghost cd-btn--sm"
-                                                      onClick={() =>
-                                                        onNavigate("inbox", {
-                                                          params: {
-                                                            tab: "inbox",
-                                                            summary:
-                                                              primarySummaryItem.id,
-                                                          },
-                                                        })
-                                                      }
-                                                    >
-                                                      查看该摘要
-                                                    </button>
-                                                  </div>
                                                 ) : (
                                                   <p className="cd-trace-step-text">
                                                     本地收件箱：本次未生成收件箱提醒
@@ -1165,6 +1292,7 @@ export function InboxView({
                                                     const info =
                                                       labelDeliveryState(
                                                         del.state,
+                                                        del.errorCode,
                                                       );
                                                     return (
                                                       <div

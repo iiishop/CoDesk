@@ -11,6 +11,7 @@ import { PlusIcon } from "../components/Icons";
 import { RecoveryDigestCard } from "../components/RecoveryDigestCard";
 import {
   isSummaryItem,
+  openVerifiedSubject,
   type EventClient,
   type Item as InboxItem,
 } from "../services/eventClient";
@@ -39,6 +40,11 @@ interface WorkspaceViewProps {
     next: AppRoute,
     options?: NavigateOptions | SystemSectionId,
   ) => void;
+  onToast?: (toast: {
+    title: string;
+    detail?: string;
+    tone: "ok" | "warn" | "error" | "neutral";
+  }) => void;
 }
 
 export function WorkspaceView({
@@ -50,6 +56,7 @@ export function WorkspaceView({
   eventsTick,
   onEventsMutated,
   onNavigate,
+  onToast,
 }: WorkspaceViewProps) {
   const [loading, setLoading] = useState(true);
   const [entities, setEntities] = useState<Entity[]>([]);
@@ -164,6 +171,7 @@ export function WorkspaceView({
         <RecoveryDigestCard
           summary={unreadSummary}
           eventClient={eventClient}
+          eventsTick={eventsTick}
           compactMode
           onMarkRead={async (id) => {
             await eventClient.markRead(id);
@@ -171,38 +179,20 @@ export function WorkspaceView({
             onEventsMutated();
           }}
           onNavigate={onNavigate}
-          onOpenSubject={async (subjectType, subjectId) => {
-            if (subjectType === "commitment") {
-              try {
-                const comm = await workspace.getCommitment(subjectId);
-                onNavigate("organization", {
-                  params: {
-                    entity: comm.promisorId || comm.promiseeId,
-                    tab: "commitments",
-                    commitment: subjectId,
-                  },
+          onOpenSubject={(subjectType, subjectId) => {
+            void openVerifiedSubject(
+              workspace,
+              subjectType,
+              subjectId,
+              onNavigate,
+              (msg) => {
+                onToast?.({
+                  title: "无法打开关联对象",
+                  detail: msg,
+                  tone: "error",
                 });
-              } catch {
-                onNavigate("organization", {
-                  params: { tab: "commitments", commitment: subjectId },
-                });
-              }
-            } else if (subjectType === "exchange") {
-              try {
-                const ex = await workspace.getExchange(subjectId);
-                onNavigate("organization", {
-                  params: {
-                    entity: ex.participants?.[0] ?? "",
-                    tab: "exchanges",
-                    exchange: subjectId,
-                  },
-                });
-              } catch {
-                onNavigate("organization", {
-                  params: { tab: "exchanges", exchange: subjectId },
-                });
-              }
-            }
+              },
+            );
           }}
         />
       )}

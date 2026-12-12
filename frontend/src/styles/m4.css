@@ -1,6 +1,23 @@
 /* CoDesk M4a+M4b: Inbox, Recovery Digest, Event Timeline & Tray/Notification Settings */
 /* Strictly reuses v2-b visual tokens & KitesMotion CSS curves (zero third-party animation libs) */
 
+.cd-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.cd-badge--accent {
+  background: var(--cd-accent-soft);
+  color: var(--cd-accent);
+}
+
 /* --- Sidebar Unread Count Badge (Transitions.dev #03: scale 0.86 -> 1, never scale 0) --- */
 .cd-nav-badge {
   margin-left: auto;
@@ -296,7 +313,7 @@
 }
 
 .cd-inbox-card.is-flashing {
-  animation: cd-anchor-pulse 1200ms var(--cd-ease-out);
+  animation: cd-anchor-pulse 1600ms var(--cd-ease-out);
 }
 
 .cd-inbox-card-top {
@@ -476,7 +493,7 @@
 }
 
 .cd-event-row.is-flashing {
-  animation: cd-anchor-pulse 1200ms var(--cd-ease-out);
+  animation: cd-anchor-pulse 1600ms var(--cd-ease-out);
 }
 
 .cd-event-row-trigger {
@@ -603,11 +620,11 @@
 .cd-trace-step:not(:last-child)::before {
   content: "";
   position: absolute;
-  left: 3px;
+  left: 2.75px;
   top: 12px;
   bottom: -14px;
-  width: 1px;
-  background: var(--cd-border-soft);
+  width: 1.5px;
+  background: rgba(40, 51, 84, 0.16);
 }
 
 .cd-trace-node {
@@ -766,8 +783,14 @@
 
 .cd-tech-copy-row {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
+  justify-content: flex-start;
   gap: 6px;
+}
+
+.cd-tech-copy-row > span {
+  flex: 0 1 auto;
+  word-break: break-all;
 }
 
 .cd-tech-section {
@@ -831,7 +854,7 @@
 }
 
 .cd-commitment-card.is-flashing {
-  animation: cd-anchor-pulse 1200ms var(--cd-ease-out);
+  animation: cd-anchor-pulse 1600ms var(--cd-ease-out);
 }
 
 /* --- Settings Island: #system-events-tray --- */

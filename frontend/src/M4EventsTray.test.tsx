@@ -3,10 +3,19 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Status } from "../bindings/github.com/iiishop/CoDesk/internal/desktop/models";
 import { App } from "./App";
+import { RecoveryDigestCard } from "./components/RecoveryDigestCard";
 import type { DesktopClient } from "./services/desktopClient";
-import { emptyEventFilter, type Event, type Edge, type Item } from "./services/eventClient";
+import {
+  emptyEventFilter,
+  labelSourceCategory,
+  type Edge,
+  type Event,
+  type Item,
+} from "./services/eventClient";
 import { createMockEventClient } from "./test/mockEventClient";
 import { createMockWorkspaceClient } from "./test/mockWorkspaceClient";
+import { EventsTraySettingsIsland } from "./views/EventsTraySettingsIsland";
+import { InboxView } from "./views/InboxView";
 
 function createStatus(overrides: Partial<Status> = {}): Status {
   return {
@@ -68,7 +77,7 @@ function sampleEvents(): {
       subjectType: "commitment",
       subjectId: "comm-1",
       revision: 3,
-      snapshot: '{"dueAt":"2026-12-13T10:00:00Z","status":"agreed"}',
+      snapshot: "agreed",
       occurredAt: NOW_UNIX - 120,
       receivedAt: NOW_UNIX - 120,
       outcome: "triggered",
@@ -84,7 +93,7 @@ function sampleEvents(): {
       subjectType: "commitment",
       subjectId: "comm-1",
       revision: 3,
-      snapshot: '{"dueAt":"2026-12-10T10:00:00Z"}',
+      snapshot: "agreed",
       occurredAt: NOW_UNIX - 3600,
       receivedAt: NOW_UNIX - 3600,
       outcome: "merged",
@@ -151,6 +160,18 @@ function sampleEvents(): {
       },
     ],
     "evt-overdue-2": [
+      {
+        ruleTitle: "提醒我跟进逾期承诺",
+        explanation: "已放入收件箱。",
+        ruleId: "overdue",
+        ruleVersion: 1,
+        enabled: true,
+        outcome: "triggered",
+        targetType: "inbox",
+        targetId: "eff-overdue-2",
+        reasonCode: "",
+        createdAt: NOW_UNIX - 3600,
+      },
       {
         ruleTitle: "提醒我跟进逾期承诺",
         explanation: "已与其他提醒合并，可以展开查看。",
@@ -391,7 +412,7 @@ describe("M4 Inbox, Recovery Digest, Event Timeline & Progressive Disclosure", (
     expect(await screen.findByText("src-commitment-due-1")).toBeInTheDocument();
     expect(screen.getAllByText(/rule=due@v1/).length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText(/state=submitted/)).toBeInTheDocument();
-    expect(screen.getByText(/"status":"agreed"/)).toBeInTheDocument();
+    expect(screen.getByText("agreed")).toBeInTheDocument();
   });
 
   it("handles codesk:inbox delivery reverse lookup, codesk:events refresh, and M1 reverse links + SetPending", async () => {
@@ -552,5 +573,381 @@ describe("M4 Inbox, Recovery Digest, Event Timeline & Progressive Disclosure", (
       expect(mockEvents.getSettingsState().quietStart).toBe("00:00");
       expect(mockEvents.getSettingsState().quietEnd).toBe("00:00");
     });
+  });
+});
+
+describe("Wave 3-Fix B permanent regressions (Sentinel QA #2-#6 + Iris P1)", () => {
+  it("Sentinel #2: serializes cross-group SaveSettings so turning off native is never overwritten by a rule toggle", async () => {
+    const mock = createMockEventClient({
+      settings: { native: true, due: true },
+      channels: { native: "ready", tray: "ready" },
+    });
+    const user = userEvent.setup();
+    const origSave = mock.client.saveSettings;
+    let resume!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    mock.client.saveSettings = vi.fn(async (s) => {
+      await origSave(s);
+      if (!s.native && s.due) {
+        await gate;
+      }
+    });
+
+    render(
+      <EventsTraySettingsIsland
+        eventClient={mock.client}
+        eventsTick={0}
+        onNavigate={vi.fn()}
+        onEventsMutated={vi.fn()}
+      />,
+    );
+
+    await user.click(await screen.findByLabelText("启用系统原生通知"));
+    expect(mock.getSettingsState().native).toBe(false);
+
+    const dueToggle = screen.getByLabelText("启用承诺到期前提醒");
+    expect(dueToggle).toBeEnabled();
+    // Iris P1-1: rule toggle label is visually hidden with .cd-sr-only
+    expect(
+      dueToggle.closest("label")?.querySelector(".cd-sr-only"),
+    ).toHaveTextContent("启用承诺到期前提醒");
+    await user.click(dueToggle);
+
+    resume();
+    await waitFor(() => expect(mock.getSettingsState().due).toBe(false));
+    expect(mock.getSettingsState().native).toBe(false);
+  });
+
+  it("Sentinel #3: refetches open traces on codesk:events and distinguishes error/loading from empty inbox output", async () => {
+    const sample = sampleEvents();
+    const mock = createMockEventClient(sample);
+    const { client: wsClient } = createMockWorkspaceClient();
+    const user = userEvent.setup();
+
+    const { rerender } = render(
+      <InboxView
+        eventClient={mock.client}
+        workspace={wsClient}
+        params={new URLSearchParams({ tab: "timeline" })}
+        eventsTick={0}
+        onNavigate={vi.fn()}
+        onEventsMutated={vi.fn()}
+      />,
+    );
+
+    const triggers = await screen.findAllByRole("button", {
+      name: /一项承诺将在 24 小时内到期/,
+    });
+    await user.click(triggers[0]);
+    await screen.findByText("去收件箱定位");
+
+    // Simulate codesk:events refresh -> open trace must refetch and stay accurate
+    rerender(
+      <InboxView
+        eventClient={mock.client}
+        workspace={wsClient}
+        params={new URLSearchParams({ tab: "timeline" })}
+        eventsTick={1}
+        onNavigate={vi.fn()}
+        onEventsMutated={vi.fn()}
+      />,
+    );
+
+    await waitFor(() =>
+      expect(document.querySelector(".cd-trace-panel")?.textContent).toContain(
+        "本地收件箱：已加入",
+      ),
+    );
+    expect(screen.queryByText("本地收件箱：本次未生成收件箱提醒")).not.toBeInTheDocument();
+
+    // Trace failure shows explicit error + retry, never "本次未生成收件箱提醒"
+    vi.mocked(mock.client.trace).mockRejectedValueOnce(
+      new Error("storage_unavailable"),
+    );
+    rerender(
+      <InboxView
+        eventClient={mock.client}
+        workspace={wsClient}
+        params={new URLSearchParams({ tab: "timeline" })}
+        eventsTick={2}
+        onNavigate={vi.fn()}
+        onEventsMutated={vi.fn()}
+      />,
+    );
+    expect(
+      await screen.findByText(/读取因果详情失败：storage_unavailable/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("本地收件箱：本次未生成收件箱提醒")).not.toBeInTheDocument();
+  });
+
+  it("Sentinel #4: renders >50th oldest event on deep link and jumps merged trace to top-level summary ID", async () => {
+    const user = userEvent.setup();
+    const events: Event[] = [];
+    const items: Item[] = [];
+    const edges: Record<string, Edge[]> = {};
+
+    for (let i = 0; i < 53; i++) {
+      const id = `evt-many-${i}`;
+      const itemId = `eff-many-${i}`;
+      events.push({
+        id,
+        title: `第 ${i + 1} 条承诺提醒`,
+        sourceKey: `sk-${i}`,
+        schemaVersion: 1,
+        providerId: "local",
+        sourceType: "commitment",
+        kind: "due",
+        subjectType: "commitment",
+        subjectId: `comm-${i}`,
+        revision: 1,
+        snapshot: "agreed",
+        occurredAt: NOW_UNIX - i * 60,
+        receivedAt: NOW_UNIX - i * 60,
+        outcome: "triggered",
+      });
+      items.push({
+        id: itemId,
+        title: `第 ${i + 1} 条承诺提醒`,
+        eventId: id,
+        createdAt: NOW_UNIX - i * 60,
+        readAt: 0,
+        summaryId: "",
+        count: 1,
+      });
+      edges[id] = [
+        {
+          ruleTitle: "承诺到期前一天提醒",
+          explanation: "已放入收件箱。",
+          ruleId: "due",
+          ruleVersion: 1,
+          enabled: true,
+          outcome: "triggered",
+          targetType: "inbox",
+          targetId: itemId,
+          reasonCode: "",
+          createdAt: NOW_UNIX - i * 60,
+        },
+      ];
+    }
+
+    const mock = createMockEventClient({ events, items, edges });
+    const { client: wsClient } = createMockWorkspaceClient();
+    const oldestId = "evt-many-52";
+
+    render(
+      <InboxView
+        eventClient={mock.client}
+        workspace={wsClient}
+        params={new URLSearchParams({ tab: "timeline", event: oldestId })}
+        eventsTick={0}
+        onNavigate={vi.fn()}
+        onEventsMutated={vi.fn()}
+      />,
+    );
+
+    await waitFor(() =>
+      expect(document.getElementById(`trace-${oldestId}`)).toHaveTextContent(
+        "发生了什么",
+      ),
+    );
+
+    // Merged trace with both child inbox item + summary item must jump to top-level summary ID
+    const sample = sampleEvents();
+    const mockMerged = createMockEventClient(sample);
+    const nav = vi.fn();
+    render(
+      <InboxView
+        eventClient={mockMerged.client}
+        workspace={wsClient}
+        params={new URLSearchParams({ tab: "timeline", event: "evt-overdue-2" })}
+        eventsTick={0}
+        onNavigate={nav}
+        onEventsMutated={vi.fn()}
+      />,
+    );
+    await user.click(await screen.findByRole("button", { name: "查看该摘要" }));
+    expect(nav).toHaveBeenCalledWith("inbox", {
+      params: { tab: "inbox", summary: "sum-1" },
+    });
+  });
+
+  it("Sentinel #5: matches Go Failure ledger (snapshot=off, enabled=false, attemptAt=0) and explains native_off accurately", async () => {
+    const mock = createMockEventClient({
+      nativeActivateResult: "permission_denied",
+    });
+    const base = await mock.client.getSettings();
+    await mock.client.saveSettings({ ...base, native: true });
+    const chain = await mock.client.trace(mock.events[0].id);
+    expect([
+      chain.event.snapshot,
+      chain.edges![0].enabled,
+      chain.deliveries![0].attemptAt,
+    ]).toEqual(["off", false, 0]);
+
+    // native_off skipped delivery must not say 前台使用中或频控生效
+    const sample = sampleEvents();
+    const mockNativeOff = createMockEventClient({
+      ...sample,
+      deliveries: [
+        {
+          id: "del-1",
+          effectKey: "eff-due-1",
+          channel: "native",
+          state: "skipped",
+          attemptAt: 0,
+          errorCode: "native_off",
+        },
+      ],
+    });
+    const { client: wsClient } = createMockWorkspaceClient();
+    render(
+      <InboxView
+        eventClient={mockNativeOff.client}
+        workspace={wsClient}
+        params={new URLSearchParams({ tab: "timeline", event: "evt-due-1" })}
+        eventsTick={0}
+        onNavigate={vi.fn()}
+        onEventsMutated={vi.fn()}
+      />,
+    );
+    expect(
+      await screen.findByText(/系统通知未开启，提醒已保存在收件箱/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/前台使用中或频控生效/)).toBeNull();
+  });
+
+  it("Sentinel #6 & Standards & Iris P1-2/P1-3: kind filter, :: providerId, historical summary, verified subject error, and digest retry/single button", async () => {
+    const user = userEvent.setup();
+    expect(labelSourceCategory("acme::corp", "issue")).toBe("Acme::corp · issue");
+    expect(labelSourceCategory("acme::corp", "comment")).toBe("Acme::corp · comment");
+
+    const sample = sampleEvents();
+    const mock = createMockEventClient({
+      ...sample,
+      events: [
+        ...sample.events,
+        {
+          id: "evt-ext-1",
+          title: "关联事项有了新进展",
+          sourceKey: "sk-ext-1",
+          schemaVersion: 1,
+          providerId: "acme::corp",
+          sourceType: "issue",
+          kind: "change",
+          subjectType: "external",
+          subjectId: "ext-1",
+          revision: 1,
+          snapshot: "open",
+          occurredAt: NOW_UNIX - 9000,
+          receivedAt: NOW_UNIX - 9000,
+          outcome: "triggered",
+        },
+      ],
+      items: [
+        ...sample.items,
+        {
+          id: "sum-old",
+          title: "你有 4 条新提醒",
+          eventId: "",
+          createdAt: NOW_UNIX - 80000,
+          readAt: NOW_UNIX - 70000,
+          summaryId: "",
+          count: 4,
+        },
+      ],
+    });
+    const { client: wsClient } = createMockWorkspaceClient();
+    const nav = vi.fn();
+    const toast = vi.fn();
+
+    // Timeline kind filter passes kind="overdue" and parses providerId with "::"
+    const { unmount } = render(
+      <InboxView
+        eventClient={mock.client}
+        workspace={wsClient}
+        params={new URLSearchParams({ tab: "timeline" })}
+        eventsTick={0}
+        onNavigate={nav}
+        onEventsMutated={vi.fn()}
+        onToast={toast}
+      />,
+    );
+
+    const kindSelect = await screen.findByLabelText("按事件类型筛选");
+    await user.selectOptions(kindSelect, "overdue");
+    expect(nav).toHaveBeenCalledWith("inbox", {
+      params: expect.objectContaining({ tab: "timeline", kind: "overdue" }),
+    });
+
+    const sourceSelect = (await screen.findByLabelText(
+      "按事件来源筛选",
+    )) as HTMLSelectElement;
+    const acmeOpt = Array.from(sourceSelect.options).find((o) =>
+      o.text.includes("Acme::corp · issue"),
+    );
+    expect(acmeOpt).toBeDefined();
+    await user.selectOptions(sourceSelect, acmeOpt!.value);
+    expect(nav).toHaveBeenLastCalledWith("inbox", {
+      params: expect.objectContaining({
+        providerId: "acme::corp",
+        sourceType: "issue",
+      }),
+    });
+    unmount();
+
+    // Opening deleted/missing commitment aborts navigation and surfaces error toast
+    const nav2 = vi.fn();
+    const toast2 = vi.fn();
+    render(
+      <InboxView
+        eventClient={mock.client}
+        workspace={wsClient}
+        params={new URLSearchParams({ tab: "timeline", event: "evt-due-1" })}
+        eventsTick={0}
+        onNavigate={nav2}
+        onEventsMutated={vi.fn()}
+        onToast={toast2}
+      />,
+    );
+    await user.click(await screen.findByRole("button", { name: "打开这条承诺" }));
+    await waitFor(() =>
+      expect(toast2).toHaveBeenCalledWith(
+        expect.objectContaining({ title: "无法打开关联对象", tone: "error" }),
+      ),
+    );
+    expect(nav2).not.toHaveBeenCalled();
+
+    // RecoveryDigestCard: single 标记本批已读 button when expanded, partial hint, and error + retry
+    const digestMock = createMockEventClient(sample);
+    vi.mocked(digestMock.client.timeline).mockRejectedValueOnce(
+      new Error("storage_unavailable"),
+    );
+    render(
+      <RecoveryDigestCard
+        summary={{
+          id: "sum-1",
+          title: "你有 5 条新提醒",
+          eventId: "",
+          createdAt: NOW_UNIX - 3500,
+          readAt: 0,
+          summaryId: "",
+          count: 5,
+        }}
+        eventClient={digestMock.client}
+        defaultExpanded
+        onMarkRead={vi.fn(async () => undefined)}
+        onNavigate={vi.fn()}
+      />,
+    );
+    expect(
+      await screen.findByText(/读取摘要明细失败：storage_unavailable/),
+    ).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "标记本批已读" })).toHaveLength(1);
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    expect(
+      await screen.findByText(/已展示最近 2 条，完整 5 条请前往事件脉络查看/),
+    ).toBeInTheDocument();
   });
 });

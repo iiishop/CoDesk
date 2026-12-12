@@ -219,7 +219,7 @@ export function createMockEventClient(seed: MockEventSeed = {}) {
           const ts = nowUnix();
           events.push({
             title: "系统通知未能开启",
-            sourceKey: `native-fail-${ts}`,
+            sourceKey: failEventId,
             schemaVersion: 1,
             id: failEventId,
             providerId: "local",
@@ -228,7 +228,7 @@ export function createMockEventClient(seed: MockEventSeed = {}) {
             subjectType: "channel",
             subjectId: "native",
             revision: 1,
-            snapshot: "",
+            snapshot: "off",
             occurredAt: ts,
             receivedAt: ts,
             outcome: "failed",
@@ -238,7 +238,7 @@ export function createMockEventClient(seed: MockEventSeed = {}) {
             effectKey: "",
             channel: "native",
             state: "failed",
-            attemptAt: ts,
+            attemptAt: 0,
             errorCode: code,
           });
           edgesByEvent.set(failEventId, [
@@ -252,7 +252,7 @@ export function createMockEventClient(seed: MockEventSeed = {}) {
                     : "系统通知暂时不可用，提醒已保留。",
               ruleId: "notification",
               ruleVersion: 1,
-              enabled: true,
+              enabled: false,
               outcome: "failed",
               targetType: "delivery",
               targetId: failDeliveryId,

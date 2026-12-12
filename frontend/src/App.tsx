@@ -142,8 +142,15 @@ export function App({
             navigate("inbox", { params: { tab: "inbox" } });
           });
       },
+      onError: (err) => {
+        pushToast({
+          title: "实时事件订阅异常",
+          detail: err instanceof Error ? err.message : String(err),
+          tone: "warn",
+        });
+      },
     });
-  }, [eventClient, navigate]);
+  }, [eventClient, navigate, pushToast]);
 
   // Load model config & entities list for dock/topbar
   useEffect(() => {
@@ -365,6 +372,7 @@ export function App({
             eventsTick={eventsTick}
             onEventsMutated={triggerEventsRefresh}
             onNavigate={navigate}
+            onToast={pushToast}
           />
         ) : route === "inbox" ? (
           <InboxView

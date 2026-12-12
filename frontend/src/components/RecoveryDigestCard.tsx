@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   categoryBadgeClass,
   emptyEventFilter,
@@ -10,6 +10,7 @@ import {
   type EventClient,
   type Item,
 } from "../services/eventClient";
+import { errorMessage } from "../services/workspaceClient";
 import type {
   AppRoute,
   NavigateOptions,
@@ -19,6 +20,7 @@ import type {
 interface RecoveryDigestCardProps {
   summary: Item;
   eventClient: EventClient;
+  eventsTick?: number;
   compactMode?: boolean;
   defaultExpanded?: boolean;
   onMarkRead: (id: string) => Promise<void>;
@@ -32,6 +34,7 @@ interface RecoveryDigestCardProps {
 export function RecoveryDigestCard({
   summary,
   eventClient,
+  eventsTick = 0,
   compactMode = false,
   defaultExpanded = false,
   onMarkRead,
@@ -41,6 +44,7 @@ export function RecoveryDigestCard({
   const [expanded, setExpanded] = useState(defaultExpanded);
   const [events, setEvents] = useState<Event[]>([]);
   const [loadingEvents, setLoadingEvents] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("");
   const [marking, setMarking] = useState(false);
 
@@ -48,9 +52,27 @@ export function RecoveryDigestCard({
     setExpanded(defaultExpanded);
   }, [defaultExpanded, summary.id]);
 
+  const loadSummaryEvents = useCallback(async () => {
+    setLoadingEvents(true);
+    setLoadError("");
+    try {
+      const rows = await eventClient.timeline({
+        ...emptyEventFilter(),
+        targetType: "summary",
+        targetId: summary.id,
+      });
+      setEvents(rows);
+    } catch (err) {
+      setLoadError(errorMessage(err));
+    } finally {
+      setLoadingEvents(false);
+    }
+  }, [eventClient, summary.id]);
+
   useEffect(() => {
     let active = true;
     setLoadingEvents(true);
+    setLoadError("");
     eventClient
       .timeline({
         ...emptyEventFilter(),
@@ -62,13 +84,15 @@ export function RecoveryDigestCard({
         setEvents(rows);
         setLoadingEvents(false);
       })
-      .catch(() => {
-        if (active) setLoadingEvents(false);
+      .catch((err) => {
+        if (!active) return;
+        setLoadError(errorMessage(err));
+        setLoadingEvents(false);
       });
     return () => {
       active = false;
     };
-  }, [eventClient, summary.id]);
+  }, [eventClient, summary.id, summary.count, eventsTick]);
 
   const itemCount = Math.max(summary.count, events.length, 1);
   const isUnread = summary.readAt === 0;
@@ -193,7 +217,9 @@ export function RecoveryDigestCard({
                       }`}
                       onClick={() => setCategoryFilter("")}
                     >
-                      全部 ({events.length})
+                      {events.length < itemCount
+                        ? `已加载 (${events.length})`
+                        : `全部 (${events.length})`}
                     </button>
                     {categories.map((cat) => (
                       <button
@@ -214,7 +240,18 @@ export function RecoveryDigestCard({
                   </div>
                 )}
 
-                {loadingEvents ? (
+                {loadError ? (
+                  <div className="cd-notice cd-notice--error" role="alert">
+                    <span>读取摘要明细失败：{loadError}</span>
+                    <button
+                      type="button"
+                      className="cd-btn cd-btn--sm"
+                      onClick={() => void loadSummaryEvents()}
+                    >
+                      重试
+                    </button>
+                  </div>
+                ) : loadingEvents ? (
                   <div className="cd-digest-list">
                     <div className="cd-skeleton" style={{ height: 42 }} />
                     <div className="cd-skeleton" style={{ height: 42 }} />
@@ -224,63 +261,70 @@ export function RecoveryDigestCard({
                     暂无可展开的明细记录。
                   </p>
                 ) : (
-                  <ul className="cd-digest-list">
-                    {filteredEvents.map((ev, index) => {
-                      const subjectAction = labelSubjectAction(ev.subjectType);
-                      const staggerClass =
-                        index < 5 ? `cd-digest-row--stagger-${index}` : "";
-                      return (
-                        <li
-                          key={ev.id}
-                          className={`cd-digest-row ${staggerClass}`}
-                        >
-                          <div className="cd-digest-row-main">
-                            <span
-                              className={`cd-badge ${categoryBadgeClass(
-                                ev.kind,
-                                ev.providerId,
-                              )}`}
-                            >
-                              {labelEventKindCategory(ev)}
-                            </span>
-                            <span className="cd-digest-row-title">
-                              {ev.title}
-                            </span>
-                            <span className="cd-digest-row-time cd-tabular">
-                              {formatUnixTimeHHmm(ev.occurredAt)}
-                            </span>
-                          </div>
-                          <div className="cd-digest-row-actions">
-                            <button
-                              type="button"
-                              className="cd-btn cd-btn--ghost cd-btn--sm"
-                              onClick={() =>
-                                onNavigate("inbox", {
-                                  params: {
-                                    tab: "timeline",
-                                    event: ev.id,
-                                  },
-                                })
-                              }
-                            >
-                              查看原因
-                            </button>
-                            {subjectAction && ev.subjectId && onOpenSubject && (
+                  <>
+                    <ul className="cd-digest-list">
+                      {filteredEvents.map((ev, index) => {
+                        const subjectAction = labelSubjectAction(ev.subjectType);
+                        const staggerClass =
+                          index < 5 ? `cd-digest-row--stagger-${index}` : "";
+                        return (
+                          <li
+                            key={ev.id}
+                            className={`cd-digest-row ${staggerClass}`}
+                          >
+                            <div className="cd-digest-row-main">
+                              <span
+                                className={`cd-badge ${categoryBadgeClass(
+                                  ev.kind,
+                                  ev.providerId,
+                                )}`}
+                              >
+                                {labelEventKindCategory(ev)}
+                              </span>
+                              <span className="cd-digest-row-title">
+                                {ev.title}
+                              </span>
+                              <span className="cd-digest-row-time cd-tabular">
+                                {formatUnixTimeHHmm(ev.occurredAt)}
+                              </span>
+                            </div>
+                            <div className="cd-digest-row-actions">
                               <button
                                 type="button"
                                 className="cd-btn cd-btn--ghost cd-btn--sm"
                                 onClick={() =>
-                                  onOpenSubject(ev.subjectType, ev.subjectId)
+                                  onNavigate("inbox", {
+                                    params: {
+                                      tab: "timeline",
+                                      event: ev.id,
+                                    },
+                                  })
                                 }
                               >
-                                打开对象
+                                查看原因
                               </button>
-                            )}
-                          </div>
-                        </li>
-                      );
-                    })}
-                  </ul>
+                              {subjectAction && ev.subjectId && onOpenSubject && (
+                                <button
+                                  type="button"
+                                  className="cd-btn cd-btn--ghost cd-btn--sm"
+                                  onClick={() =>
+                                    onOpenSubject(ev.subjectType, ev.subjectId)
+                                  }
+                                >
+                                  打开对象
+                                </button>
+                              )}
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                    {events.length > 0 && events.length < itemCount && (
+                      <p className="cd-hint cd-tabular" style={{ margin: "2px 0 0" }}>
+                        已展示最近 {events.length} 条，完整 {itemCount} 条请前往事件脉络查看。
+                      </p>
+                    )}
+                  </>
                 )}
 
                 <div className="cd-digest-footer">
@@ -299,16 +343,6 @@ export function RecoveryDigestCard({
                   >
                     在事件脉络中查看全部 {itemCount} 条
                   </button>
-                  {isUnread && (
-                    <button
-                      type="button"
-                      className="cd-btn cd-btn--sm"
-                      disabled={marking}
-                      onClick={() => void handleMarkBatchRead()}
-                    >
-                      标记本批已读
-                    </button>
-                  )}
                 </div>
               </div>
             </div>

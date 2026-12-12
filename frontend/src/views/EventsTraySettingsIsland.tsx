@@ -96,6 +96,9 @@ export function EventsTraySettingsIsland({
   const [showTrayDiag, setShowTrayDiag] = useState(false);
   const [showNativeDiag, setShowNativeDiag] = useState(false);
 
+  const latestSettingsRef = useRef<Settings | null>(null);
+  const writeQueueRef = useRef<Promise<void>>(Promise.resolve());
+
   const localTimeZone = useMemo(() => {
     try {
       return Intl.DateTimeFormat().resolvedOptions().timeZone || "本地时区";
@@ -112,6 +115,7 @@ export function EventsTraySettingsIsland({
         eventClient.channels(),
         eventClient.timeline(emptyEventFilter()).catch(() => []),
       ]);
+      latestSettingsRef.current = s;
       setSettings(s);
       setChannels(ch);
       setHasExternalSources(
@@ -147,23 +151,43 @@ export function EventsTraySettingsIsland({
     });
   };
 
-  const commitSettings = async (
-    next: Settings,
-    successToast?: string,
-  ): Promise<{ saved: Settings; channels: Channels } | null> => {
-    await eventClient.saveSettings(next);
-    const [freshSettings, freshChannels] = await Promise.all([
-      eventClient.getSettings(),
-      eventClient.channels(),
-    ]);
-    setSettings(freshSettings);
-    setChannels(freshChannels);
-    onEventsMutated();
-    if (successToast) {
-      onToast?.({ title: successToast, tone: "ok" });
-    }
-    return { saved: freshSettings, channels: freshChannels };
-  };
+  const enqueueSettingsPatch = useCallback(
+    (
+      patch: Partial<Settings>,
+      options?: {
+        successToast?: string;
+        onDone?: (res: { saved: Settings; channels: Channels }) => void;
+        onError?: (err: unknown) => void;
+      },
+    ): Promise<void> => {
+      const task = writeQueueRef.current.then(async () => {
+        const base =
+          latestSettingsRef.current ?? (await eventClient.getSettings());
+        const next: Settings = { ...base, ...patch };
+        await eventClient.saveSettings(next);
+        const [freshSettings, freshChannels] = await Promise.all([
+          eventClient.getSettings(),
+          eventClient.channels(),
+        ]);
+        latestSettingsRef.current = freshSettings;
+        setSettings(freshSettings);
+        setChannels(freshChannels);
+        onEventsMutated();
+        if (options?.onDone) {
+          options.onDone({ saved: freshSettings, channels: freshChannels });
+        } else if (options?.successToast) {
+          onToast?.({ title: options.successToast, tone: "ok" });
+        }
+      });
+      writeQueueRef.current = task.catch((err) => {
+        if (options?.onError) {
+          options.onError(err);
+        }
+      });
+      return task;
+    },
+    [eventClient, onEventsMutated, onToast],
+  );
 
   const quietEnabled = Boolean(
     settings && settings.quietStart !== settings.quietEnd,
@@ -178,27 +202,27 @@ export function EventsTraySettingsIsland({
     setQuietError("");
     setSavingQuiet(true);
     try {
-      const next: Settings = enabled
+      const patch: Partial<Settings> = enabled
         ? {
-            ...settings,
             quietStart: lastNonEqualQuietRef.current.start || "22:00",
             quietEnd: lastNonEqualQuietRef.current.end || "08:00",
           }
         : {
-            ...settings,
             quietStart: "00:00",
             quietEnd: "00:00",
           };
-      await commitSettings(
-        next,
-        enabled ? "已开启静默时段" : "已关闭静默时段",
-      );
-    } catch (err) {
-      onToast?.({
-        title: "更新静默时段失败",
-        detail: errorMessage(err),
-        tone: "error",
+      await enqueueSettingsPatch(patch, {
+        successToast: enabled ? "已开启静默时段" : "已关闭静默时段",
+        onError: (err) => {
+          onToast?.({
+            title: "更新静默时段失败",
+            detail: errorMessage(err),
+            tone: "error",
+          });
+        },
       });
+    } catch {
+      // handled in onError
     } finally {
       setSavingQuiet(false);
     }
@@ -223,17 +247,21 @@ export function EventsTraySettingsIsland({
         start: quietStartDraft,
         end: quietEndDraft,
       };
-      await commitSettings(
+      await enqueueSettingsPatch(
         {
-          ...settings,
           quietStart: quietStartDraft,
           quietEnd: quietEndDraft,
         },
-        "已更新静默时段",
+        {
+          successToast: "已更新静默时段",
+          onError: (err) => {
+            setQuietError(errorMessage(err));
+            triggerQuietShake();
+          },
+        },
       );
-    } catch (err) {
-      setQuietError(errorMessage(err));
-      triggerQuietShake();
+    } catch {
+      // handled in onError
     } finally {
       setSavingQuiet(false);
     }
@@ -243,18 +271,25 @@ export function EventsTraySettingsIsland({
     key: "due" | "overdue" | "daily" | "change",
     enabled: boolean,
   ) => {
-    if (!settings || savingRuleKey) return;
+    if (!settings || savingRuleKey === key) return;
     setSavingRuleKey(key);
     try {
-      await commitSettings({ ...settings, [key]: enabled });
-    } catch (err) {
-      onToast?.({
-        title: "更新提醒规则失败",
-        detail: errorMessage(err),
-        tone: "error",
-      });
+      await enqueueSettingsPatch(
+        { [key]: enabled },
+        {
+          onError: (err) => {
+            onToast?.({
+              title: "更新提醒规则失败",
+              detail: errorMessage(err),
+              tone: "error",
+            });
+          },
+        },
+      );
+    } catch {
+      // handled in onError
     } finally {
-      setSavingRuleKey(null);
+      setSavingRuleKey((prev) => (prev === key ? null : prev));
     }
   };
 
@@ -262,16 +297,21 @@ export function EventsTraySettingsIsland({
     if (!settings || savingResident) return;
     setSavingResident(true);
     try {
-      await commitSettings(
-        { ...settings, resident: enabled },
-        enabled ? "已开启关窗驻留系统托盘" : "已关闭关窗驻留",
+      await enqueueSettingsPatch(
+        { resident: enabled },
+        {
+          successToast: enabled ? "已开启关窗驻留系统托盘" : "已关闭关窗驻留",
+          onError: (err) => {
+            onToast?.({
+              title: "更新托盘驻留设置失败",
+              detail: errorMessage(err),
+              tone: "error",
+            });
+          },
+        },
       );
-    } catch (err) {
-      onToast?.({
-        title: "更新托盘驻留设置失败",
-        detail: errorMessage(err),
-        tone: "error",
-      });
+    } catch {
+      // handled in onError
     } finally {
       setSavingResident(false);
     }
@@ -281,26 +321,35 @@ export function EventsTraySettingsIsland({
     if (!settings || savingNative) return;
     setSavingNative(true);
     try {
-      const res = await commitSettings({ ...settings, native: enabled });
-      if (enabled && res) {
-        if (res.saved.native && res.channels.native === "ready") {
-          onToast?.({ title: "已启用系统原生通知", tone: "ok" });
-        } else {
-          onToast?.({
-            title: "系统原生通知未能开启",
-            detail: "已自动保持关闭，提醒仍完整保留在本地收件箱。",
-            tone: "warn",
-          });
-        }
-      } else if (!enabled) {
-        onToast?.({ title: "已关闭系统原生通知", tone: "neutral" });
-      }
-    } catch (err) {
-      onToast?.({
-        title: "更新系统通知设置失败",
-        detail: errorMessage(err),
-        tone: "error",
-      });
+      await enqueueSettingsPatch(
+        { native: enabled },
+        {
+          onDone: (res) => {
+            if (enabled) {
+              if (res.saved.native && res.channels.native === "ready") {
+                onToast?.({ title: "已启用系统原生通知", tone: "ok" });
+              } else {
+                onToast?.({
+                  title: "系统原生通知未能开启",
+                  detail: "已自动保持关闭，提醒仍完整保留在本地收件箱。",
+                  tone: "warn",
+                });
+              }
+            } else {
+              onToast?.({ title: "已关闭系统原生通知", tone: "neutral" });
+            }
+          },
+          onError: (err) => {
+            onToast?.({
+              title: "更新系统通知设置失败",
+              detail: errorMessage(err),
+              tone: "error",
+            });
+          },
+        },
+      );
+    } catch {
+      // handled in onError
     } finally {
       setSavingNative(false);
     }
@@ -450,6 +499,7 @@ export function EventsTraySettingsIsland({
                     checked={settings[rule.key]}
                     disabled={savingRuleKey === rule.key}
                     label={`启用${rule.title}`}
+                    hideLabel
                     onChange={(checked) =>
                       void handleToggleRule(rule.key, checked)
                     }
