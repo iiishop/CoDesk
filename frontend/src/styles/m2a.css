@@ -37,12 +37,32 @@
 
 /* The centered dock already leaves half the unused column width on each side.
    Reserve only the missing space for the stage border, toolbar and 8px gap. */
-.cd-scroll--canvas + .cd-dock-anchor > :is(.cd-dock-quick-row, .cd-dock-sync-warning) {
+.cd-scroll--canvas + .cd-dock-anchor > :is(.cd-dock-quick-row, .cd-dock-sync-warning, .cd-dock-canvas-scope) {
   margin-inline-start: max(0px, calc(1px + var(--cd-canvas-toolbar-width) + 8px + 50% - 50cqi));
+}
+
+.cd-dock-canvas-scope > :is(.cd-dock-canvas-scope-head, .cd-dock-quick-row) {
+  flex-wrap: wrap;
 }
 
 .cd-scroll--canvas + .cd-dock-anchor .cd-dock-input {
   min-width: 0;
+}
+
+.cd-canvas-compact-label {
+  display: none;
+}
+
+/* Reserve room for the draft before a full-length canvas title crowds it out. */
+@container (max-width: 464px) {
+  .cd-canvas-compact-label {
+    display: inline;
+    white-space: nowrap;
+  }
+
+  .cd-canvas-compact-label + .cd-dock-context-pill-text {
+    display: none;
+  }
 }
 
 .cd-scroll--canvas {

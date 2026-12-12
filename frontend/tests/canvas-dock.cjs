@@ -6,6 +6,121 @@ const path = require("node:path");
 const { build } = require("esbuild");
 const { chromium } = require(process.env.PW || "playwright");
 
+const draft = "请总结当前画布";
+const longTitle = "跨团队产品研发协作与季度交付计划复盘画布";
+
+async function checkDraft(page, name, scope, failures) {
+  const metrics = await page.locator(".cd-dock-bar").evaluate((bar) => {
+    const input = bar.querySelector("input");
+    const style = getComputedStyle(input);
+    const ctx = document.createElement("canvas").getContext("2d");
+    ctx.font = style.font;
+    const bounds = bar.getBoundingClientRect();
+    const pill = bar.querySelector(".cd-dock-context-pill");
+    const buttons = [...bar.querySelectorAll("button")].map((button) => {
+      const r = button.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+      return (
+        !button.disabled &&
+        button.contains(hit) &&
+        r.left >= bounds.left &&
+        r.right <= bounds.right &&
+        r.top >= bounds.top &&
+        r.bottom <= bounds.bottom
+      );
+    });
+    return {
+      value: input.value,
+      font: style.fontSize,
+      textWidth: ctx.measureText(input.value).width,
+      contentWidth:
+        input.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
+      overflow: input.scrollWidth - input.clientWidth,
+      scrollLeft: input.scrollLeft,
+      barWidth: bounds.width,
+      pillWidth: pill.offsetWidth,
+      label: pill.innerText.trim(),
+      title: pill.title,
+      buttons,
+    };
+  });
+  console.log(JSON.stringify({ name, ...metrics }));
+  if (process.env.SHOTS)
+    await page.screenshot({ path: path.join(process.env.SHOTS, name + ".png") });
+  if (metrics.font !== "14px" || metrics.barWidth !== (name.endsWith("-collapsed") ? 496 : 320))
+    failures.push(name + " font or bar size");
+  if (
+    metrics.value !== draft ||
+    metrics.textWidth <= 0 ||
+    metrics.contentWidth < metrics.textWidth ||
+    metrics.scrollLeft ||
+    metrics.overflow > 0
+  )
+    failures.push(name + " draft clipped or lost");
+  if (metrics.buttons.length !== 3 || !metrics.buttons.every(Boolean))
+    failures.push(name + " button hit");
+  if (
+    !metrics.title.includes(scope) ||
+    (metrics.barWidth === 320 &&
+      metrics.label !== (scope.startsWith("画布选区") ? "画布选区" : "当前画布"))
+  )
+    failures.push(name + " scope");
+}
+
+async function checkNarrowCanvas(page, failures) {
+  await page.setViewportSize({ width: 640, height: 660 });
+  const input = page.getByLabel("Personal Agent 指令输入");
+  for (const title of ["默认画布", longTitle]) {
+    const prefix = title === longTitle ? "long" : "draft";
+    await page.goto("http://localhost/" + prefix + "#/canvas");
+    await page.getByRole("button", { name: "生成联动控件", exact: true }).waitFor();
+    await page.evaluate(() => document.fonts.ready);
+    await input.fill(draft);
+    for (const state of ["expanded", "collapsed", "reopened"]) {
+      const collapsed = state === "collapsed";
+      if ((await page.locator(".cd-sidebar--collapsed").count()) !== Number(collapsed)) {
+        await page.locator(".cd-sidebar-toggle").click();
+        await page.mouse.move(0, 0);
+      }
+      await page.waitForFunction(
+        (w) => document.querySelector(".cd-sidebar").offsetWidth === w,
+        collapsed ? 64 : 240,
+      );
+      await input.focus();
+      await input.press("End");
+      await checkDraft(page, prefix + "-" + state, title, failures);
+    }
+  }
+  await page.getByRole("button", { name: "圈选提问 (Q)" }).click();
+  await page.mouse.move(360, 205);
+  await page.mouse.down();
+  for (const [x, y] of [
+    [565, 205],
+    [565, 350],
+    [360, 350],
+    [360, 205],
+  ])
+    await page.mouse.move(x, y, { steps: 8 });
+  await page.mouse.up();
+  const detach = page.locator(".cd-dock-context-detach");
+  await page.locator('.cd-dock-context-detach[aria-label="取消画布选区"]').waitFor();
+  await checkDraft(page, "selection-expanded", "画布选区 · 画布空白处", failures);
+  const scope = page.getByRole("region", { name: "画布选区上下文" });
+  const toolbar = await page.locator(".cd-canvas-toolbar").boundingBox();
+  if (
+    (await scope.boundingBox()).x < toolbar.x + toolbar.width + 8 ||
+    (await scope.evaluate((el) => el.scrollWidth > el.clientWidth))
+  )
+    failures.push("selection toolbar clearance or overflow");
+  await detach.click();
+  await page
+    .locator('.cd-dock-context-detach[aria-label="解除当前页面限定，改为全局对话"]')
+    .waitFor();
+  await detach.click();
+  await page.locator(".cd-dock-context-pill--global").waitFor();
+  assert.equal(await input.inputValue(), draft);
+}
+
 async function run() {
   const src = path.resolve(__dirname, "../src");
   const styles = fs
@@ -30,6 +145,10 @@ async function run() {
         baseUrl: "https://example.invalid", supportsVision: true, hasKey: true };
       const { client: canvasClient } = createMockCanvasClient({ agent: modelStatus });
       const { client: workspaceClient } = createMockWorkspaceClient({ modelStatus });
+      if (location.pathname === "/long") {
+        const apply = canvasClient.apply;
+        canvasClient.apply = cmd => apply(cmd.action === "create" ? { ...cmd, title: "${longTitle}" } : cmd);
+      }
       window.intents = [];
       const prepare = canvasClient.prepare;
       canvasClient.prepare = req => { window.intents.push(req.intent); return prepare(req); };
@@ -137,6 +256,7 @@ async function run() {
         }
       }
     }
+    await checkNarrowCanvas(page, failures);
     assert.deepEqual(failures, []);
   } finally {
     await browser.close();

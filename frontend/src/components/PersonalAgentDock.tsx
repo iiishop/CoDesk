@@ -2791,6 +2791,11 @@ export function PersonalAgentDock({
                 className="cd-dock-context-pill cd-dock-context-pill--attached"
                 title={`已附带当前上下文：${attachedLabel}`}
               >
+                {hasCanvasContext && (
+                  <span className="cd-canvas-compact-label">
+                    {hasCanvasSelection ? "画布选区" : "当前画布"}
+                  </span>
+                )}
                 <span className="cd-dock-context-pill-text">
                   {hasCanvasSelection ? attachedLabel : `附带：${attachedLabel}`}
                 </span>
