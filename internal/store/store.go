@@ -58,7 +58,18 @@ func migrateEvents(ctx context.Context, tx *sql.Tx) error {
 	return script(eventSchema)(ctx, tx)
 }
 
-var migrations = []migration{script(initial), script(workspace), script(work), migrateEvents}
+//go:embed migrations/005-connectors.sql
+var connectors string
+
+func migrateConnectors(ctx context.Context, tx *sql.Tx) error {
+	var upgraded bool
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM pragma_table_info('external_execution') WHERE name='cursor_id')").Scan(&upgraded); err != nil || upgraded {
+		return err
+	}
+	return script(connectors)(ctx, tx)
+}
+
+var migrations = []migration{script(initial), script(workspace), script(work), migrateEvents, migrateConnectors}
 
 const Filename = "workspace.sqlite"
 

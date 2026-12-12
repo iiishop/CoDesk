@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/iiishop/CoDesk/internal/canvas"
+	"github.com/iiishop/CoDesk/internal/connector"
+	"github.com/iiishop/CoDesk/internal/events"
 	"github.com/iiishop/CoDesk/internal/multica"
 	"github.com/iiishop/CoDesk/internal/noderuntime"
 	"github.com/iiishop/CoDesk/internal/pi"
@@ -46,16 +48,17 @@ type NodeInstallation struct {
 }
 
 type Service struct {
-	ctx       context.Context
-	root      string
-	sidecar   string
-	db        *store.DB
-	items     *workitem.Service
-	connector *multica.Service
-	updater   *update.Manager
-	http      *http.Client
-	quit      func()
-	ready     func() error
+	ctx        context.Context
+	root       string
+	sidecar    string
+	db         *store.DB
+	items      *workitem.Service
+	connectors *connector.Registry
+	engine     *events.Engine
+	updater    *update.Manager
+	http       *http.Client
+	quit       func()
+	ready      func() error
 
 	mu         sync.Mutex
 	status     Status
@@ -83,16 +86,23 @@ func New(ctx context.Context, root, sidecar, version string, quit func(), ready 
 		} else {
 			s.db = db
 			s.items = workitem.New(ctx, db)
-			s.connector = multica.New(ctx, db)
+
 			s.status.SQLiteHealthy = true
 			if err := db.Check(ctx); err != nil {
 				s.status.StorageError = err.Error()
 			} else {
 				s.status.FTS5Healthy = true
 			}
-			preview, _ := db.Get(ctx, "updates.preview")
+			preview, err := db.Get(ctx, "updates.preview")
+			if err != nil {
+				s.status.StorageError = err.Error()
+			}
 			s.status.PreviewUpdates = preview == "true"
 		}
+	}
+	s.engine = events.New(s.db)
+	if s.db != nil {
+		s.connectors = connector.New(ctx, s.db, s.engine, multica.New(ctx))
 	}
 	boards, canvasErr := canvas.New(ctx, s.db, root)
 	if canvasErr != nil {
@@ -119,18 +129,22 @@ func New(ctx context.Context, root, sidecar, version string, quit func(), ready 
 		if offline {
 			return
 		}
-		if s.connector != nil {
+		if s.connectors != nil {
 			s.jobs.Add(1)
-			go func() { defer s.jobs.Done(); s.connector.Run() }()
+			go func() { defer s.jobs.Done(); s.connectors.Run() }()
 		}
 		s.jobs.Add(2)
 		go func() {
 			defer s.jobs.Done()
-			_ = s.RefreshNode()
+			if err := s.RefreshNode(); err != nil && ctx.Err() == nil {
+				log.Print("startup node refresh failed")
+			}
 		}()
 		go func() {
 			defer s.jobs.Done()
-			_ = s.runUpdate(s.updater.CheckAtStartup)
+			if err := s.runUpdate(s.updater.CheckAtStartup); err != nil && ctx.Err() == nil {
+				log.Print("startup update check failed")
+			}
 		}()
 	}
 	closeService := func() {
@@ -400,47 +414,71 @@ func (s *Service) SaveWorkItem(d workitem.Draft) (workitem.Item, error) {
 	if s.items == nil {
 		return workitem.Item{}, errStorage
 	}
-	return s.items.Save(d)
-}
-func (s *Service) GetMulticaConfig() (multica.Config, error) {
-	if s.connector == nil {
-		return multica.Config{}, errStorage
+	item, err := s.items.Save(d)
+	if err == nil {
+		s.engine.Signal()
 	}
-	return s.connector.Config()
+	return item, err
 }
-func (s *Service) SaveMulticaConfig(c multica.Config) error {
-	if s.connector == nil {
-		return errStorage
+
+func (s *Service) ListConnectors() ([]connector.Metadata, error) {
+	if s.connectors == nil {
+		return nil, errStorage
 	}
-	return s.connector.Configure(c)
+	return s.connectors.List(), nil
 }
-func (s *Service) CheckMultica(c multica.Config) error {
-	if s.connector == nil {
-		return errStorage
+func (s *Service) provider(id string) (*connector.Service, error) {
+	if s.connectors == nil {
+		return nil, errStorage
 	}
-	return s.connector.Probe(c)
+	return s.connectors.Provider(id)
 }
-func (s *Service) PrepareMultica(d multica.Dispatch) (multica.Execution, error) {
-	if s.connector == nil {
-		return multica.Execution{}, errStorage
+func (s *Service) GetConnectorConfig(providerID string) (connector.Config, error) {
+	p, err := s.provider(providerID)
+	if err != nil {
+		return connector.Config{}, err
 	}
-	return s.connector.Prepare(d)
+	return p.Config()
 }
-func (s *Service) ConfirmMultica(operationID string, confirmed bool) (multica.Execution, error) {
-	if s.connector == nil {
-		return multica.Execution{}, errStorage
+func (s *Service) SaveConnectorConfig(providerID string, c connector.Config) error {
+	p, err := s.provider(providerID)
+	if err != nil {
+		return err
 	}
-	return s.connector.Confirm(operationID, confirmed)
+	return p.Configure(c)
 }
-func (s *Service) GetMultica(id string) (multica.Execution, error) {
-	if s.connector == nil {
-		return multica.Execution{}, errStorage
+func (s *Service) CheckConnector(providerID string, c connector.Config) error {
+	p, err := s.provider(providerID)
+	if err != nil {
+		return err
 	}
-	return s.connector.Get(id)
+	return p.Probe(c)
 }
-func (s *Service) SyncMultica(id string) (multica.Execution, error) {
-	if s.connector == nil {
-		return multica.Execution{}, errStorage
+func (s *Service) PrepareExternalDispatch(providerID string, d connector.Dispatch) (connector.Execution, error) {
+	p, err := s.provider(providerID)
+	if err != nil {
+		return connector.Execution{}, err
 	}
-	return s.connector.Sync(id)
+	return p.Prepare(d)
+}
+func (s *Service) ConfirmExternalDispatch(providerID string, operationID string, confirmed bool) (connector.Execution, error) {
+	p, err := s.provider(providerID)
+	if err != nil {
+		return connector.Execution{}, err
+	}
+	return p.Confirm(operationID, confirmed)
+}
+func (s *Service) GetExternalExecution(providerID string, workItemID string) (connector.Execution, error) {
+	p, err := s.provider(providerID)
+	if err != nil {
+		return connector.Execution{}, err
+	}
+	return p.Get(workItemID)
+}
+func (s *Service) SyncExternalExecution(providerID string, workItemID string) (connector.Execution, error) {
+	p, err := s.provider(providerID)
+	if err != nil {
+		return connector.Execution{}, err
+	}
+	return p.Sync(workItemID)
 }

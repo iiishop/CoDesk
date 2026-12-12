@@ -80,14 +80,16 @@ describe("CoDesk v0.1 Workspace First shell", () => {
     expect(client.markReady).toHaveBeenCalledTimes(1);
     expect(screen.getByText(/v0\.1\.0/)).toBeInTheDocument();
     expect(screen.getByText(/macOS \/ arm64/)).toBeInTheDocument();
-    expect(screen.getByText("SQLite/FTS5：正常")).toBeInTheDocument();
+    expect(screen.getByText("本地数据：正常")).toBeInTheDocument();
+    expect(screen.getByText("智能助理：需安装组件")).toBeInTheDocument();
+    expect(screen.queryByText(/外部连接：/)).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("link", { name: /^画布/ }));
     expect(
       await screen.findByRole("heading", { name: "把资料摆到同一张桌面上", level: 2 }),
     ).toBeInTheDocument();
 
-    await user.click(screen.getByRole("link", { name: /组织与记忆/ }));
+    await user.click(screen.getByRole("link", { name: /组织与人/ }));
     expect(
       await screen.findByRole("heading", { name: "还没有组织与人物档案", level: 2 }),
     ).toBeInTheDocument();
@@ -146,7 +148,7 @@ describe("CoDesk v0.1 Workspace First shell", () => {
 
     render(<App client={client} activePollMs={60_000} idlePollMs={60_000} />);
 
-    await screen.findByRole("heading", { name: "Node.js 运行时" });
+    await screen.findByRole("heading", { name: "智能助理运行环境" });
 
     await user.click(
       screen.getByRole("button", { name: "一键安装 Node.js" }),
@@ -223,7 +225,7 @@ describe("CoDesk v0.1 Workspace First shell", () => {
     render(<App client={client} activePollMs={60_000} idlePollMs={60_000} />);
 
     expect(
-      await screen.findByText(/Pi Sidecar 异常：ping timeout/),
+      await screen.findByText(/智能助理本地服务异常：ping timeout/),
     ).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "检测心跳并重连" }));

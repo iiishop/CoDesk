@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 	_ "time/tzdata"
+
+	"github.com/iiishop/CoDesk/internal/workitem"
 )
 
 func enable(t *testing.T, e *Engine) {
@@ -182,8 +184,8 @@ func TestCooldownAndDedup(t *testing.T) {
 func TestProviderIsolationAndRevocation(t *testing.T) {
 	e := open(t, ":memory:")
 	enable(t, e)
-	s := Snapshot{ProviderID: "multica", Account: "test", SourceType: "issue", ID: "X", State: "A", Observed: noon.Add(-time.Minute), Authorized: true}
-	for _, p := range []string{"multica", "calendar"} {
+	s := Snapshot{ProviderID: "board", Account: "test", SourceType: "issue", ID: "X", State: "A", Observed: noon.Add(-time.Minute), Authorized: true}
+	for _, p := range []string{"board", "calendar"} {
 		s.ProviderID = p
 		s.State = "A"
 		s.Observed = noon.Add(-time.Minute)
@@ -297,5 +299,47 @@ func TestSpringForwardQuietEnd(t *testing.T) {
 	check(t, err)
 	if len(chain.Deliveries) != 1 || chain.Deliveries[0].AttemptAt != after.Unix() || chain.Deliveries[0].State != "submitted" {
 		t.Fatal(chain)
+	}
+}
+
+func TestWorkAndExternalQuietDigest(t *testing.T) {
+	e := open(t, ":memory:")
+	enable(t, e)
+	item, err := workitem.New(t.Context(), e.db).Save(workitem.Draft{Title: "Item", Status: "todo", Priority: "none"})
+	check(t, err)
+	now := noon.Add(11 * time.Hour)
+	e.now = func() time.Time { return now }
+	execSQL(t, e, "UPDATE schedule SET next_fire_at=? WHERE subject_type='work_item'", now.Unix())
+	quietScan := func() {
+		check(t, e.Scan())
+		check(t, e.Dispatch(background, func(string, int) string { t.Fatal("unexpected quiet delivery"); return "" }))
+	}
+	quietScan()
+	s := Snapshot{ProviderID: "board", Account: "team", ID: "card", SourceType: "execution", WorkItemID: item.Ref.ID, Authorized: true, State: "A", Observed: now}
+	check(t, e.Accept(s))
+	now = now.Add(time.Minute)
+	s.State, s.Observed = "B", now
+	check(t, e.Accept(s))
+	quietScan()
+	now = noon.Add(20 * time.Hour)
+	calls := 0
+	check(t, e.Dispatch(background, func(id string, n int) string {
+		calls++
+		if n != 2 {
+			t.Fatal("expected two sources", n)
+		}
+		return ""
+	}))
+	list, err := e.WorkItemEvents(item.Ref.ID)
+	check(t, err)
+	if calls != 1 || len(list) != 2 {
+		t.Fatal(calls, list)
+	}
+	for _, v := range list {
+		c, err := e.Trace(v.ID)
+		check(t, err)
+		if len(c.Deliveries) == 0 || len(c.Items) != 1 || c.Event.WorkItemID != item.Ref.ID {
+			t.Fatal(c)
+		}
 	}
 }

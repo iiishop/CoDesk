@@ -15,7 +15,7 @@ export type SystemSectionId =
   | "system-events-tray"
   | "system-node"
   | "system-pi"
-  | "system-multica"
+  | "system-connectors"
   | "system-update";
 
 export interface RouteMeta {
@@ -28,10 +28,10 @@ export const APP_ROUTES: readonly RouteMeta[] = [
   { id: "workspace", label: "工作台", hash: "#/workspace" },
   { id: "inbox", label: "收件箱", hash: "#/inbox" },
   { id: "workitems", label: "工作事项", hash: "#/workitems" },
-  { id: "organization", label: "组织与记忆", hash: "#/organization" },
+  { id: "organization", label: "组织与人", hash: "#/organization" },
   { id: "documents", label: "文档", hash: "#/documents" },
   { id: "canvas", label: "画布", hash: "#/canvas" },
-  { id: "system", label: "设置与运行时", hash: "#/system" },
+  { id: "system", label: "设置", hash: "#/system" },
 ] as const;
 
 const VALID_ROUTES = new Set<string>(APP_ROUTES.map((item) => item.id));
@@ -56,7 +56,11 @@ export function parseHashLocation(hash: string): ParsedHashLocation {
     ? (routeKey as AppRoute)
     : "workspace";
   const params = new URLSearchParams(queryPart);
-  const sectionId = anchor ? (anchor as SystemSectionId) : undefined;
+  const normalizedAnchor =
+    anchor === "system-multica" ? "system-connectors" : anchor;
+  const sectionId = normalizedAnchor
+    ? (normalizedAnchor as SystemSectionId)
+    : undefined;
   return { route, params, sectionId };
 }
 

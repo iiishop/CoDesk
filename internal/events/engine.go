@@ -65,7 +65,7 @@ type slot struct {
 }
 
 func (e *Engine) claim(now time.Time) (page []slot, err error) {
-	err = e.write(func(tx *sql.Tx) error {
+	err = e.write(func(tx *sql.Tx) (result error) {
 		day := now.Format(time.DateOnly)
 		// The first scan of the local day is the daily slot, even across a missing
 		// midnight. A repeated wall-clock hour cannot create a second occurrence.
@@ -89,7 +89,7 @@ func (e *Engine) claim(now time.Time) (page []slot, err error) {
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
+		defer func() { result = errors.Join(result, rows.Close()) }()
 		for rows.Next() {
 			var s slot
 			if err = rows.Scan(&s.ID, &s.Provider, &s.Source, &s.Key, &s.Rule, &s.Type, &s.Subject, &s.Revision, &s.Snapshot, &s.Point, &s.Fire, &s.Batch, &s.Lease); err != nil {
@@ -106,12 +106,13 @@ func (e *Engine) claim(now time.Time) (page []slot, err error) {
 // versions remain immutable even if the live record has since changed.
 const validSQL = `CASE
  WHEN r.enabled=0 THEN 'disabled'
+ WHEN s.subject_type='work_item' AND (NOT EXISTS(SELECT 1 FROM work_item w WHERE w.id=s.subject_id AND w.deleted=0) OR EXISTS(SELECT 1 FROM schedule n WHERE n.subject_type='work_item' AND n.subject_id=s.subject_id AND n.revision>s.revision)) THEN 'stale'
  WHEN s.subject_type='commitment' AND NOT EXISTS(
  SELECT 1 FROM commitment c WHERE c.id=s.subject_id AND c.revision=s.revision AND c.deleted=0 AND c.status='agreed' AND c.due_at=s.slot AND c.due_at<>'') THEN 'stale'
  WHEN s.rule_id='due' AND unixepoch(substr(s.slot,1,19)||'Z')<=?1 THEN 'expired'
  WHEN s.rule_id='daily' AND NOT EXISTS(SELECT 1 FROM exchange x WHERE x.id=s.subject_id AND x.deleted=0 AND x.revision=s.revision AND x.pending_revision>x.organized_revision) THEN 'stale'
- WHEN s.rule_id='change' AND NOT EXISTS(SELECT 1 FROM event_cursor c WHERE c.subject_id=s.subject_id AND c.authorized=1) THEN 'revoked'
- WHEN s.rule_id='change' AND NOT EXISTS(SELECT 1 FROM event_cursor c WHERE c.subject_id=s.subject_id AND c.seq=s.revision) THEN 'stale'
+ WHEN s.subject_type='external' AND NOT EXISTS(SELECT 1 FROM event_cursor c WHERE c.subject_id=s.subject_id AND c.authorized=1) THEN 'revoked'
+ WHEN s.subject_type='external' AND NOT EXISTS(SELECT 1 FROM event_cursor c WHERE c.subject_id=s.subject_id AND c.seq=s.revision) THEN 'stale'
  WHEN s.rule_id='change' AND s.next_fire_at<?1-86400 THEN 'expired'
  ELSE '' END`
 

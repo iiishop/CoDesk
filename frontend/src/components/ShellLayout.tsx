@@ -30,7 +30,8 @@ interface ShellLayoutProps {
   viewModel: RuntimeViewModel;
   modelStatus: ModelStatus | null;
   inboxUnread?: number;
-  multicaHasWarning?: boolean;
+  connectorConfiguredCount?: number;
+  connectorHasWarning?: boolean;
   bottomDock?: ReactNode;
   children: ReactNode;
 }
@@ -54,27 +55,56 @@ function renderRouteIcon(id: AppRoute) {
   }
 }
 
-function pillNodeLabel(status: Status): string {
-  if (status.nodeInstall.phase === "downloading") return "下载中…";
-  if (status.node.state === "ready") return "已就绪";
-  if (status.node.state === "incompatible") return "版本不兼容";
-  return "未安装";
-}
-
-function pillModelMeta(
+function pillAssistantMeta(
   modelStatus: ModelStatus | null,
   status: Status,
-): { label: string; tone: "ok" | "warn" | "error" | "neutral" } {
+): {
+  label: string;
+  tone: "ok" | "warn" | "error" | "neutral";
+  pulse?: boolean;
+  sectionId: SystemSectionId;
+} {
+  if (status.nodeInstall.phase === "downloading") {
+    return {
+      label: "准备中…",
+      tone: "warn",
+      pulse: true,
+      sectionId: "system-node",
+    };
+  }
+  if (status.node.state !== "ready") {
+    return {
+      label: "需安装组件",
+      tone: "warn",
+      sectionId: "system-node",
+    };
+  }
   if (!modelStatus || !modelStatus.hasKey) {
-    return { label: "未配置", tone: "warn" };
+    return {
+      label: "未连接模型",
+      tone: "warn",
+      sectionId: "system-model",
+    };
   }
   if (status.piState === "failed") {
-    return { label: "异常", tone: "error" };
+    return {
+      label: "服务异常",
+      tone: "error",
+      sectionId: "system-pi",
+    };
   }
   if (modelStatus.state === "ready") {
-    return { label: "已连通", tone: "ok" };
+    return {
+      label: "已就绪",
+      tone: "ok",
+      sectionId: "system-model",
+    };
   }
-  return { label: "未配置", tone: "warn" };
+  return {
+    label: "未连接模型",
+    tone: "warn",
+    sectionId: "system-model",
+  };
 }
 
 function pillUpdateLabel(phase: string): string | null {
@@ -101,7 +131,8 @@ export function ShellLayout({
   viewModel,
   modelStatus,
   inboxUnread = 0,
-  multicaHasWarning = false,
+  connectorConfiguredCount = 0,
+  connectorHasWarning = false,
   bottomDock,
   children,
 }: ShellLayoutProps) {
@@ -133,7 +164,7 @@ export function ShellLayout({
   );
   const currentMeta = APP_ROUTES[activeIndex] ?? APP_ROUTES[0];
   const updatePill = pillUpdateLabel(status.update.phase);
-  const modelPill = pillModelMeta(modelStatus, status);
+  const assistantPill = pillAssistantMeta(modelStatus, status);
   const isFluidRoute =
     route === "workitems" || route === "organization" || route === "documents";
   const isCanvasRoute = route === "canvas";
@@ -142,7 +173,7 @@ export function ShellLayout({
     ? "error"
     : viewModel.isDegradedWithoutNode ||
         !modelStatus?.hasKey ||
-        multicaHasWarning ||
+        connectorHasWarning ||
         status.update.phase === "available" ||
         status.update.phase === "ready"
       ? "warn"
@@ -260,40 +291,47 @@ export function ShellLayout({
                 className={`cd-dot cd-dot--${viewModel.storageTone}`}
                 aria-hidden="true"
               />
-              <span>SQLite/FTS5：{viewModel.storageHealthy ? "正常" : "异常"}</span>
+              <span>本地数据：{viewModel.storageHealthy ? "正常" : "异常"}</span>
             </a>
 
             <a
-              href="#/system#system-node"
+              href={`#/system#${assistantPill.sectionId}`}
               className="cd-status-pill"
               onClick={(event) =>
-                handleLinkClick(event, "system", "system-node")
+                handleLinkClick(event, "system", assistantPill.sectionId)
               }
             >
               <span
-                className={`cd-dot cd-dot--${
-                  status.nodeInstall.phase === "downloading"
-                    ? "warn cd-dot--pulse"
-                    : viewModel.nodeTone
+                className={`cd-dot cd-dot--${assistantPill.tone}${
+                  assistantPill.pulse ? " cd-dot--pulse" : ""
                 }`}
                 aria-hidden="true"
               />
-              <span>Node.js：{pillNodeLabel(status)}</span>
+              <span>智能助理：{assistantPill.label}</span>
             </a>
 
-            <a
-              href="#/system#system-model"
-              className="cd-status-pill"
-              onClick={(event) =>
-                handleLinkClick(event, "system", "system-model")
-              }
-            >
-              <span
-                className={`cd-dot cd-dot--${modelPill.tone}`}
-                aria-hidden="true"
-              />
-              <span>模型 API：{modelPill.label}</span>
-            </a>
+            {(connectorConfiguredCount > 0 || connectorHasWarning) && (
+              <a
+                href="#/system#system-connectors"
+                className="cd-status-pill"
+                onClick={(event) =>
+                  handleLinkClick(event, "system", "system-connectors")
+                }
+              >
+                <span
+                  className={`cd-dot cd-dot--${
+                    connectorHasWarning ? "warn" : "ok"
+                  }`}
+                  aria-hidden="true"
+                />
+                <span className="cd-tabular">
+                  外部连接：
+                  {connectorHasWarning
+                    ? "需检查"
+                    : `${connectorConfiguredCount} 个已启用`}
+                </span>
+              </a>
+            )}
 
             {updatePill && (
               <a

@@ -8,6 +8,7 @@ import (
 )
 
 type Event struct {
+	WorkItemID    string `json:"workItemId"`
 	Title         string `json:"title"`
 	SourceKey     string `json:"sourceKey"`
 	SchemaVersion int64  `json:"schemaVersion"`
@@ -83,9 +84,9 @@ type Settings struct {
 	Change     bool   `json:"change"`
 }
 
-func collect[T any](rows *sql.Rows, scan func(*sql.Rows, *T) error) ([]T, error) {
-	defer rows.Close()
-	out := []T{}
+func collect[T any](rows *sql.Rows, scan func(*sql.Rows, *T) error) (out []T, err error) {
+	defer func() { err = errors.Join(err, rows.Close()) }()
+	out = []T{}
 	for rows.Next() {
 		var v T
 		if err := scan(rows, &v); err != nil {
@@ -96,13 +97,23 @@ func collect[T any](rows *sql.Rows, scan func(*sql.Rows, *T) error) ([]T, error)
 	return out, rows.Err()
 }
 
-const eventCols = "SELECT e.id,e.provider_id,e.source_type,e.source_key,e.schema_version,e.kind,e.subject_type,e.subject_id,e.revision,CASE WHEN e.kind='change' AND NOT EXISTS(SELECT 1 FROM event_cursor c WHERE c.subject_id=e.subject_id AND c.authorized=1) THEN '' ELSE e.snapshot END,e.occurred_at,e.received_at,e.outcome FROM local_event e "
+const workOrigin = "CASE WHEN e.subject_type='work_item' THEN e.subject_id ELSE coalesce((SELECT item FROM event_work WHERE source_key=e.source_key),'') END"
+const eventCols = "SELECT " + workOrigin + ",e.id,e.provider_id,e.source_type,e.source_key,e.schema_version,e.kind,e.subject_type,e.subject_id,e.revision,CASE WHEN e.subject_type='external' AND NOT EXISTS(SELECT 1 FROM event_cursor c WHERE c.subject_id=e.subject_id AND c.authorized=1) THEN '' ELSE e.snapshot END,e.occurred_at,e.received_at,e.outcome FROM local_event e "
 
 func readEvent(r interface{ Scan(...any) error }, v *Event) error {
 	defer func() { v.Title = titles[v.Kind] }()
-	return r.Scan(&v.ID, &v.ProviderID, &v.SourceType, &v.SourceKey, &v.SchemaVersion, &v.Kind, &v.SubjectType, &v.SubjectID, &v.Revision, &v.Snapshot, &v.OccurredAt, &v.ReceivedAt, &v.Outcome)
+	return r.Scan(&v.WorkItemID, &v.ID, &v.ProviderID, &v.SourceType, &v.SourceKey, &v.SchemaVersion, &v.Kind, &v.SubjectType, &v.SubjectID, &v.Revision, &v.Snapshot, &v.OccurredAt, &v.ReceivedAt, &v.Outcome)
 }
 func (e *Engine) Timeline(f Filter) ([]Event, error) {
+	return e.timeline(f, "")
+}
+func (e *Engine) WorkItemEvents(id string) ([]Event, error) {
+	if id == "" {
+		return nil, invalid
+	}
+	return e.timeline(Filter{}, id)
+}
+func (e *Engine) timeline(f Filter, item string) ([]Event, error) {
 	if e.db == nil {
 		return nil, unavailable
 	}
@@ -112,8 +123,9 @@ func (e *Engine) Timeline(f Filter) ([]Event, error) {
 	rows, err := e.db.Query(eventCols+`WHERE (?1='' OR e.provider_id=?1) AND (?8='' OR e.source_type=?8) AND (?2='' OR e.kind=?2)
  AND (?3='' OR e.subject_type=?3) AND (?4='' OR e.subject_id=?4)
  AND (?5='' OR e.outcome=?5)
+ AND (?9='' OR (e.subject_type='work_item' AND e.subject_id=?9) OR e.source_key IN (SELECT source_key FROM event_work WHERE item=?9))
  AND (?6='' OR EXISTS(SELECT 1 FROM event_trace t WHERE t.event_id=e.id AND t.target_type=?6 AND t.target_id=?7))
- ORDER BY occurred_at DESC,e.rowid DESC`, f.ProviderID, f.Kind, f.SubjectType, f.SubjectID, f.Outcome, f.TargetType, f.TargetID, f.SourceType)
+ ORDER BY occurred_at DESC,e.rowid DESC`, f.ProviderID, f.Kind, f.SubjectType, f.SubjectID, f.Outcome, f.TargetType, f.TargetID, f.SourceType, item)
 	if err != nil {
 		return nil, err
 	}

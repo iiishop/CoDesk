@@ -255,7 +255,7 @@ export function WorkspaceView({
           <div className="cd-empty-state">
             <h3 className="cd-empty-title">还没有待跟进的承诺</h3>
             <p className="cd-empty-desc">
-              记录一次工作交流，或直接让 Personal Agent 帮你整理双方约定。
+              记录一次工作交流，或直接让智能助理帮你整理双方约定。
             </p>
             <button
               type="button"
@@ -402,15 +402,14 @@ export function WorkspaceView({
         {needsNode && (
           <div className="cd-notice cd-notice--warn" role="status">
             <span>
-              未检测到可用 Node.js，组织档案、文档编辑与全文检索可继续离线使用；启用
-              Personal Agent 需先安装 Node.js。
+              智能助理组件尚未安装，本地档案、文档与搜索均可正常离线使用。
             </span>
             <button
               type="button"
               className="cd-btn cd-btn--sm"
               onClick={() => onNavigate("system", "system-node")}
             >
-              配置 Node.js
+              安装组件
             </button>
           </div>
         )}
@@ -418,14 +417,14 @@ export function WorkspaceView({
         {needsModel && (
           <div className="cd-notice cd-notice--warn" role="status">
             <span>
-              尚未配置模型 API Key，本地读写与检索正常可用；配置后可开启交流提取与会前简报。
+              尚未连接智能模型，本地记录与搜索正常可用；连接后可开启自动整理与会前简报。
             </span>
             <button
               type="button"
               className="cd-btn cd-btn--sm"
               onClick={() => onNavigate("system", "system-model")}
             >
-              配置模型 API
+              连接智能模型
             </button>
           </div>
         )}
@@ -444,7 +443,7 @@ export function WorkspaceView({
             </div>
             <div className="cd-ws-list">
               {recentDocs.length === 0 ? (
-                <p className="cd-hint">还没有本地 Markdown 文档。</p>
+                <p className="cd-hint">还没有本地文档。</p>
               ) : (
                 recentDocs.map((doc) => (
                   <button

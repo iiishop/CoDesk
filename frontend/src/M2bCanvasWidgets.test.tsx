@@ -45,6 +45,7 @@ function makeSeedWorkspace() {
       createdAt: "2026-12-12T01:00:00Z",
       updatedAt: "2026-12-12T04:00:00Z",
       externalPhase: "",
+      providerId: "",
     },
     {
       ref: { kind: "work_item", id: "wi_m2b_2", revision: 1 },
@@ -59,6 +60,7 @@ function makeSeedWorkspace() {
       createdAt: "2026-12-12T01:00:00Z",
       updatedAt: "2026-12-12T03:00:00Z",
       externalPhase: "",
+      providerId: "",
     },
   );
   return ws;
@@ -1594,6 +1596,7 @@ describe("M2b CanvasView End-to-End Flows", () => {
       createdAt: "2026-12-12T05:00:00Z",
       updatedAt: "2026-12-12T05:00:00Z",
       externalPhase: "",
+      providerId: "",
     });
     mock.emitRawWidgetEvent({
       canvasId: "board_nested_seq",

@@ -10,7 +10,7 @@ import (
 )
 
 func TestPolicy(t *testing.T) {
-	for _, dir := range []string{"update", "store", "transfer", "modelconfig", "workspace", "noderuntime"} {
+	for _, dir := range []string{"update", "store", "transfer", "modelconfig", "workspace", "noderuntime", "workitem", "multica", "connector", "events", "desktop"} {
 		t.Run(dir, func(t *testing.T) {
 			root := t.TempDir()
 			name := filepath.Join(root, "internal", dir, "install.go")

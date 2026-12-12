@@ -36,7 +36,7 @@ func TestOptionalFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	h := newHost(db)
+	h := newHost(events.New(db))
 	h.enable = func(bool) string { return "permission_denied" }
 	s, err := h.api.GetSettings()
 	if err != nil || s.Native || s.Resident {
@@ -61,7 +61,7 @@ func TestInitFailureLedger(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	h := newHost(db)
+	h := newHost(events.New(db))
 	h.enable = func(bool) string { panic("native startup") }
 	s, err := h.api.GetSettings()
 	if err != nil {

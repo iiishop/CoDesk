@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/iiishop/CoDesk/internal/events"
-	"github.com/iiishop/CoDesk/internal/store"
 	"github.com/iiishop/CoDesk/internal/workspace"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	we "github.com/wailsapp/wails/v3/pkg/events"
@@ -28,6 +27,9 @@ type Channels struct {
 
 func (a *EventService) Timeline(f events.Filter) ([]events.Event, error) {
 	return a.h.engine.Timeline(f)
+}
+func (a *EventService) WorkItemEvents(id string) ([]events.Event, error) {
+	return a.h.engine.WorkItemEvents(id)
 }
 func (a *EventService) Trace(id string) (events.Chain, error) { return a.h.engine.Trace(id) }
 func (a *EventService) Inbox() (events.Box, error)            { return a.h.engine.Inbox() }
@@ -86,8 +88,8 @@ type Host struct {
 	attached                      atomic.Bool
 }
 
-func newHost(db *store.DB) *Host {
-	h := &Host{engine: events.New(db), trayCount: make(chan int64, 1)}
+func newHost(engine *events.Engine) *Host {
+	h := &Host{engine: engine, trayCount: make(chan int64, 1)}
 	h.api = &EventService{h}
 	h.enable = h.initNative
 	h.status.Store("unavailable")
@@ -98,7 +100,7 @@ func newHost(db *store.DB) *Host {
 }
 func (h *Host) supported() bool { return runtime.GOOS == "darwin" || runtime.GOOS == "windows" }
 func NewHost(s *Service, local *workspace.Service) *Host {
-	h := newHost(s.db)
+	h := newHost(s.engine)
 	workspace.OnReminderChange(local, h.engine.Signal)
 	return h
 }

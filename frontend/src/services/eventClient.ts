@@ -34,6 +34,7 @@ export type {
 
 export interface EventClient {
   timeline(filter: Filter): Promise<Event[]>;
+  workItemEvents(workItemId: string): Promise<Event[]>;
   trace(id: string): Promise<Chain>;
   inbox(): Promise<Box>;
   markRead(id: string): Promise<void>;
@@ -167,6 +168,8 @@ function extractInboxDeliveryId(data: unknown): string {
 
 export const wailsEventClient: EventClient = {
   timeline: async (filter) => (await EventService.Timeline(filter)) ?? [],
+  workItemEvents: async (workItemId) =>
+    (await EventService.WorkItemEvents(workItemId)) ?? [],
   trace: async (id) => normalizeChain(await EventService.Trace(id)),
   inbox: async () => normalizeBox(await EventService.Inbox()),
   markRead: (id) => EventService.MarkRead(id),
@@ -269,6 +272,8 @@ export function labelSourceCategory(providerId: string, sourceType: string): str
         return "承诺提醒";
       case "exchange":
         return "交流整理";
+      case "work_item":
+        return "工作事项";
       case "settings":
         return "提醒设置";
       default:
@@ -279,6 +284,9 @@ export function labelSourceCategory(providerId: string, sourceType: string): str
   const providerTitle = readableProvider
     ? readableProvider.charAt(0).toUpperCase() + readableProvider.slice(1)
     : "外部来源";
+  if (sourceType === "execution") {
+    return `外部同步 · ${providerTitle}`;
+  }
   const readableSource = sourceType.replace(/[_-]+/g, " ").trim();
   if (
     readableSource &&
@@ -298,6 +306,8 @@ export function labelEventKindCategory(event: Pick<Event, "providerId" | "source
         return "承诺临近截止";
       case "daily":
         return "待整理交流";
+      case "change":
+        return event.sourceType === "work_item" ? "工作事项变更" : "状态变更";
       case "notification":
         return "通知通道提醒";
       default:
@@ -559,6 +569,8 @@ export function labelSubjectAction(subjectType: string): string | null {
       return "打开这条承诺";
     case "exchange":
       return "打开这条交流";
+    case "work_item":
+      return "打开这项工作";
     default:
       return null;
   }
@@ -570,6 +582,8 @@ export function labelSubjectShort(subjectType: string): string {
       return "承诺";
     case "exchange":
       return "交流";
+    case "work_item":
+      return "工作事项";
     case "channel":
       return "通知通道";
     case "external":
@@ -619,6 +633,20 @@ export async function openVerifiedSubject(
       return true;
     } catch (err) {
       onError?.(`无法打开交流记录（可能已删除或不可访问）：${errorMessage(err)}`);
+      return false;
+    }
+  }
+  if (subjectType === "work_item") {
+    try {
+      await workspace.getWorkItem(subjectId);
+      onNavigate("workitems", {
+        params: {
+          item: subjectId,
+        },
+      });
+      return true;
+    } catch (err) {
+      onError?.(`无法打开工作事项（可能已删除或不可访问）：${errorMessage(err)}`);
       return false;
     }
   }

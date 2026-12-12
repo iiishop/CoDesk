@@ -84,7 +84,7 @@ export function mapModelError(raw: string, modelName: string): string {
     return "API Key 无效或权限不足，请核对密钥后重试。";
   }
   if (lower.includes("404") || lower.includes("model_not_found") || lower.includes("not found")) {
-    return `当前接口未找到模型「${modelName || "未指定"}」，请检查模型名称或 Base URL。`;
+    return `当前接口未找到模型「${modelName || "未指定"}」，请检查模型名称或服务地址。`;
   }
   if (lower.includes("429") || lower.includes("rate limit")) {
     return "模型接口请求频率受限，请稍后再试。";
@@ -93,7 +93,7 @@ export function mapModelError(raw: string, modelName: string): string {
     return "连接模型接口超时，请检查网络连接或代理配置；本地功能不受影响。";
   }
   if (lower.includes("node") || lower.includes("runtime") || lower.includes("pi")) {
-    return "尚未检测到可用 Node.js，请先在下方「Node.js 运行时」完成安装后再测试连通性。";
+    return "尚未检测到可用的智能助理运行环境，请先在下方「智能助理运行环境」完成安装后再测试连通性。";
   }
   return raw || "连接模型接口失败，请检查配置后重试。";
 }
@@ -237,7 +237,7 @@ export function ModelSettingsIsland({
       if (status.node.state !== "ready") {
         setTestPhase("error");
         setTestErrorMsg(
-          "尚未检测到可用 Node.js，请先在下方「Node.js 运行时」完成安装后再测试连通性。",
+          "尚未检测到可用的智能助理运行环境，请先在下方「智能助理运行环境」完成安装后再测试连通性。",
         );
         return;
       }
@@ -322,7 +322,7 @@ export function ModelSettingsIsland({
       },
       {
         id: "pi",
-        label: "连接本地 Pi Sidecar 运行时",
+        label: "连接本地智能助理服务",
         status:
           testPhase === "validating"
             ? "pending"
@@ -361,7 +361,7 @@ export function ModelSettingsIsland({
       <div className="cd-island-header">
         <div className="cd-island-title-group">
           <h2 id="section-model-api" className="cd-island-title">
-            模型 API 配置
+            智能模型设置
           </h2>
           <span className={`cd-badge cd-badge--${statusBadge.tone}`}>
             {statusBadge.text}
@@ -389,7 +389,7 @@ export function ModelSettingsIsland({
 
       <div className="cd-model-grid">
         <div className="cd-field">
-          <label htmlFor="model-base-url">接口地址（Base URL）</label>
+          <label htmlFor="model-base-url">服务地址</label>
           <input
             id="model-base-url"
             type="url"
@@ -420,7 +420,7 @@ export function ModelSettingsIsland({
         </div>
 
         <div className="cd-field">
-          <label htmlFor="model-name-input">模型名称（Model）</label>
+          <label htmlFor="model-name-input">模型名称</label>
           <input
             id="model-name-input"
             type="text"
