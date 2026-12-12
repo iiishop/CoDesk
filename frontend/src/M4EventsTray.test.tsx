@@ -1220,4 +1220,127 @@ describe("Wave 3-Fix C monotonic epoch & sequence guard regressions", () => {
       onError.mock.calls.map(([e]) => (e as Error).message),
     ).toEqual(["subscribe_failed", "cleanup_failed"]);
   });
+
+  it("Boundary #2: refresh started while SaveSettings is in flight cannot restore stale native=true after readback failure", async () => {
+    const mock = createMockEventClient({
+      settings: { native: true, due: true },
+      channels: { native: "ready", tray: "ready" },
+    });
+    const user = userEvent.setup();
+    const toast = vi.fn();
+    const origSave = mock.client.saveSettings;
+
+    let releaseWrite!: () => void;
+    const writeGate = new Promise<void>((resolve) => {
+      releaseWrite = resolve;
+    });
+    let releaseSlowTimeline!: () => void;
+    const slowTimelineGate = new Promise<Event[]>((resolve) => {
+      releaseSlowTimeline = () => resolve([]);
+    });
+
+    mock.client.saveSettings = vi.fn(async (s) => {
+      await writeGate;
+      await origSave(s);
+    });
+
+    const view = (tick: number) => (
+      <EventsTraySettingsIsland
+        eventClient={mock.client}
+        eventsTick={tick}
+        onNavigate={vi.fn()}
+        onEventsMutated={vi.fn()}
+        onToast={toast}
+      />
+    );
+    const r = render(view(0));
+    const nativeToggle = await screen.findByLabelText("启用系统原生通知");
+
+    // Click to disable native; SaveSettings is stalled before committing
+    await user.click(nativeToggle);
+    expect(mock.client.saveSettings).toHaveBeenCalledTimes(1);
+    expect(mock.getSettingsState().native).toBe(true);
+
+    // While write is in flight, eventsTick triggers loadAll which reads old native=true and stalls on timeline
+    vi.mocked(mock.client.timeline).mockReturnValueOnce(slowTimelineGate);
+    r.rerender(view(1));
+    expect(mock.client.getSettings).toHaveBeenCalledTimes(2);
+
+    // Next GetSettings (post-save readback) fails with storage_unavailable
+    vi.mocked(mock.client.getSettings).mockRejectedValueOnce(
+      new Error("storage_unavailable"),
+    );
+    await act(async () => {
+      releaseWrite();
+    });
+    await screen.findByText(/回读最新状态失败/);
+    expect(mock.getSettingsState().native).toBe(false);
+    expect(nativeToggle).not.toBeChecked();
+
+    // Release delayed loadAll from before commit -> must NOT restore native=true or clear stale
+    await act(async () => {
+      releaseSlowTimeline();
+    });
+    expect(nativeToggle).not.toBeChecked();
+
+    // Subsequent due toggle must keep native=false
+    await user.click(screen.getByLabelText("启用承诺到期前提醒"));
+    await waitFor(() => expect(mock.getSettingsState().due).toBe(false));
+    expect(mock.getSettingsState().native).toBe(false);
+  });
+
+  it("Boundary #3: collapsed in-flight unread Trace cannot repopulate invalidated cache after MarkRead + refresh", async () => {
+    const sample = sampleEvents();
+    const mock = createMockEventClient(sample);
+    const { client: wsClient } = createMockWorkspaceClient();
+    const user = userEvent.setup();
+
+    const oldUnreadChain = await mock.client.trace("evt-due-1");
+    let releaseOldTrace!: () => void;
+    const slowTrace = new Promise<typeof oldUnreadChain>((resolve) => {
+      releaseOldTrace = () => resolve(oldUnreadChain);
+    });
+
+    const view = (params: Record<string, string>, tick: number) => (
+      <InboxView
+        eventClient={mock.client}
+        workspace={wsClient}
+        params={new URLSearchParams(params)}
+        eventsTick={tick}
+        onNavigate={vi.fn()}
+        onEventsMutated={vi.fn()}
+      />
+    );
+    const r = render(view({ tab: "timeline" }, 0));
+    const trigger = () =>
+      document.querySelector('[aria-controls="trace-evt-due-1"]') as HTMLElement;
+    await waitFor(() => expect(trigger()).not.toBeNull());
+
+    // Expand (starts slow unread trace), then collapse before it resolves
+    vi.mocked(mock.client.trace).mockReturnValueOnce(slowTrace);
+    await user.click(trigger());
+    await screen.findByText("正在加载因果脉络…");
+    await user.click(trigger());
+    expect(trigger()).toHaveAttribute("aria-expanded", "false");
+
+    // Switch to inbox, mark read, and bump eventsTick
+    r.rerender(view({ tab: "inbox" }, 0));
+    await user.click(await screen.findByRole("button", { name: "标为已读" }));
+    expect(mock.client.markRead).toHaveBeenCalledWith("eff-due-1");
+    r.rerender(view({ tab: "inbox" }, 1));
+
+    // Late unread response arrives while row is collapsed -> must be discarded by global traceEpoch
+    await act(async () => {
+      releaseOldTrace();
+    });
+
+    // Return to timeline and re-expand -> must fetch fresh read state, not stale cached unread
+    r.rerender(view({ tab: "timeline" }, 1));
+    await waitFor(() => expect(trigger()).not.toBeNull());
+    await user.click(trigger());
+    await screen.findByText("去收件箱定位");
+    expect(document.querySelector(".cd-trace-panel")).toHaveTextContent(
+      "本地收件箱：已加入（已读）",
+    );
+  });
 });

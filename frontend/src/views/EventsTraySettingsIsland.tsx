@@ -98,6 +98,7 @@ export function EventsTraySettingsIsland({
 
   const mountedRef = useRef(true);
   const latestSettingsRef = useRef<Settings | null>(null);
+  const pendingWritesRef = useRef(0);
   const writeEpochRef = useRef(0);
   const readSeqRef = useRef(0);
   const settingsSyncStaleRef = useRef(false);
@@ -121,18 +122,23 @@ export function EventsTraySettingsIsland({
   const loadAll = useCallback(async () => {
     const myReadSeq = ++readSeqRef.current;
     const startWriteEpoch = writeEpochRef.current;
-    setLoadError("");
+    const startedWhileWriting = pendingWritesRef.current > 0;
+    const isFreshRead = () =>
+      mountedRef.current &&
+      !startedWhileWriting &&
+      myReadSeq === readSeqRef.current &&
+      startWriteEpoch === writeEpochRef.current &&
+      pendingWritesRef.current === 0;
+    if (!startedWhileWriting) {
+      setLoadError("");
+    }
     try {
       const [s, ch, events] = await Promise.all([
         eventClient.getSettings(),
         eventClient.channels(),
         eventClient.timeline(emptyEventFilter()).catch(() => []),
       ]);
-      if (
-        !mountedRef.current ||
-        myReadSeq !== readSeqRef.current ||
-        startWriteEpoch !== writeEpochRef.current
-      ) {
+      if (!isFreshRead()) {
         return;
       }
       latestSettingsRef.current = s;
@@ -154,20 +160,12 @@ export function EventsTraySettingsIsland({
         setQuietEndDraft(lastNonEqualQuietRef.current.end);
       }
     } catch (err) {
-      if (
-        !mountedRef.current ||
-        myReadSeq !== readSeqRef.current ||
-        startWriteEpoch !== writeEpochRef.current
-      ) {
+      if (!isFreshRead()) {
         return;
       }
       setLoadError(errorMessage(err));
     } finally {
-      if (
-        mountedRef.current &&
-        myReadSeq === readSeqRef.current &&
-        startWriteEpoch === writeEpochRef.current
-      ) {
+      if (isFreshRead()) {
         setLoading(false);
       }
     }
@@ -194,48 +192,58 @@ export function EventsTraySettingsIsland({
         onError?: (err: unknown) => void;
       },
     ): Promise<void> => {
+      pendingWritesRef.current += 1;
       writeEpochRef.current += 1;
       const task = writeQueueRef.current.then(async () => {
-        if (settingsSyncStaleRef.current || !latestSettingsRef.current) {
-          const truth = await eventClient.getSettings();
-          latestSettingsRef.current = truth;
-          settingsSyncStaleRef.current = false;
-          if (mountedRef.current) {
-            setSettings(truth);
-          }
-        }
-        const base = latestSettingsRef.current;
-        const next: Settings = { ...base, ...patch };
-        await eventClient.saveSettings(next);
-        latestSettingsRef.current = next;
-        if (mountedRef.current) {
-          setSettings(next);
-        }
         try {
-          const [freshSettings, freshChannels] = await Promise.all([
-            eventClient.getSettings(),
-            eventClient.channels(),
-          ]);
-          latestSettingsRef.current = freshSettings;
-          settingsSyncStaleRef.current = false;
-          if (!mountedRef.current) return;
-          setLoadError("");
-          setSettings(freshSettings);
-          setChannels(freshChannels);
-          onEventsMutated();
-          if (options?.onDone) {
-            options.onDone({ saved: freshSettings, channels: freshChannels });
-          } else if (options?.successToast) {
-            onToast?.({ title: options.successToast, tone: "ok" });
+          if (settingsSyncStaleRef.current || !latestSettingsRef.current) {
+            const truth = await eventClient.getSettings();
+            latestSettingsRef.current = truth;
+            settingsSyncStaleRef.current = false;
+            if (mountedRef.current) {
+              setSettings(truth);
+            }
           }
-        } catch (readErr) {
-          settingsSyncStaleRef.current = true;
+          const base = latestSettingsRef.current;
+          const next: Settings = { ...base, ...patch };
+          try {
+            await eventClient.saveSettings(next);
+          } finally {
+            // Invalidate any loadAll that started while SaveSettings was in flight
+            writeEpochRef.current += 1;
+          }
+          latestSettingsRef.current = next;
           if (mountedRef.current) {
-            setLoadError(
-              `设置已保存，但回读最新状态失败，请重试：${errorMessage(readErr)}`,
-            );
+            setSettings(next);
           }
-          throw readErr;
+          try {
+            const [freshSettings, freshChannels] = await Promise.all([
+              eventClient.getSettings(),
+              eventClient.channels(),
+            ]);
+            latestSettingsRef.current = freshSettings;
+            settingsSyncStaleRef.current = false;
+            if (!mountedRef.current) return;
+            setLoadError("");
+            setSettings(freshSettings);
+            setChannels(freshChannels);
+            onEventsMutated();
+            if (options?.onDone) {
+              options.onDone({ saved: freshSettings, channels: freshChannels });
+            } else if (options?.successToast) {
+              onToast?.({ title: options.successToast, tone: "ok" });
+            }
+          } catch (readErr) {
+            settingsSyncStaleRef.current = true;
+            if (mountedRef.current) {
+              setLoadError(
+                `设置已保存，但回读最新状态失败，请重试：${errorMessage(readErr)}`,
+              );
+            }
+            throw readErr;
+          }
+        } finally {
+          pendingWritesRef.current = Math.max(0, pendingWritesRef.current - 1);
         }
       });
       writeQueueRef.current = task.catch((err) => {

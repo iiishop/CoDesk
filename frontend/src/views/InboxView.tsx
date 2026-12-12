@@ -177,6 +177,7 @@ export function InboxView({
   const [markingAll, setMarkingAll] = useState(false);
 
   const mountedRef = useRef(true);
+  const traceEpochRef = useRef(0);
   const traceSeqRef = useRef<Map<string, number>>(new Map());
   const eventRowRefs = useRef<Record<string, HTMLElement | null>>({});
   const itemRowRefs = useRef<Record<string, HTMLElement | null>>({});
@@ -277,11 +278,23 @@ export function InboxView({
     void loadTimelineData();
   }, [loadTimelineData, eventsTick]);
 
+  const invalidateTraces = useCallback(() => {
+    traceEpochRef.current += 1;
+    setTraceCache({});
+    setTraceErrors({});
+    setTraceLoadingIds({});
+  }, []);
+
   const loadTrace = useCallback(
     async (eventId: string) => {
       if (!eventId) return;
+      const epoch = traceEpochRef.current;
       const seq = (traceSeqRef.current.get(eventId) ?? 0) + 1;
       traceSeqRef.current.set(eventId, seq);
+      const isCurrent = () =>
+        mountedRef.current &&
+        traceEpochRef.current === epoch &&
+        traceSeqRef.current.get(eventId) === seq;
       setTraceLoadingIds((prev) => ({ ...prev, [eventId]: true }));
       setTraceErrors((prev) => {
         if (!prev[eventId]) return prev;
@@ -291,12 +304,12 @@ export function InboxView({
       });
       try {
         const chain = await eventClient.trace(eventId);
-        if (!mountedRef.current || traceSeqRef.current.get(eventId) !== seq) {
+        if (!isCurrent()) {
           return;
         }
         setTraceCache((prev) => ({ ...prev, [eventId]: chain }));
       } catch (err) {
-        if (!mountedRef.current || traceSeqRef.current.get(eventId) !== seq) {
+        if (!isCurrent()) {
           return;
         }
         const msg = errorMessage(err);
@@ -307,7 +320,7 @@ export function InboxView({
           tone: "error",
         });
       } finally {
-        if (mountedRef.current && traceSeqRef.current.get(eventId) === seq) {
+        if (isCurrent()) {
           setTraceLoadingIds((prev) => ({ ...prev, [eventId]: false }));
         }
       }
@@ -315,18 +328,17 @@ export function InboxView({
     [eventClient, onToast],
   );
 
-  // Refresh all currently expanded traces when backend emits codesk:events
+  // Invalidate all in-flight/cached traces (including collapsed rows) and refetch open ones on codesk:events
   useEffect(() => {
     if (eventsTick === 0) return;
-    setTraceCache({});
-    setTraceErrors({});
+    invalidateTraces();
     const openIds = Object.keys(expandedEventIdsRef.current).filter(
       (id) => expandedEventIdsRef.current[id],
     );
     for (const id of openIds) {
       void loadTrace(id);
     }
-  }, [eventsTick, loadTrace]);
+  }, [eventsTick, invalidateTraces, loadTrace]);
 
   // Auto-expand and pulse-highlight targeted event from URL
   useEffect(() => {
@@ -390,6 +402,7 @@ export function InboxView({
     async (id: string) => {
       try {
         await eventClient.markRead(id);
+        invalidateTraces();
         await loadInboxData();
         onEventsMutated();
       } catch (err) {
@@ -400,7 +413,7 @@ export function InboxView({
         });
       }
     },
-    [eventClient, loadInboxData, onEventsMutated, onToast],
+    [eventClient, invalidateTraces, loadInboxData, onEventsMutated, onToast],
   );
 
   const handleMarkAllRead = async () => {
@@ -411,6 +424,7 @@ export function InboxView({
       for (const item of unreadItems) {
         await eventClient.markRead(item.id);
       }
+      invalidateTraces();
       await loadInboxData();
       onEventsMutated();
       onToast?.({ title: "已将全部提醒标为已读", tone: "ok" });
@@ -651,7 +665,10 @@ export function InboxView({
               <button
                 type="button"
                 className="cd-btn cd-btn--ghost cd-btn--sm cd-btn--has-icon"
-                onClick={() => void loadInboxData()}
+                onClick={() => {
+                  invalidateTraces();
+                  void loadInboxData();
+                }}
               >
                 <RefreshIcon size={13} />
                 <span>刷新</span>

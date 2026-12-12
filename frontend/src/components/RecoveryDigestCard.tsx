@@ -64,6 +64,7 @@ export function RecoveryDigestCard({
 
   const loadSummaryEvents = useCallback(async () => {
     const seq = ++loadSeqRef.current;
+    setEvents([]);
     setLoadingEvents(true);
     setLoadError("");
     try {
