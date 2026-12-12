@@ -746,7 +746,7 @@ export function SystemView({
 
         <div className="cd-tint-box cd-update-lanes-box">
           <div className="cd-update-lanes-row">
-            <span id="download-lanes-label" className="cd-kv-label">
+            <span id="download-lanes-label" className="cd-update-lanes-label">
               下载并发线程
             </span>
             <div
@@ -756,17 +756,17 @@ export function SystemView({
             >
               {DOWNLOAD_LANE_OPTIONS.map((lanes) => {
                 const selected = activeDownloadLanes === lanes;
-                const label =
-                  lanes === DEFAULT_DOWNLOAD_LANES
-                    ? `${lanes}（默认）`
-                    : `${lanes}`;
+                const isDefault = lanes === DEFAULT_DOWNLOAD_LANES;
+                const label = isDefault ? `${lanes}（默认）` : `${lanes}`;
                 return (
                   <button
                     key={lanes}
                     type="button"
                     aria-pressed={selected}
                     disabled={update.phase === "installing"}
-                    className="cd-segmented-btn cd-segmented-btn--lanes"
+                    className={`cd-segmented-btn cd-segmented-btn--lanes${
+                      isDefault ? " cd-segmented-btn--lanes-default" : ""
+                    }`}
                     onClick={() => void handleSelectDownloadLanes(lanes)}
                   >
                     {label}
