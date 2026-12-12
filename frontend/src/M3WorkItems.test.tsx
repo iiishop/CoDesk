@@ -1672,4 +1672,217 @@ describe("CoDesk M3 Work Items & Multica UI", () => {
     });
     expect(mock.client.trace).not.toHaveBeenCalledWith("ev_cross_0");
   });
+
+  it.each([false, true])(
+    "guards InboxView scoped timeline against stale filter responses (late=%s)",
+    async (late) => {
+      const user = userEvent.setup();
+      window.location.hash = "#/inbox?tab=timeline&workItemId=wi_1";
+      const { client } = createMockWorkspaceClient({
+        workItems: [makeWorkItem()],
+      });
+      const events = ["triggered", "skipped"].map((outcome, i) => ({
+        id: `ev_sc_${i}`,
+        workItemId: "wi_1",
+        title: "关联事项有了新进展",
+        sourceKey: `sk_sc_${i}`,
+        schemaVersion: 1,
+        providerId: i ? "local" : "multica",
+        sourceType: i ? "work_item" : "execution",
+        kind: "change",
+        subjectType: i ? "work_item" : "external",
+        subjectId: i ? "wi_1" : "ext_1",
+        revision: i || 2,
+        snapshot: "{}",
+        occurredAt: 1765512000 + i,
+        receivedAt: 1765512000 + i,
+        outcome,
+      }));
+      const mock = createMockEventClient({ events });
+      const realRead = mock.client.workItemEvents;
+      let hold = false;
+      const releases: Array<() => void> = [];
+      mock.client.workItemEvents = vi.fn(async (id: string) => {
+        const val = await realRead(id);
+        if (hold) {
+          await new Promise<void>((r) => {
+            releases.push(r);
+          });
+        }
+        return val;
+      });
+
+      render(
+        <App
+          client={createDesktopClient()}
+          workspaceClient={client}
+          eventClient={mock.client}
+          activePollMs={60_000}
+          idlePollMs={60_000}
+        />,
+      );
+
+      await waitFor(() =>
+        expect(screen.getAllByText("关联事项有了新进展")).toHaveLength(2),
+      );
+      hold = true;
+      await user.click(screen.getByRole("tab", { name: "已跳过" }));
+      await waitFor(() => expect(releases.length).toBeGreaterThan(0));
+      if (!late) {
+        releases.splice(0).forEach((r) => r());
+        await waitFor(() =>
+          expect(screen.getAllByText("关联事项有了新进展")).toHaveLength(1),
+        );
+      }
+      hold = false;
+      await user.click(screen.getByRole("tab", { name: "全部" }));
+      await waitFor(() =>
+        expect(screen.getAllByText("关联事项有了新进展")).toHaveLength(2),
+      );
+      // Release delayed stale skipped response -> must NOT overwrite the 2-item "全部" list
+      releases.splice(0).forEach((r) => r());
+      await waitFor(() =>
+        expect(screen.getByRole("tab", { name: "全部" })).toHaveAttribute(
+          "aria-selected",
+          "true",
+        ),
+      );
+      expect(screen.getAllByText("关联事项有了新进展")).toHaveLength(2);
+    },
+  );
+
+  it("invalidates in-flight timeline reads on clearing workItemId, eventsTick refresh, and stale rejection/finally without breaking recovery", async () => {
+    const user = userEvent.setup();
+    window.location.hash = "#/inbox?tab=timeline&workItemId=wi_1";
+    const { client } = createMockWorkspaceClient({
+      workItems: [makeWorkItem()],
+    });
+    const events = [
+      {
+        id: "ev_wi_scoped",
+        workItemId: "wi_1",
+        title: "工作项专属进展",
+        sourceKey: "sk_wi_scoped",
+        schemaVersion: 1,
+        providerId: "local",
+        sourceType: "work_item",
+        kind: "change",
+        subjectType: "work_item",
+        subjectId: "wi_1",
+        revision: 1,
+        snapshot: "{}",
+        occurredAt: 1765512001,
+        receivedAt: 1765512001,
+        outcome: "triggered",
+      },
+      {
+        id: "ev_global_other",
+        workItemId: "",
+        title: "全局承诺提醒",
+        sourceKey: "sk_global_other",
+        schemaVersion: 1,
+        providerId: "local",
+        sourceType: "commitment",
+        kind: "due",
+        subjectType: "commitment",
+        subjectId: "comm_1",
+        revision: 1,
+        snapshot: "{}",
+        occurredAt: 1765512002,
+        receivedAt: 1765512002,
+        outcome: "triggered",
+      },
+    ];
+    const mock = createMockEventClient({ events });
+    const realWorkItemEvents = mock.client.workItemEvents;
+    const realTimeline = mock.client.timeline;
+
+    let holdWorkItem = false;
+    let rejectHeldWorkItem = false;
+    const heldWorkItemSettlements: Array<() => void> = [];
+    mock.client.workItemEvents = vi.fn(async (id: string) => {
+      if (holdWorkItem) {
+        const shouldReject = rejectHeldWorkItem;
+        await new Promise<void>((resolve, reject) => {
+          heldWorkItemSettlements.push(() =>
+            shouldReject
+              ? reject(new Error("stale_work_item_events_error"))
+              : resolve(),
+          );
+        });
+      }
+      return realWorkItemEvents(id);
+    });
+
+    let holdTimeline = false;
+    const heldTimelineResolvers: Array<() => void> = [];
+    mock.client.timeline = vi.fn(async (filter) => {
+      const val = await realTimeline(filter);
+      if (holdTimeline && filter.outcome === "triggered") {
+        await new Promise<void>((resolve) => {
+          heldTimelineResolvers.push(resolve);
+        });
+      }
+      return val;
+    });
+
+    render(
+      <App
+        client={createDesktopClient()}
+        workspaceClient={client}
+        eventClient={mock.client}
+        activePollMs={60_000}
+        idlePollMs={60_000}
+      />,
+    );
+
+    expect(await screen.findByText("工作项专属进展")).toBeInTheDocument();
+
+    // 1. Trigger eventsTick refresh with a held request that will later REJECT, then clear workItemId scope
+    holdWorkItem = true;
+    rejectHeldWorkItem = true;
+    mock.emitEvents();
+    await waitFor(() =>
+      expect(heldWorkItemSettlements.length).toBeGreaterThan(0),
+    );
+
+    // Clear workItemId -> switches to global timeline and immediately shows both events
+    await user.click(screen.getByRole("button", { name: "清除工作事项筛选" }));
+    expect(await screen.findByText("全局承诺提醒")).toBeInTheDocument();
+    expect(screen.getByText("工作项专属进展")).toBeInTheDocument();
+
+    // Settle the stale workItemEvents rejection -> must NOT overwrite list or show error banner
+    heldWorkItemSettlements.splice(0).forEach((fn) => fn());
+    await waitFor(() => {
+      expect(screen.getByText("全局承诺提醒")).toBeInTheDocument();
+    });
+    expect(
+      screen.queryByText(/stale_work_item_events_error/),
+    ).not.toBeInTheDocument();
+
+    // 2. Stale finally must NOT prematurely clear loading while a newer timeline request is still pending
+    holdWorkItem = false;
+    rejectHeldWorkItem = false;
+    holdTimeline = true;
+    await user.click(screen.getByRole("tab", { name: "已触发" }));
+    await waitFor(() => expect(heldTimelineResolvers.length).toBe(1));
+
+    // Trigger a newer refresh (eventsTick) while the first is still pending
+    mock.emitEvents();
+    await waitFor(() => expect(heldTimelineResolvers.length).toBe(2));
+
+    // Finish the OLD request first -> its finally must NOT clear loadingTimeline while request #2 is still pending
+    const [resolveOld, resolveNew] = heldTimelineResolvers.splice(0, 2);
+    resolveOld();
+    await new Promise((r) => window.setTimeout(r, 20));
+    expect(document.querySelector(".cd-skeleton")).toBeInTheDocument();
+
+    // Finish request #2 -> loading clears and subsequent normal refresh recovers cleanly
+    holdTimeline = false;
+    resolveNew();
+    await waitFor(() =>
+      expect(document.querySelector(".cd-skeleton")).not.toBeInTheDocument(),
+    );
+    expect(screen.getByText("全局承诺提醒")).toBeInTheDocument();
+  });
 });

@@ -177,6 +177,8 @@ export function InboxView({
   const [markingAll, setMarkingAll] = useState(false);
 
   const mountedRef = useRef(true);
+  const inboxSeqRef = useRef(0);
+  const timelineSeqRef = useRef(0);
   const traceEpochRef = useRef(0);
   const traceSeqRef = useRef<Map<string, number>>(new Map());
   const eventRowRefs = useRef<Record<string, HTMLElement | null>>({});
@@ -186,6 +188,8 @@ export function InboxView({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      inboxSeqRef.current += 1;
+      timelineSeqRef.current += 1;
     };
   }, []);
 
@@ -208,8 +212,10 @@ export function InboxView({
     [paramsKey, onNavigate],
   );
 
-  // Load inbox items & full timeline metadata for dynamic source discovery
+  // Load inbox items & full timeline metadata for dynamic source discovery (guarded by monotonic inboxSeqRef)
   const loadInboxData = useCallback(async () => {
+    const seq = ++inboxSeqRef.current;
+    const isCurrent = () => mountedRef.current && inboxSeqRef.current === seq;
     setLoadingInbox(true);
     setInboxError("");
     try {
@@ -217,22 +223,32 @@ export function InboxView({
         eventClient.inbox(),
         eventClient.timeline(emptyEventFilter()),
       ]);
+      if (!isCurrent()) return;
       setBoxItems(box.items ?? []);
       setUnreadCount(box.unread ?? 0);
       setAllEvents(events);
     } catch (err) {
+      if (!isCurrent()) return;
       setInboxError(errorMessage(err));
     } finally {
-      setLoadingInbox(false);
+      if (isCurrent()) {
+        setLoadingInbox(false);
+      }
     }
   }, [eventClient]);
 
   useEffect(() => {
     void loadInboxData();
+    return () => {
+      inboxSeqRef.current += 1;
+    };
   }, [loadInboxData, eventsTick]);
 
-  // Load filtered timeline (uses WorkItemEvents when scoped to a workItemId so mixed local+external events are preserved)
+  // Load filtered timeline (both workItemEvents and timeline branches share monotonic timelineSeqRef + mountedRef guard)
   const loadTimelineData = useCallback(async () => {
+    const seq = ++timelineSeqRef.current;
+    const isCurrent = () =>
+      mountedRef.current && timelineSeqRef.current === seq;
     setLoadingTimeline(true);
     setTimelineError("");
     try {
@@ -260,6 +276,7 @@ export function InboxView({
         };
         rows = await eventClient.timeline(filter);
       }
+      if (!isCurrent()) return;
       setTimelineEvents(rows);
       setVisibleCount((prev) => {
         if (focusEventId) {
@@ -269,9 +286,12 @@ export function InboxView({
         return PAGE_SIZE;
       });
     } catch (err) {
+      if (!isCurrent()) return;
       setTimelineError(errorMessage(err));
     } finally {
-      setLoadingTimeline(false);
+      if (isCurrent()) {
+        setLoadingTimeline(false);
+      }
     }
   }, [
     eventClient,
@@ -289,6 +309,9 @@ export function InboxView({
 
   useEffect(() => {
     void loadTimelineData();
+    return () => {
+      timelineSeqRef.current += 1;
+    };
   }, [loadTimelineData, eventsTick]);
 
   const invalidateTraces = useCallback(() => {
