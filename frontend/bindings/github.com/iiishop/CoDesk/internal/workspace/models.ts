@@ -30,6 +30,8 @@ export interface Batch {
 }
 
 export interface BatchItem {
+    "link"?: LinkDraft | null;
+    "current"?: string;
     "id": string;
     "kind": string;
     "title": string;
@@ -229,6 +231,7 @@ export interface ExchangeDraft {
 }
 
 export interface Field {
+    "options"?: string[] | null;
     "key": string;
     "kind": string;
     "required": boolean;
@@ -373,6 +376,7 @@ export interface TypeMatch {
 }
 
 export interface Value {
+    "ref"?: Ref | null;
     "text": string;
     "layer": string;
     "chunkId": string;

@@ -48,6 +48,13 @@ export function SyncContext(page: $models.PageContext): $CancellablePromise<$mod
     return $Call.ByID(1477821176, page);
 }
 
+/**
+ * TaskInstructions returns only the selected signed text. It grants no tools.
+ */
+export function TaskInstructions(task: string): $CancellablePromise<string> {
+    return $Call.ByID(3406986290, task);
+}
+
 export function TestModelConfig(input: $models.ModelSettings): $CancellablePromise<void> {
     return $Call.ByID(3259503573, input);
 }

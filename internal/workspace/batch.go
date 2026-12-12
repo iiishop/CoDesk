@@ -6,21 +6,26 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/iiishop/CoDesk/internal/events/journal"
+	"sort"
 	"strings"
 )
 
 type Field struct {
-	Key      string `json:"key"`
-	Kind     string `json:"kind"`
-	Required bool   `json:"required"`
+	Options  []string `json:"options,omitempty"`
+	Key      string   `json:"key"`
+	Kind     string   `json:"kind"`
+	Required bool     `json:"required"`
 }
 type Value struct {
+	Ref   *Ref   `json:"ref,omitempty"`
 	Text  string `json:"text"`
 	Layer string `json:"layer"`
 	Chunk string `json:"chunkId"`
 	Hash  string `json:"quoteHash"`
 }
 type BatchItem struct {
+	Link    *LinkDraft       `json:"link,omitempty"`
+	Current string           `json:"current,omitempty"`
 	ID      string           `json:"id"`
 	Kind    string           `json:"kind"`
 	Title   string           `json:"title"`
@@ -160,12 +165,29 @@ func (s *Service) Stage(action string, q StageRequest) (Batch, error) {
 			}
 			local := *q.Item
 			i := &local
-			if i.Kind != "knowledge_type" && i.Kind != "knowledge_record" && i.Kind != "entry" {
+			if i.Kind != "knowledge_type" && i.Kind != "knowledge_record" && i.Kind != "entry" && i.Kind != "object_link" {
 				return b, errors.New("unsupported item")
 			}
-			if strings.HasPrefix(i.Type, "@") {
-				i.Depends = append(i.Depends, strings.TrimPrefix(i.Type, "@"))
+			if i.Current != "" || len(b.Items) > 0 && b.Items[0].Kind == "compensation" {
+				return b, ErrConflict
 			}
+			i.Depends = append([]string(nil), i.Depends...)
+			add := func(id string) {
+				if strings.HasPrefix(id, "@") {
+					i.Depends = append(i.Depends, id[1:])
+				}
+			}
+			add(i.Type)
+			if i.Link != nil {
+				add(i.Link.Source.ID)
+				add(i.Link.Target.ID)
+			}
+			for _, v := range i.Values {
+				if v.Ref != nil {
+					add(v.Ref.ID)
+				}
+			}
+			sort.Strings(i.Depends)
 			for _, dep := range i.Depends {
 				found := false
 				for _, it := range b.Items {
@@ -217,10 +239,27 @@ func (s *Service) ReviewBatch(q Review) (Batch, error) {
 			return b, ErrConflict
 		}
 		if q.Action == "revert" && b.State == "applied" {
-			return undo(tx, b)
+			return undo(tx, b, nil)
 		}
 		if b.State != "pending" || q.Action != "apply" && q.Action != "reject" {
 			return b, ErrConflict
+		}
+		if q.Action == "apply" && len(b.Items) > 0 && b.Items[0].Kind == "compensation" {
+			if len(q.Skip) != 0 {
+				return b, ErrConflict
+			}
+			var origin string
+			if e = tx.QueryRow("SELECT caused_by FROM proposal_batch WHERE id=? AND principal='desktop'", b.ID).Scan(&origin); e != nil {
+				return b, e
+			}
+			original, e := loadBatch(tx, origin)
+			if e != nil {
+				return b, e
+			}
+			if original.State != "applied" {
+				return b, ErrConflict
+			}
+			return undo(tx, original, &b)
 		}
 		skip := map[string]bool{}
 		for _, id := range q.Skip {

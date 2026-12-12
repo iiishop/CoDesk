@@ -41,9 +41,9 @@ func (s *Service) LinkObjects(link LinkDraft) (out ObjectLink, err error) {
 			return err
 		}
 		out.LinkDraft = link
-		return tx.QueryRowContext(s.ctx, `INSERT INTO object_link VALUES (?,?,?,?,?,?,?,?)
+		return tx.QueryRowContext(s.ctx, `INSERT INTO object_link(id,source_kind,source_id,source_revision,target_kind,target_id,target_revision,role) VALUES (?,?,?,?,?,?,?,?)
 			ON CONFLICT(source_kind,source_id,target_kind,target_id,role) DO UPDATE SET source_revision=excluded.source_revision,
-			target_revision=excluded.target_revision RETURNING id`, rand.Text(), link.Source.Kind, link.Source.ID, link.Source.Revision,
+			target_revision=excluded.target_revision,rev=object_link.rev+1 RETURNING id`, rand.Text(), link.Source.Kind, link.Source.ID, link.Source.Revision,
 			link.Target.Kind, link.Target.ID, link.Target.Revision, link.Role).Scan(&out.ID)
 	})
 	return
@@ -66,7 +66,7 @@ func (s *Service) links(tx *sql.Tx, kind, id string) ([]ObjectLink, error) {
 }
 
 func (s *Service) ListLinks(kind, id string) (out []ObjectLink, err error) {
-	if _, err = table(kind); err != nil {
+	if _, err = table(kind); err != nil && kind != "knowledge_record" && kind != "knowledge_type" {
 		return
 	}
 	err = s.transaction(func(tx *sql.Tx) error { out, err = s.links(tx, kind, id); return err })
