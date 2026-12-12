@@ -172,7 +172,9 @@ export function DocumentsView({
   } | null>(null);
   const [embedAuthorized, setEmbedAuthorized] = useState(false);
   const [embedStatus, setEmbedStatus] = useState<"" | "hybrid" | "keyword_only" | "budget_paused">("");
+  const [activeArchiveBatchToken, setActiveArchiveBatchToken] = useState<number>(0);
   const [pausedWindows, setPausedWindows] = useState<{
+    batchToken: number;
     windows: Array<Array<{ chunkId: string; docId: string }>>;
     totalChunks: number;
     totalDocs: number;
@@ -183,7 +185,21 @@ export function DocumentsView({
     consent: { provider: string; baseUrl: string; model: string; embedAuthorized: boolean };
   } | null>(null);
 
+  const archiveBatchTokenRef = useRef<number>(0);
   const lastEmbedAtRef = useRef<number>(0);
+
+  const resetArchiveSynthesisState = (nextToken: number) => {
+    archiveBatchTokenRef.current = nextToken;
+    setActiveArchiveBatchToken(nextToken);
+    setSynthesizing(false);
+    setSynthBatchId("");
+    setSynthCoverageNote("");
+    setSynthConsentOpen(false);
+    setSynthConsentModel(null);
+    setEmbedAuthorized(false);
+    setEmbedStatus("");
+    setPausedWindows(null);
+  };
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
@@ -522,6 +538,9 @@ export function DocumentsView({
     const files = Array.from(fileList);
     if (files.length === 0) return;
 
+    const myBatchToken = archiveBatchTokenRef.current + 1;
+    resetArchiveSynthesisState(myBatchToken);
+
     const initial: ArchiveProgressItem[] = files.map((f) => ({
       name: f.name,
       ext: (f.name.split(".").pop() || "FILE").toUpperCase(),
@@ -530,8 +549,6 @@ export function DocumentsView({
     setArchiveItems(initial);
     setArchiveRunning(true);
     setArchiveExpanded(files.length > 1);
-    setSynthBatchId("");
-    setSynthCoverageNote("");
 
     try {
       const payloads = await Promise.all(
@@ -546,7 +563,9 @@ export function DocumentsView({
           };
         }),
       );
+      if (archiveBatchTokenRef.current !== myBatchToken) return;
       const outcomes = await workspace.archiveBatch(payloads);
+      if (archiveBatchTokenRef.current !== myBatchToken) return;
       const updated: ArchiveProgressItem[] = files.map((f, idx) => {
         const out = outcomes[idx];
         const ext = (f.name.split(".").pop() || "FILE").toUpperCase();
@@ -579,13 +598,16 @@ export function DocumentsView({
       }
       onMutated();
     } catch (err) {
+      if (archiveBatchTokenRef.current !== myBatchToken) return;
       onToast?.({
         title: "批量归档资料失败",
         detail: errorMessage(err),
         tone: "error",
       });
     } finally {
-      setArchiveRunning(false);
+      if (archiveBatchTokenRef.current === myBatchToken) {
+        setArchiveRunning(false);
+      }
     }
   };
 
@@ -634,7 +656,9 @@ export function DocumentsView({
   };
 
   const openSynthConsent = async () => {
+    const myBatchToken = archiveBatchTokenRef.current;
     const cfg = await workspace.getModelConfig().catch(() => null);
+    if (archiveBatchTokenRef.current !== myBatchToken) return;
     setSynthConsentModel({
       provider: cfg?.provider || "未配置",
       baseUrl: cfg?.baseUrl || "未配置",
@@ -644,9 +668,12 @@ export function DocumentsView({
   };
 
   const verifyConsentSnapshot = async (
+    batchToken: number,
     expected: { provider: string; baseUrl: string; model: string; embedAuthorized: boolean },
   ): Promise<boolean> => {
+    if (archiveBatchTokenRef.current !== batchToken) return false;
     const latest = await workspace.getModelConfig().catch(() => null);
+    if (archiveBatchTokenRef.current !== batchToken) return false;
     const curProvider = latest?.provider || "未配置";
     const curBaseUrl = latest?.baseUrl || "未配置";
     const curModel = latest?.model || "未配置";
@@ -672,6 +699,7 @@ export function DocumentsView({
   };
 
   const runSynthesisWindows = async (
+    batchToken: number,
     initialWindows: Array<Array<{ chunkId: string; docId: string }>>,
     totalChunks: number,
     totalDocs: number,
@@ -682,6 +710,7 @@ export function DocumentsView({
     consent: { provider: string; baseUrl: string; model: string; embedAuthorized: boolean },
     allowEmbed: boolean,
   ) => {
+    if (archiveBatchTokenRef.current !== batchToken) return;
     setSynthesizing(true);
     setPausedWindows(null);
     const queue = initialWindows.map((w) => w.map((c) => ({ ...c })));
@@ -700,12 +729,13 @@ export function DocumentsView({
 
     try {
       while (queue.length > 0) {
+        if (archiveBatchTokenRef.current !== batchToken) return;
         const win = queue.shift()!;
         const winChunkIds = win.map((c) => c.chunkId);
         stepNum += 1;
 
         // Re-verify live model config against bound consent snapshot before EVERY Embed/Chat call
-        if (!(await verifyConsentSnapshot(consent))) {
+        if (!(await verifyConsentSnapshot(batchToken, consent))) {
           return;
         }
 
@@ -716,8 +746,8 @@ export function DocumentsView({
             const elapsed = lastEmbedAtRef.current > 0 ? Date.now() - lastEmbedAtRef.current : 1050;
             if (elapsed < 1050) {
               await new Promise((resolve) => window.setTimeout(resolve, 1050 - elapsed));
-              // Re-verify consent snapshot immediately after cooldown before dispatching Embed
-              if (!(await verifyConsentSnapshot(consent))) {
+              // Re-verify batch ownership & consent snapshot immediately after cooldown before dispatching Embed
+              if (!(await verifyConsentSnapshot(batchToken, consent))) {
                 return;
               }
             }
@@ -731,9 +761,11 @@ export function DocumentsView({
               query: "",
             });
             lastEmbedAtRef.current = Date.now();
+            if (archiveBatchTokenRef.current !== batchToken) return;
             if (ret.mode === "keyword_budget_exceeded") {
               setEmbedStatus("budget_paused");
               setPausedWindows({
+                batchToken,
                 windows: [win, ...queue],
                 totalChunks,
                 totalDocs,
@@ -758,8 +790,8 @@ export function DocumentsView({
           }
         }
 
-        // Re-verify consent snapshot right before Chat dispatch
-        if (!(await verifyConsentSnapshot(consent))) {
+        // Re-verify batch ownership & consent snapshot right before Chat dispatch
+        if (!(await verifyConsentSnapshot(batchToken, consent))) {
           return;
         }
 
@@ -773,6 +805,7 @@ export function DocumentsView({
             baseUrl: consent.baseUrl,
             model: consent.model,
           });
+          if (archiveBatchTokenRef.current !== batchToken) return;
           coveredChunks += win.length;
           for (const c of win) coveredDocSet.add(c.docId);
           if (ans.batch?.batchId) {
@@ -780,6 +813,7 @@ export function DocumentsView({
             setSynthBatchId(ans.batch.batchId);
           }
         } catch (err) {
+          if (archiveBatchTokenRef.current !== batchToken) return;
           const msg = errorMessage(err);
           // ONLY split on deterministic pre-Pi rejection `evidence_budget_exceeded:` (never on unknown/network errors)
           if (msg.includes("evidence_budget_exceeded:")) {
@@ -797,6 +831,7 @@ export function DocumentsView({
           }
         }
 
+        if (archiveBatchTokenRef.current !== batchToken) return;
         const remaining = Math.max(0, totalChunks - coveredChunks - uncoveredChunks);
         const uncoveredSuffix =
           uncoveredChunks > 0 ? ` · ${uncoveredChunks} 个单片超限未覆盖` : "";
@@ -807,6 +842,7 @@ export function DocumentsView({
         );
       }
 
+      if (archiveBatchTokenRef.current !== batchToken) return;
       if (coveredChunks === 0 && uncoveredChunks > 0) {
         onToast?.({
           title: "未能完成整理：全部片段均超出单次证据上限，未执行推理",
@@ -835,17 +871,21 @@ export function DocumentsView({
         });
       }
     } catch (err) {
+      if (archiveBatchTokenRef.current !== batchToken) return;
       onToast?.({
         title: "跨文档整理失败",
         detail: errorMessage(err),
         tone: "error",
       });
     } finally {
-      setSynthesizing(false);
+      if (archiveBatchTokenRef.current === batchToken) {
+        setSynthesizing(false);
+      }
     }
   };
 
   const handleSynthesizeArchived = async (allowEmbed: boolean) => {
+    const myBatchToken = archiveBatchTokenRef.current;
     const readyDocIds = archiveItems
       .filter((it) => (it.status === "ready" || it.status === "low_confidence") && it.docId)
       .map((it) => it.docId!);
@@ -858,8 +898,8 @@ export function DocumentsView({
       embedAuthorized: allowEmbed,
     };
     setSynthConsentOpen(false);
-    // Verify config has not drifted between opening consent card and clicking confirm
-    if (!(await verifyConsentSnapshot(boundConsent))) {
+    // Verify batch ownership & config has not drifted between opening consent card and clicking confirm
+    if (!(await verifyConsentSnapshot(myBatchToken, boundConsent))) {
       return;
     }
 
@@ -873,6 +913,7 @@ export function DocumentsView({
         let offset = 0;
         while (true) {
           const page = await workspace.listChunks(docId, offset);
+          if (archiveBatchTokenRef.current !== myBatchToken) return;
           for (const c of page) {
             allChunks.push({
               chunkId: c.chunkId,
@@ -905,11 +946,14 @@ export function DocumentsView({
         windows.push(curChunks);
       }
       if (windows.length === 0) {
-        setSynthesizing(false);
-        onToast?.({ title: "无可整理的新片段", tone: "neutral" });
+        if (archiveBatchTokenRef.current === myBatchToken) {
+          setSynthesizing(false);
+          onToast?.({ title: "无可整理的新片段", tone: "neutral" });
+        }
         return;
       }
       await runSynthesisWindows(
+        myBatchToken,
         windows,
         allChunks.length,
         readyDocIds.length,
@@ -921,6 +965,7 @@ export function DocumentsView({
         allowEmbed,
       );
     } catch (err) {
+      if (archiveBatchTokenRef.current !== myBatchToken) return;
       setSynthesizing(false);
       onToast?.({
         title: "读取文档切片失败",
@@ -1530,8 +1575,12 @@ export function DocumentsView({
                   style={{ width: 26, height: 26 }}
                   aria-label="关闭归档进度条"
                   onClick={() => {
-                    if (archiveRunning) setArchiveExpanded(false);
-                    else setArchiveItems([]);
+                    if (archiveRunning) {
+                      setArchiveExpanded(false);
+                    } else {
+                      resetArchiveSynthesisState(archiveBatchTokenRef.current + 1);
+                      setArchiveItems([]);
+                    }
                   }}
                 >
                   <CloseIcon size={12} />
@@ -1601,12 +1650,13 @@ export function DocumentsView({
                   {embedStatus === "budget_paused" && (
                     <>
                       <span className="cd-badge cd-badge--warn">已暂停 · 达预算上限</span>
-                      {pausedWindows && (
+                      {pausedWindows && pausedWindows.batchToken === activeArchiveBatchToken && (
                         <button
                           type="button"
                           className="cd-btn cd-btn--ghost cd-btn--sm"
                           onClick={() =>
                             void runSynthesisWindows(
+                              pausedWindows.batchToken,
                               pausedWindows.windows,
                               pausedWindows.totalChunks,
                               pausedWindows.totalDocs,

@@ -1759,7 +1759,9 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
         if (q.resolutions && Object.keys(q.resolutions).length > 0) {
           throw new Error("resolutions_not_allowed");
         }
-        const touchedEdited = (found.items ?? []).some(
+        const skippedSet = new Set(found.skipped ?? []);
+        const appliedItems = (found.items ?? []).filter((it) => !skippedSet.has(it.id));
+        const touchedEdited = appliedItems.some(
           (it) => it.kind === "knowledge_record" && manuallyEditedRecordIds.has(it.id),
         );
         if (touchedEdited) {
@@ -1774,10 +1776,10 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
             },
           ];
           const restores: NonNullable<Batch["restores"]> = {};
-          for (const it of found.items ?? []) {
+          for (const it of appliedItems) {
             if (it.kind === "knowledge_record") {
               const isMod = manuallyEditedRecordIds.has(it.id);
-              const curRec = records.find((r) => r.id === it.id);
+              const curRec = records.find((r) => r.id === (it.before?.id ?? it.id));
               restores[it.id] = {
                 current: JSON.stringify({
                   title: curRec?.title ?? it.title,

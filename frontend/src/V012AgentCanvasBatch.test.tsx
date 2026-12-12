@@ -385,7 +385,7 @@ describe("CoDesk v0.1.2 Stage 2: Global Agent, Free Canvas, Crop Fix & Batch Rev
     );
     unmount1();
 
-    // Part B: Successful apply + manual edit + revert -> compensation dual-value restores (当前现值 vs 拟恢复值)
+    // Part B: Actually APPLY rec_friday via use_new (not skipped!), then mark applied item edited, then revert -> compensation restores
     const { client: ws2, mockControls: ctrl2 } = createMockWorkspaceClient({
       batches: [structuredClone(conflictWithChildBatch)],
     });
@@ -402,8 +402,9 @@ describe("CoDesk v0.1.2 Stage 2: Global Agent, Free Canvas, Crop Fix & Batch Rev
     );
 
     await screen.findByText("已有记录 · 原文依据（v2）");
-    await user.click(screen.getAllByRole("button", { name: "保留已有记录" })[0]);
-    await user.click(screen.getByRole("button", { name: /批准所选 \(1\/2\)/ }));
+    await user.click(screen.getAllByRole("button", { name: "采用新资料内容" })[0]);
+    await user.click(screen.getAllByRole("button", { name: "采用新资料内容" })[1]);
+    await user.click(screen.getByRole("button", { name: /全部批准/ }));
     await waitFor(() => expect(ws2.reviewBatch).toHaveBeenCalledTimes(1));
 
     ctrl2.manuallyEditedRecordIds.add("rec_friday");
@@ -616,6 +617,78 @@ describe("CoDesk v0.1.2 Stage 2: Global Agent, Free Canvas, Crop Fix & Batch Rev
         title: expect.stringContaining("未发现需要变更的新提案"),
       }),
     );
+  });
+
+  it("isolates paused synthesis/embed/consent state when closing or replacing archive batch (Sentinel switch.cjs regression)", async () => {
+    const user = userEvent.setup();
+    const chatChunksSubmitted: string[] = [];
+    let longDocChunkId = "";
+    let counterDocChunkId = "";
+
+    const { client: wsSwitch } = createMockWorkspaceClient({
+      modelStatus: READY_MODEL,
+      embedMode: "keyword_budget_exceeded",
+      onChat: async (req) => {
+        for (const id of req.chunks ?? []) chatChunksSubmitted.push(id);
+        return {
+          text: "整理完成",
+          evidence: { mode: "keyword", citations: [], objects: [] },
+          batch: null,
+          truncated: false,
+        };
+      },
+    });
+    const origArchive = wsSwitch.archiveBatch;
+    wsSwitch.archiveBatch = vi.fn(async (files) => {
+      const res = await origArchive(files);
+      if (files[0]?.name === "long.txt") {
+        longDocChunkId = `chk_${res[0].result!.ref.id}_1`;
+      } else if (files[0]?.name === "counter.txt") {
+        counterDocChunkId = `chk_${res[0].result!.ref.id}_1`;
+      }
+      return res;
+    });
+
+    render(
+      <DocumentsView
+        workspace={wsSwitch}
+        params={new URLSearchParams()}
+        refreshTick={0}
+        canRunAgent={true}
+        onContextChange={vi.fn()}
+        onTriggerExtract={vi.fn()}
+        onNavigate={vi.fn()}
+        onMutated={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    );
+
+    // 1. Batch 1 (long.txt): opt into Embed -> hits keyword_budget_exceeded pause
+    const fileInput = document.querySelector('input[type="file"]:not([webkitdirectory])') as HTMLInputElement;
+    await user.upload(fileInput, [new File(["long content"], "long.txt", { type: "text/plain" })]);
+    await user.click(await screen.findByRole("button", { name: "发起跨文档整理" }));
+    await user.click(screen.getByLabelText(/同时授权语义向量化/));
+    await user.click(screen.getByRole("button", { name: "确认授权并开始整理" }));
+    expect(await screen.findByText("已暂停 · 达预算上限")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "仅用关键词继续" })).toBeInTheDocument();
+
+    // 2. Close progress bar and upload new Batch 2 (counter.txt)
+    await user.click(screen.getByRole("button", { name: "关闭归档进度条" }));
+    await user.upload(fileInput, [new File(["counter content"], "counter.txt", { type: "text/plain" })]);
+
+    // Old paused state & continue button MUST NOT bleed into Batch 2!
+    expect(await screen.findByText(/已归档 1 份资料/)).toBeInTheDocument();
+    expect(screen.queryByText("已暂停 · 达预算上限")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "仅用关键词继续" })).not.toBeInTheDocument();
+
+    // 3. Synthesize Batch 2 -> ONLY counter.txt chunk ID sent to Chat, ZERO long.txt chunk IDs!
+    await user.click(screen.getByRole("button", { name: "发起跨文档整理" }));
+    await user.click(screen.getByRole("button", { name: "确认授权并开始整理" }));
+
+    await waitFor(() => {
+      expect(chatChunksSubmitted).toContain(counterDocChunkId);
+    });
+    expect(chatChunksSubmitted).not.toContain(longDocChunkId);
   });
 });
 
