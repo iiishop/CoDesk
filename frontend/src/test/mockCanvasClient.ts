@@ -920,6 +920,8 @@ export async function decodeImageFull(bytes: Uint8Array): Promise<{
     let h = 0;
     let bitDepth = 0;
     let colorType = 0;
+    let compression = 0;
+    let filterMethod = 0;
     let interlace = 0;
     let sawIhdr = false;
     let sawIend = false;
@@ -953,7 +955,12 @@ export async function decodeImageFull(bytes: Uint8Array): Promise<{
         h = view.getUint32(offset + 12, false);
         bitDepth = bytes[offset + 16];
         colorType = bytes[offset + 17];
+        compression = bytes[offset + 18];
+        filterMethod = bytes[offset + 19];
         interlace = bytes[offset + 20];
+        if (compression !== 0 || filterMethod !== 0) {
+          throw new Error("expected PNG or JPEG within canvas image budget");
+        }
         sawIhdr = true;
       } else if (type === "PLTE") {
         if (!sawIhdr || chunkLen === 0 || chunkLen % 3 !== 0 || chunkLen > 768) {
@@ -961,7 +968,19 @@ export async function decodeImageFull(bytes: Uint8Array): Promise<{
         }
         plte = bytes.subarray(offset + 8, offset + 8 + chunkLen);
       } else if (type === "tRNS") {
-        if (!sawIhdr) {
+        if (!sawIhdr || idatChunks.length > 0 || trns !== null) {
+          throw new Error("expected PNG or JPEG within canvas image budget");
+        }
+        if (colorType === 4 || colorType === 6) {
+          throw new Error("expected PNG or JPEG within canvas image budget");
+        }
+        if (colorType === 0 && chunkLen !== 2) {
+          throw new Error("expected PNG or JPEG within canvas image budget");
+        }
+        if (colorType === 2 && chunkLen !== 6) {
+          throw new Error("expected PNG or JPEG within canvas image budget");
+        }
+        if (colorType === 3 && (!plte || chunkLen > plte.length / 3)) {
           throw new Error("expected PNG or JPEG within canvas image budget");
         }
         trns = bytes.subarray(offset + 8, offset + 8 + chunkLen);

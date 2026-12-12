@@ -210,6 +210,7 @@ export function SelectionComposer({
                     type="checkbox"
                     className="cd-m2b-candidate-check"
                     checked={checked}
+                    disabled={submitting}
                     onChange={() => onToggleCandidate(single.frameId, cand.elementKey)}
                   />
                   <span className="cd-m2b-candidate-text" title={cand.excerpt}>
@@ -285,6 +286,7 @@ export function SelectionComposer({
                     style={{ width: 22, height: 22 }}
                     aria-label="移出本次提问范围"
                     title="移出本次提问范围"
+                    disabled={submitting}
                     onClick={() => onRemoveFrame(it.frameId)}
                   >
                     <CloseIcon size={11} />
@@ -308,6 +310,7 @@ export function SelectionComposer({
                             type="checkbox"
                             className="cd-m2b-candidate-check"
                             checked={checked}
+                            disabled={submitting}
                             onChange={() => onToggleCandidate(it.frameId, cand.elementKey)}
                           />
                           <span className="cd-m2b-candidate-text" title={cand.excerpt}>
@@ -357,6 +360,7 @@ export function SelectionComposer({
               type="button"
               className="cd-m2b-chip"
               aria-pressed={includeMargin}
+              disabled={submitting}
               onClick={onToggleMargin}
             >
               附带周边留白
@@ -365,6 +369,7 @@ export function SelectionComposer({
               type="button"
               className="cd-m2b-chip"
               aria-pressed={includeOverview}
+              disabled={submitting}
               onClick={onToggleOverview}
             >
               附带低清全景

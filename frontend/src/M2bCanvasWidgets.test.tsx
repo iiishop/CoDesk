@@ -1897,5 +1897,235 @@ describe("M2b CanvasView End-to-End Flows", () => {
     const badPng = encode16BitRgbaRedPng(1, 1);
     badPng[badPng.length - 1] ^= 0xff;
     await expect(decodeImageFull(badPng)).rejects.toThrow();
+
+    // Go-parity invalid PNG rejections: IHDR compression=1, IHDR filter=1, and tRNS on RGBA16
+    const buildCustomPng = (
+      compression: number,
+      filterMethod: number,
+      extraChunks: Uint8Array[] = [],
+    ): Uint8Array => {
+      const sig = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+      const ihdrData = new Uint8Array(13);
+      const dv = new DataView(ihdrData.buffer);
+      dv.setUint32(0, 1, false);
+      dv.setUint32(4, 1, false);
+      ihdrData[8] = 16; // bitDepth
+      ihdrData[9] = 6; // colorType RGBA
+      ihdrData[10] = compression;
+      ihdrData[11] = filterMethod;
+      ihdrData[12] = 0; // interlace
+      const raw = new Uint8Array([0, 0xff, 0xff, 0, 0, 0, 0, 0xff, 0xff]);
+      const parts = [
+        sig,
+        makeChunk("IHDR", ihdrData),
+        ...extraChunks,
+        makeChunk("IDAT", zlibStore(raw)),
+        makeChunk("IEND", new Uint8Array(0)),
+      ];
+      const total = parts.reduce((acc, p) => acc + p.length, 0);
+      const out = new Uint8Array(total);
+      let pos = 0;
+      for (const p of parts) {
+        out.set(p, pos);
+        pos += p.length;
+      }
+      return out;
+    };
+
+    const badCompressionPng = buildCustomPng(1, 0);
+    const badFilterPng = buildCustomPng(0, 1);
+    const badTrnsOnRgbaPng = buildCustomPng(0, 0, [
+      makeChunk("tRNS", new Uint8Array([0x00, 0x00])),
+    ]);
+    await expect(uploadImageBytes(mock.client, badCompressionPng)).rejects.toThrow();
+    await expect(uploadImageBytes(mock.client, badFilterPng)).rejects.toThrow();
+    await expect(uploadImageBytes(mock.client, badTrnsOnRgbaPng)).rejects.toThrow();
+    await expect(decodeImageFull(badCompressionPng)).rejects.toThrow();
+    await expect(decodeImageFull(badFilterPng)).rejects.toThrow();
+    await expect(decodeImageFull(badTrnsOnRgbaPng)).rejects.toThrow();
+  });
+
+  it("locks scope removal and candidate checkboxes during pending submit and never sends removed frame", async () => {
+    const ws = makeSeedWorkspace();
+    const [wi1, wi2] = ws.workItems;
+    const mock = createMockCanvasClient({
+      workItems: ws.workItems,
+      entities: ws.entities,
+      commitments: ws.commitments,
+      documents: ws.documents,
+      agent: { state: "ready", vision: true },
+    });
+
+    await mock.client.apply({
+      opId: "op_scope_lock_b",
+      canvasId: "board_scope_lock",
+      baseRevision: 0,
+      action: "create",
+      title: "范围锁定回归画布",
+    });
+    await mock.client.apply({
+      opId: "op_scope_lock_f",
+      canvasId: "board_scope_lock",
+      baseRevision: 1,
+      action: "edit",
+      put: [
+        {
+          id: "frame_alpha",
+          kind: "frame",
+          bounds: { x: 80, y: 80, w: 260, h: 180 },
+          z: 1,
+          label: "工作甲",
+          frame: {
+            mode: "projection",
+            source: { ...wi1.ref },
+            viewport: { x: 0, y: 0, w: 260, h: 180 },
+            scroll: 0,
+            layoutRev: "v1",
+            themeRev: "v2b",
+            pixelRatio: 1,
+            hits: [
+              {
+                elementKey: "alpha_title",
+                entityRef: { ...wi1.ref },
+                role: "title",
+                localBounds: { x: 10, y: 10, w: 220, h: 40 },
+                rects: [{ x: 10, y: 10, w: 220, h: 40 }],
+                z: 1,
+                clip: { x: 0, y: 0, w: 260, h: 180 },
+                excerpt: wi1.title,
+              },
+              {
+                elementKey: "alpha_goal",
+                entityRef: { ...wi1.ref },
+                role: "goal",
+                localBounds: { x: 10, y: 60, w: 220, h: 40 },
+                rects: [{ x: 10, y: 60, w: 220, h: 40 }],
+                z: 1,
+                clip: { x: 0, y: 0, w: 260, h: 180 },
+                excerpt: wi1.goal,
+              },
+            ],
+          },
+        },
+        {
+          id: "frame_beta",
+          kind: "frame",
+          bounds: { x: 380, y: 80, w: 260, h: 180 },
+          z: 2,
+          label: "工作乙",
+          frame: {
+            mode: "projection",
+            source: { ...wi2.ref },
+            viewport: { x: 0, y: 0, w: 260, h: 180 },
+            scroll: 0,
+            layoutRev: "v1",
+            themeRev: "v2b",
+            pixelRatio: 1,
+            hits: [
+              {
+                elementKey: "beta_title",
+                entityRef: { ...wi2.ref },
+                role: "title",
+                localBounds: { x: 10, y: 10, w: 220, h: 40 },
+                rects: [{ x: 10, y: 10, w: 220, h: 40 }],
+                z: 1,
+                clip: { x: 0, y: 0, w: 260, h: 180 },
+                excerpt: wi2.title,
+              },
+            ],
+          },
+        },
+      ],
+    });
+
+    const origPrepare = mock.client.prepare;
+    const origAsk = mock.client.ask;
+    const askedTickets: string[] = [];
+    const ticketToFrame = new Map<string, string>();
+    let holdSubmitPrepare = false;
+    let releaseSubmitPrepare: (() => void) | null = null;
+
+    mock.client.prepare = vi.fn(async (req) => {
+      const res = await origPrepare(req);
+      ticketToFrame.set(res.ticket, req.frameId);
+      if (holdSubmitPrepare && req.frameId === "frame_alpha") {
+        holdSubmitPrepare = false;
+        await new Promise<void>((r) => {
+          releaseSubmitPrepare = r;
+        });
+      }
+      return res;
+    }) as typeof mock.client.prepare;
+
+    mock.client.ask = vi.fn(async (req) => {
+      askedTickets.push(req.ticketId);
+      return origAsk(req);
+    }) as typeof mock.client.ask;
+
+    const user = userEvent.setup();
+    render(
+      <CanvasView
+        canvasClient={mock.client}
+        workspaceClient={ws.client}
+        params={new URLSearchParams("id=board_scope_lock")}
+        onNavigate={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(mock.client.activate).toHaveBeenCalledWith("board_scope_lock");
+    });
+
+    await user.click(screen.getByRole("button", { name: "圈选提问 (Q)" }));
+    const stage = screen.getByLabelText("无边画布工作区");
+    fireEvent.pointerDown(stage, { button: 0, clientX: 85, clientY: 85, pointerId: 3 });
+    fireEvent.pointerMove(stage, { clientX: 620, clientY: 85, pointerId: 3 });
+    fireEvent.pointerMove(stage, { clientX: 620, clientY: 250, pointerId: 3 });
+    fireEvent.pointerMove(stage, { clientX: 85, clientY: 250, pointerId: 3 });
+    fireEvent.pointerMove(stage, { clientX: 88, clientY: 88, pointerId: 3 });
+    fireEvent.pointerUp(stage, { clientX: 88, clientY: 88, pointerId: 3 });
+
+    await waitFor(() => {
+      expect(screen.getByText("已选中 2 处跨帧内容")).toBeInTheDocument();
+    });
+    const cbs = screen.getAllByRole("checkbox");
+    await user.click(cbs[0]);
+    await user.type(screen.getByLabelText("向 Agent 提问"), "仅提问范围测试");
+
+    // Hold submit Prepare pending
+    holdSubmitPrepare = true;
+    await user.click(screen.getByRole("button", { name: "发送提问" }));
+    await waitFor(() => {
+      expect(releaseSubmitPrepare).not.toBeNull();
+    });
+
+    // While submitting: remove-frame buttons and candidate checkboxes MUST be disabled; abort/cancel remain enabled
+    for (const btn of screen.getAllByRole("button", { name: "移出本次提问范围" })) {
+      expect(btn).toBeDisabled();
+    }
+    for (const cb of screen.getAllByRole("checkbox")) {
+      expect(cb).toBeDisabled();
+    }
+    expect(screen.getByRole("button", { name: "取消圈选" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "停止生成" })).toBeEnabled();
+
+    // Abort in-flight submit, release delayed Prepare -> 0 Ask calls
+    await user.click(screen.getByRole("button", { name: "停止生成" }));
+    releaseSubmitPrepare!();
+    await new Promise((r) => setTimeout(r, 40));
+    expect(askedTickets.length).toBe(0);
+
+    // Now remove frame_beta and re-submit -> ONLY frame_alpha is sent (0 calls for frame_beta)
+    const removeBtns = screen.getAllByRole("button", { name: "移出本次提问范围" });
+    expect(removeBtns.length).toBe(2);
+    await user.click(removeBtns[1]);
+    await user.click(screen.getByRole("button", { name: "发送提问" }));
+
+    await waitFor(() => {
+      expect(askedTickets.length).toBe(1);
+    });
+    expect(ticketToFrame.get(askedTickets[0])).toBe("frame_alpha");
+    expect(askedTickets.map((t) => ticketToFrame.get(t))).not.toContain("frame_beta");
   });
 });

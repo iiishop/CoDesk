@@ -562,6 +562,7 @@ export function CanvasView({
     anchorScreen: { left: number; top: number; placeAbove: boolean };
   } | null>(null);
   const [cropConfirmOpen, setCropConfirmOpen] = useState<{
+    op: AgentRequestHandle;
     stale: boolean;
     submitting: boolean;
     baseRevision: number;
@@ -2724,6 +2725,7 @@ export function CanvasView({
       );
       if (hasExternal) {
         setCropConfirmOpen({
+          op,
           stale: false,
           submitting: false,
           baseRevision: board.canvas.revision,
@@ -2761,9 +2763,11 @@ export function CanvasView({
   const handleConfirmCropSend = useCallback(
     async (mode: "image" | "text_only") => {
       if (!selectionState || !cropConfirmOpen || !board) return;
-      const epoch = activeEpochRef.current;
-      if (!epoch) return;
-      const op = reqCtrlRef.current.begin("selection", board.canvas.id, epoch);
+      const op = cropConfirmOpen.op;
+      if (!op.isActive()) {
+        setCropConfirmOpen(null);
+        return;
+      }
       setCropConfirmOpen((prev) =>
         prev ? { ...prev, submitting: true, errorText: null } : null,
       );
@@ -2812,6 +2816,7 @@ export function CanvasView({
         prev
           ? {
               ...prev,
+              op,
               stale: false,
               submitting: false,
               baseRevision: board.canvas.revision,
@@ -4053,22 +4058,26 @@ export function CanvasView({
             setSelectionState((prev) => (prev ? { ...prev, question: next } : null))
           }
           includeMargin={selectionState.includeMargin}
-          onToggleMargin={() =>
+          onToggleMargin={() => {
+            reqCtrlRef.current.cancel("selection");
             setSelectionState((prev) =>
-              prev ? { ...prev, includeMargin: !prev.includeMargin } : null,
-            )
-          }
+              prev ? { ...prev, submitting: false, includeMargin: !prev.includeMargin } : null,
+            );
+          }}
           includeOverview={selectionState.includeOverview}
-          onToggleOverview={() =>
+          onToggleOverview={() => {
+            reqCtrlRef.current.cancel("selection");
             setSelectionState((prev) =>
-              prev ? { ...prev, includeOverview: !prev.includeOverview } : null,
-            )
-          }
-          onToggleCandidate={(frameId, elementKey) =>
+              prev ? { ...prev, submitting: false, includeOverview: !prev.includeOverview } : null,
+            );
+          }}
+          onToggleCandidate={(frameId, elementKey) => {
+            reqCtrlRef.current.cancel("selection");
             setSelectionState((prev) => {
               if (!prev) return null;
               return {
                 ...prev,
+                submitting: false,
                 items: prev.items.map((it) => {
                   if (it.frameId !== frameId) return it;
                   const exists = it.selectedKeys.includes(elementKey);
@@ -4080,9 +4089,10 @@ export function CanvasView({
                   };
                 }),
               };
-            })
-          }
-          onRemoveFrame={(frameId) =>
+            });
+          }}
+          onRemoveFrame={(frameId) => {
+            reqCtrlRef.current.cancel("selection");
             setSelectionState((prev) => {
               if (!prev) return null;
               const target = prev.items.find((it) => it.frameId === frameId);
@@ -4090,9 +4100,11 @@ export function CanvasView({
                 safeDiscardTicket(target.preview.ticket, "discard_removed_frame");
               }
               const nextItems = prev.items.filter((it) => it.frameId !== frameId);
-              return nextItems.length === 0 ? null : { ...prev, items: nextItems };
-            })
-          }
+              return nextItems.length === 0
+                ? null
+                : { ...prev, submitting: false, items: nextItems };
+            });
+          }}
           onQuickIntent={(text, asWidget) => {
             if (asWidget) {
               setSelectionState(null);
