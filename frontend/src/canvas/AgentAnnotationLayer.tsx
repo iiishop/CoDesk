@@ -105,19 +105,17 @@ export function AgentAnnotationLayer({
         </g>
       </svg>
 
-      {/* Box inset top-left tags (falls back below box when box height < 52px) */}
+      {/* Box bottom-left outer tags (avoids both frame header above and content inside box) */}
       {boxes.map((box, idx) => {
         const pt = worldToScreen(camera, { x: box.bounds.x, y: box.bounds.y });
         const boxHeightPx = box.bounds.h * camera.zoom;
-        const tagLeft = boxHeightPx >= 52 ? pt.x + 8 : pt.x;
-        const tagTop = boxHeightPx >= 52 ? pt.y + 6 : pt.y + boxHeightPx + 6;
         return (
           <span
             key={`tag-${box.id}`}
             className={`cd-agent-box-tag ${expired ? "cd-agent-box-tag--expired" : ""}`}
             style={{
-              left: tagLeft,
-              top: tagTop,
+              left: pt.x,
+              top: pt.y + boxHeightPx + 6,
               animationDelay: `${Math.min(idx, 4) * 40}ms`,
             }}
           >
@@ -154,7 +152,7 @@ export function AgentAnnotationLayer({
             title="仅保存为画布注释，不会修改业务数据"
             style={{
               left: midScreen.x,
-              top: midScreen.y - 18,
+              top: midScreen.y - 8,
               animationDelay: `${Math.min(idx, 4) * 40}ms`,
             }}
           >

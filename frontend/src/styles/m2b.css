@@ -132,10 +132,22 @@
   background: var(--cd-warn-text);
 }
 
+@keyframes cd-agent-arrow-label-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, calc(-100% + 6px)) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, -100%) scale(1);
+  }
+}
+
 .cd-agent-arrow-label {
   position: absolute;
   z-index: 2;
-  transform: translate(-50%, -50%);
+  transform: translate(-50%, -100%);
+  transform-origin: bottom center;
   max-width: 160px;
   padding: 2px 8px;
   border-radius: var(--cd-radius-pill);
@@ -149,7 +161,7 @@
   text-overflow: ellipsis;
   box-shadow: 0 3px 10px rgba(91, 69, 196, 0.14);
   pointer-events: none;
-  animation: cd-agent-float-in 220ms var(--cd-spring) both;
+  animation: cd-agent-arrow-label-in 220ms var(--cd-spring) both;
 }
 
 .cd-agent-arrow-label--expired {
