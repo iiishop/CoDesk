@@ -55,12 +55,39 @@ func (db *DB) Close() error {
 	return h.closeErr
 }
 func (db *DB) Begin() (*sql.Tx, error) { return db.BeginTx(context.Background(), nil) }
-func (db *DB) BeginTx(ctx context.Context, o *sql.TxOptions) (*sql.Tx, error) {
+
+type admissionKey struct{}
+
+// Admit reserves a single workspace slot for a synchronous operation, including
+// work before its transaction. The derived context expires on release.
+func (db *DB) Admit(ctx context.Context) (context.Context, func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	if !db.host.reserve() {
+		return nil, nil, ErrBusy
+	}
+	scoped, cancel := context.WithCancel(context.WithValue(ctx, admissionKey{}, db.host))
+	return scoped, sync.OnceFunc(func() { cancel(); db.host.release() }), nil
+}
+func (h *WorkspaceHost) reserve() bool {
 	select {
-	case db.host.admission <- struct{}{}:
-		defer func() { <-db.host.admission }()
+	case h.admission <- struct{}{}:
+		return true
 	default:
-		return nil, ErrBusy
+		return false
+	}
+}
+func (h *WorkspaceHost) release() {
+	<-h.admission
+}
+
+func (db *DB) BeginTx(ctx context.Context, o *sql.TxOptions) (*sql.Tx, error) {
+	if ctx.Value(admissionKey{}) != db.host {
+		if !db.host.reserve() {
+			return nil, ErrBusy
+		}
+		defer db.host.release()
 	}
 	return db.DB.BeginTx(ctx, o)
 }

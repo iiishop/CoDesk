@@ -55,11 +55,14 @@ func date(raw string, fallback string) (string, error) {
 	return t.UTC().Format(timestamp), nil
 }
 
-func (s *Service) transaction(run func(*sql.Tx) error) (err error) {
+func (s *Service) transaction(run func(*sql.Tx) error) error {
+	return s.transactionContext(s.ctx, run)
+}
+func (s *Service) transactionContext(ctx context.Context, run func(*sql.Tx) error) (err error) {
 	if s.db == nil {
 		return errors.New("workspace storage is unavailable")
 	}
-	tx, err := s.db.BeginTx(s.ctx, nil)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -137,6 +140,11 @@ func (s *Service) DeleteObject(ref Ref) error {
 			}
 			if used {
 				return errors.New("entity is referenced by workspace records")
+			}
+		}
+		if ref.Kind == "document" {
+			if err := retireDocumentJobs(tx, ref.ID); err != nil {
+				return err
 			}
 		}
 		if _, err := tx.ExecContext(s.ctx, "UPDATE "+t+" SET deleted=1,revision=revision+1 WHERE id=?", ref.ID); err != nil {

@@ -67,6 +67,19 @@ func TestCLIProcess(t *testing.T) {
 		return r
 	}
 	invoke(0, "", "folder", "list")
+	const draft = `{"task":"task","operationId":"save","rev":0,"body":"one"}`
+	const stale = `{"task":"task","operationId":"stale","rev":0,"body":"two"}`
+	invoke(0, draft, "draft", "save")
+	invoke(0, draft, "draft", "save")
+	conflict := invoke(4, stale, "draft", "save")
+	if conflict["error"].(map[string]any)["code"] != "CONFLICT" {
+		t.Fatal(conflict)
+	}
+	var body string
+	var rev int
+	if err := db.QueryRow("SELECT body,rev FROM local_draft WHERE task='task'").Scan(&body, &rev); err != nil || body != "one" || rev != 1 {
+		t.Fatal(err, body, rev)
+	}
 	for _, a := range []string{"approve", "apply", "revert", "rollback"} {
 		invoke(3, "{}", "proposal", a)
 	}
@@ -82,6 +95,7 @@ func TestCLIProcess(t *testing.T) {
 	if e = lock.Close(); e != nil {
 		t.Fatal(e)
 	}
+	invoke(4, stale, "draft", "save")
 	r2 := invoke(0, begin, "proposal", "begin")
 	if !reflect.DeepEqual(r["data"], r2["data"]) {
 		t.Fatal("different receipt")

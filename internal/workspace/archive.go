@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
@@ -58,8 +59,19 @@ func (s *Service) MoveEntry(id, folder, alias string, rev int64) error {
 		return errors.New("invalid entry")
 	}
 	return s.transaction(func(tx *sql.Tx) error {
-		return tx.QueryRow("UPDATE entry SET folder=?,alias=?,rev=rev+1 WHERE id=? AND rev=? RETURNING id", folder, alias, id, rev).Scan(&id)
+		return moveEntry(tx, id, folder, alias, rev)
 	})
+}
+
+func moveEntry(tx *sql.Tx, id, folder, alias string, rev int64) error {
+	err := tx.QueryRow(`UPDATE entry SET folder=?1,alias=?2,rev=rev+1
+ WHERE id=?3 AND rev=?4 AND EXISTS(SELECT 1 FROM folder WHERE id=?1)
+ AND NOT EXISTS(SELECT 1 FROM entry WHERE folder=?1 AND alias=?2 AND id<>?3)
+ RETURNING id`, folder, alias, id, rev).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrConflict
+	}
+	return err
 }
 
 func (s *Service) objectRoot() (string, error) {
@@ -163,38 +175,56 @@ func (s *Service) ArchiveBatch(files []ImportFile) ([]FileOutcome, error) {
 		}
 		seen[f.Operation] = true
 	}
-	s.archive.Lock()
-	defer s.archive.Unlock()
-	var h int64
-	if e := s.db.QueryRow("SELECT coalesce(max(seq),0) FROM chunk").Scan(&h); e != nil {
-		return nil, e
-	}
 	result := make([]FileOutcome, 0, len(files))
-	for _, f := range files {
-		v, err := s.importFile(f, h)
-		o := FileOutcome{Operation: f.Operation}
-		if err != nil {
-			o.Error = err.Error()
-		} else {
-			o.Result = &v
+	err := s.withArchive(func(ctx context.Context, h int64) error {
+		for _, f := range files {
+			v, err := s.importFile(ctx, f, h)
+			o := FileOutcome{Operation: f.Operation}
+			if err != nil {
+				o.Error = err.Error()
+			} else {
+				o.Result = &v
+			}
+			result = append(result, o)
 		}
-		result = append(result, o)
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return result, nil
 }
-func (s *Service) Archive(in ImportFile) (Receipt, error) {
+
+func (s *Service) Archive(in ImportFile) (out Receipt, err error) {
+	err = s.withArchive(func(ctx context.Context, h int64) error {
+		var e error
+		out, e = s.importFile(ctx, in, h)
+		return e
+	})
+	return
+}
+
+// Reserve before waiting on the archive mutex or publishing any blob.
+// The final transaction reuses this reservation, including at full capacity.
+func (s *Service) withArchive(run func(context.Context, int64) error) error {
 	if s.db == nil {
-		return Receipt{}, errors.New("archive unavailable")
+		return errors.New("archive unavailable")
 	}
+	ctx, release, e := s.db.Admit(s.ctx)
+	if e != nil {
+		return e
+	}
+	defer release()
 	s.archive.Lock()
 	defer s.archive.Unlock()
 	var h int64
-	if e := s.db.QueryRow("SELECT coalesce(max(seq),0) FROM chunk").Scan(&h); e != nil {
-		return Receipt{}, e
+	if e = s.db.QueryRowContext(ctx, "SELECT coalesce(max(seq),0) FROM chunk").Scan(&h); e != nil {
+		return e
 	}
-	return s.importFile(in, h)
+	return run(ctx, h)
 }
-func (s *Service) importFile(in ImportFile, watermark int64) (out Receipt, err error) {
+
+func (s *Service) importFile(ctx context.Context, in ImportFile, watermark int64) (out Receipt, err error) {
 	out.Watermark = watermark
 	if !logical(in.Name) || !required(in.Operation, 128) || len(in.Data) > maxOriginal || in.Folder == "" {
 		return out, errors.New("invalid import")
@@ -215,7 +245,7 @@ func (s *Service) importFile(in ImportFile, watermark int64) (out Receipt, err e
 	}
 	digest := sum(payload) + out.Hash
 	var previous, raw string
-	err = s.db.QueryRow("SELECT digest,result FROM archive_receipt WHERE operation=?", in.Operation).Scan(&previous, &raw)
+	err = s.db.QueryRowContext(ctx, "SELECT digest,result FROM archive_receipt WHERE operation=?", in.Operation).Scan(&previous, &raw)
 	if err == nil {
 		if previous != digest {
 			return out, ErrConflict
@@ -227,14 +257,19 @@ func (s *Service) importFile(in ImportFile, watermark int64) (out Receipt, err e
 		return out, err
 	}
 	ext := strings.ToLower(filepath.Ext(in.Name))
-	_, err = s.db.Exec(`INSERT INTO blob VALUES(?,?,?,'ready',?) ON CONFLICT(hash) DO UPDATE SET state='ready'`, out.Hash, len(data), ext, time.Now().Unix()+86400)
+	parser := ext + ":1"
+	switch ext {
+	case ".jpg", ".jpeg", ".png", ".webp":
+		parser = ext + ":2"
+	}
+	_, err = s.db.ExecContext(ctx, `INSERT INTO blob VALUES(?,?,?,'ready',?) ON CONFLICT(hash) DO UPDATE SET state='ready'`, out.Hash, len(data), ext, time.Now().Unix()+86400)
 	if err != nil {
 		return out, err
 	}
 	var body, state string
-	err = s.db.QueryRow(`SELECT d.markdown,r.state FROM revision r JOIN document_revision d ON d.document_id=r.doc AND d.revision=r.rev WHERE r.hash=? AND r.parser_rev=? LIMIT 1`, out.Hash, ext+":1").Scan(&body, &state)
+	err = s.db.QueryRowContext(ctx, `SELECT d.markdown,r.state FROM revision r JOIN document_revision d ON d.document_id=r.doc AND d.revision=r.rev WHERE r.hash=? AND r.parser_rev=? LIMIT 1`, out.Hash, parser).Scan(&body, &state)
 	if errors.Is(err, sql.ErrNoRows) {
-		body, state, err = extract(s.ctx, ext, data)
+		body, state, err = extract(ctx, ext, data)
 	}
 	if err != nil {
 		return out, err
@@ -243,9 +278,9 @@ func (s *Service) importFile(in ImportFile, watermark int64) (out Receipt, err e
 		return out, errors.New("invalid extraction")
 	}
 	out.State = state
-	err = s.transaction(func(tx *sql.Tx) error {
+	err = s.transactionContext(ctx, func(tx *sql.Tx) error {
 		if in.Base == (Ref{}) {
-			e := tx.QueryRow(`SELECT d.id,d.revision,r.watermark,r.state FROM revision r JOIN document d ON d.id=r.doc AND d.revision=r.rev WHERE r.hash=? AND d.deleted=0 AND r.parser_rev=? ORDER BY d.id LIMIT 1`, out.Hash, ext+":1").Scan(&out.Ref.ID, &out.Ref.Revision, &out.Watermark, &out.State)
+			e := tx.QueryRow(`SELECT d.id,d.revision,r.watermark,r.state FROM revision r JOIN document d ON d.id=r.doc AND d.revision=r.rev WHERE r.hash=? AND d.deleted=0 AND r.parser_rev=? ORDER BY d.id LIMIT 1`, out.Hash, parser).Scan(&out.Ref.ID, &out.Ref.Revision, &out.Watermark, &out.State)
 			if e == nil {
 				out.Ref.Kind = "document"
 			} else if !errors.Is(e, sql.ErrNoRows) {
@@ -261,7 +296,7 @@ func (s *Service) importFile(in ImportFile, watermark int64) (out Receipt, err e
 				return e
 			}
 			out.Ref = d.Ref
-			if _, e = tx.Exec("INSERT INTO revision VALUES(?,?,?,?,?,?,?)", d.Ref.ID, d.Ref.Revision, out.Hash, in.Name, ext+":1", state, out.Watermark); e != nil {
+			if _, e = tx.Exec("INSERT INTO revision VALUES(?,?,?,?,?,?,?)", d.Ref.ID, d.Ref.Revision, out.Hash, in.Name, parser, state, out.Watermark); e != nil {
 				return e
 			}
 			if e = indexChunks(tx, d); e != nil {
@@ -299,16 +334,11 @@ func indexChunks(tx *sql.Tx, d Document) error {
 		if _, err := tx.Exec("INSERT INTO chunk_pair(rowid,pairs) VALUES(?,?)", seq, store.HanPairs(body)); err != nil {
 			return err
 		}
-		var unchanged bool
-		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM chunk WHERE doc=? AND rev=? AND quote_hash=?)", d.Ref.ID, d.Ref.Revision-1, hash).Scan(&unchanged); err != nil {
-			return err
-		}
-		if !unchanged {
-			if _, err := tx.Exec("INSERT OR IGNORE INTO index_job VALUES(?,?,?,'','embed')", d.Ref.ID, d.Ref.Revision, hash); err != nil {
-				return err
-			}
-		}
-		return nil
+		// A prior chunk alone does not imply its embedding was completed.
+		_, err := tx.Exec(`INSERT OR IGNORE INTO index_job
+ SELECT ?,?,?,'','embed' WHERE NOT EXISTS(
+ SELECT 1 FROM embedding WHERE input_hash=? AND space_id=(SELECT value FROM settings WHERE key='embedding.active'))`, d.Ref.ID, d.Ref.Revision, hash, hash)
+		return err
 	})
 }
 

@@ -139,7 +139,7 @@ func (s *Service) Stage(action string, q StageRequest) (Batch, error) {
 			b.Task = q.Task
 			b.State = "draft"
 			e := tx.QueryRow(`INSERT INTO local_draft VALUES(?,1,?) ON CONFLICT(task) DO UPDATE SET rev=rev+1,body=excluded.body WHERE rev=? RETURNING rev`, q.Task, q.Body, q.Rev).Scan(&b.Rev)
-			if e == nil && b.Rev != q.Rev+1 {
+			if errors.Is(e, sql.ErrNoRows) || e == nil && b.Rev != q.Rev+1 {
 				return b, ErrConflict
 			}
 			return b, e

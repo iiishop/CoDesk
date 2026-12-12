@@ -225,12 +225,12 @@ func applyItem(tx *sql.Tx, batch, event string, i BatchItem, ids map[string]stri
 	case "entry":
 		id = i.Entry
 		base = i.Base
-		e = tx.QueryRow("SELECT json_object('folder',folder,'alias',alias) FROM entry WHERE id=? AND rev=?", id, base).Scan(&before)
+		e = tx.QueryRow("SELECT json_object('folder',folder,'alias',alias) FROM entry WHERE id=?1 AND rev=?2 AND NOT EXISTS(SELECT 1 FROM change_set WHERE event_id=?3 AND kind='entry' AND object=?1)", id, base, event).Scan(&before)
 		if errors.Is(e, sql.ErrNoRows) {
 			return "", ErrConflict
 		}
 		if e == nil {
-			_, e = tx.Exec("UPDATE entry SET folder=?,alias=?,rev=rev+1 WHERE id=?", i.Folder, i.Title, id)
+			e = moveEntry(tx, id, i.Folder, i.Title, base)
 		}
 	default:
 		return "", ErrConflict
@@ -287,6 +287,8 @@ func undo(tx *sql.Tx, b Batch, review *Batch) (Batch, error) {
 	}
 	var proposed []BatchItem
 	needsReview := false
+	// An earlier inverse in this order can free a name for a later one.
+	released := map[string]bool{}
 	for idx := range changes {
 		d := &changes[idx]
 		var rev int64
@@ -306,6 +308,13 @@ func undo(tx *sql.Tx, b Batch, review *Batch) (Batch, error) {
 			if e = tx.QueryRow("SELECT json_object('folder',folder,'alias',alias) FROM entry WHERE id=?", d.id).Scan(&current); e != nil {
 				return b, e
 			}
+			var occupant string
+			e = tx.QueryRow("SELECT id FROM entry WHERE folder=json_extract(?1,'$.folder') AND alias=json_extract(?1,'$.alias') AND id<>?2", d.inverse, d.id).Scan(&occupant)
+			if e != nil && !errors.Is(e, sql.ErrNoRows) {
+				return b, e
+			}
+			dependency = dependency || e == nil && !released[occupant]
+			released[d.id] = true
 		}
 		if review != nil {
 			item := review.Items[idx]
@@ -369,7 +378,10 @@ func undo(tx *sql.Tx, b Batch, review *Batch) (Batch, error) {
 			_, e = tx.Exec("DELETE FROM object_link WHERE id=? AND rev=?", d.id, d.rev)
 		case "entry":
 			snapshot = d.inverse
-			_, e = tx.Exec("UPDATE entry SET folder=json_extract(?,'$.folder'),alias=json_extract(?,'$.alias'),rev=rev+1 WHERE id=?", snapshot, snapshot, d.id)
+			var dest struct{ Folder, Alias string }
+			if e = json.Unmarshal([]byte(snapshot), &dest); e == nil {
+				e = moveEntry(tx, d.id, dest.Folder, dest.Alias, d.rev)
+			}
 		case "knowledge_type":
 			if _, e = tx.Exec("DELETE FROM type_alias WHERE type_id=?", d.id); e == nil {
 				_, e = tx.Exec("UPDATE knowledge_type SET state='deleted',rev=rev+1 WHERE id=?", d.id)

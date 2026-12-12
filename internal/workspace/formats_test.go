@@ -101,6 +101,22 @@ func TestImageApproval(t *testing.T) {
 		t.Fatal("unconfirmed")
 	}
 	q.Confirmed = true
+	// Reproduce a legacy, header-only PNG accepted by the previous parser.
+	root, e := s.objectRoot()
+	must(t, e)
+	truncated, e := publish(root, bytes.NewReader(data[:33]))
+	must(t, e)
+	_, e = s.db.Exec("INSERT INTO blob VALUES(?,33,'.png','ready',NULL)", truncated)
+	must(t, e)
+	_, e = s.db.Exec("UPDATE revision SET parser_rev='.png:1',hash=? WHERE doc=?", truncated, r.Ref.ID)
+	must(t, e)
+	q.Hash = truncated
+	if _, e = a.DescribeImage(q); e == nil || calls.Load() != 0 {
+		t.Fatal("sent malformed image")
+	}
+	_, e = s.db.Exec("UPDATE revision SET hash=? WHERE doc=?", r.Hash, r.Ref.ID)
+	must(t, e)
+	q.Hash = r.Hash
 	ref, e := a.DescribeImage(q)
 	must(t, e)
 	if ref.Revision != 2 || calls.Load() != 1 {

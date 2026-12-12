@@ -42,6 +42,11 @@ func (s *Service) saveDocument(tx *sql.Tx, draft DocumentDraft) (Document, error
 	if err != nil {
 		return Document{}, err
 	}
+	if ref.Revision > 1 {
+		if err := retireDocumentJobs(tx, ref.ID); err != nil {
+			return Document{}, err
+		}
+	}
 	draft.Ref, draft.Title = ref, strings.TrimSpace(draft.Title)
 	recorded := now()
 	_, err = tx.ExecContext(s.ctx, `INSERT INTO document(id,revision) VALUES (?,?) ON CONFLICT(id)
@@ -55,6 +60,11 @@ func (s *Service) saveDocument(tx *sql.Tx, draft DocumentDraft) (Document, error
 		return Document{}, err
 	}
 	return Document{draft, recorded}, s.refreshIndex(tx, ref)
+}
+
+func retireDocumentJobs(tx *sql.Tx, id string) error {
+	_, err := tx.Exec("DELETE FROM index_job WHERE object=? AND action='embed'", id)
+	return err
 }
 
 const documentRows = `SELECT r.document_id,r.revision,r.title,r.markdown,r.recorded_at FROM document d

@@ -51,9 +51,9 @@ func (a *Agent) DescribeImage(q ImageConsent) (out Ref, err error) {
 	if e != nil {
 		return out, e
 	}
-	var name string
+	var name, parser string
 	var size, watermark int64
-	e = a.s.db.QueryRowContext(ctx, `SELECT r.source,b.bytes,r.watermark FROM revision r JOIN blob b ON r.hash=b.hash WHERE r.doc=? AND r.rev=? AND r.hash=? AND r.state='pending_vision' AND b.state='ready'`, q.Ref.ID, q.Ref.Revision, q.Hash).Scan(&name, &size, &watermark)
+	e = a.s.db.QueryRowContext(ctx, `SELECT r.source,r.parser_rev,b.bytes,r.watermark FROM revision r JOIN blob b ON r.hash=b.hash WHERE r.doc=? AND r.rev=? AND r.hash=? AND r.state='pending_vision' AND b.state='ready'`, q.Ref.ID, q.Ref.Revision, q.Hash).Scan(&name, &parser, &size, &watermark)
 	if e != nil {
 		return out, e
 	}
@@ -74,6 +74,13 @@ func (a *Agent) DescribeImage(q ImageConsent) (out Ref, err error) {
 	}
 	if sum(raw) != q.Hash {
 		return out, ErrConflict
+	}
+	// Header-only validation from older parser revisions is insufficient
+	// to authorize sending the original bytes.
+	if parser != ".png:2" {
+		if _, _, e = extract(ctx, ".png", raw); e != nil {
+			return out, e
+		}
 	}
 	check := func(tx *sql.Tx) error {
 		_, ok, current, e := modelconfig.TargetTx(tx)
