@@ -530,20 +530,207 @@ describe("CoDesk M3 Work Items & Multica UI", () => {
     );
 
     expect(
-      await screen.findByText(/远端工单已关闭，但 Run #1 仍在运行/),
+      await screen.findByText(
+        /远端工单已关闭。Run #1 运行中。关闭工单不会自动取消 Run。/,
+      ),
     ).toBeInTheDocument();
+    expect(screen.queryByText(/远端执行.*已结束/)).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "手动标记已完成" }),
+    ).not.toBeInTheDocument();
     expect(screen.getAllByText("DEA-717").length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText("仅由你手动验收")).toBeInTheDocument();
     expect(screen.getByText("可读 ≠ 验收通过")).toBeInTheDocument();
     expect(screen.getByText("report.png")).toBeInTheDocument();
 
-    // Trigger sync error -> keeps cached snapshot & shows degraded banner
+    // Trigger sync error -> keeps cached snapshot, shows degraded banner & prefixes 截至上次同步
     mockControls.multicaSyncError = "multica_unavailable";
     await user.click(screen.getByRole("button", { name: /立即同步/ }));
     expect(await screen.findByText("缓存快照")).toBeInTheDocument();
     expect(
+      screen.getByText(
+        /截至上次同步，远端工单已关闭。Run #1 运行中。关闭工单不会自动取消 Run。/,
+      ),
+    ).toBeInTheDocument();
+    expect(
       screen.getAllByText(/无法连接 multica CLI/).length,
     ).toBeGreaterThanOrEqual(1);
+  });
+
+  it("enforces P1 banner mutual exclusion: done+running (05), done+queued (06), no-run (07), and terminal completed/failed controls (09)", async () => {
+    const user = userEvent.setup();
+    const mkExec = (
+      wi: WorkItem,
+      remoteStatus: string,
+      runs: MulticaExecution["snapshot"]["runs"],
+    ): MulticaExecution => ({
+      operationId: `op_${wi.ref.id}`,
+      request: {
+        ref: wi.ref,
+        title: wi.title,
+        description: "正文",
+        project: PROJ_UUID,
+        assignee: "",
+      },
+      target: { path: "", workspace: WS_UUID, project: PROJ_UUID },
+      phase: "linked",
+      issueId: `01900000-0000-7000-8000-0000000000${wi.ref.id.slice(-2)}`,
+      identifier: `DEA-${wi.ref.id}`,
+      snapshot: {
+        status: remoteStatus,
+        revision: 3,
+        comments: [],
+        attachments: [],
+        runs,
+        prs: [],
+      },
+      lastSync: "2026-12-12T02:10:00Z",
+      syncError: "",
+    });
+
+    const wi05 = makeWorkItem({
+      ref: { kind: "work_item", id: "wi_05", revision: 1 },
+      title: "反例05：远端已完成但Run运行中",
+      status: "in_progress",
+      externalPhase: "linked",
+      updatedAt: "2026-12-12T02:05:00Z",
+    });
+    const wi06 = makeWorkItem({
+      ref: { kind: "work_item", id: "wi_06", revision: 1 },
+      title: "反例06：远端已完成但Run排队中",
+      status: "in_progress",
+      externalPhase: "linked",
+      updatedAt: "2026-12-12T02:04:00Z",
+    });
+    const wi07 = makeWorkItem({
+      ref: { kind: "work_item", id: "wi_07", revision: 1 },
+      title: "反例07：远端待审核但暂无Run",
+      status: "in_progress",
+      externalPhase: "linked",
+      updatedAt: "2026-12-12T02:03:00Z",
+    });
+    const wi09 = makeWorkItem({
+      ref: { kind: "work_item", id: "wi_09", revision: 1 },
+      title: "对照09：远端执行明确结束",
+      status: "in_progress",
+      externalPhase: "linked",
+      updatedAt: "2026-12-12T02:02:00Z",
+    });
+    const wiFail = makeWorkItem({
+      ref: { kind: "work_item", id: "wi_10", revision: 1 },
+      title: "对照10：远端执行失败",
+      status: "in_progress",
+      externalPhase: "linked",
+      updatedAt: "2026-12-12T02:01:00Z",
+    });
+
+    const { client: wsClient } = createMockWorkspaceClient({
+      workItems: [wi05, wi06, wi07, wi09, wiFail],
+      multicaConfig: { path: "", workspace: WS_UUID, project: PROJ_UUID },
+      multicaExecutions: {
+        wi_05: mkExec(wi05, "done", [
+          {
+            id: "r5",
+            issue_id: "i5",
+            status: "running",
+            created_at: "2026-12-12T02:00:00Z",
+            completed_at: "",
+          },
+        ]),
+        wi_06: mkExec(wi06, "done", [
+          {
+            id: "r6",
+            issue_id: "i6",
+            status: "queued",
+            created_at: "2026-12-12T02:00:00Z",
+            completed_at: "",
+          },
+        ]),
+        wi_07: mkExec(wi07, "in_review", []),
+        wi_09: mkExec(wi09, "done", [
+          {
+            id: "r9",
+            issue_id: "i9",
+            status: "completed",
+            created_at: "2026-12-12T01:50:00Z",
+            completed_at: "2026-12-12T02:00:00Z",
+          },
+        ]),
+        wi_10: mkExec(wiFail, "done", [
+          {
+            id: "r10",
+            issue_id: "i10",
+            status: "failed",
+            created_at: "2026-12-12T01:50:00Z",
+            completed_at: "2026-12-12T02:00:00Z",
+          },
+        ]),
+      },
+    });
+
+    render(
+      <App
+        client={createDesktopClient()}
+        workspaceClient={wsClient}
+        activePollMs={60_000}
+        idlePollMs={60_000}
+      />,
+    );
+
+    // Case 05: done + running -> only 1 amber banner, no finished banner, no quick done button, local status unchanged
+    expect(
+      await screen.findByText(
+        "远端工单已关闭。Run #1 运行中。关闭工单不会自动取消 Run。",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/远端执行.*已结束/)).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "手动标记已完成" }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByLabelText("本地工作事项状态")).toHaveValue("in_progress");
+
+    // Case 06: done + queued -> accurately says 排队中, no finished banner
+    await user.click(screen.getByRole("button", { name: /反例06/ }));
+    expect(
+      await screen.findByText(
+        "远端工单已关闭。Run #1 排队中。关闭工单不会自动取消 Run。",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/远端执行.*已结束/)).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "手动标记已完成" }),
+    ).not.toBeInTheDocument();
+
+    // Case 07: in_review + 0 runs -> never declares finished
+    await user.click(screen.getByRole("button", { name: /反例07/ }));
+    expect(await screen.findByText("暂无 Run")).toBeInTheDocument();
+    expect(screen.queryByText(/远端执行.*已结束/)).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "手动标记已完成" }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByLabelText("本地工作事项状态")).toHaveValue("in_progress");
+
+    // Case 09: done + completed run -> shows finished banner + quick manual buttons, local still in_progress
+    await user.click(screen.getByRole("button", { name: /对照09/ }));
+    expect(
+      await screen.findByText(/远端执行（Run #1）已结束，本地工作事项仍为「进行中」/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "置为待验收" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "手动标记已完成" }),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText("本地工作事项状态")).toHaveValue("in_progress");
+
+    // Case 10: done + failed run -> states 执行失败, does not push 手动标记已完成
+    await user.click(screen.getByRole("button", { name: /对照10/ }));
+    expect(
+      await screen.findByText(/远端执行（Run #1）执行失败，本地工作事项仍为「进行中」/),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "手动标记已完成" }),
+    ).not.toBeInTheDocument();
   });
 
   it("renders #system-multica in SystemView with offline default and read-only 3-step verification flow", async () => {

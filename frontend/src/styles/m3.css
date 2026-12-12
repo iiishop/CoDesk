@@ -521,6 +521,21 @@
   flex-wrap: wrap;
 }
 
+.cd-island--exec-quiet {
+  gap: 0;
+  padding: 16px 20px;
+}
+
+.cd-island--exec-quiet .cd-expand--open {
+  margin-top: 14px;
+}
+
+.cd-island--exec-quiet .cd-expand-inner,
+.cd-island--exec-quiet .cd-expand-content {
+  min-width: 0;
+  max-width: 100%;
+}
+
 .cd-exec-confirm-card {
   border: 1px solid var(--cd-collab-border);
   border-radius: var(--cd-radius-lg);
@@ -528,6 +543,8 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
+  min-width: 0;
+  max-width: 100%;
   background: var(--cd-surface-solid);
   box-shadow: var(--cd-shadow-soft);
 }
@@ -540,6 +557,30 @@
   flex-direction: column;
   gap: 8px;
   font-size: 13px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  word-break: break-word;
+}
+
+.cd-exec-preview-row {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  word-break: break-word;
+  line-height: 1.5;
+}
+
+.cd-exec-preview-val {
+  overflow-wrap: anywhere;
+  white-space: normal;
+  word-break: break-word;
+}
+
+.cd-exec-redline-banner {
+  margin-top: 2px;
 }
 
 .cd-wi-checkbox-row {

@@ -69,6 +69,15 @@ function shortId(value: string): string {
   return value.length > 12 ? `${value.slice(0, 12)}…` : value;
 }
 
+function isTerminalRunStatus(status: string): boolean {
+  return (
+    status === "completed" ||
+    status === "succeeded" ||
+    status === "failed" ||
+    status === "cancelled"
+  );
+}
+
 function prDisplayLabel(url: string, fallbackId: string): string {
   const match = url.match(/\/pull\/(\d+)/);
   if (match) return `PR #${match[1]}`;
@@ -380,7 +389,7 @@ export function MulticaExecutionIsland({
   if (!isSubmittedOrLinked) {
     return (
       <section
-        className="cd-island cd-island--quiet"
+        className="cd-island cd-island--quiet cd-island--exec-quiet"
         aria-labelledby="wi-multica-title"
       >
         <div className="cd-exec-quiet-row">
@@ -585,15 +594,17 @@ export function MulticaExecutionIsland({
                           事项 v{preparedExec.request.ref.revision}
                         </span>
                       </div>
-                      <div>
+                      <div className="cd-exec-preview-row">
                         <span className="cd-hint">目标 Project：</span>
-                        <span className="cd-mono" translate="no">
+                        <span className="cd-mono cd-exec-preview-val" translate="no">
                           {preparedExec.request.project}
                         </span>
                       </div>
-                      <div>
+                      <div className="cd-exec-preview-row">
                         <span className="cd-hint">外发标题：</span>
-                        <span>{preparedExec.request.title}</span>
+                        <span className="cd-exec-preview-val">
+                          {preparedExec.request.title}
+                        </span>
                       </div>
                     </div>
                   )}
@@ -665,18 +676,21 @@ export function MulticaExecutionIsland({
   // Linked or submission_unknown state
   const remoteStatus = execution?.snapshot?.status ?? "";
   const activeRunIdx = runs.findIndex((r) => isActiveRunStatus(r.status));
+  const activeRun = activeRunIdx >= 0 ? runs[activeRunIdx] : null;
   const latestRun = runs.length > 0 ? runs[runs.length - 1] : null;
+  const hasActiveRun = activeRun !== null;
+  const hasTerminalRun =
+    !hasActiveRun &&
+    latestRun !== null &&
+    isTerminalRunStatus(latestRun.status);
   const remoteClosed =
     remoteStatus === "done" || remoteStatus === "cancelled";
-  const showClosedButRunningRedline = remoteClosed && activeRunIdx >= 0;
+  const showClosedButRunningRedline = remoteClosed && hasActiveRun;
   const showRunDoneNotLocalDone =
-    phase === "linked" &&
-    item.status !== "done" &&
-    (remoteStatus === "in_review" ||
-      remoteStatus === "done" ||
-      (runs.length > 0 && activeRunIdx < 0));
+    phase === "linked" && item.status !== "done" && hasTerminalRun;
 
   const syncErr = execution?.syncError ?? "";
+  const syncPrefix = syncErr ? "截至上次同步，" : "";
   const isAuthError = /401|403|unauthorized|forbidden/i.test(syncErr);
   const visibleTimeline = timelineExpanded
     ? timelineEntries
@@ -829,41 +843,53 @@ export function MulticaExecutionIsland({
         </div>
       )}
 
-      {/* Redline Banner 1: Issue closed != Run cancelled */}
-      {showClosedButRunningRedline && (
-        <div className="cd-notice cd-notice--warn" role="alert">
+      {/* Redline Banner 1: Issue closed != Run cancelled (mutually exclusive with terminal notice) */}
+      {showClosedButRunningRedline && activeRun && (
+        <div
+          className="cd-notice cd-notice--warn cd-exec-redline-banner"
+          role="alert"
+        >
           <span>
-            远端工单已关闭，但 Run #{activeRunIdx + 1} 仍在运行。关闭工单不会自动停止正在执行的
-            Run。
+            {syncPrefix}远端工单已关闭。Run #{activeRunIdx + 1}{" "}
+            {labelRunStatus(activeRun.status)}。关闭工单不会自动取消 Run。
           </span>
         </div>
       )}
 
-      {/* Redline Banner 2: Run finished != local done */}
-      {showRunDoneNotLocalDone && (
-        <div className="cd-notice cd-notice--collab" role="status">
+      {/* Redline Banner 2: Explicit terminal Run != local done (never shown when any active Run exists or when no/unknown Run) */}
+      {showRunDoneNotLocalDone && latestRun && (
+        <div
+          className="cd-notice cd-notice--collab cd-exec-redline-banner"
+          role="status"
+        >
           <span>
-            远端执行已结束，本地工作事项仍为「{labelWorkItemStatus(item.status)}
-            」。请核对评论、附件与 PR 后手动判定验收。
+            {latestRun.status === "failed"
+              ? `${syncPrefix}远端执行（Run #${runs.length}）执行失败，本地工作事项仍为「${labelWorkItemStatus(item.status)}」。请核对错误详情与日志后手动决定后续处理。`
+              : latestRun.status === "cancelled"
+                ? `${syncPrefix}远端执行（Run #${runs.length}）已取消，本地工作事项仍为「${labelWorkItemStatus(item.status)}」。请核对当前状态后手动决定后续处理。`
+                : `${syncPrefix}远端执行（Run #${runs.length}）已结束，本地工作事项仍为「${labelWorkItemStatus(item.status)}」。请核对评论、附件与 PR 后手动判定验收。`}
           </span>
-          <div className="cd-actions">
-            {item.status !== "in_review" && (
+          {(latestRun.status === "completed" ||
+            latestRun.status === "succeeded") && (
+            <div className="cd-actions">
+              {item.status !== "in_review" && (
+                <button
+                  type="button"
+                  className="cd-btn cd-btn--sm"
+                  onClick={() => void onQuickStatusChange("in_review")}
+                >
+                  置为待验收
+                </button>
+              )}
               <button
                 type="button"
-                className="cd-btn cd-btn--sm"
-                onClick={() => void onQuickStatusChange("in_review")}
+                className="cd-btn cd-btn--primary cd-btn--sm"
+                onClick={() => void onQuickStatusChange("done")}
               >
-                置为待验收
+                手动标记已完成
               </button>
-            )}
-            <button
-              type="button"
-              className="cd-btn cd-btn--primary cd-btn--sm"
-              onClick={() => void onQuickStatusChange("done")}
-            >
-              手动标记已完成
-            </button>
-          </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -880,7 +906,7 @@ export function MulticaExecutionIsland({
           <span>
             {mapMulticaError(syncErr)}
             {execution?.lastSync
-              ? `（最后成功同步：${formatFullDateTime(execution.lastSync)}）`
+              ? `（截至上次同步 ${formatFullDateTime(execution.lastSync)}，缓存快照仍可读）`
               : ""}
           </span>
           <div className="cd-actions">
