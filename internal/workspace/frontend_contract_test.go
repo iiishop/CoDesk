@@ -75,8 +75,9 @@ func TestFrontendContract(t *testing.T) {
 	draft.ValidFrom = "2090-01-01T00:00:00Z"
 	// Replay these requests in order. Only the valid transition may mutate the predecessor.
 	type step struct {
-		Draft ClaimDraft `json:"draft"`
-		Error string     `json:"error"`
+		Edit  *DocumentDraft `json:"edit,omitempty"`
+		Draft ClaimDraft     `json:"draft"`
+		Error string         `json:"error"`
 	}
 	var steps []step
 	check := func(d ClaimDraft, want string) {
@@ -87,7 +88,7 @@ func TestFrontendContract(t *testing.T) {
 		} else if err == nil || !strings.HasPrefix(err.Error(), want) || (want == "revision_conflict" && !errors.Is(err, ErrConflict)) {
 			t.Fatalf("%+v: expected %q, got %v", d, want, err)
 		}
-		steps = append(steps, step{d, want})
+		steps = append(steps, step{Draft: d, Error: want})
 	}
 	bad := draft
 	bad.Supersedes.Revision++
@@ -96,10 +97,20 @@ func TestFrontendContract(t *testing.T) {
 	bad.Evidence = nil
 	check(bad, "claim requires")
 	bad = draft
+	missing := anchor
+	missing.Source.Revision++
+	bad.Evidence = []EvidenceAnchor{missing}
+	check(bad, "object_not_found")
+	bad = draft
 	anchor.Stance = "supports"
 	bad.Evidence = []EvidenceAnchor{anchor}
 	check(bad, "invalid evidence stance")
+	// A real edit must not invalidate the original evidence revision.
+	edit := DocumentDraft{Ref: doc.Ref, Title: "Food", Markdown: "coffee"}
+	_, err = s.SaveDocument(edit)
+	must(t, err)
 	check(draft, "")
+	steps[len(steps)-1].Edit = &edit
 	check(draft, "revision_conflict")
 	draft.Supersedes.Revision++
 	draft.ValidFrom = "2080-01-01T00:00:00Z"

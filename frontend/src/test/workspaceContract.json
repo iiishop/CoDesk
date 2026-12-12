@@ -157,6 +157,39 @@
             "source": {
               "kind": "document",
               "id": "doc-1",
+              "revision": 2
+            },
+            "startByte": 0,
+            "endByte": 0,
+            "quote": "tea",
+            "stance": "support"
+          }
+        ]
+      },
+      "error": "object_not_found"
+    },
+    {
+      "draft": {
+        "subjectId": "person-1",
+        "predicate": "preference",
+        "objectId": "",
+        "value": "tea",
+        "projectId": "",
+        "layer": "fact",
+        "status": "confirmed",
+        "validFrom": "2090-01-01T00:00:00Z",
+        "validTo": "",
+        "supersedes": {
+          "kind": "claim",
+          "id": "claim-1",
+          "revision": 1
+        },
+        "replaceMode": "transition",
+        "evidence": [
+          {
+            "source": {
+              "kind": "document",
+              "id": "doc-1",
               "revision": 1
             },
             "startByte": 0,
@@ -169,6 +202,15 @@
       "error": "invalid evidence stance"
     },
     {
+      "edit": {
+        "ref": {
+          "kind": "document",
+          "id": "doc-1",
+          "revision": 1
+        },
+        "title": "Food",
+        "markdown": "coffee"
+      },
       "draft": {
         "subjectId": "person-1",
         "predicate": "preference",

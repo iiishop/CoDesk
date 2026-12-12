@@ -69,7 +69,7 @@ func checkFile(set *token.FileSet, file *ast.File, info *types.Info, w io.Writer
 			return
 		}
 		for i, l := range lhs {
-			if id, ok := l.(*ast.Ident); !ok || id.Name != "_" {
+			if id, ok := ast.Unparen(l).(*ast.Ident); !ok || id.Name != "_" {
 				continue
 			}
 			if len(rhs) == 1 {
@@ -81,6 +81,10 @@ func checkFile(set *token.FileSet, file *ast.File, info *types.Info, w io.Writer
 	}
 	ast.Inspect(file, func(n ast.Node) bool {
 		switch v := n.(type) {
+		case *ast.IfStmt:
+			if expr := emptyErrorBranch(v); expr != nil {
+				report(expr, -1, false)
+			}
 		case *ast.AssignStmt:
 			checkAssignment(v.Lhs, v.Rhs)
 		case *ast.ValueSpec:
@@ -99,6 +103,41 @@ func checkFile(set *token.FileSet, file *ast.File, info *types.Info, w io.Writer
 		return true
 	})
 	return failed
+}
+
+// Match direct nil comparisons whose failure branch has no statements.
+// Comments alone (including "best effort") do not handle an error.
+func emptyErrorBranch(stmt *ast.IfStmt) ast.Expr {
+	cond, ok := ast.Unparen(stmt.Cond).(*ast.BinaryExpr)
+	if !ok {
+		return nil
+	}
+	branch := stmt.Body
+	switch cond.Op {
+	case token.NEQ:
+	case token.EQL:
+		branch, _ = stmt.Else.(*ast.BlockStmt)
+	default:
+		return nil
+	}
+	if branch == nil || len(branch.List) != 0 {
+		return nil
+	}
+	left, right := ast.Unparen(cond.X), ast.Unparen(cond.Y)
+	if types.ExprString(left) == "nil" {
+		left, right = right, left
+	}
+	if types.ExprString(right) != "nil" {
+		return nil
+	}
+	// Use the original call for diagnostics and the foreign-platform fallback.
+	if init, ok := stmt.Init.(*ast.AssignStmt); ok && len(init.Rhs) == 1 {
+		last := ast.Unparen(init.Lhs[len(init.Lhs)-1])
+		if id, ok := last.(*ast.Ident); ok && id.Name == types.ExprString(left) {
+			return init.Rhs[0]
+		}
+	}
+	return left
 }
 
 func isError(t types.Type) bool {

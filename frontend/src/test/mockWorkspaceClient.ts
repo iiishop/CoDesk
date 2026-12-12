@@ -38,6 +38,8 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
   const entities: Entity[] = [...(seed.entities ?? [])];
   const redirects: Record<string, string> = { ...(seed.redirects ?? {}) };
   const exchanges: ExchangeDraft[] = [...(seed.exchanges ?? [])];
+  const exchangeHistory = [...exchanges];
+  const messages = new Map<string, string>();
   const claims: Claim[] = [...(seed.claims ?? [])];
   const commitments: Commitment[] = [...(seed.commitments ?? [])];
   const documents: Document[] = [...(seed.documents ?? [])];
@@ -102,15 +104,110 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
     return found.ref.id;
   }
 
+  function documentAt(id: string, revision: number) {
+    const live = documents.find((d) => d.ref.id === id);
+    if (!live) return undefined;
+    return revision === 0
+      ? live
+      : docHistory[id]?.find((d) => d.ref.revision === revision);
+  }
+
+  function evidenceBody({ kind, id, revision }: Ref) {
+    if (revision < 1) return undefined;
+    if (kind === "document") return documentAt(id, revision)?.markdown;
+    if (kind === "exchange" && exchanges.some((ex) => ex.ref.id === id))
+      return exchangeHistory.find(
+        (ex) => ex.ref.id === id && ex.ref.revision === revision,
+      )?.body;
+    if (kind === "conversation_message" && revision === 1)
+      return messages.get(id);
+  }
+
   function checkEvidence(anchor: EvidenceAnchor) {
-    if (
-      !enums.source.includes(anchor.source.kind) ||
-      !anchor.source.id ||
-      anchor.source.revision < 1 ||
-      (!(anchor.startByte === 0 && anchor.endByte === 0 && anchor.quote) &&
-        !(anchor.startByte >= 0 && anchor.endByte > anchor.startByte))
-    )
+    if (!enums.source.includes(anchor.source.kind))
+      throw new Error("unsupported evidence source");
+    const body = evidenceBody(anchor.source);
+    if (body === undefined) throw new Error("object_not_found");
+    const { startByte, endByte, quote } = anchor;
+    if (startByte === 0 && endByte === 0 && quote) {
+      const start = body.indexOf(quote);
+      if (start < 0 || body.includes(quote, start + quote.length))
+        throw new Error("evidence quote must identify a unique position");
+    } else if (!(
+      startByte >= 0 &&
+      endByte > startByte &&
+      endByte <= new TextEncoder().encode(body).length
+    )) {
       throw new Error("invalid evidence source or range");
+    }
+  }
+
+  // Like Agent.Decide, serialize the revision check, write and receipt together.
+  let decisionTail = Promise.resolve();
+  async function applyDecision(decision: ProposalDecision): Promise<Proposal> {
+    if (
+      !decision.operationId?.trim() ||
+      decision.revision < 1 ||
+      (decision.decision !== "accept" && decision.decision !== "reject") ||
+      (decision.decision === "reject" && decision.edit)
+    )
+      throw new Error("invalid proposal decision");
+    if (
+      decision.decision === "accept" &&
+      conflictProposalIds.has(decision.id)
+    ) {
+      throw new Error(
+        "revision_conflict: source object was updated after proposal generation",
+      );
+    }
+    const found = proposals.find((p) => p.id === decision.id);
+    if (!found) throw new Error("proposal not found");
+    if (found.state !== "pending") {
+      const prior = decisions.get(found.id);
+      if (
+        prior &&
+        prior.operationId === decision.operationId &&
+        prior.decision === decision.decision &&
+        prior.revision === decision.revision
+      )
+        return found;
+      throw new Error("revision_conflict");
+    }
+    if (decision.revision !== found.revision)
+      throw new Error("revision_conflict");
+    let result: Ref = emptyRef();
+    if (decision.decision === "accept") {
+      if (
+        found.kind === "document" &&
+        (decision.edit?.document ?? found.document)
+      ) {
+        const d = decision.edit?.document ?? found.document!;
+        const saved = await client.saveDocument(d);
+        result = saved.ref;
+      } else if (
+        found.kind === "commitment" &&
+        (decision.edit?.commitment ?? found.commitment)
+      ) {
+        const c = decision.edit?.commitment ?? found.commitment!;
+        const saved = await client.saveCommitment(c);
+        result = saved.ref;
+      } else if (
+        found.kind === "claim" &&
+        (decision.edit?.claim ?? found.claim)
+      ) {
+        result = (await client.saveClaim(decision.edit?.claim ?? found.claim!))
+          .ref;
+      } else throw new Error("invalid proposal content");
+    }
+    const updated: Proposal = {
+      ...found,
+      revision: found.revision + 1,
+      state: decision.decision === "accept" ? "accepted" : "rejected",
+      result,
+    };
+    decisions.set(found.id, { ...decision });
+    proposals = proposals.map((p) => (p.id === updated.id ? updated : p));
+    return updated;
   }
 
   const client: WorkspaceClient = {
@@ -196,6 +293,7 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
       const idx = exchanges.findIndex((item) => item.ref.id === id);
       if (idx >= 0) exchanges[idx] = saved;
       else exchanges.unshift(saved);
+      exchangeHistory.push(saved);
       return saved;
     }),
     recordConversationMessage: vi.fn(async (message) => {
@@ -205,11 +303,9 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
         message.position < 0
       )
         throw new Error("invalid conversation message");
-      return {
-        kind: "conversation_message",
-        id: `msg_${++nextSeq}`,
-        revision: 1,
-      };
+      const id = `msg_${++nextSeq}`;
+      messages.set(id, message.body);
+      return { kind: "conversation_message", id, revision: 1 };
     }),
     getEvidence: vi.fn(async (id: string) => {
       const ev = evidenceMap[id];
@@ -411,12 +507,8 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
       })),
     ),
     getDocument: vi.fn(async (id: string, revision: number) => {
-      if (revision > 0 && docHistory[id]) {
-        const revDoc = docHistory[id].find((d) => d.ref.revision === revision);
-        if (revDoc) return revDoc;
-      }
-      const found = documents.find((d) => d.ref.id === id);
-      if (!found) throw new Error("document not found");
+      const found = documentAt(id, revision);
+      if (!found) throw new Error("object_not_found");
       return found;
     }),
     saveDocument: vi.fn(async (draft) => {
@@ -447,8 +539,8 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
         markdown: file.markdown.replace(/^\uFEFF/, ""),
       });
     }),
-    exportMarkdown: vi.fn(async (id: string) => {
-      const found = documents.find((d) => d.ref.id === id);
+    exportMarkdown: vi.fn(async (id: string, revision: number) => {
+      const found = documentAt(id, revision);
       if (!found) throw new Error("document not found");
       return { filename: `${found.title}.md`, markdown: found.markdown };
     }),
@@ -522,13 +614,11 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
     }),
     deleteObject: vi.fn(async (ref: Ref) => {
       checkRef(ref);
-      if (ref.kind === "document") {
-        const idx = documents.findIndex((d) => d.ref.id === ref.id);
-        if (idx >= 0) documents.splice(idx, 1);
-      } else if (ref.kind === "entity") {
-        const idx = entities.findIndex((e) => e.ref.id === ref.id);
-        if (idx >= 0) entities.splice(idx, 1);
-      }
+      const items = collections[ref.kind];
+      items.splice(
+        items.findIndex((item) => item.ref.id === ref.id),
+        1,
+      );
     }),
     rebuildSearch: vi.fn(async () => undefined),
 
@@ -565,71 +655,14 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
       };
     }),
     listActiveProposals: vi.fn(async () => proposals),
-    decide: vi.fn(async (decision: ProposalDecision) => {
-      if (
-        !decision.operationId?.trim() ||
-        decision.revision < 1 ||
-        (decision.decision !== "accept" && decision.decision !== "reject") ||
-        (decision.decision === "reject" && decision.edit)
-      )
-        throw new Error("invalid proposal decision");
-      if (
-        decision.decision === "accept" &&
-        conflictProposalIds.has(decision.id)
-      ) {
-        throw new Error(
-          "revision_conflict: source object was updated after proposal generation",
-        );
-      }
-      const found = proposals.find((p) => p.id === decision.id);
-      if (!found) throw new Error("proposal not found");
-      if (found.state !== "pending") {
-        const prior = decisions.get(found.id);
-        if (
-          prior &&
-          prior.operationId === decision.operationId &&
-          prior.decision === decision.decision &&
-          prior.revision === decision.revision
-        )
-          return found;
-        throw new Error("revision_conflict");
-      }
-      if (decision.revision !== found.revision)
-        throw new Error("revision_conflict");
-      let result: Ref = emptyRef();
-      if (decision.decision === "accept") {
-        if (
-          found.kind === "document" &&
-          (decision.edit?.document ?? found.document)
-        ) {
-          const d = decision.edit?.document ?? found.document!;
-          const saved = await client.saveDocument(d);
-          result = saved.ref;
-        } else if (
-          found.kind === "commitment" &&
-          (decision.edit?.commitment ?? found.commitment)
-        ) {
-          const c = decision.edit?.commitment ?? found.commitment!;
-          const saved = await client.saveCommitment(c);
-          result = saved.ref;
-        } else if (
-          found.kind === "claim" &&
-          (decision.edit?.claim ?? found.claim)
-        ) {
-          result = (
-            await client.saveClaim(decision.edit?.claim ?? found.claim!)
-          ).ref;
-        } else throw new Error("invalid proposal content");
-      }
-      const updated: Proposal = {
-        ...found,
-        revision: found.revision + 1,
-        state: decision.decision === "accept" ? "accepted" : "rejected",
-        result,
-      };
-      decisions.set(found.id, { ...decision });
-      proposals = proposals.map((p) => (p.id === updated.id ? updated : p));
-      return updated;
+    decide: vi.fn((decision: ProposalDecision) => {
+      const result = decisionTail.then(() => applyDecision(decision));
+      // Each caller gets its own rejection. A failed write must not block retries.
+      decisionTail = result.then(
+        () => undefined,
+        () => undefined,
+      );
+      return result;
     }),
 
     getModelConfig: vi.fn(async () => modelStatus),

@@ -24,6 +24,11 @@ func TestPolicy(t *testing.T) {
 			}
 			bad := []string{
 				"_ = os.Remove(path)",
+				"(_) = os.Remove(path)",
+				"if err := os.Remove(path); err != nil { /* best effort */ }",
+				"if nil != tx.Rollback() {}",
+				"if _, e := f.Write(data); nil != e {}",
+				"if os.Remove(path) == nil { ok() } else {}",
 				"os.RemoveAll(dir)",
 				"defer tx.Rollback()",
 				"go restoreBackup()",
@@ -49,7 +54,7 @@ func TestPolicy(t *testing.T) {
 					t.Errorf("missing violation %s: %s", bad[n], log.String())
 				}
 			}
-			write(name, "ch := make(chan int); m := map[int]int{}; k := 1; data := \"ok\"; close(ch); delete(m,k); _ = len(data); _, err := f.Write(data); if err != nil { return }; defer func(){ err = errors.Join(err, tx.Rollback()) }()")
+			write(name, "if err := os.Remove(path); err != nil { return }; if p != nil {}; ch := make(chan int); m := map[int]int{}; k := 1; data := \"ok\"; close(ch); delete(m,k); _ = len(data); _, err := f.Write(data); if err != nil { return }; defer func(){ err = errors.Join(err, tx.Rollback()) }()")
 			write(filepath.Join(filepath.Dir(name), "bad_test.go"), bad[0])
 			log.Reset()
 			if run(root, &log) != 0 {

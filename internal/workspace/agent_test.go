@@ -188,8 +188,33 @@ func TestAgentRealSidecarProposalLoop(t *testing.T) {
 	if len(brief.Proposals) != 1 {
 		t.Fatalf("brief proposals: %#v", brief.Proposals)
 	}
-	saved, err := agent.Decide(ProposalDecision{ID: brief.Proposals[0].ID, Revision: 1, Decision: "accept", OperationID: "save-brief"})
+	beforeDocs, err := s.ListDocuments()
 	must(t, err)
+	type outcome struct {
+		proposal Proposal
+		err      error
+	}
+	results := make(chan outcome, 2)
+	for _, op := range []string{"one", "two"} {
+		go func() {
+			proposal, err := agent.Decide(ProposalDecision{ID: brief.Proposals[0].ID, Revision: 1, Decision: "accept", OperationID: op})
+			results <- outcome{proposal, err}
+		}()
+	}
+	winner, loser := <-results, <-results
+	if winner.err != nil {
+		winner, loser = loser, winner
+	}
+	must(t, winner.err)
+	if !errors.Is(loser.err, ErrConflict) {
+		t.Fatalf("concurrent decision: %v", loser.err)
+	}
+	afterDocs, err := s.ListDocuments()
+	must(t, err)
+	if len(afterDocs) != len(beforeDocs)+1 {
+		t.Fatalf("concurrent decisions added %d documents", len(afterDocs)-len(beforeDocs))
+	}
+	saved := winner.proposal
 	doc, err := s.GetDocument(saved.Result.ID, 0)
 	must(t, err)
 	if !strings.Contains(doc.Markdown, "Send guide") {
