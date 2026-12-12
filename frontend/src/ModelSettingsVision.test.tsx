@@ -32,6 +32,7 @@ function readyDesktopStatus(): Status {
     },
     piState: "ready",
     piError: "",
+    downloadLanes: 8,
     previewUpdates: false,
     update: {
       phase: "idle",

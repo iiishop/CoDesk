@@ -19,6 +19,12 @@ import {
   labelUpdatePhase,
 } from "../state/formatters";
 import type { ModelStatus } from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
+import {
+  DEFAULT_DOWNLOAD_LANES,
+  DOWNLOAD_LANE_OPTIONS,
+  isValidDownloadLanes,
+  type DownloadLanes,
+} from "../services/desktopClient";
 import type { EventClient } from "../services/eventClient";
 import type { WorkspaceClient } from "../services/workspaceClient";
 import type {
@@ -177,6 +183,9 @@ export function SystemView({
   const [pathError, setPathError] = useState("");
   const [isShaking, setIsShaking] = useState(false);
   const [confirmingInstall, setConfirmingInstall] = useState(false);
+  const [pendingLanes, setPendingLanes] = useState<DownloadLanes | null>(null);
+  const [lanesError, setLanesError] = useState("");
+  const lanesClickSeqRef = useRef(0);
   const shakeTimerRef = useRef<number | undefined>(undefined);
   const confirmCardRef = useRef<HTMLDivElement | null>(null);
 
@@ -292,6 +301,26 @@ export function SystemView({
   const handleConfirmInstallUpdate = () => {
     setConfirmingInstall(false);
     void controller.installUpdate();
+  };
+
+  const activeDownloadLanes: DownloadLanes =
+    pendingLanes ??
+    (isValidDownloadLanes(status.downloadLanes)
+      ? status.downloadLanes
+      : DEFAULT_DOWNLOAD_LANES);
+
+  const handleSelectDownloadLanes = async (lanes: DownloadLanes) => {
+    if (update.phase === "installing") return;
+    if (lanes === activeDownloadLanes && !lanesError) return;
+    const seq = ++lanesClickSeqRef.current;
+    setPendingLanes(lanes);
+    setLanesError("");
+    const err = await controller.setDownloadLanes(lanes);
+    if (seq !== lanesClickSeqRef.current) return;
+    setPendingLanes(null);
+    if (err) {
+      setLanesError(err);
+    }
   };
 
   return (
@@ -714,6 +743,47 @@ export function SystemView({
             </span>
           </div>
         )}
+
+        <div className="cd-tint-box cd-update-lanes-box">
+          <div className="cd-update-lanes-row">
+            <span id="download-lanes-label" className="cd-update-lanes-label">
+              下载并发线程
+            </span>
+            <div
+              className="cd-segmented cd-update-lanes-segmented"
+              role="group"
+              aria-labelledby="download-lanes-label"
+            >
+              {DOWNLOAD_LANE_OPTIONS.map((lanes) => {
+                const selected = activeDownloadLanes === lanes;
+                const isDefault = lanes === DEFAULT_DOWNLOAD_LANES;
+                const label = isDefault ? `${lanes}（默认）` : `${lanes}`;
+                return (
+                  <button
+                    key={lanes}
+                    type="button"
+                    aria-pressed={selected}
+                    disabled={update.phase === "installing"}
+                    className={`cd-segmented-btn cd-segmented-btn--lanes${
+                      isDefault ? " cd-segmented-btn--lanes-default" : ""
+                    }`}
+                    onClick={() => void handleSelectDownloadLanes(lanes)}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+          <p className="cd-hint">
+            用于应用更新与托管 Node.js 便携包分片下载；修改后对下次下载生效，源站不支持分片时自动回退单线程。
+          </p>
+          {lanesError && (
+            <p className="cd-field-error" role="alert">
+              下载并发线程保存失败：{lanesError}
+            </p>
+          )}
+        </div>
 
         <div className="cd-actions">
           <button

@@ -45,7 +45,13 @@ func TestNodeRecovery(t *testing.T) {
 			}
 			// Only the platform-specific archive transfer is substituted. Run the
 			// actual Node probe, failing Pi handshake, recovery and SQLite settings.
-			s.install = func(ctx context.Context, _ *http.Client, _ string, progress transfer.Progress) error {
+			if err := s.SetDownloadLanes(4); err != nil {
+				t.Fatal(err)
+			}
+			s.install = func(ctx context.Context, _ *http.Client, _ string, lanes int, progress transfer.Progress) error {
+				if lanes != 4 {
+					t.Fatalf("lanes %d", lanes)
+				}
 				progress(10, 10)
 				if op == "cancelled" {
 					s.CancelNodeInstall()

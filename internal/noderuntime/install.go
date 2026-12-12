@@ -20,7 +20,11 @@ import (
 const Version = "v24.24.0"
 
 func Install(ctx context.Context, client *http.Client, managed string, progress transfer.Progress) error {
-	return install(ctx, client, "https://nodejs.org/dist", runtime.GOOS, runtime.GOARCH, managed, progress)
+	return InstallWithLanes(ctx, client, managed, transfer.DefaultLanes, progress)
+}
+
+func InstallWithLanes(ctx context.Context, client *http.Client, managed string, lanes int, progress transfer.Progress) error {
+	return install(ctx, client, "https://nodejs.org/dist", runtime.GOOS, runtime.GOARCH, managed, lanes, progress)
 }
 
 type InstallError struct {
@@ -31,7 +35,7 @@ type InstallError struct {
 func (e *InstallError) Error() string { return e.Err.Error() }
 func (e *InstallError) Unwrap() error { return e.Err }
 
-func install(ctx context.Context, client *http.Client, base, goos, arch, managed string, progress transfer.Progress) (err error) {
+func install(ctx context.Context, client *http.Client, base, goos, arch, managed string, lanes int, progress transfer.Progress) (err error) {
 	phase := "downloading"
 	defer func() {
 		if err != nil {
@@ -67,7 +71,7 @@ func install(ctx context.Context, client *http.Client, base, goos, arch, managed
 		return err
 	}
 	archive := filepath.Join(stage, "official"+suffix)
-	if err := transfer.Download(ctx, client, url+"/"+name, archive, progress); err != nil {
+	if _, err := transfer.DownloadPackage(ctx, client, url+"/"+name, archive, 0, lanes, progress); err != nil {
 		return err
 	}
 	phase = "verifying"

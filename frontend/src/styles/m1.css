@@ -200,7 +200,7 @@
   align-items: center;
   align-self: flex-start;
   width: fit-content;
-  padding: 3px;
+  padding: 4px;
   border-radius: var(--cd-radius-pill);
   background: rgba(40, 51, 84, 0.055);
   gap: 2px;
@@ -225,7 +225,32 @@
   transition:
     color 180ms var(--cd-ease-out),
     background-color 180ms var(--cd-ease-out),
-    box-shadow 180ms var(--cd-ease-out);
+    box-shadow 180ms var(--cd-ease-out),
+    transform 140ms var(--cd-ease-out);
+}
+
+.cd-segmented-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.cd-segmented-btn:disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .cd-segmented-btn:hover:not(:disabled):not([aria-selected="true"]):not([aria-pressed="true"]) {
+    color: var(--cd-text);
+  }
+}
+
+.cd-segmented-btn--lanes {
+  min-width: 38px;
+  font-variant-numeric: tabular-nums;
+}
+
+.cd-segmented-btn--lanes-default {
+  padding: 0 9px 0 13px;
 }
 
 .cd-segmented-btn[aria-selected="true"],
@@ -234,6 +259,14 @@
   color: var(--cd-accent);
   font-weight: 620;
   box-shadow: var(--cd-shadow-soft);
+}
+
+.cd-segmented-btn:focus-visible,
+.cd-segmented-btn[aria-selected="true"]:focus-visible,
+.cd-segmented-btn[aria-pressed="true"]:focus-visible {
+  outline: none;
+  z-index: 2;
+  box-shadow: var(--cd-focus-ring);
 }
 
 /* ===== Workspace Light Overview ===== */
