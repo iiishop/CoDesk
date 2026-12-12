@@ -1,6 +1,7 @@
 package canvas
 
 import (
+	"encoding/json"
 	"os"
 	"strings"
 	"testing"
@@ -278,6 +279,13 @@ func TestLocalChanges(t *testing.T) {
 	for range 4 {
 		select {
 		case v := <-updates:
+			payload, err := json.Marshal(v)
+			must(t, err)
+			var fields map[string]any
+			must(t, json.Unmarshal(payload, &fields))
+			if fields["canvasId"] != "a" || fields["elementId"] != "widget" || v.Epoch != epoch || v.SubscriptionID == "" || v.Seq < 2 {
+				t.Fatal("incomplete revocation", v)
+			}
 			if !v.Revoked || len(v.Rows) > 0 {
 				t.Fatal(v)
 			}

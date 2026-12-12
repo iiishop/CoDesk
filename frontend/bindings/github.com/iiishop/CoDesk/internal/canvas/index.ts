@@ -7,9 +7,11 @@ export {
 };
 
 export type {
+    Acceptance,
     Action,
     Anchor,
     Answer,
+    AskRequest,
     Asset,
     Board,
     Box,
@@ -26,6 +28,7 @@ export type {
     Point,
     Port,
     Preview,
+    Retention,
     Row,
     Selection,
     Snapshot,

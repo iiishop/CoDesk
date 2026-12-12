@@ -222,7 +222,7 @@ func (s *Service) PlaceWidget(p Placement) (int64, error) {
 	}
 	e := Element{ID: p.WidgetID, Bounds: p.Bounds, Kind: "widget", WidgetRev: p.BaseRevision + 1}
 	c := Command{OpID: p.OpID, CanvasID: p.CanvasID, BaseRevision: p.BaseRevision, Action: "edit", Put: []Element{e}}
-	return s.apply(c, p, func(tx *sql.Tx) error {
+	return s.apply(c, p, func(tx *sql.Tx, _ *Command) error {
 		if p.RestoreRev > 0 {
 			if err := tx.QueryRow("SELECT tree FROM canvas_widget WHERE canvas_id=? AND element_id=? AND rev=?", p.CanvasID, p.WidgetID, p.RestoreRev).Scan(&p.Tree); err != nil {
 				return err

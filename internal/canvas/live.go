@@ -36,6 +36,8 @@ type Subscription struct {
 	RequestID string `json:"requestId"`
 }
 type Snapshot struct {
+	CanvasID       string   `json:"canvasId"`
+	ElementID      string   `json:"elementId"`
 	SubscriptionID string   `json:"subscriptionId"`
 	Epoch          string   `json:"epoch"`
 	Seq            int64    `json:"seq"`
@@ -92,7 +94,12 @@ func Connect(s *Service, design string, emit func(Snapshot)) {
 				v, err := s.snapshot(l)
 				if err != nil {
 					s.drop(id)
-					emit(Snapshot{SubscriptionID: id, Epoch: l.Epoch, Seq: old.Seq + 1, DataRev: old.DataRev + 1, Revoked: true, Rows: []Row{}})
+					old.Seq++
+					old.DataRev++
+					old.Revoked = true
+					old.Rows = []Row{}
+					old.Order = nil
+					emit(old)
 				} else if v.Seq != old.Seq {
 					emit(delta(old, v))
 				}
@@ -209,7 +216,7 @@ func (s *Service) Subscribe(q Subscription) (Snapshot, error) {
 		return Snapshot{}, invalid
 	}
 	id := rand.Text()
-	l := &lease{q, Snapshot{SubscriptionID: id, Epoch: q.Epoch}, time.Now().Add(lifetime)}
+	l := &lease{q, Snapshot{SubscriptionID: id, Epoch: q.Epoch, CanvasID: q.CanvasID, ElementID: q.WidgetID}, time.Now().Add(lifetime)}
 	v, err := s.snapshot(l)
 	if err == nil {
 		s.subscriptions[id] = l

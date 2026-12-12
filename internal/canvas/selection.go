@@ -28,17 +28,21 @@ type Selection struct {
 	Masks        []Box   `json:"masks"`
 }
 type Preview struct {
-	Ticket     string    `json:"ticket"`
-	State      string    `json:"state"`
-	Message    string    `json:"message"`
-	Model      string    `json:"model"`
-	Provider   string    `json:"provider"`
-	BaseURL    string    `json:"baseUrl"`
-	Vision     bool      `json:"vision"`
-	Candidates []Hit     `json:"candidates"`
-	Paths      [][]Point `json:"paths"`
-	Crop       Box       `json:"crop"`
-	PNG        string    `json:"png"`
+	HostEpoch      string    `json:"hostEpoch"`
+	Question       string    `json:"question"`
+	QuestionDigest string    `json:"questionDigest"`
+	CropDigest     string    `json:"cropDigest"`
+	Ticket         string    `json:"ticket"`
+	State          string    `json:"state"`
+	Message        string    `json:"message"`
+	Model          string    `json:"model"`
+	Provider       string    `json:"provider"`
+	BaseURL        string    `json:"baseUrl"`
+	Vision         bool      `json:"vision"`
+	Candidates     []Hit     `json:"candidates"`
+	Paths          [][]Point `json:"paths"`
+	Crop           Box       `json:"crop"`
+	PNG            string    `json:"png"`
 }
 
 var unit = Box{0, 0, 1, 1}

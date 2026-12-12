@@ -9,8 +9,12 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 // @ts-ignore: Unused imports
 import * as $models from "./models.js";
 
-export function Accept(ticket: string): $CancellablePromise<number> {
-    return $Call.ByID(3916614543, ticket);
+/**
+ * Receipt lookup precedes ephemeral authorization so even a lost response
+ * followed by a restart can be retried without replaying the edit.
+ */
+export function Accept(a: $models.Acceptance): $CancellablePromise<number> {
+    return $Call.ByID(3916614543, a);
 }
 
 export function Activate(board: string): $CancellablePromise<string> {
@@ -21,8 +25,8 @@ export function Apply(c: $models.Command): $CancellablePromise<number> {
     return $Call.ByID(3788860333, c);
 }
 
-export function Ask(ticket: string, keys: string[] | null, confirmed: boolean): $CancellablePromise<$models.Answer> {
-    return $Call.ByID(1380826260, ticket, keys, confirmed);
+export function Ask(r: $models.AskRequest): $CancellablePromise<$models.Answer> {
+    return $Call.ByID(1380826260, r);
 }
 
 export function ConfirmAction(ticket: string, confirmed: boolean): $CancellablePromise<void> {

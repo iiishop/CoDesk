@@ -50,7 +50,7 @@ func annotations(t *turn, chosen map[string]Hit, raw string) ([]Element, error) 
 			return nil, invalid
 		}
 		region := project(t.frame.Bounds, anchor.Region)
-		e := Element{ID: rand.Text(), Z: min(t.frame.Z+1, 1000000), Anchor: anchor, Label: a.Text}
+		e := Element{ID: proposalPrefix + rand.Text(), Z: min(t.frame.Z+1, 1000000), Anchor: anchor, Label: a.Text}
 		switch a.Shape {
 		case "box", "note":
 			if a.EndX <= a.X || a.EndY <= a.Y {

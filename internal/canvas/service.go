@@ -126,7 +126,7 @@ func (s *Service) Apply(c Command) (revision int64, err error) {
 	return s.apply(c, nil, nil)
 }
 
-func (s *Service) apply(c Command, identity any, guard func(*sql.Tx) error) (revision int64, err error) {
+func (s *Service) apply(c Command, identity any, guard func(*sql.Tx, *Command) error) (revision int64, err error) {
 	if !key.MatchString(c.CanvasID) || !key.MatchString(c.OpID) || c.BaseRevision < 0 || len(c.Put)+len(c.Remove) > 5000 {
 		return 0, invalid
 	}
@@ -151,14 +151,14 @@ func (s *Service) apply(c Command, identity any, guard func(*sql.Tx) error) (rev
 			return err
 		}
 		if guard != nil {
-			if err = guard(tx); err != nil {
+			if err = guard(tx, &c); err != nil {
 				return err
 			}
 		} else {
 			for _, e := range c.Put {
 				// The client can move existing annotations and widgets. Only
 				// Accept and PlaceWidget may introduce their protected metadata.
-				if e.Anchor != nil || e.Kind == "widget" {
+				if e.Anchor != nil || strings.HasPrefix(e.ID, proposalPrefix) || e.Kind == "widget" {
 					var data []byte
 					if err = tx.QueryRow("SELECT body FROM canvas_element WHERE canvas_id=? AND id=?", c.CanvasID, e.ID).Scan(&data); err != nil {
 						return err

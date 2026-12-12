@@ -5,6 +5,14 @@
 // @ts-ignore: Unused imports
 import * as workspace$0 from "../workspace/models.js";
 
+export interface Acceptance {
+    "opId": string;
+    "canvasId": string;
+    "baseRevision": number;
+    "hostEpoch": string;
+    "items": Retention[] | null;
+}
+
 export interface Action {
     "subscriptionId": string;
     "epoch": string;
@@ -25,6 +33,16 @@ export interface Anchor {
 export interface Answer {
     "elements": Element[] | null;
     "tree": string;
+}
+
+export interface AskRequest {
+    "ticketId": string;
+    "mode": string;
+    "keys": string[] | null;
+    "confirmed": boolean;
+    "questionDigest": string;
+    "cropDigest": string;
+    "supplement"?: string;
 }
 
 export interface Asset {
@@ -158,6 +176,10 @@ export interface Port {
 }
 
 export interface Preview {
+    "hostEpoch": string;
+    "question": string;
+    "questionDigest": string;
+    "cropDigest": string;
     "ticket": string;
     "state": string;
     "message": string;
@@ -169,6 +191,11 @@ export interface Preview {
     "paths": (Point[] | null)[] | null;
     "crop": Box;
     "png": string;
+}
+
+export interface Retention {
+    "ticketId": string;
+    "keepProposalIds": string[] | null;
 }
 
 export interface Row {
@@ -195,6 +222,8 @@ export interface Selection {
 }
 
 export interface Snapshot {
+    "canvasId": string;
+    "elementId": string;
     "subscriptionId": string;
     "epoch": string;
     "seq": number;

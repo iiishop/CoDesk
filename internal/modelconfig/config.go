@@ -64,6 +64,10 @@ func (s Store) read(ctx context.Context) (storedConfig, error) {
 	if err != nil {
 		return out, err
 	}
+	return decodeConfig(value)
+}
+func decodeConfig(value string) (storedConfig, error) {
+	var out storedConfig
 	if value == "" {
 		return out, nil
 	}
@@ -153,5 +157,15 @@ func (s Store) Commit(ctx context.Context, tx *sql.Tx, payload string) error {
 // rotations that leave the public model and endpoint unchanged.
 func (s Store) Target(ctx context.Context) (Options, bool, [32]byte, error) {
 	c, err := s.read(ctx)
+	return c.Options, len(c.Secret) > 0, sha256.Sum256(c.Secret), err
+}
+
+// TargetTx checks authorization against the same snapshot as the canvas edit.
+func TargetTx(tx *sql.Tx) (Options, bool, [32]byte, error) {
+	var raw string
+	if err := tx.QueryRow("SELECT value FROM settings WHERE key=?", configKey).Scan(&raw); err != nil {
+		return Options{}, false, [32]byte{}, err
+	}
+	c, err := decodeConfig(raw)
 	return c.Options, len(c.Secret) > 0, sha256.Sum256(c.Secret), err
 }
