@@ -36,6 +36,10 @@ func readCitation(row scanner) (c Citation, e error) {
 }
 func (s *Service) Source(id string) (c Citation, err error) {
 	err = s.transaction(func(tx *sql.Tx) error {
+		if strings.HasPrefix(id, "chat:") {
+			c, err = messageCitation(tx, id)
+			return err
+		}
 		c, err = readCitation(tx.QueryRow("SELECT "+columns+" FROM current_chunk c WHERE c.id=?", id))
 		return err
 	})

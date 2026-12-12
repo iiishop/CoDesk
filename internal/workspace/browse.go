@@ -111,6 +111,7 @@ func (s *Service) ListRecords(f RecordFilter) ([]BatchItem, error) {
 }
 
 type BatchEdit struct {
+	Carrier   string            `json:"carrier,omitempty"`
 	Operation string            `json:"operationId"`
 	ID        string            `json:"batchId"`
 	Rev       int64             `json:"rev"`
@@ -141,6 +142,53 @@ func (s *Service) EditBatch(q BatchEdit) (Batch, error) {
 			if i.Kind == "compensation" || i.Kind == "knowledge_type" && strings.TrimSpace(q.Body) == "" {
 				return b, ErrConflict
 			}
+			if q.Carrier != "" {
+				if i.Source == nil || q.Carrier != "exchange" && q.Carrier != "document" {
+					return b, ErrConflict
+				}
+				i.Kind = q.Carrier
+			}
+			if i.Kind == "entity" && i.Title != q.Title {
+				return b, ErrConflict
+			}
+			if i.Source != nil {
+				if !required(q.Body, 4096) {
+					return b, ErrConflict
+				}
+				i.Markdown = ""
+				if i.Kind == "document" {
+					i.Markdown = q.Body
+				}
+			}
+			if i.Kind == "claim" && i.Value != "" {
+				if !required(q.Body, 4096) {
+					return b, ErrConflict
+				}
+				if i.Predicate == "position" {
+					original, ok := captureSource(b)
+					if !ok || applicantRole(original.Source.Body, q.Body) {
+						return b, ErrConflict
+					}
+					// Keep the denormalized profile title and its fact in one reviewed digest.
+					for _, person := range b.Items {
+						if person.Profile == nil || i.SubjectID != "@"+person.ID {
+							continue
+						}
+						for k, a := range person.Profile.Affiliations {
+							if a.Title == i.Value {
+								person.Profile.Affiliations[k].Title = q.Body
+							}
+						}
+						if e = updateProposalItem(tx, b.ID, person); e != nil {
+							return b, e
+						}
+					}
+				}
+				i.Value = q.Body
+			}
+			if i.Kind == "entity" {
+				i.Profile.Bio = q.Body
+			}
 			i.Title = q.Title
 			i.Body = q.Body
 			for k, text := range q.Text {
@@ -159,11 +207,7 @@ func (s *Service) EditBatch(q BatchEdit) (Batch, error) {
 			if e = validateProposal(tx, b.Items); e != nil {
 				return b, e
 			}
-			data, e := json.Marshal(i)
-			if e != nil {
-				return b, e
-			}
-			if _, e = tx.Exec("UPDATE proposal_item SET payload=? WHERE batch=? AND id=?", string(data), b.ID, i.ID); e != nil {
+			if e = updateProposalItem(tx, b.ID, *i); e != nil {
 				return b, e
 			}
 			raw, e = json.Marshal(b.Items)
@@ -186,6 +230,10 @@ func validateProposal(tx *sql.Tx, items []BatchItem) error {
 	names := map[string]bool{}
 	for _, i := range items {
 		switch i.Kind {
+		case "entity", "exchange", "document", "claim", "commitment":
+			if err := validateCore(tx, i); err != nil {
+				return err
+			}
 		case "entry":
 			var ok bool
 			if e := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM entry e JOIN folder f ON f.id=? WHERE e.id=? AND e.rev=?)", i.Folder, i.Entry, i.Base).Scan(&ok); e != nil {
@@ -242,12 +290,8 @@ func validateProposal(tx *sql.Tx, items []BatchItem) error {
 				if _, e := fieldText(tx, f, v); e != nil {
 					return e
 				}
-				c, e := readCitation(tx.QueryRow("SELECT "+columns+" FROM current_chunk c WHERE id=?", v.Chunk))
-				if e != nil {
+				if _, e := valueCitation(tx, v, false); e != nil {
 					return e
-				}
-				if c.QuoteHash != v.Hash {
-					return ErrConflict
 				}
 				n++
 			}
@@ -268,4 +312,13 @@ func validateProposal(tx *sql.Tx, items []BatchItem) error {
 func scanEntry(r *sql.Rows) (x EntryRow, e error) {
 	e = r.Scan(&x.ID, &x.Folder, &x.Alias, &x.Rev, &x.Doc)
 	return
+}
+
+func updateProposalItem(tx *sql.Tx, batch string, i BatchItem) error {
+	data, e := json.Marshal(i)
+	if e != nil {
+		return e
+	}
+	_, e = tx.Exec("UPDATE proposal_item SET payload=? WHERE batch=? AND id=?", string(data), batch, i.ID)
+	return e
 }

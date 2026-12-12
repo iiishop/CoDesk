@@ -24,24 +24,45 @@ type Value struct {
 	Hash  string `json:"quoteHash"`
 }
 type BatchItem struct {
-	Target  string           `json:"target,omitempty"`
-	Before  *RecordSnapshot  `json:"before,omitempty"`
-	Link    *LinkDraft       `json:"link,omitempty"`
-	Current string           `json:"current,omitempty"`
-	ID      string           `json:"id"`
-	Kind    string           `json:"kind"`
-	Title   string           `json:"title"`
-	Body    string           `json:"body"`
-	Fields  []Field          `json:"fields,omitempty"`
-	Aliases []string         `json:"aliases,omitempty"`
-	Type    string           `json:"type,omitempty"`
-	Values  map[string]Value `json:"values,omitempty"`
-	Depends []string         `json:"depends,omitempty"`
-	Entry   string           `json:"entry,omitempty"`
-	Folder  string           `json:"folder,omitempty"`
-	Base    int64            `json:"baseRev,omitempty"`
+	Profile      *EntityDraft     `json:"profile,omitempty"`
+	Participants []string         `json:"participants,omitempty"`
+	OccurredAt   string           `json:"occurredAt,omitempty"`
+	Context      string           `json:"context,omitempty"`
+	Markdown     string           `json:"markdown,omitempty"`
+	SubjectID    string           `json:"subjectId,omitempty"`
+	Predicate    string           `json:"predicate,omitempty"`
+	ObjectID     string           `json:"objectId,omitempty"`
+	Value        string           `json:"value,omitempty"`
+	Layer        string           `json:"layer,omitempty"`
+	ValidFrom    string           `json:"validFrom,omitempty"`
+	ValidTo      string           `json:"validTo,omitempty"`
+	PromisorID   string           `json:"promisorId,omitempty"`
+	PromiseeID   string           `json:"promiseeId,omitempty"`
+	DueAt        string           `json:"dueAt,omitempty"`
+	Reason       string           `json:"reason,omitempty"`
+	Source       *Citation        `json:"source,omitempty"`
+	References   []Ref            `json:"references,omitempty"`
+	PriorClaim   *Claim           `json:"priorClaim,omitempty"`
+	Target       string           `json:"target,omitempty"`
+	Before       *RecordSnapshot  `json:"before,omitempty"`
+	Link         *LinkDraft       `json:"link,omitempty"`
+	Current      string           `json:"current,omitempty"`
+	ID           string           `json:"id"`
+	Kind         string           `json:"kind"`
+	Title        string           `json:"title"`
+	Body         string           `json:"body"`
+	Fields       []Field          `json:"fields,omitempty"`
+	Aliases      []string         `json:"aliases,omitempty"`
+	Type         string           `json:"type,omitempty"`
+	Values       map[string]Value `json:"values,omitempty"`
+	Depends      []string         `json:"depends,omitempty"`
+	Entry        string           `json:"entry,omitempty"`
+	Folder       string           `json:"folder,omitempty"`
+	Base         int64            `json:"baseRev,omitempty"`
 }
 type Batch struct {
+	BlockedBy    []Ref                     `json:"blockedBy,omitempty"`
+	Applied      map[string]Ref            `json:"applied,omitempty"`
 	Citations    map[string]Citation       `json:"citations,omitempty"`
 	Restores     map[string]RestorePreview `json:"restores,omitempty"`
 	Resolutions  map[string]string         `json:"resolutions,omitempty"`
@@ -100,6 +121,12 @@ func loadBatch(tx *sql.Tx, id string) (b Batch, err error) {
 		}
 		return
 	})
+	if err == nil && b.State == "applied" {
+		b.Applied, err = appliedRefs(tx, b)
+		if err == nil {
+			err = tx.QueryRow("SELECT coalesce((SELECT id FROM proposal_batch WHERE caused_by=? AND state IN ('draft','pending') ORDER BY rowid DESC LIMIT 1),'')", id).Scan(&b.Compensation)
+		}
+	}
 	return
 }
 func (s *Service) ShowBatch(id string) (out Batch, err error) {
@@ -108,7 +135,7 @@ func (s *Service) ShowBatch(id string) (out Batch, err error) {
 		if err != nil {
 			return err
 		}
-		return projectBatch(tx, &out)
+		return s.projectBatch(tx, &out)
 	})
 	return
 }
@@ -148,6 +175,9 @@ func (s *Service) command(principal, op string, request any, fn func(*sql.Tx) (B
 }
 func (s *Service) Stage(action string, q StageRequest) (Batch, error) {
 	return s.command("local-stage", q.Operation, []any{action, q}, func(tx *sql.Tx) (Batch, error) {
+		if q.Item != nil && (coreItem(q.Item.Kind) || hasCaptureFields(*q.Item) || usesMessage(*q.Item)) {
+			return Batch{}, ErrConflict
+		}
 		return stage(tx, action, q)
 	})
 }
@@ -189,10 +219,10 @@ func stage(tx *sql.Tx, action string, q StageRequest) (Batch, error) {
 		}
 		local := *q.Item
 		i := &local
-		if i.Kind != "knowledge_type" && i.Kind != "knowledge_record" && i.Kind != "entry" && i.Kind != "object_link" {
+		if !coreItem(i.Kind) && i.Kind != "knowledge_type" && i.Kind != "knowledge_record" && i.Kind != "entry" && i.Kind != "object_link" {
 			return b, errors.New("unsupported item")
 		}
-		if i.Before != nil || i.Target != "" && i.Kind != "knowledge_record" || i.Current != "" || len(b.Items) > 0 && b.Items[0].Kind == "compensation" {
+		if i.Before != nil || i.Target != "" && i.Kind != "knowledge_record" && i.Kind != "entity" || i.Current != "" || len(b.Items) > 0 && b.Items[0].Kind == "compensation" {
 			return b, ErrConflict
 		}
 		if i.Kind == "knowledge_record" {
@@ -207,6 +237,20 @@ func stage(tx *sql.Tx, action string, q StageRequest) (Batch, error) {
 			}
 		}
 		add(i.Type)
+		// Participants are optional. Skipping a proposed person removes that
+		// association without discarding the user's original words.
+		if i.Source == nil {
+			for _, r := range entityRefs(*i) {
+				add(r)
+			}
+		}
+		if i.Kind == "claim" || i.Kind == "commitment" || usesMessage(*i) {
+			for _, other := range b.Items {
+				if other.Source != nil {
+					i.Depends = append(i.Depends, other.ID)
+				}
+			}
+		}
 		if i.Link != nil {
 			add(i.Link.Source.ID)
 			add(i.Link.Target.ID)
@@ -254,6 +298,7 @@ func stage(tx *sql.Tx, action string, q StageRequest) (Batch, error) {
 	return loadBatch(tx, b.ID)
 }
 func (s *Service) ReviewBatch(q Review) (Batch, error) {
+	defer s.signalReminder()
 	return s.command("desktop", q.Operation, q, func(tx *sql.Tx) (Batch, error) {
 		b, e := loadBatch(tx, q.ID)
 		if e != nil {
@@ -270,7 +315,7 @@ func (s *Service) ReviewBatch(q Review) (Batch, error) {
 			return b, ErrConflict
 		}
 		if q.Action == "revert" && b.State == "applied" {
-			return undo(tx, b, nil)
+			return s.undo(tx, b, nil)
 		}
 		if b.State != "pending" || q.Action != "apply" && q.Action != "reject" {
 			return b, ErrConflict
@@ -290,7 +335,7 @@ func (s *Service) ReviewBatch(q Review) (Batch, error) {
 			if original.State != "applied" {
 				return b, ErrConflict
 			}
-			return undo(tx, original, &b)
+			return s.undo(tx, original, &b)
 		}
 		skip := map[string]bool{}
 		for _, id := range q.Skip {
@@ -309,6 +354,19 @@ func (s *Service) ReviewBatch(q Review) (Batch, error) {
 		if q.Action == "apply" {
 			if e = resolveChoices(b.Items, skip, q.Resolutions); e != nil {
 				return b, e
+			}
+			// Check all external heads before the first in-batch revision bump.
+			for _, i := range b.Items {
+				if !skip[i.ID] {
+					for _, r := range i.References {
+						if e = checkReference(tx, r); e != nil {
+							return b, e
+						}
+					}
+				}
+				if i.Source != nil && skip[i.ID] {
+					return b, ErrConflict
+				}
 			}
 		}
 		state := "applied"
@@ -334,7 +392,8 @@ func (s *Service) ReviewBatch(q Review) (Batch, error) {
 			if skip[i.ID] {
 				decision = "skipped"
 			} else if state == "applied" {
-				target, e = applyItem(tx, b.ID, event, i, ids, q.Resolutions[i.ID])
+				i = selectedCapture(i, b.Items, skip)
+				target, e = s.applyItem(tx, b, event, i, ids, q.Resolutions[i.ID])
 				if errors.Is(e, ErrConflict) {
 					if _, e = tx.Exec("ROLLBACK TO review"); e != nil {
 						return b, e
@@ -354,6 +413,11 @@ func (s *Service) ReviewBatch(q Review) (Batch, error) {
 				decision += ":" + choice
 			}
 			if _, e = tx.Exec("UPDATE proposal_item SET decision=? WHERE batch=? AND id=?", decision, b.ID, i.ID); e != nil {
+				return b, e
+			}
+		}
+		if state == "applied" {
+			if e = s.linkCapture(tx, b, event, ids); e != nil {
 				return b, e
 			}
 		}
