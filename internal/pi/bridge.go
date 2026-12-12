@@ -80,16 +80,17 @@ func start(ctx context.Context, node, script, workingDir string, w *toolRun) (*B
 	if err != nil {
 		return nil, err
 	}
-	script, err = filepath.EvalSymlinks(script)
-	if err != nil {
-		return nil, err
-	}
-	script, err = filepath.Abs(script)
-	if err != nil {
-		return nil, err
+	if !filepath.IsAbs(script) {
+		script = filepath.Join(workingDir, script)
 	}
 	cmd := childproc.Command(node, script)
 	if w != nil {
+		// Leave primary host startup diagnostics to Node, including a
+		// missing module. Only the restricted worker needs a physical script.
+		script, err = filepath.EvalSymlinks(script)
+		if err != nil {
+			return nil, errors.New("Pi worker script unavailable")
+		}
 		cmd = childproc.CommandContext(ctx, node, "--permission", "--allow-fs-read="+filepath.Dir(script), "--allow-fs-read="+workingDir, "--allow-fs-write="+workingDir, script, "--tools")
 	}
 	cmd.Dir = workingDir
