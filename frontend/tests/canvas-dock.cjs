@@ -7,9 +7,10 @@ const { build } = require("esbuild");
 const { chromium } = require(process.env.PW || "playwright");
 
 const draft = "请总结当前画布";
+const selectionDraft = "请总结这块选区";
 const longTitle = "跨团队产品研发协作与季度交付计划复盘画布";
 
-async function checkDraft(page, name, scope, failures) {
+async function checkDraft(page, name, failures, selection = false) {
   const metrics = await page.locator(".cd-dock-bar").evaluate((bar) => {
     const input = bar.querySelector("input");
     const style = getComputedStyle(input);
@@ -50,7 +51,7 @@ async function checkDraft(page, name, scope, failures) {
   if (metrics.font !== "14px" || metrics.barWidth !== (name.endsWith("-collapsed") ? 496 : 320))
     failures.push(name + " font or bar size");
   if (
-    metrics.value !== draft ||
+    metrics.value !== (selection ? selectionDraft : draft) ||
     metrics.textWidth <= 0 ||
     metrics.contentWidth < metrics.textWidth ||
     metrics.scrollLeft ||
@@ -59,19 +60,18 @@ async function checkDraft(page, name, scope, failures) {
     failures.push(name + " draft clipped or lost");
   if (metrics.buttons.length !== 3 || !metrics.buttons.every(Boolean))
     failures.push(name + " button hit");
-  if (
-    !metrics.title.includes(scope) ||
-    (metrics.barWidth === 320 &&
-      metrics.label !== (scope.startsWith("画布选区") ? "画布选区" : "当前画布"))
-  )
-    failures.push(name + " scope");
+  if (selection) {
+    if (!metrics.title.includes("画布选区 · 画布空白处") || metrics.label !== "画布选区")
+      failures.push(name + " selection scope");
+  } else if (metrics.title || metrics.label !== "询问画布") {
+    failures.push(name + " expected global chat with explicit canvas action");
+  }
 }
 
 async function checkNarrowCanvas(page, failures) {
   await page.setViewportSize({ width: 640, height: 660 });
   const input = page.getByLabel("Personal Agent 指令输入");
-  for (const title of ["默认画布", longTitle]) {
-    const prefix = title === longTitle ? "long" : "draft";
+  for (const prefix of ["draft", "long"]) {
     await page.goto("http://localhost/" + prefix + "#/canvas");
     await page.getByRole("button", { name: "生成联动控件", exact: true }).waitFor();
     await page.evaluate(() => document.fonts.ready);
@@ -88,7 +88,7 @@ async function checkNarrowCanvas(page, failures) {
       );
       await input.focus();
       await input.press("End");
-      await checkDraft(page, prefix + "-" + state, title, failures);
+      await checkDraft(page, prefix + "-" + state, failures);
     }
   }
   await page.getByRole("button", { name: "圈选提问 (Q)" }).click();
@@ -104,7 +104,10 @@ async function checkNarrowCanvas(page, failures) {
   await page.mouse.up();
   const detach = page.locator(".cd-dock-context-detach");
   await page.locator('.cd-dock-context-detach[aria-label="取消画布选区"]').waitFor();
-  await checkDraft(page, "selection-expanded", "画布选区 · 画布空白处", failures);
+  // The explicit canvas action has its own input, independent of the global draft.
+  assert.equal(await input.inputValue(), "");
+  await input.fill(selectionDraft);
+  await checkDraft(page, "selection-expanded", failures, true);
   const scope = page.getByRole("region", { name: "画布选区上下文" });
   const toolbar = await page.locator(".cd-canvas-toolbar").boundingBox();
   if (
@@ -112,13 +115,29 @@ async function checkNarrowCanvas(page, failures) {
     (await scope.evaluate((el) => el.scrollWidth > el.clientWidth))
   )
     failures.push("selection toolbar clearance or overflow");
+  const selectionIntents = await page.evaluate(() => window.intents);
+  assert.deepEqual(selectionIntents, ["annotate"]);
   await detach.click();
-  await page
-    .locator('.cd-dock-context-detach[aria-label="解除当前页面限定，改为全局对话"]')
-    .waitFor();
-  await detach.click();
-  await page.locator(".cd-dock-context-pill--global").waitFor();
+  await page.getByRole("button", { name: "询问画布", exact: true }).waitFor();
+  assert.equal(await detach.count(), 0);
+  assert.equal(await scope.count(), 0);
   assert.equal(await input.inputValue(), draft);
+  await checkDraft(page, "selection-cancelled", failures);
+
+  await page.getByRole("button", { name: "发送对话" }).click();
+  const consent = page.getByRole("dialog", { name: "确认远端模型与检索范围授权" });
+  await consent.locator("div").filter({ hasText: /^授权范围：全库工作空间检索$/ }).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.chatRequests), []);
+  await consent.getByRole("button", { name: "确认授权并发送" }).click();
+  await page.waitForFunction(() => document.querySelector(".cd-dock-input").value === "");
+  const requests = await page.evaluate(() => window.chatRequests);
+  assert.equal(requests.length, 1);
+  const [request] = requests;
+  assert.equal(request.question, draft);
+  assert.equal(request.scope, "workspace");
+  assert.ok(!Object.hasOwn(request, "page"));
+  assert.deepEqual(request.references ?? [], []);
+  assert.deepEqual(await page.evaluate(() => window.intents), selectionIntents);
 }
 
 async function withDockPage(check) {
@@ -165,6 +184,12 @@ async function withDockPage(check) {
         const apply = canvasClient.apply;
         canvasClient.apply = cmd => apply(cmd.action === "create" ? { ...cmd, title: "${longTitle}" } : cmd);
       }
+      window.chatRequests = [];
+      const chat = workspaceClient.chat;
+      workspaceClient.chat = req => {
+        window.chatRequests.push(structuredClone(req));
+        return chat(req);
+      };
       window.intents = [];
       const prepare = canvasClient.prepare;
       canvasClient.prepare = req => { window.intents.push(req.intent); return prepare(req); };
