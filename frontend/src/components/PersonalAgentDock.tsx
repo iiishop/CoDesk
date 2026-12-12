@@ -12,6 +12,7 @@ import type {
   Batch,
   BatchSummary,
   ChatAnswer,
+  ChatMessage as PersistedChatMessage,
   Citation,
   ContextSnapshot,
   Entity,
@@ -20,7 +21,9 @@ import type {
   ProposalContent,
   SearchHit,
 } from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
+import type { FrameSelectionItem } from "../canvas/SelectionComposer";
 import {
+  classifyAgentError,
   createOperationId,
   errorMessage,
   isRevisionConflictError,
@@ -46,6 +49,55 @@ export interface AgentTriggerRequest {
   nonce: number;
 }
 
+export interface CanvasDockOutcome {
+  nonce: number;
+  status: "ok" | "error" | "cancelled";
+  scopeLabel?: string;
+  summary?: string;
+  error?: string;
+  retryQuestion?: string;
+}
+
+export interface CanvasDockBridge {
+  canvasId: string;
+  canvasTitle: string;
+  selectionItems: FrameSelectionItem[];
+  selectionNonce: number;
+  includeMargin: boolean;
+  includeOverview: boolean;
+  submitting: boolean;
+  offline: boolean;
+  errorText: string | null;
+  lastOutcome?: CanvasDockOutcome | null;
+  onToggleMargin: () => void;
+  onToggleOverview: () => void;
+  onToggleCandidate: (frameId: string, elementKey: string) => void;
+  onRemoveFrame: (frameId: string) => void;
+  onClearSelection: () => void;
+  onAbort: () => void;
+  onOpenWidgetPrompt: (intentText: string) => void;
+  onSubmitPrompt: (
+    question: string,
+    intent?: "annotate" | "widget",
+  ) => Promise<{
+    status: "ok" | "pending_confirm" | "cancelled" | "error";
+    summary?: string;
+    error?: string;
+  }>;
+}
+
+// Object identity is the session generation. Never reuse its queue for a new ID.
+interface ChatSession {
+  id: string;
+  pending: PersistedChatMessage[];
+  paused: boolean;
+  draining: boolean;
+}
+
+function createChatSession(id = ""): ChatSession {
+  return { id, pending: [], paused: false, draining: false };
+}
+
 interface QueuedCommand {
   id: string;
   text: string;
@@ -62,8 +114,52 @@ interface ChatMessage {
   statusNote?: string;
   canRetry?: boolean;
   retryQuestion?: string;
+  retryMode?: "global" | "canvas";
+  retryCanvasId?: string;
+  retrySelectionFingerprint?: string;
+  retryIntent?: "annotate" | "widget";
+  showSettings?: boolean;
   reconcileTaskId?: string;
   reconciledBatches?: BatchSummary[] | null;
+}
+
+function computeCanvasSelectionFingerprint(
+  bridge: CanvasDockBridge | null | undefined,
+): string {
+  if (!bridge || bridge.selectionItems.length === 0) return "";
+  const items = bridge.selectionItems.map((it) => ({
+    frameId: it.frameId,
+    frameKind: it.frameKind,
+    frameLabel: it.frameLabel,
+    selectedKeys: [...it.selectedKeys].sort(),
+    crop: it.preview.crop ?? null,
+    region: it.preview.region ?? null,
+  }));
+  return JSON.stringify({
+    nonce: bridge.selectionNonce,
+    includeMargin: bridge.includeMargin,
+    includeOverview: bridge.includeOverview,
+    items,
+  });
+}
+
+function mapPersistedMessages(
+  messages: PersistedChatMessage[] | null | undefined,
+): ChatMessage[] {
+  return (messages ?? [])
+    .filter((m) => m.sender === "user" || m.sender === "assistant")
+    .map<ChatMessage>((m) => ({
+      id: m.id,
+      sender: m.sender === "user" ? "user" : "assistant",
+      text: m.text ?? "",
+      ...(m.task ? { task: m.task } : {}),
+      ...(m.scopeLabel ? { scopeLabel: m.scopeLabel } : {}),
+      ...(m.statusNote ? { statusNote: m.statusNote } : {}),
+    }));
+}
+
+function detectCanvasIntent(question: string): "annotate" | "widget" {
+  return /(联动控件|实时控件|widget)/i.test(question) ? "widget" : "annotate";
 }
 
 function summarizeBatchCounts(batch: Batch): string {
@@ -134,6 +230,7 @@ interface PersonalAgentDockProps {
   contextSnapshot: ContextSnapshot | null;
   entities: Entity[];
   externalTrigger?: AgentTriggerRequest | null;
+  canvasBridge?: CanvasDockBridge | null;
   onNavigate: (
     next: AppRoute,
     options?: NavigateOptions | SystemSectionId,
@@ -370,6 +467,7 @@ export function PersonalAgentDock({
   contextSnapshot,
   entities,
   externalTrigger,
+  canvasBridge,
   onNavigate,
   onLocateSource,
   onMutated,
@@ -405,20 +503,251 @@ export function PersonalAgentDock({
   const [grantedConsentKey, setGrantedConsentKey] = useState<string>("");
   const [pendingConsentQuestion, setPendingConsentQuestion] = useState<string>("");
   const [reconcilingMsgId, setReconcilingMsgId] = useState<string | null>(null);
+  const [clearingChat, setClearingChat] = useState(false);
+  const [historySyncError, setHistorySyncError] = useState("");
+  const [retryingHistorySync, setRetryingHistorySync] = useState(false);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const abortFlagRef = useRef(false);
-  const activeTaskRef = useRef<string | null>(null);
+  const activeTaskRef = useRef<{ taskId: string; owner: ChatSession } | null>(null);
+  const pendingCanvasRef = useRef<ChatSession | null>(null);
   const lastTriggerNonceRef = useRef<number>(0);
+  const lastSelectionNonceRef = useRef<number>(0);
+  const lastCanvasOutcomeNonceRef = useRef<number>(0);
+  const sessionRef = useRef(createChatSession());
+  const historyLoadPromiseRef = useRef<Promise<void> | null>(null);
   const pendingOpRef = useRef<
     Record<string, { fingerprint: string; operationId: string }>
   >({});
 
-  // Reset manual context detach when user navigates to a different page object
-  const contextRefKey = `${contextSnapshot?.ref.kind ?? ""}:${contextSnapshot?.ref.id ?? ""}`;
+  const drainPersistQueue = useCallback(async (owner: ChatSession) => {
+    if (owner.draining || owner.paused || !owner.id || owner !== sessionRef.current) return;
+    owner.draining = true;
+    try {
+      while (owner === sessionRef.current && !owner.paused && owner.pending.length) {
+        const head = owner.pending[0];
+        try {
+          await workspace.appendChatMessage(owner.id, head);
+        } catch (err) {
+          if (owner !== sessionRef.current || owner.paused) return;
+          if (owner.pending[0] !== head) continue;
+          owner.paused = true;
+          setHistorySyncError(
+            `部分对话未能保存到本地存储，后续记录已暂停写入以保持顺序，请点击重试同步。（${errorMessage(err)}）`,
+          );
+          return;
+        }
+        if (owner !== sessionRef.current) return;
+        if (owner.pending[0] === head) owner.pending.shift();
+      }
+      if (!owner.paused && owner === sessionRef.current) setHistorySyncError("");
+    } finally {
+      owner.draining = false;
+    }
+  }, [workspace]);
+
+  const persistDisplayMessage = useCallback(
+    (owner: ChatSession, msg: PersistedChatMessage) => {
+      if (owner !== sessionRef.current) return;
+      owner.pending.push(msg);
+      void drainPersistQueue(owner);
+    },
+    [drainPersistQueue],
+  );
+
+  const reconcileHistory = useCallback(
+    (owner: ChatSession, id: string, messages: PersistedChatMessage[] | null | undefined) => {
+      if (owner !== sessionRef.current) return;
+      if (!id) throw new Error("本地会话标识为空");
+      const restored = mapPersistedMessages(messages);
+      if (owner.id && owner.id !== id) {
+        sessionRef.current = createChatSession(id);
+        pendingCanvasRef.current = null;
+        owner.pending = [];
+        if (activeTaskRef.current) {
+          activeTaskRef.current = null;
+          setThinking(false);
+        }
+        setQueue((prev) => prev.filter((item) => item.kind !== "chat"));
+        setPendingConsentQuestion("");
+        setReconcilingMsgId(null);
+        setHistorySyncError("");
+        setChatMessages(restored);
+        setChatSheetOpen(restored.length > 0);
+        return;
+      }
+
+      // Startup can enqueue messages before the first ID is known. Bind only once.
+      if (!owner.id) owner.id = id;
+      const storedIds = new Set(restored.map((m) => m.id));
+      owner.pending = owner.pending.filter((m) => !storedIds.has(m.id));
+      setChatMessages((prev) => {
+        // Keep live-only actions (cancel reconciliation, citations) on matching rows.
+        const local = new Map(prev.map((m) => [m.id, m]));
+        return [
+          ...restored.map((m) => local.get(m.id) ?? m),
+          ...prev.filter((m) => !storedIds.has(m.id)),
+        ];
+      });
+      if (!owner.pending.length) {
+        owner.paused = false;
+        setHistorySyncError("");
+      }
+    },
+    [],
+  );
+
+  const readHistory = useCallback(async (owner: ChatSession) => {
+    const history = await workspace.getChatHistory();
+    reconcileHistory(owner, history.sessionId, history.messages);
+  }, [workspace, reconcileHistory]);
+
+  useEffect(() => {
+    const owner = sessionRef.current;
+    let disposed = false;
+    const load = workspace.getChatHistory().then((history) => {
+      if (disposed) return;
+      reconcileHistory(owner, history.sessionId, history.messages);
+      void drainPersistQueue(owner);
+    }).catch((err) => {
+      if (!disposed && owner === sessionRef.current) {
+        setHistorySyncError(`无法读取本地对话历史，可点击重试同步。（${errorMessage(err)}）`);
+      }
+    });
+    historyLoadPromiseRef.current = load;
+    return () => { disposed = true; };
+  }, [workspace, reconcileHistory, drainPersistQueue]);
+
+  const handleRetryHistorySync = useCallback(async () => {
+    if (retryingHistorySync || clearingChat) return;
+    const owner = sessionRef.current;
+    setRetryingHistorySync(true);
+    owner.paused = true;
+    try {
+      // A failed clear may have committed even when we still have a cached ID.
+      await readHistory(owner);
+      if (owner !== sessionRef.current) return;
+      owner.paused = false;
+      await drainPersistQueue(owner);
+    } catch (err) {
+      if (owner === sessionRef.current) {
+        setHistorySyncError(`无法读取本地对话历史，可点击重试同步。（${errorMessage(err)}）`);
+      }
+    } finally {
+      setRetryingHistorySync(false);
+    }
+  }, [clearingChat, drainPersistQueue, readHistory, retryingHistorySync]);
+
+  const handleClearChatHistory = useCallback(async () => {
+    if (clearingChat || retryingHistorySync) return;
+    setClearingChat(true);
+    const owner = sessionRef.current;
+    const wasPaused = owner.paused;
+    owner.paused = true;
+    try {
+      await historyLoadPromiseRef.current;
+      if (!owner.id) await readHistory(owner);
+      if (owner !== sessionRef.current) return;
+      owner.paused = true;
+      const next = await workspace.clearChatHistory(owner.id);
+      reconcileHistory(owner, next, []);
+    } catch (err) {
+      try {
+        await readHistory(owner);
+        if (owner !== sessionRef.current) return;
+        if (!wasPaused) {
+          owner.paused = false;
+          void drainPersistQueue(owner);
+        }
+        onToast?.({
+          title: "清空对话未完成，已重新同步本地记录",
+          detail: errorMessage(err),
+          tone: "warn",
+        });
+      } catch (reconcileErr) {
+        setHistorySyncError(
+          `清空对话失败且未能重新同步本地记录，请点击重试同步。（${errorMessage(reconcileErr)}）`,
+        );
+        onToast?.({
+          title: "清空对话失败，且未能重新同步本地记录",
+          detail: errorMessage(err),
+          tone: "error",
+        });
+      }
+    } finally {
+      setClearingChat(false);
+    }
+  }, [clearingChat, retryingHistorySync, readHistory, workspace, reconcileHistory, drainPersistQueue, onToast]);
+
+  // Reset manual context detach when user navigates to a different page object or canvas
+  const contextRefKey = `${contextSnapshot?.ref.kind ?? ""}:${contextSnapshot?.ref.id ?? ""}:${canvasBridge?.canvasId ?? ""}`;
   useEffect(() => {
     setContextDetached(false);
   }, [contextRefKey]);
+
+  // When canvas lasso selection updates, auto-attach and focus unified bottom input
+  useEffect(() => {
+    const nonce = canvasBridge?.selectionNonce ?? 0;
+    if (!nonce || nonce === lastSelectionNonceRef.current) return;
+    lastSelectionNonceRef.current = nonce;
+    if ((canvasBridge?.selectionItems.length ?? 0) > 0) {
+      setContextDetached(false);
+      setMode("agent");
+      setOfflineGuideOpen(false);
+      window.requestAnimationFrame(() => inputRef.current?.focus());
+    }
+  }, [canvasBridge?.selectionNonce, canvasBridge?.selectionItems.length]);
+
+  // Record async canvas outcomes (e.g. after CropConfirmModal confirm) in unified chat history
+  useEffect(() => {
+    const outcome = canvasBridge?.lastOutcome;
+    if (!outcome || outcome.nonce === lastCanvasOutcomeNonceRef.current) return;
+    lastCanvasOutcomeNonceRef.current = outcome.nonce;
+    const owner = pendingCanvasRef.current;
+    pendingCanvasRef.current = null;
+    if (owner !== sessionRef.current) return;
+    const msgId = createOperationId("a");
+    if (outcome.status === "ok" && outcome.summary) {
+      const nextMsg: ChatMessage = {
+        id: msgId,
+        sender: "assistant",
+        text: outcome.summary,
+        scopeLabel: outcome.scopeLabel ?? "参考：画布选区",
+      };
+      setChatMessages((prev) => [...prev, nextMsg]);
+      persistDisplayMessage(owner, {
+        id: msgId,
+        sender: "assistant",
+        text: nextMsg.text,
+        scopeLabel: nextMsg.scopeLabel,
+      });
+    } else if (outcome.status === "error" && outcome.error) {
+      const classified = classifyAgentError(outcome.error);
+      const nextMsg: ChatMessage = {
+        id: msgId,
+        sender: "assistant",
+        text: "",
+        scopeLabel: outcome.scopeLabel ?? "参考：画布选区",
+        statusNote: classified.message,
+        canRetry: Boolean(outcome.retryQuestion),
+        retryQuestion: outcome.retryQuestion,
+        retryMode: "canvas",
+        retryCanvasId: canvasBridge?.canvasId,
+        retrySelectionFingerprint: computeCanvasSelectionFingerprint(canvasBridge),
+        retryIntent: detectCanvasIntent(outcome.retryQuestion ?? ""),
+        showSettings: classified.showSettings,
+      };
+      setChatMessages((prev) => [...prev, nextMsg]);
+      persistDisplayMessage(owner, {
+        id: msgId,
+        sender: "assistant",
+        text: "",
+        scopeLabel: nextMsg.scopeLabel,
+        statusNote: nextMsg.statusNote,
+      });
+      setChatSheetOpen(true);
+    }
+  }, [canvasBridge?.canvasId, canvasBridge?.lastOutcome, persistDisplayMessage]);
 
   const nodeReady = status.node.state === "ready";
   const hasModelKey = Boolean(modelStatus?.hasKey);
@@ -478,8 +807,12 @@ export function PersonalAgentDock({
     return () => window.clearTimeout(timer);
   }, [workspace, mode, searchQuery]);
 
-  const hasPageObject = Boolean(contextSnapshot?.ref.kind);
-  const attachPageContext = hasPageObject && !contextDetached;
+  const hasCanvasSelection = Boolean(
+    canvasBridge && canvasBridge.selectionItems.length > 0,
+  );
+  const hasCanvasContext = Boolean(canvasBridge?.canvasId);
+  const hasPageObject = Boolean(contextSnapshot?.ref.kind) || hasCanvasContext;
+  const attachPageContext = hasCanvasSelection || (hasPageObject && !contextDetached);
 
   const currentConsentKey = useMemo(() => {
     const scopePart = attachPageContext
@@ -497,9 +830,11 @@ export function PersonalAgentDock({
 
   const handleReconcileTask = useCallback(
     async (msgId: string, taskId: string): Promise<{ ok: boolean; count: number }> => {
+      const owner = sessionRef.current;
       setReconcilingMsgId(msgId);
       try {
         const list = await workspace.batchesByTask(taskId);
+        if (owner !== sessionRef.current) return { ok: false, count: -1 };
         setChatMessages((prev) =>
           prev.map((m) =>
             m.id === msgId
@@ -516,6 +851,7 @@ export function PersonalAgentDock({
         );
         return { ok: true, count: list.length };
       } catch (err) {
+        if (owner !== sessionRef.current) return { ok: false, count: -1 };
         setChatMessages((prev) =>
           prev.map((m) =>
             m.id === msgId
@@ -528,15 +864,15 @@ export function PersonalAgentDock({
         );
         return { ok: false, count: -1 };
       } finally {
-        setReconcilingMsgId(null);
+        if (owner === sessionRef.current) setReconcilingMsgId(null);
       }
     },
     [workspace],
   );
 
   const handleCancelActive = useCallback(async () => {
-    const taskId = activeTaskRef.current;
-    if (!taskId) {
+    const task = activeTaskRef.current;
+    if (!task) {
       abortFlagRef.current = true;
       setThinking(false);
       setQueue([]);
@@ -544,37 +880,49 @@ export function PersonalAgentDock({
     }
     abortFlagRef.current = true;
     setQueue([]);
+    const { taskId, owner } = task;
     let confirmedCancelled = false;
     try {
       confirmedCancelled = await workspace.cancelChat(taskId);
     } catch {
       confirmedCancelled = false;
     }
-    // Only update active state if user has not already started a newer task B
-    if (activeTaskRef.current === taskId) {
+    if (sessionRef.current !== owner) return;
+    // A newer task in this session must keep its own busy state.
+    if (activeTaskRef.current === task) {
       activeTaskRef.current = null;
       setThinking(false);
     }
+    const cancelMsgId = createOperationId("msg");
+    const cancelNote = confirmedCancelled
+      ? "已停止本次回答"
+      : "取消未确认（后台任务可能仍在运行），请先按任务核查批次状态后再重试";
     setChatMessages((prev) => [
       ...prev,
       {
-        id: createOperationId("msg"),
+        id: cancelMsgId,
         sender: "assistant",
         text: "",
         task: taskId,
-        statusNote: confirmedCancelled
-          ? "已停止本次回答"
-          : "取消未确认（后台任务可能仍在运行），请先按任务核查批次状态后再重试",
+        statusNote: cancelNote,
         canRetry: true,
         retryQuestion:
           [...prev].reverse().find((m) => m.sender === "user" && m.task === taskId)?.text ??
           [...prev].reverse().find((m) => m.sender === "user")?.text ??
           "",
+        retryMode: "global",
         ...(confirmedCancelled ? {} : { reconcileTaskId: taskId }),
       },
     ]);
+    persistDisplayMessage(owner, {
+      id: cancelMsgId,
+      sender: "assistant",
+      text: "",
+      task: taskId,
+      statusNote: cancelNote,
+    });
     setChatSheetOpen(true);
-  }, [workspace]);
+  }, [workspace, persistDisplayMessage]);
 
   const runGlobalChat = useCallback(
     async (question: string, explicitConsent = false) => {
@@ -593,20 +941,30 @@ export function PersonalAgentDock({
       }
 
       const taskId = createOperationId("chat");
+      const owner = sessionRef.current;
       const scopeLabel = attachPageContext
         ? `参考：${contextSnapshot?.label || contextSnapshot?.ref.kind || "当前对象"}`
-        : "全库检索";
+        : "全局对话";
+      const userMsgId = createOperationId("u");
 
       abortFlagRef.current = false;
-      activeTaskRef.current = taskId;
+      const task = { taskId, owner };
+      activeTaskRef.current = task;
       setPendingConsentQuestion("");
       setOfflineGuideOpen(false);
       setNetworkError("");
       setChatSheetOpen(true);
       setChatMessages((prev) => [
         ...prev,
-        { id: createOperationId("u"), sender: "user", text: trimmed, task: taskId, scopeLabel },
+        { id: userMsgId, sender: "user", text: trimmed, task: taskId, scopeLabel },
       ]);
+      persistDisplayMessage(owner, {
+        id: userMsgId,
+        sender: "user",
+        text: trimmed,
+        task: taskId,
+        scopeLabel,
+      });
       setThinking(true);
       setThinkingLabel("正在检索相关资料…");
 
@@ -622,53 +980,73 @@ export function PersonalAgentDock({
           baseUrl: modelStatus?.baseUrl ?? "",
           model: modelStatus?.model ?? "",
         });
-        // Strict taskId isolation: drop stale responses after cancel or newer request B
-        if (activeTaskRef.current !== taskId) return;
+        // Strict taskId & clear-epoch isolation: drop stale responses after cancel, clear, or newer request B
+        if (activeTaskRef.current !== task || sessionRef.current !== owner) {
+          return;
+        }
+        const assistantMsgId = createOperationId("a");
+        const truncatedNote = answer.truncated
+          ? "已达到单次检索上限，以上结论基于已查到的部分资料"
+          : undefined;
         setChatMessages((prev) => [
           ...prev,
           {
-            id: createOperationId("a"),
+            id: assistantMsgId,
             sender: "assistant",
             text: answer.text,
             task: taskId,
             scopeLabel,
             answer,
-            statusNote: answer.truncated
-              ? "已达到单次检索上限，以上结论基于已查到的部分资料"
-              : undefined,
+            statusNote: truncatedNote,
             canRetry: Boolean(answer.truncated),
             retryQuestion: trimmed,
+            retryMode: "global",
           },
         ]);
+        persistDisplayMessage(owner, {
+          id: assistantMsgId,
+          sender: "assistant",
+          text: answer.text,
+          task: taskId,
+          scopeLabel,
+          statusNote: truncatedNote,
+        });
         if (answer.batch) {
           onMutated();
         }
       } catch (err) {
-        // Strict taskId isolation: never leak late rejection from task A into task B
-        if (activeTaskRef.current !== taskId) return;
-        const msg = errorMessage(err);
-        const isCancelled = /cancel|abort/i.test(msg);
-        const isBudget = /budget|limit|timeout|deadline/i.test(msg);
+        // Strict taskId & clear-epoch isolation: never leak late rejection from task A into task B or post-clear session
+        if (activeTaskRef.current !== task || sessionRef.current !== owner) {
+          return;
+        }
+        const classified = classifyAgentError(err);
+        const assistantMsgId = createOperationId("a");
         setChatMessages((prev) => [
           ...prev,
           {
-            id: createOperationId("a"),
+            id: assistantMsgId,
             sender: "assistant",
             text: "",
             task: taskId,
             scopeLabel,
-            statusNote: isCancelled
-              ? "已停止本次回答"
-              : isBudget
-                ? "已达到单次检索上限，以上结论基于已查到的部分资料"
-                : `无法连接模型接口，请检查网络或配置。（${msg}）`,
+            statusNote: classified.message,
             canRetry: true,
             retryQuestion: trimmed,
-            ...(!isCancelled ? { reconcileTaskId: taskId } : {}),
+            retryMode: "global",
+            showSettings: classified.showSettings,
+            ...(classified.needsReconcile ? { reconcileTaskId: taskId } : {}),
           },
         ]);
+        persistDisplayMessage(owner, {
+          id: assistantMsgId,
+          sender: "assistant",
+          text: "",
+          task: taskId,
+          scopeLabel,
+          statusNote: classified.message,
+        });
       } finally {
-        if (activeTaskRef.current === taskId) {
+        if (activeTaskRef.current === task) {
           activeTaskRef.current = null;
           setThinking(false);
         }
@@ -684,6 +1062,7 @@ export function PersonalAgentDock({
       workspace,
       modelStatus,
       onMutated,
+      persistDisplayMessage,
     ],
   );
 
@@ -731,10 +1110,8 @@ export function PersonalAgentDock({
         }
       } catch (err) {
         if (abortFlagRef.current) return;
-        const msg = errorMessage(err);
-        setNetworkError(
-          `无法连接模型接口，请检查网络或配置；本次输入已保留。（${msg}）`,
-        );
+        const classified = classifyAgentError(err);
+        setNetworkError(`${classified.message}（本次输入已保留）`);
       } finally {
         setThinking(false);
       }
@@ -781,6 +1158,88 @@ export function PersonalAgentDock({
     }
   }, [externalTrigger, thinking, runAgentGeneration]);
 
+  const runCanvasPrompt = useCallback(
+    async (question: string, explicitIntent?: "annotate" | "widget") => {
+      if (!canvasBridge) return;
+      const trimmed = question.trim();
+      if (!trimmed) return;
+      const intent = explicitIntent ?? detectCanvasIntent(trimmed);
+      const owner = sessionRef.current;
+      const targetCanvasId = canvasBridge.canvasId;
+      const selectionFingerprint = computeCanvasSelectionFingerprint(canvasBridge);
+      const scopeLabel = selectionFingerprint
+        ? "参考：画布选区"
+        : `参考：当前画布（${canvasBridge.canvasTitle || "未命名画布"}）`;
+      const userMsgId = createOperationId("u");
+      setOfflineGuideOpen(false);
+      setNetworkError("");
+      setChatMessages((prev) => [
+        ...prev,
+        { id: userMsgId, sender: "user", text: trimmed, scopeLabel },
+      ]);
+      persistDisplayMessage(owner, {
+        id: userMsgId,
+        sender: "user",
+        text: trimmed,
+        scopeLabel,
+      });
+
+      const res = await canvasBridge.onSubmitPrompt(trimmed, intent);
+      if (owner !== sessionRef.current) return;
+      if (res.status === "pending_confirm") {
+        pendingCanvasRef.current = owner;
+        return;
+      }
+      if (res.status === "cancelled") return;
+      const assistantMsgId = createOperationId("a");
+      if (res.status === "ok" && res.summary) {
+        setChatMessages((prev) => [
+          ...prev,
+          {
+            id: assistantMsgId,
+            sender: "assistant",
+            text: res.summary!,
+            scopeLabel,
+          },
+        ]);
+        persistDisplayMessage(owner, {
+          id: assistantMsgId,
+          sender: "assistant",
+          text: res.summary,
+          scopeLabel,
+        });
+      } else if (res.status === "error") {
+        const classified = classifyAgentError(res.error ?? "画布提问失败");
+        setChatMessages((prev) => [
+          ...prev,
+          {
+            id: assistantMsgId,
+            sender: "assistant",
+            text: "",
+            scopeLabel,
+            statusNote: classified.message,
+            canRetry: true,
+            retryQuestion: trimmed,
+            retryMode: "canvas",
+            retryCanvasId: targetCanvasId,
+            retrySelectionFingerprint: selectionFingerprint,
+            retryIntent: intent,
+            showSettings: classified.showSettings,
+          },
+        ]);
+        setChatSheetOpen(true);
+        persistDisplayMessage(owner, {
+          id: assistantMsgId,
+          sender: "assistant",
+          text: "",
+          scopeLabel,
+          statusNote: classified.message,
+        });
+      }
+    },
+    [canvasBridge, persistDisplayMessage],
+  );
+
   const handleSubmitAgent = () => {
     const trimmed = inputText.trim();
     if (!nodeReady || !hasModelKey) {
@@ -788,6 +1247,20 @@ export function PersonalAgentDock({
       return;
     }
     if (!trimmed) return;
+    if (canvasBridge && attachPageContext) {
+      const missingSelection = canvasBridge.selectionItems.some(
+        (it) =>
+          it.frameKind === "frame" &&
+          (it.preview.candidates?.length ?? 0) > 0 &&
+          it.selectedKeys.length === 0,
+      );
+      if (missingSelection || canvasBridge.submitting || canvasBridge.offline) {
+        return;
+      }
+      setInputText("");
+      void runCanvasPrompt(trimmed);
+      return;
+    }
     setInputText("");
     if (thinking) {
       setQueue((prev) => [
@@ -991,16 +1464,36 @@ export function PersonalAgentDock({
     }
   };
 
-  const attachedLabel = contextSnapshot?.label
-    ? contextSnapshot.label
-    : contextSnapshot?.ref.kind
-      ? fallbackContextLabel(contextSnapshot.ref.kind)
-      : "";
+  const canvasSelectionSummary = useMemo(() => {
+    const items = canvasBridge?.selectionItems ?? [];
+    if (items.length === 0) return "";
+    if (items.length > 1) return `画布选区 · ${items.length} 处`;
+    const only = items[0];
+    if (only.frameKind === "image") return "画布选区 · 外部截图";
+    if (only.frameKind === "drawing") {
+      const count = only.preview.drawing?.length ?? 0;
+      return count > 1 ? `画布选区 · ${count} 个元素` : "画布选区 · 自绘元素";
+    }
+    const cands = only.preview.candidates ?? [];
+    if (cands.length > 1) return `画布选区 · ${only.selectedKeys.length}/${cands.length} 项`;
+    return `画布选区 · ${only.frameLabel || "页面帧"}`;
+  }, [canvasBridge?.selectionItems]);
+
+  const attachedLabel = hasCanvasSelection
+    ? canvasSelectionSummary
+    : hasCanvasContext
+      ? `当前画布${canvasBridge?.canvasTitle ? ` · ${canvasBridge.canvasTitle}` : ""}`
+      : contextSnapshot?.label
+        ? contextSnapshot.label
+        : contextSnapshot?.ref.kind
+          ? fallbackContextLabel(contextSnapshot.ref.kind)
+          : "";
 
   const quickChip =
-    attachPageContext && contextSnapshot?.ref.kind === "entity"
+    !hasCanvasContext && attachPageContext && contextSnapshot?.ref.kind === "entity"
       ? { label: "会前准备", kind: "meeting_brief" as const }
-      : attachPageContext &&
+      : !hasCanvasContext &&
+          attachPageContext &&
           (contextSnapshot?.ref.kind === "exchange" ||
             contextSnapshot?.ref.kind === "document")
         ? { label: "提取提案", kind: "extract" as const }
@@ -1009,13 +1502,19 @@ export function PersonalAgentDock({
   const latestAssistant = [...chatMessages].reverse().find((m) => m.sender === "assistant");
   const latestMode = latestAssistant?.answer?.evidence?.mode;
 
+  const effectiveThinking = thinking || Boolean(canvasBridge?.submitting);
+  const effectiveThinkingLabel = canvasBridge?.submitting
+    ? "正在分析画布内容…"
+    : thinkingLabel;
+
   const isExpanded =
     mode === "search" ||
     chatSheetOpen ||
     Boolean(pendingConsentQuestion) ||
     proposals.length > 0 ||
     offlineGuideOpen ||
-    Boolean(networkError);
+    Boolean(networkError) ||
+    hasCanvasSelection;
 
   return (
     <div
@@ -1023,10 +1522,16 @@ export function PersonalAgentDock({
       aria-label="Personal Agent 融合底座"
     >
       {/* KitesMotion #20 5x5 Thinking Indicator */}
-      {thinking && (
+      {effectiveThinking && (
         <ThinkingPixelPill
-          label={thinkingLabel}
-          onAbort={() => void handleCancelActive()}
+          label={effectiveThinkingLabel}
+          onAbort={() => {
+            if (canvasBridge?.submitting) {
+              canvasBridge.onAbort();
+            } else {
+              void handleCancelActive();
+            }
+          }}
         />
       )}
 
@@ -1836,7 +2341,7 @@ export function PersonalAgentDock({
                   Personal Agent
                 </strong>
                 <span className="cd-badge cd-badge--neutral">
-                  {attachPageContext ? `参考：${attachedLabel}` : "全库检索"}
+                  {attachPageContext ? `参考：${attachedLabel}` : "全局对话"}
                 </span>
                 {latestMode === "keyword" && (
                   <span className="cd-badge cd-badge--warn">仅关键词检索</span>
@@ -1846,12 +2351,10 @@ export function PersonalAgentDock({
                 <button
                   type="button"
                   className="cd-btn cd-btn--ghost cd-btn--sm"
-                  onClick={() => {
-                    setChatMessages([]);
-                    setChatSheetOpen(false);
-                  }}
+                  disabled={clearingChat || retryingHistorySync}
+                  onClick={() => void handleClearChatHistory()}
                 >
-                  清空对话
+                  {clearingChat ? "清空中…" : "清空对话"}
                 </button>
                 <button
                   type="button"
@@ -1868,6 +2371,19 @@ export function PersonalAgentDock({
           </div>
 
           <div className="cd-dock-sheet-body cd-dock-chat-body">
+            {historySyncError && (
+              <div className="cd-notice cd-notice--warn" role="alert" style={{ flexWrap: "wrap" }}>
+                <span>{historySyncError}</span>
+                <button
+                  type="button"
+                  className="cd-btn cd-btn--ghost cd-btn--sm"
+                  disabled={retryingHistorySync || clearingChat}
+                  onClick={() => void handleRetryHistorySync()}
+                >
+                  {retryingHistorySync ? "同步中…" : "重试同步"}
+                </button>
+              </div>
+            )}
             {chatMessages.map((msg) => {
               if (msg.sender === "user") {
                 return (
@@ -1968,7 +2484,7 @@ export function PersonalAgentDock({
                   {msg.statusNote && (
                     <div className="cd-notice cd-notice--warn" role="status" style={{ flexWrap: "wrap" }}>
                       <span>{msg.statusNote}</span>
-                      <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+                      <div style={{ display: "flex", gap: 6, flexShrink: 0, flexWrap: "wrap" }}>
                         {msg.reconcileTaskId && (
                           <button
                             type="button"
@@ -1977,6 +2493,18 @@ export function PersonalAgentDock({
                             onClick={() => void handleReconcileTask(msg.id, msg.reconcileTaskId!)}
                           >
                             {reconcilingMsgId === msg.id ? "核查中…" : "核查批次状态"}
+                          </button>
+                        )}
+                        {msg.showSettings && (
+                          <button
+                            type="button"
+                            className="cd-btn cd-btn--ghost cd-btn--sm"
+                            onClick={() => {
+                              setChatSheetOpen(false);
+                              onNavigate("system", "system-model");
+                            }}
+                          >
+                            检查模型设置
                           </button>
                         )}
                         {msg.canRetry && msg.retryQuestion && (
@@ -1991,6 +2519,40 @@ export function PersonalAgentDock({
                               if (msg.reconcileTaskId) {
                                 const check = await handleReconcileTask(msg.id, msg.reconcileTaskId);
                                 if (!check.ok || check.count > 0) return;
+                              }
+                              if (msg.retryMode === "canvas") {
+                                if (!canvasBridge || canvasBridge.canvasId !== msg.retryCanvasId) {
+                                  const expiredMsg = "已离开原画布，请切回原画布后重新提问。";
+                                  setChatMessages((prev) =>
+                                    prev.map((m) =>
+                                      m.id === msg.id ? { ...m, statusNote: expiredMsg, canRetry: false } : m,
+                                    ),
+                                  );
+                                  onToast?.({ title: expiredMsg, tone: "warn" });
+                                  return;
+                                }
+                                const expectedFp = msg.retrySelectionFingerprint ?? "";
+                                const currentFp = computeCanvasSelectionFingerprint(canvasBridge);
+                                if (currentFp !== expectedFp) {
+                                  const expiredMsg =
+                                    expectedFp === ""
+                                      ? "当前已选中画布局部区域，与原全画布范围不一致，请取消选区后重试或重新发起。"
+                                      : currentFp === ""
+                                        ? "原画布选区已失效，请重新圈选后再试。"
+                                        : "原画布选区已变更，请重新选择后再试。";
+                                  setChatMessages((prev) =>
+                                    prev.map((m) =>
+                                      m.id === msg.id ? { ...m, statusNote: expiredMsg, canRetry: false } : m,
+                                    ),
+                                  );
+                                  onToast?.({ title: expiredMsg, tone: "warn" });
+                                  return;
+                                }
+                                void runCanvasPrompt(
+                                  msg.retryQuestion!,
+                                  msg.retryIntent ?? detectCanvasIntent(msg.retryQuestion!),
+                                );
+                                return;
                               }
                               void runGlobalChat(msg.retryQuestion!);
                             }}
@@ -2033,6 +2595,188 @@ export function PersonalAgentDock({
         </div>
       )}
 
+      {/* Canvas Selection Scope Strip (unified above bottom dock bar, zero duplicate input) */}
+      {mode === "agent" && hasCanvasSelection && canvasBridge && !chatSheetOpen && (
+        <div
+          className="cd-dock-canvas-scope"
+          role="region"
+          aria-label="画布选区上下文"
+        >
+          <div className="cd-dock-canvas-scope-head">
+            <span className="cd-dock-canvas-scope-title">
+              {canvasSelectionSummary}
+            </span>
+            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              {canvasBridge.selectionItems.some((it) => it.frameKind === "image") && (
+                <>
+                  <button
+                    type="button"
+                    className="cd-dock-quick-chip"
+                    aria-pressed={canvasBridge.includeMargin}
+                    disabled={canvasBridge.submitting}
+                    onClick={canvasBridge.onToggleMargin}
+                  >
+                    附带周边留白
+                  </button>
+                  <button
+                    type="button"
+                    className="cd-dock-quick-chip"
+                    aria-pressed={canvasBridge.includeOverview}
+                    disabled={canvasBridge.submitting}
+                    onClick={canvasBridge.onToggleOverview}
+                  >
+                    附带低清全景
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                className="cd-icon-btn"
+                style={{ width: 24, height: 24 }}
+                aria-label="清除画布选区"
+                title="清除画布选区"
+                onClick={canvasBridge.onClearSelection}
+              >
+                <CloseIcon size={12} />
+              </button>
+            </div>
+          </div>
+
+          {canvasBridge.selectionItems.map((it) => {
+            const cands = it.preview.candidates ?? [];
+            const isAmbiguous = it.frameKind === "frame" && cands.length > 1;
+            const isCross = canvasBridge.selectionItems.length > 1;
+            if (!isAmbiguous && !isCross && it.frameKind !== "image") {
+              return cands[0]?.excerpt ? (
+                <p key={it.frameId || "single"} className="cd-dock-canvas-excerpt">
+                  {cands[0].excerpt}
+                </p>
+              ) : null;
+            }
+            return (
+              <div key={it.frameId || it.frameLabel} className="cd-dock-canvas-item">
+                {isCross && (
+                  <div className="cd-dock-canvas-item-row">
+                    <span className="cd-dock-canvas-item-label">{it.frameLabel}</span>
+                    <button
+                      type="button"
+                      className="cd-icon-btn"
+                      style={{ width: 20, height: 20 }}
+                      aria-label="移出本次提问范围"
+                      disabled={canvasBridge.submitting}
+                      onClick={() => canvasBridge.onRemoveFrame(it.frameId)}
+                    >
+                      <CloseIcon size={11} />
+                    </button>
+                  </div>
+                )}
+                {it.frameKind === "image" && it.preview.png && (
+                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    <img
+                      src={it.preview.png}
+                      alt={`${it.frameLabel} 裁片缩略图`}
+                      width={48}
+                      height={36}
+                      style={{ borderRadius: 8, objectFit: "cover" }}
+                    />
+                    <span className="cd-hint" style={{ margin: 0 }}>
+                      外部截图局部，发送前会弹出外发确认
+                    </span>
+                  </div>
+                )}
+                {isAmbiguous && (
+                  <div className="cd-dock-canvas-cands" role="group" aria-label="多义候选内容">
+                    {cands.map((cand) => {
+                      const checked = it.selectedKeys.includes(cand.elementKey);
+                      return (
+                        <label key={cand.elementKey} className="cd-dock-canvas-cand">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            disabled={canvasBridge.submitting}
+                            onChange={() =>
+                              canvasBridge.onToggleCandidate(it.frameId, cand.elementKey)
+                            }
+                          />
+                          <span title={cand.excerpt}>{cand.excerpt}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+
+          {canvasBridge.errorText && (
+            <div className="cd-notice cd-notice--error" role="alert">
+              <span>{canvasBridge.errorText}</span>
+            </div>
+          )}
+
+          <div className="cd-dock-quick-row" style={{ marginBottom: 0 }}>
+            <button
+              type="button"
+              className="cd-dock-quick-chip"
+              onClick={() => setInputText("请标出这段内容中的风险或阻塞点")}
+            >
+              标出风险或阻塞
+            </button>
+            <button
+              type="button"
+              className="cd-dock-quick-chip"
+              onClick={() => setInputText("请将这部分重点整理为清晰便签")}
+            >
+              整理要点便签
+            </button>
+            <button
+              type="button"
+              className="cd-dock-quick-chip"
+              onClick={() =>
+                canvasBridge.onOpenWidgetPrompt("根据这部分内容生成一张实时联动控件")
+              }
+            >
+              生成联动控件
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* History Sync Recovery Banner when chat sheet is collapsed */}
+      {mode === "agent" && !chatSheetOpen && historySyncError && (
+        <div className="cd-notice cd-notice--warn" role="alert" style={{ flexWrap: "wrap" }}>
+          <span>{historySyncError}</span>
+          <button
+            type="button"
+            className="cd-btn cd-btn--ghost cd-btn--sm"
+            disabled={retryingHistorySync || clearingChat}
+            onClick={() => void handleRetryHistorySync()}
+          >
+            {retryingHistorySync ? "同步中…" : "重试同步"}
+          </button>
+        </div>
+      )}
+
+      {/* Unselected Canvas Quick Widget Chip (unified dock path for live widget generation) */}
+      {mode === "agent" &&
+        !inputText &&
+        !chatSheetOpen &&
+        proposals.length === 0 &&
+        hasCanvasContext &&
+        !hasCanvasSelection &&
+        attachPageContext &&
+        isAgentReady && (
+          <div className="cd-dock-quick-row">
+            <button
+              type="button"
+              className="cd-dock-quick-chip"
+              onClick={() => void runCanvasPrompt("根据工作空间资料生成实时联动控件", "widget")}
+            >
+              生成联动控件
+            </button>
+          </div>
+        )}
+
       {/* Demoted Single-Page Quick Prompt Chip (above dock bar, never compresses input) */}
       {mode === "agent" && !inputText && !chatSheetOpen && proposals.length === 0 && quickChip && (
         <div className="cd-dock-quick-row">
@@ -2053,17 +2797,27 @@ export function PersonalAgentDock({
             {attachPageContext ? (
               <span
                 className="cd-dock-context-pill cd-dock-context-pill--attached"
-                title={`已附带当前页面作为参考：${attachedLabel}`}
+                title={`已附带当前上下文：${attachedLabel}`}
               >
                 <span className="cd-dock-context-pill-text">
-                  附带：{attachedLabel}
+                  {hasCanvasSelection ? attachedLabel : `附带：${attachedLabel}`}
                 </span>
                 <button
                   type="button"
                   className="cd-dock-context-detach"
-                  aria-label="解除当前页面限定，改为全库提问"
-                  title="解除限定，改为全库提问"
-                  onClick={() => setContextDetached(true)}
+                  aria-label={
+                    hasCanvasSelection
+                      ? "取消画布选区"
+                      : "解除当前页面限定，改为全局对话"
+                  }
+                  title={hasCanvasSelection ? "取消画布选区" : "解除限定，改为全局对话"}
+                  onClick={() => {
+                    if (hasCanvasSelection && canvasBridge) {
+                      canvasBridge.onClearSelection();
+                    } else {
+                      setContextDetached(true);
+                    }
+                  }}
                 >
                   <CloseIcon size={11} />
                 </button>
@@ -2075,13 +2829,13 @@ export function PersonalAgentDock({
                 title={
                   hasPageObject
                     ? "点击重新附带当前页面作为参考"
-                    : "全库检索模式"
+                    : "全局对话模式"
                 }
                 onClick={() => {
                   if (hasPageObject) setContextDetached(false);
                 }}
               >
-                全库
+                全局对话
               </button>
             )}
 
@@ -2095,7 +2849,7 @@ export function PersonalAgentDock({
               onFocus={() => {
                 if (!isAgentReady && !inputText) {
                   setOfflineGuideOpen(true);
-                } else if (chatMessages.length > 0 && !chatSheetOpen) {
+                } else if (chatMessages.length > 0 && !chatSheetOpen && !hasCanvasSelection) {
                   setChatSheetOpen(true);
                 }
               }}
@@ -2107,18 +2861,22 @@ export function PersonalAgentDock({
               }}
               placeholder={
                 isAgentReady
-                  ? attachPageContext
-                    ? "向 Agent 提问（参考当前对象，可全库检索）…"
-                    : "随时向 Agent 提问，或输入整理需求…"
-                  : "离线模式 · 按 ⌘K 搜索本地记录，或配置 Agent"
+                  ? hasCanvasSelection
+                    ? "针对已选画布内容提问，或让 Agent 标出风险与要点…"
+                    : hasCanvasContext && attachPageContext
+                      ? "在当前画布直接提问、绘制流程或生成联动控件…"
+                      : attachPageContext
+                        ? "向 Agent 提问（参考当前对象，可全局对话）…"
+                        : "随时向 Agent 提问，或输入整理需求…"
+                  : "离线模式 · 按 ⌘K 快捷搜索本地记录，或配置 Agent"
               }
             />
 
             <button
               type="button"
               className="cd-dock-search-btn"
-              aria-label="本地检索 (⌘K)"
-              title="本地检索 (⌘K)"
+              aria-label="快捷搜索 (⌘K)"
+              title="快捷搜索 (⌘K)"
               onClick={() => {
                 setMode("search");
                 setOfflineGuideOpen(false);
@@ -2128,13 +2886,19 @@ export function PersonalAgentDock({
               <SearchIcon size={15} />
             </button>
 
-            {thinking ? (
+            {effectiveThinking ? (
               <button
                 type="button"
                 className="cd-dock-send-btn cd-dock-stop-btn"
                 aria-label="停止本次回答"
                 title="停止本次回答"
-                onClick={() => void handleCancelActive()}
+                onClick={() => {
+                  if (canvasBridge?.submitting) {
+                    canvasBridge.onAbort();
+                  } else {
+                    void handleCancelActive();
+                  }
+                }}
               >
                 <span className="cd-dock-stop-square" aria-hidden="true" />
               </button>
@@ -2142,7 +2906,8 @@ export function PersonalAgentDock({
               <button
                 type="button"
                 className="cd-dock-send-btn"
-                aria-label="发送指令"
+                aria-label="发送对话"
+                title="发送对话 (Enter)"
                 disabled={!inputText.trim()}
                 onClick={handleSubmitAgent}
               >

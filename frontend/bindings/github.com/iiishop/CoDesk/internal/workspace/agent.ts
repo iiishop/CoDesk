@@ -9,12 +9,20 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 // @ts-ignore: Unused imports
 import * as $models from "./models.js";
 
+export function AppendChatMessage(sessionID: string, m: $models.ChatMessage): $CancellablePromise<void> {
+    return $Call.ByID(2715937991, sessionID, m);
+}
+
 export function CancelChat(task: string): $CancellablePromise<boolean> {
     return $Call.ByID(3611980750, task);
 }
 
 export function Chat(q: $models.ChatRequest): $CancellablePromise<$models.ChatAnswer> {
     return $Call.ByID(2635261924, q);
+}
+
+export function ClearChatHistory(sessionID: string): $CancellablePromise<string> {
+    return $Call.ByID(3907095975, sessionID);
 }
 
 export function Decide(d: $models.ProposalDecision): $CancellablePromise<$models.Proposal> {
@@ -34,6 +42,10 @@ export function Embed(req: $models.EmbedRequest): $CancellablePromise<$models.Re
 
 export function Generate(generation: number, kind: string): $CancellablePromise<$models.AgentRun> {
     return $Call.ByID(2349712045, generation, kind);
+}
+
+export function GetChatHistory(): $CancellablePromise<$models.ChatHistory> {
+    return $Call.ByID(2972738064);
 }
 
 export function GetContext(): $CancellablePromise<$models.ContextSnapshot> {

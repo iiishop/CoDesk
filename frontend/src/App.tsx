@@ -10,6 +10,7 @@ import { BrandGlyph } from "./components/Icons";
 import {
   PersonalAgentDock,
   type AgentTriggerRequest,
+  type CanvasDockBridge,
 } from "./components/PersonalAgentDock";
 import { ShellLayout } from "./components/ShellLayout";
 import { ToastStack, type ToastMessage } from "./components/ToastStack";
@@ -72,6 +73,7 @@ export function App({
   const [agentTrigger, setAgentTrigger] = useState<AgentTriggerRequest | null>(
     null,
   );
+  const [canvasBridge, setCanvasBridge] = useState<CanvasDockBridge | null>(null);
   const [externalAnchor, setExternalAnchor] =
     useState<ExchangeAnchorHighlight | null>(null);
 
@@ -222,6 +224,9 @@ export function App({
   const paramsKey = params.toString();
   useEffect(() => {
     setToasts((prev) => prev.filter((item) => item.persistent));
+    if (route !== "canvas") {
+      setCanvasBridge(null);
+    }
     if (
       route === "workspace" ||
       route === "inbox" ||
@@ -333,11 +338,6 @@ export function App({
     );
   }
 
-  const showDock =
-    route === "workspace" ||
-    route === "workitems" ||
-    route === "organization" ||
-    route === "documents";
   const canRunAgent =
     controller.status.node.state === "ready" &&
     Boolean(modelStatus?.hasKey) &&
@@ -376,20 +376,19 @@ export function App({
         connectorConfiguredCount={connectorConfiguredCount}
         connectorHasWarning={connectorHasWarning}
         bottomDock={
-          showDock ? (
-            <PersonalAgentDock
-              workspace={workspaceClient}
-              status={controller.status}
-              modelStatus={modelStatus}
-              contextSnapshot={contextSnapshot}
-              entities={allEntities}
-              externalTrigger={agentTrigger}
-              onNavigate={navigate}
-              onLocateSource={handleLocateSource}
-              onMutated={triggerRefresh}
-              onToast={pushToast}
-            />
-          ) : undefined
+          <PersonalAgentDock
+            workspace={workspaceClient}
+            status={controller.status}
+            modelStatus={modelStatus}
+            contextSnapshot={contextSnapshot}
+            entities={allEntities}
+            externalTrigger={agentTrigger}
+            canvasBridge={route === "canvas" ? canvasBridge : null}
+            onNavigate={navigate}
+            onLocateSource={handleLocateSource}
+            onMutated={triggerRefresh}
+            onToast={pushToast}
+          />
         }
       >
         {route === "workspace" ? (
@@ -486,6 +485,7 @@ export function App({
             workspaceClient={workspaceClient}
             params={params}
             platformOs={controller.status.os}
+            onCanvasDockBridgeChange={setCanvasBridge}
             onNavigate={navigate}
             onToast={pushToast}
           />

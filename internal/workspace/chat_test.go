@@ -19,7 +19,7 @@ import (
 )
 
 func TestDesktopCapabilities(t *testing.T) {
-	for receiver, names := range map[any][]string{new(Service): {"ListBatches", "EditBatch", "ListFolders", "ListEntries", "ListTypes", "ListRecords", "ListChunks"}, new(Agent): {"Chat", "CancelChat"}} {
+	for receiver, names := range map[any][]string{new(Service): {"ListBatches", "EditBatch", "ListFolders", "ListEntries", "ListTypes", "ListRecords", "ListChunks"}, new(Agent): {"Chat", "CancelChat", "GetChatHistory", "AppendChatMessage", "ClearChatHistory"}} {
 		for _, name := range names {
 			if _, ok := reflect.TypeOf(receiver).MethodByName(name); !ok {
 				t.Error(name)

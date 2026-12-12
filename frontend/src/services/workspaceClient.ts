@@ -19,6 +19,8 @@ import type {
   BatchItem,
   BatchSummary,
   ChatAnswer,
+  ChatHistory,
+  ChatMessage as PersistedChatMessage,
   ChatRequest,
   Citation,
   Claim,
@@ -106,6 +108,9 @@ export interface WorkspaceClient {
   decide(decision: ProposalDecision): Promise<Proposal>;
   chat(request: ChatRequest): Promise<ChatAnswer>;
   cancelChat(task: string): Promise<boolean>;
+  getChatHistory(): Promise<ChatHistory>;
+  appendChatMessage(sessionId: string, message: PersistedChatMessage): Promise<void>;
+  clearChatHistory(sessionId: string): Promise<string>;
   agentEvidence(query: string): Promise<AgentEvidence>;
 
   // v0.1.2 Archive, chunks, embeddings, batches, folders & open knowledge
@@ -177,6 +182,163 @@ export function isRevisionConflictError(err: unknown): boolean {
 export function errorMessage(err: unknown): string {
   if (err instanceof Error) return err.message;
   return String(err ?? "未知错误");
+}
+
+export interface ClassifiedAgentError {
+  message: string;
+  showSettings: boolean;
+  needsReconcile: boolean;
+  isCancelled: boolean;
+}
+
+export function classifyAgentError(err: unknown): ClassifiedAgentError {
+  const raw = errorMessage(err).trim();
+  const lower = raw.toLowerCase();
+
+  if (/cancel|abort/i.test(raw)) {
+    return {
+      message: "已停止本次回答",
+      showSettings: false,
+      needsReconcile: false,
+      isCancelled: true,
+    };
+  }
+  if (lower.includes("capability_denied")) {
+    return {
+      message: "当前操作超出 Agent 授权能力范围，已被本地安全策略拦截。",
+      showSettings: false,
+      needsReconcile: false,
+      isCancelled: false,
+    };
+  }
+  const httpMatch = raw.match(/model_http_error:\s*HTTP\s*(\d{3})/i);
+  if (httpMatch) {
+    const code = Number(httpMatch[1]);
+    if (code === 401 || code === 403) {
+      return {
+        message: `模型接口鉴权失败（HTTP ${code}），请检查 API Key 或权限配置。`,
+        showSettings: true,
+        needsReconcile: false,
+        isCancelled: false,
+      };
+    }
+    if (code === 404) {
+      return {
+        message: "模型接口地址或模型 ID 不存在（HTTP 404），请检查 Base URL 与模型名称。",
+        showSettings: true,
+        needsReconcile: false,
+        isCancelled: false,
+      };
+    }
+    if (code === 429) {
+      return {
+        message: "模型服务请求过于频繁或额度受限（HTTP 429），请稍后重试。",
+        showSettings: false,
+        needsReconcile: false,
+        isCancelled: false,
+      };
+    }
+    if (code >= 500) {
+      return {
+        message: `模型服务端暂时异常（HTTP ${code}），请稍后重试。`,
+        showSettings: false,
+        needsReconcile: false,
+        isCancelled: false,
+      };
+    }
+    return {
+      message: `模型接口拒绝了本次请求（HTTP ${code}），请检查模型配置或稍后重试。`,
+      showSettings: true,
+      needsReconcile: false,
+      isCancelled: false,
+    };
+  }
+  if (lower.includes("model_output_limit")) {
+    return {
+      message: "模型单次输出超出安全上限，已中止展示，请缩小问题范围后重试。",
+      showSettings: false,
+      needsReconcile: false,
+      isCancelled: false,
+    };
+  }
+  if (lower.includes("sse_parse_error")) {
+    return {
+      message: "模型流式响应格式异常，无法完整解析，请重试或检查模型兼容接口配置。",
+      showSettings: true,
+      needsReconcile: false,
+      isCancelled: false,
+    };
+  }
+  if (lower.includes("evidence_budget_exceeded")) {
+    return {
+      message: "已达到单次检索上限，以上结论基于已查到的部分资料。",
+      showSettings: false,
+      needsReconcile: false,
+      isCancelled: false,
+    };
+  }
+  if (lower.includes("budget_exceeded")) {
+    return {
+      message: "已达到单次模型调用预算上限，请缩小问题范围后重试。",
+      showSettings: false,
+      needsReconcile: false,
+      isCancelled: false,
+    };
+  }
+  if (lower.includes("stale_revision") || lower.includes("revision_conflict")) {
+    return {
+      message: "当前上下文或记录已发生变更，请刷新后重试。",
+      showSettings: false,
+      needsReconcile: false,
+      isCancelled: false,
+    };
+  }
+  if (lower.includes("model_response_blocked")) {
+    return {
+      message: "模型返回内容触发本地敏感信息保护拦截，已中止展示。",
+      showSettings: false,
+      needsReconcile: false,
+      isCancelled: false,
+    };
+  }
+  if (lower.includes("model_delivery_unknown")) {
+    return {
+      message: "模型请求传输结果未知，请稍后重试。",
+      showSettings: false,
+      needsReconcile: false,
+      isCancelled: false,
+    };
+  }
+  if (lower.includes("model_config_error")) {
+    return {
+      message: "模型配置不完整或无效，请先检查模型设置。",
+      showSettings: true,
+      needsReconcile: false,
+      isCancelled: false,
+    };
+  }
+  if (lower.includes("invalid_model_request")) {
+    return {
+      message: "模型请求参数无效，请检查模型设置或调整问题后重试。",
+      showSettings: true,
+      needsReconcile: false,
+      isCancelled: false,
+    };
+  }
+  if (/timeout|deadline/i.test(raw)) {
+    return {
+      message: "模型请求超时，请检查网络连接或稍后重试。",
+      showSettings: true,
+      needsReconcile: false,
+      isCancelled: false,
+    };
+  }
+  return {
+    message: `无法连接模型接口，请检查网络或配置。（${raw || "未知错误"}）`,
+    showSettings: true,
+    needsReconcile: false,
+    isCancelled: false,
+  };
 }
 
 /**
@@ -447,6 +609,16 @@ export const wailsWorkspaceClient: WorkspaceClient = {
     };
   },
   cancelChat: (task) => AgentApi.CancelChat(task),
+  getChatHistory: async () => {
+    const history = await AgentApi.GetChatHistory();
+    return {
+      sessionId: history?.sessionId ?? "",
+      messages: history?.messages ?? [],
+    };
+  },
+  appendChatMessage: (sessionId, message) =>
+    AgentApi.AppendChatMessage(sessionId, message),
+  clearChatHistory: (sessionId) => AgentApi.ClearChatHistory(sessionId),
   agentEvidence: async (query) => {
     const ev = await ServiceApi.AgentEvidence(query);
     return {
