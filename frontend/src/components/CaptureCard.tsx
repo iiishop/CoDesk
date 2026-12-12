@@ -4,7 +4,7 @@ import type {
   BatchItem,
   Ref,
 } from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
-import { createOperationId, type WorkspaceClient } from "../services/workspaceClient";
+import { createOperationId, formatDateTime, type WorkspaceClient } from "../services/workspaceClient";
 import type { AppRoute, NavigateOptions } from "../state/router";
 import { capturePreview, reuseOnly, snapshotText } from "./capturePreview";
 import { ChevronDownIcon, DocumentIcon, EditIcon, InboxIcon } from "./Icons";
@@ -23,14 +23,30 @@ export interface CaptureProps {
   onReviewed?: (state: string) => void;
 }
 
-function Dialog({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
+function Dialog({
+  title,
+  close,
+  children,
+  focusTitle = false,
+}: {
+  title: string;
+  close: () => void;
+  children: ReactNode;
+  focusTitle?: boolean;
+}) {
+  const heading = useRef<HTMLElement>(null);
   const ref = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
     const el = ref.current!;
     el.showModal();
-    el.querySelector<HTMLElement>("input:not([readonly]), textarea, button")?.focus();
+    if (focusTitle) {
+      heading.current?.focus({ preventScroll: true });
+      el.scrollTop = 0;
+    } else {
+      el.querySelector<HTMLElement>("input:not([readonly]), textarea, button")?.focus();
+    }
     return () => el.close();
-  }, []);
+  }, [focusTitle]);
   return (
     <dialog
       ref={ref}
@@ -48,7 +64,9 @@ function Dialog({ title, close, children }: { title: string; close: () => void; 
         }
       }}
     >
-      <strong>{title}</strong>
+      <strong ref={heading} tabIndex={focusTitle ? -1 : undefined}>
+        {title}
+      </strong>
       {children}
     </dialog>
   );
@@ -554,6 +572,7 @@ function Detail({
       {warning && <div role="alert">{warning}</div>}
       {modal && (
         <Dialog
+          focusTitle={modal === "source"}
           title={
             modal === "source"
               ? "本轮原话"
@@ -567,10 +586,11 @@ function Detail({
         >
           {modal === "source" ? (
             <>
-              <small>{source.section}</small>
+              <small>消息时间 · {formatDateTime(source.section)}</small>
               <div style={{ whiteSpace: "pre-wrap" }}>{source.body}</div>
               <details>
-                <summary>引用哈希</summary>
+                <summary>原始时间与引用哈希</summary>
+                <div>{source.section}</div>
                 {source.quoteHash}
               </details>
             </>

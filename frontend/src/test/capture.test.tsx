@@ -291,37 +291,51 @@ it("refuses approval for missing prerequisites and for a conflicted batch", asyn
   expect(dock.queryByText(/采纳/)).toBeNull();
 });
 
-it("requires a separate compensation review and blocks confirmation after a stale read", async () => {
-  const draft: Batch = {
-    batchId: "comp",
-    task: "chat",
-    rev: 1,
-    digest: "draft",
-    state: "draft",
-    skipped: [],
-    items: [{ kind: "compensation", type: "document", id: "src", title: "doc", body: "{}" }],
-    restores: {
-      src: {
-        current: '{"title":"手改","markdown":"保留我"}',
-        proposed: '{"deleted":true}',
-        modified: true,
-        stale: false,
+it.each(["refresh", "confirm"])(
+  "requires a separate compensation review and blocks confirmation after a stale read via %s",
+  async (via) => {
+    const draft: Batch = {
+      batchId: "comp",
+      task: "chat",
+      rev: 1,
+      digest: "draft",
+      state: "draft",
+      skipped: [],
+      items: [{ kind: "compensation", type: "document", id: "src", title: "doc", body: "{}" }],
+      restores: {
+        src: {
+          current: '{"title":"手改","markdown":"保留我"}',
+          proposed: '{"deleted":true}',
+          modified: true,
+          stale: false,
+        },
       },
-    },
-  };
-  const { client, mockControls } = createMockWorkspaceClient({ batches: [draft] });
-  const props = { workspace: client, onNavigate: vi.fn(), onMutated: vi.fn() };
-  const { rerender } = render(<BatchApprovalPanel {...props} refreshTick={0} />);
-  await userEvent.click(await screen.findByText("提交补偿草案"));
-  expect(await screen.findByText("确认补偿撤销")).toBeEnabled();
-  expect(screen.getByText(/保留我/, { selector: ".cd-conflict-card p" })).toBeVisible();
-  expect(screen.getByText("删除本批新建的项目")).toBeVisible();
-  mockControls.staleCompensationIds.add("comp");
-  rerender(<BatchApprovalPanel {...props} refreshTick={1} />);
-  await screen.findByText(/目标已再次变更/);
-  expect(screen.getByText("确认补偿撤销")).toBeDisabled();
-  expect(client.reviewBatch).not.toHaveBeenCalled();
-});
+    };
+    const { client, mockControls } = createMockWorkspaceClient({ batches: [draft] });
+    const props = { workspace: client, onNavigate: vi.fn(), onMutated: vi.fn(), onToast: vi.fn() };
+    const { rerender } = render(<BatchApprovalPanel {...props} refreshTick={0} />);
+    await userEvent.click(await screen.findByText("提交补偿草案"));
+    expect(await screen.findByText("确认补偿撤销")).toBeEnabled();
+    expect(screen.getByText(/保留我/, { selector: ".cd-conflict-card p" })).toBeVisible();
+    expect(screen.getByText("删除本批新建的项目")).toBeVisible();
+    mockControls.staleCompensationIds.add("comp");
+    if (via === "confirm") {
+      await userEvent.click(screen.getByText("确认补偿撤销"));
+    } else {
+      rerender(<BatchApprovalPanel {...props} refreshTick={1} />);
+    }
+    await screen.findByText(/目标已再次变更/);
+    expect(screen.getByText("确认补偿撤销")).toBeDisabled();
+    if (via === "confirm") {
+      expect(props.onToast).toHaveBeenLastCalledWith({
+        title: "记录已再次修改，请刷新后核对",
+        tone: "error",
+      });
+    } else {
+      expect(client.reviewBatch).not.toHaveBeenCalled();
+    }
+  },
+);
 
 it("does not restore approvals from display history without a task match", async () => {
   const { client } = createMockWorkspaceClient({ batches: [proposal()] });

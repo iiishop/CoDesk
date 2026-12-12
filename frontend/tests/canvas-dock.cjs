@@ -145,13 +145,19 @@ async function withDockPage(check) {
         baseUrl: "https://example.invalid", supportsVision: true, hasKey: true };
       const { client: canvasClient } = createMockCanvasClient({ agent: modelStatus });
       const capture = location.pathname === "/capture";
+      const length = Number(new URLSearchParams(location.search).get("length"));
+      const quote = length
+        ? ("我在 12 月初和迦智的 CTO 孙逸超完成了一场面试，岗位为 CTO 助理。" +
+           "我们聊了岗位职责和团队协作方式，也讨论了入职后需要了解的业务流程。".repeat(60)).slice(0, length)
+        : "面试";
       const { client: workspaceClient } = createMockWorkspaceClient({
         modelStatus,
         ...(capture && {
           chatHistory: {sessionId:"local", messages:[{id:"reply",sender:"assistant",text:"已整理",task:"note"}]},
           batches: [{batchId:"batch",task:"note",state:"pending",rev:3,digest:"pending",skipped:[],
-            items:[{id:"src",kind:"exchange",title:"面试交流",body:"面试",source:{
-              body:"面试",chunkId:"chat:1",quoteHash:"hash",section:"今天",doc:"local",rev:1,start:0,end:6,score:0
+            items:[{id:"src",kind:"exchange",title:"面试交流",body:quote,context:"12 月初",source:{
+              body:quote,chunkId:"chat:1",quoteHash:"hash",section:"2026-12-12T21:20:36.123456789Z",
+              doc:"local",rev:1,start:0,end:new TextEncoder().encode(quote).length,score:0
             }}]}],
         }),
       });

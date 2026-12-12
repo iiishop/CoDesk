@@ -439,12 +439,12 @@ export function BatchApprovalPanel({
       onMutated();
       await loadSummaries(0, false);
     } catch (err) {
-      if (isCompensationBatch(batch)) await fetchBatchDetail(batch.batchId);
-      onToast?.({
-        title: "审批批次失败",
-        detail: errorMessage(err),
-        tone: "error",
-      });
+      const latest = isCompensationBatch(batch) ? await fetchBatchDetail(batch.batchId) : null;
+      if (Object.values(latest?.restores ?? {}).some((restore) => restore?.stale)) {
+        onToast?.({ title: "记录已再次修改，请刷新后核对", tone: "error" });
+      } else {
+        onToast?.({ title: "审批批次失败", detail: errorMessage(err), tone: "error" });
+      }
     } finally {
       setBusyBatchId(null);
     }
