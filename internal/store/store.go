@@ -19,7 +19,10 @@ var initial string
 //go:embed migrations/002-workspace.sql
 var workspace string
 
-var migrations = []string{initial, workspace}
+//go:embed migrations/003-work.sql
+var work string
+
+var migrations = []string{initial, workspace, work}
 
 const Filename = "workspace.sqlite"
 

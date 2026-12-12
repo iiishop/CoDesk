@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { Item as WorkItem } from "../../bindings/github.com/iiishop/CoDesk/internal/workitem/models";
 import type {
   Document,
   DocumentSummary,
   Entity,
+  ObjectLink,
   Ref,
   SearchHit,
 } from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
@@ -14,8 +16,13 @@ import {
   SparklesIcon,
   TrashIcon,
   UploadIcon,
+  WorkItemsIcon,
 } from "../components/Icons";
 import { MarkdownCodeMirror } from "../components/MarkdownCodeMirror";
+import {
+  labelWorkItemStatus,
+  workItemStatusBadgeClass,
+} from "../services/workItemContract";
 import {
   emptyRef,
   errorMessage,
@@ -116,6 +123,8 @@ export function DocumentsView({
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [insertTrigger, setInsertTrigger] = useState(0);
+  const [docLinks, setDocLinks] = useState<ObjectLink[]>([]);
+  const [allWorkItems, setAllWorkItems] = useState<WorkItem[]>([]);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const autoSaveTimerRef = useRef<number | undefined>(undefined);
@@ -284,6 +293,35 @@ export function DocumentsView({
     }, 180);
     return () => window.clearTimeout(timer);
   }, [workspace, searchQuery]);
+
+  // Load linked work items for current document
+  useEffect(() => {
+    if (!currentDoc) {
+      setDocLinks([]);
+      return;
+    }
+    let active = true;
+    Promise.all([
+      workspace.listLinks("document", currentDoc.ref.id).catch(() => []),
+      workspace.listWorkItems().catch(() => []),
+    ]).then(([lnks, wis]) => {
+      if (!active) return;
+      setDocLinks(lnks);
+      setAllWorkItems(wis);
+    });
+    return () => {
+      active = false;
+    };
+  }, [workspace, currentDoc, refreshTick]);
+
+  const linkedWorkItems = useMemo(() => {
+    const wiIds = new Set<string>();
+    for (const l of docLinks) {
+      if (l.source.kind === "work_item") wiIds.add(l.source.id);
+      if (l.target.kind === "work_item") wiIds.add(l.target.id);
+    }
+    return allWorkItems.filter((w) => wiIds.has(w.ref.id));
+  }, [docLinks, allWorkItems]);
 
   // Load version history when drawer opens
   useEffect(() => {
@@ -901,7 +939,7 @@ export function DocumentsView({
         )}
       </section>
 
-      {/* Right Version History Drawer */}
+      {/* Right Version History & Linked Work Items Drawer */}
       {historyOpen && currentDoc && (
         <aside className="cd-doc-drawer" aria-label="文档版本历史">
           <div className="cd-island-header">
@@ -914,6 +952,38 @@ export function DocumentsView({
               关闭
             </button>
           </div>
+          {linkedWorkItems.length > 0 && (
+            <div
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                gap: 6,
+                marginBottom: 10,
+              }}
+            >
+              <span className="cd-hint cd-tabular">
+                关联工作事项（{linkedWorkItems.length}）
+              </span>
+              {linkedWorkItems.map((wi) => (
+                <button
+                  key={wi.ref.id}
+                  type="button"
+                  className="cd-wi-backlink-row"
+                  onClick={() =>
+                    onNavigate("workitems", { params: { item: wi.ref.id } })
+                  }
+                >
+                  <WorkItemsIcon size={14} />
+                  <span className="cd-wi-backlink-title">{wi.title}</span>
+                  <span
+                    className={`cd-wi-badge ${workItemStatusBadgeClass(wi.status)}`}
+                  >
+                    {labelWorkItemStatus(wi.status)}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
           {historyList.length === 0 ? (
             <p className="cd-hint">暂无历史修订。</p>
           ) : (

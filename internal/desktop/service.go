@@ -11,10 +11,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/iiishop/CoDesk/internal/multica"
 	"github.com/iiishop/CoDesk/internal/noderuntime"
 	"github.com/iiishop/CoDesk/internal/pi"
 	"github.com/iiishop/CoDesk/internal/store"
 	"github.com/iiishop/CoDesk/internal/update"
+	"github.com/iiishop/CoDesk/internal/workitem"
 	"github.com/iiishop/CoDesk/internal/workspace"
 )
 
@@ -42,14 +44,16 @@ type NodeInstallation struct {
 }
 
 type Service struct {
-	ctx     context.Context
-	root    string
-	sidecar string
-	db      *store.DB
-	updater *update.Manager
-	http    *http.Client
-	quit    func()
-	ready   func() error
+	ctx       context.Context
+	root      string
+	sidecar   string
+	db        *store.DB
+	items     *workitem.Service
+	connector *multica.Service
+	updater   *update.Manager
+	http      *http.Client
+	quit      func()
+	ready     func() error
 
 	mu         sync.Mutex
 	status     Status
@@ -76,6 +80,8 @@ func New(ctx context.Context, root, sidecar, version string, quit func(), ready 
 			s.status.StorageError = err.Error()
 		} else {
 			s.db = db
+			s.items = workitem.New(ctx, db)
+			s.connector = multica.New(ctx, db)
 			s.status.SQLiteHealthy = true
 			if err := db.Check(ctx); err != nil {
 				s.status.StorageError = err.Error()
@@ -103,6 +109,10 @@ func New(ctx context.Context, root, sidecar, version string, quit func(), ready 
 	start := func(offline bool) {
 		if offline {
 			return
+		}
+		if s.connector != nil {
+			s.jobs.Add(1)
+			go func() { defer s.jobs.Done(); s.connector.Run() }()
 		}
 		s.jobs.Add(2)
 		go func() {
@@ -359,4 +369,67 @@ func (s *Service) InstallUpdate() error {
 	}
 	s.quit()
 	return nil
+}
+
+var errStorage = errors.New("workspace storage is unavailable")
+
+func (s *Service) ListWorkItems() ([]workitem.Item, error) {
+	if s.items == nil {
+		return nil, errStorage
+	}
+	return s.items.List()
+}
+func (s *Service) GetWorkItem(id string) (workitem.Item, error) {
+	if s.items == nil {
+		return workitem.Item{}, errStorage
+	}
+	return s.items.Get(id)
+}
+func (s *Service) SaveWorkItem(d workitem.Draft) (workitem.Item, error) {
+	if s.items == nil {
+		return workitem.Item{}, errStorage
+	}
+	return s.items.Save(d)
+}
+func (s *Service) GetMulticaConfig() (multica.Config, error) {
+	if s.connector == nil {
+		return multica.Config{}, errStorage
+	}
+	return s.connector.Config()
+}
+func (s *Service) SaveMulticaConfig(c multica.Config) error {
+	if s.connector == nil {
+		return errStorage
+	}
+	return s.connector.Configure(c)
+}
+func (s *Service) CheckMultica(c multica.Config) error {
+	if s.connector == nil {
+		return errStorage
+	}
+	return s.connector.Probe(c)
+}
+func (s *Service) PrepareMultica(d multica.Dispatch) (multica.Execution, error) {
+	if s.connector == nil {
+		return multica.Execution{}, errStorage
+	}
+	return s.connector.Prepare(d)
+}
+func (s *Service) ConfirmMultica(operationID string, confirmed bool) (multica.Execution, error) {
+	if s.connector == nil {
+		return multica.Execution{}, errStorage
+	}
+	return s.connector.Confirm(operationID, confirmed)
+}
+func (s *Service) GetMultica(id string) (multica.Execution, error) {
+	if s.connector == nil {
+		return multica.Execution{}, errStorage
+	}
+	return s.connector.Get(id)
+}
+func (s *Service) SyncMultica(id string) (multica.Execution, error) {
+	if s.connector == nil {
+		return multica.Execution{}, errStorage
+	}
+	return s.connector.Sync(id)
 }

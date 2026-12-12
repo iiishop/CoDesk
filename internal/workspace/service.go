@@ -61,7 +61,7 @@ func (s *Service) transaction(run func(*sql.Tx) error) (err error) {
 
 func table(kind string) (string, error) {
 	switch kind {
-	case "entity", "exchange", "document", "commitment", "claim":
+	case "entity", "exchange", "document", "commitment", "claim", "work_item":
 		return kind, nil
 	default:
 		return "", errors.New("unsupported object kind")

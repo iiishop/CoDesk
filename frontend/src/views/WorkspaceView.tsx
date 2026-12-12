@@ -154,6 +154,15 @@ export function WorkspaceView({
               type="button"
               className="cd-btn cd-btn--ghost cd-btn--sm"
               onClick={() =>
+                onNavigate("workitems", { params: { new: "1" } })
+              }
+            >
+              新建事项
+            </button>
+            <button
+              type="button"
+              className="cd-btn cd-btn--ghost cd-btn--sm"
+              onClick={() =>
                 onNavigate("documents", { params: { new: "1" } })
               }
             >

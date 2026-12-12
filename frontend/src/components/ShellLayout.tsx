@@ -15,6 +15,7 @@ import {
   OrganizationIcon,
   SidebarToggleIcon,
   SystemIcon,
+  WorkItemsIcon,
   WorkspaceIcon,
 } from "./Icons";
 
@@ -27,6 +28,7 @@ interface ShellLayoutProps {
   status: Status;
   viewModel: RuntimeViewModel;
   modelStatus: ModelStatus | null;
+  multicaHasWarning?: boolean;
   bottomDock?: ReactNode;
   children: ReactNode;
 }
@@ -35,6 +37,8 @@ function renderRouteIcon(id: AppRoute) {
   switch (id) {
     case "workspace":
       return <WorkspaceIcon />;
+    case "workitems":
+      return <WorkItemsIcon />;
     case "organization":
       return <OrganizationIcon />;
     case "documents":
@@ -92,6 +96,7 @@ export function ShellLayout({
   status,
   viewModel,
   modelStatus,
+  multicaHasWarning = false,
   bottomDock,
   children,
 }: ShellLayoutProps) {
@@ -124,12 +129,14 @@ export function ShellLayout({
   const currentMeta = APP_ROUTES[activeIndex] ?? APP_ROUTES[0];
   const updatePill = pillUpdateLabel(status.update.phase);
   const modelPill = pillModelMeta(modelStatus, status);
-  const isFluidRoute = route === "organization" || route === "documents";
+  const isFluidRoute =
+    route === "workitems" || route === "organization" || route === "documents";
 
   const systemDotTone = !viewModel.storageHealthy
     ? "error"
     : viewModel.isDegradedWithoutNode ||
         !modelStatus?.hasKey ||
+        multicaHasWarning ||
         status.update.phase === "available" ||
         status.update.phase === "ready"
       ? "warn"

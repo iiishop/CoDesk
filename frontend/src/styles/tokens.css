@@ -37,6 +37,11 @@
   --cd-collab-bg: #E7F6F9;
   --cd-collab-border: rgba(13, 122, 140, 0.22);
 
+  /* M3 semantic tokens (Iris v1.0) */
+  --cd-review-text: #5B45C4;
+  --cd-review-bg: #F1EEFF;
+  --cd-review-border: rgba(91, 69, 196, 0.22);
+
   --cd-tentative-border: rgba(89, 103, 142, 0.30);
   --cd-tentative-bg: rgba(244, 247, 255, 0.72);
 

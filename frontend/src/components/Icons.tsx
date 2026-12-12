@@ -326,3 +326,63 @@ export function TopicIcon({ size = 15, ...rest }: IconProps) {
     </svg>
   );
 }
+
+export function WorkItemsIcon({ size = 16, ...rest }: IconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <rect x="4" y="4" width="16" height="16" rx="3" />
+      <path d="M8.5 10.5L10.8 12.8L15.5 8" />
+      <path d="M8.5 16H15.5" />
+    </svg>
+  );
+}
+
+export function LinkIcon({ size = 14, ...rest }: IconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <path d="M10 13.5A4.5 4.5 0 0 0 16.4 13.5L18.5 11.4A4.5 4.5 0 0 0 12.1 5L10.8 6.3" />
+      <path d="M14 10.5A4.5 4.5 0 0 0 7.6 10.5L5.5 12.6A4.5 4.5 0 0 0 11.9 19L13.2 17.7" />
+    </svg>
+  );
+}
+
+export function ExternalLinkIcon({ size = 13, ...rest }: IconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <path d="M14 4.5H19.5V10" />
+      <path d="M10.5 13.5L19.5 4.5" />
+      <path d="M18.5 14V18A1.5 1.5 0 0 1 17 19.5H6A1.5 1.5 0 0 1 4.5 18V7A1.5 1.5 0 0 1 6 5.5H10" />
+    </svg>
+  );
+}
+
+export function DispatchIcon({ size = 14, ...rest }: IconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <path d="M20 4L10 14" />
+      <path d="M20 4L13.5 20L10 14L4 10.5L20 4Z" />
+    </svg>
+  );
+}
+
+export function BlockedIcon({ size = 13, ...rest }: IconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M6.2 6.2L17.8 17.8" />
+    </svg>
+  );
+}
+
+export function BranchPrIcon({ size = 13, ...rest }: IconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <circle cx="6.5" cy="6" r="2" />
+      <circle cx="6.5" cy="18" r="2" />
+      <circle cx="17.5" cy="18" r="2" />
+      <path d="M6.5 8V16" />
+      <path d="M13 6H15.5A2 2 0 0 1 17.5 8V16" />
+      <path d="M14.5 4L12.5 6L14.5 8" />
+    </svg>
+  );
+}

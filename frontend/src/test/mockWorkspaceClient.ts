@@ -1,6 +1,12 @@
 import { enums } from "./workspaceContract.json";
 import { vi } from "vitest";
 import type {
+  Config as MulticaConfig,
+  Execution as MulticaExecution,
+  Snapshot as MulticaSnapshot,
+} from "../../bindings/github.com/iiishop/CoDesk/internal/multica/models";
+import type { Item as WorkItem } from "../../bindings/github.com/iiishop/CoDesk/internal/workitem/models";
+import type {
   AgentRun,
   Alias,
   Claim,
@@ -19,6 +25,15 @@ import type {
   Ref,
   SearchHit,
 } from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
+import {
+  isEmptyMulticaConfig,
+  isValidMulticaConfig,
+  utf8ByteLength,
+  UUID_LOWER_RE,
+  WORK_ITEM_LINKABLE_KINDS,
+  WORK_ITEM_PRIORITIES,
+  WORK_ITEM_STATUSES,
+} from "../services/workItemContract";
 import { emptyRef, type WorkspaceClient } from "../services/workspaceClient";
 
 export interface MockWorkspaceSeed {
@@ -33,6 +48,30 @@ export interface MockWorkspaceSeed {
   modelStatus?: ModelStatus;
   activeRun?: AgentRun;
   conflictProposalIds?: Set<string>;
+  workItems?: WorkItem[];
+  multicaConfig?: MulticaConfig;
+  multicaExecutions?: Record<string, MulticaExecution>;
+  multicaCheckError?: string;
+  multicaConfirmMode?: "linked" | "submission_unknown" | "error";
+  multicaConfirmError?: string;
+  multicaSyncError?: string;
+  multicaReconcileToLinked?: boolean;
+  multicaNextSnapshots?: Record<string, MulticaSnapshot>;
+}
+
+const VALID_WI_STATUSES = new Set<string>(WORK_ITEM_STATUSES);
+const VALID_WI_PRIORITIES = new Set<string>(WORK_ITEM_PRIORITIES);
+const VALID_WI_LINK_KINDS = new Set<string>(WORK_ITEM_LINKABLE_KINDS);
+
+function emptySnapshot(): MulticaSnapshot {
+  return {
+    status: "",
+    revision: 0,
+    comments: null,
+    attachments: null,
+    runs: null,
+    prs: null,
+  };
 }
 
 export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
@@ -83,7 +122,50 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
   if (seed.activeRun) loadRun(seed.activeRun);
   const decisions = new Map<string, ProposalDecision>();
   const conflictProposalIds = seed.conflictProposalIds ?? new Set<string>();
+  const workItems: WorkItem[] = (seed.workItems ?? []).map((w) => ({
+    ...w,
+    blockedBy: w.blockedBy ? [...w.blockedBy] : [],
+    blocks: w.blocks ? [...w.blocks] : [],
+  }));
+  let multicaConfig: MulticaConfig = seed.multicaConfig
+    ? { ...seed.multicaConfig }
+    : { path: "", workspace: "", project: "" };
+  const multicaExecutions: Record<string, MulticaExecution> = {};
+  for (const [k, v] of Object.entries(seed.multicaExecutions ?? {})) {
+    multicaExecutions[k] = {
+      ...v,
+      request: { ...v.request, ref: { ...v.request.ref } },
+      target: { ...v.target },
+      snapshot: { ...v.snapshot },
+    };
+  }
+  const mockControls = {
+    multicaCheckError: seed.multicaCheckError ?? "",
+    multicaConfirmMode: seed.multicaConfirmMode ?? "linked",
+    multicaConfirmError: seed.multicaConfirmError ?? "",
+    multicaSyncError: seed.multicaSyncError ?? "",
+    multicaReconcileToLinked: seed.multicaReconcileToLinked ?? false,
+    multicaNextSnapshots: { ...(seed.multicaNextSnapshots ?? {}) },
+  };
   let nextSeq = 100;
+
+  const projectWorkItem = (item: WorkItem): WorkItem => {
+    const curBlockedBy: Ref[] = (item.blockedBy ?? [])
+      .map((b) => workItems.find((w) => w.ref.id === b.id)?.ref)
+      .filter((r): r is Ref => Boolean(r))
+      .map((r) => ({ ...r }));
+    const curBlocks: Ref[] = workItems
+      .filter((w) => (w.blockedBy ?? []).some((b) => b.id === item.ref.id))
+      .map((w) => ({ ...w.ref }));
+    const exec = multicaExecutions[item.ref.id];
+    return {
+      ...item,
+      ref: { ...item.ref },
+      blockedBy: curBlockedBy,
+      blocks: curBlocks,
+      externalPhase: exec?.phase ?? item.externalPhase ?? "",
+    };
+  };
 
   const resolveId = (id: string): string => {
     let cur = id;
@@ -101,6 +183,7 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
     document: documents,
     commitment: commitments,
     claim: claims,
+    work_item: workItems,
   };
 
   function checkRef(ref: Ref, kind = ref.kind, create = false) {
@@ -649,6 +732,13 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
 
     linkObjects: vi.fn(async (link) => {
       if (
+        (link.source.kind === "work_item" &&
+          !VALID_WI_LINK_KINDS.has(link.target.kind)) ||
+        (link.target.kind === "work_item" &&
+          !VALID_WI_LINK_KINDS.has(link.source.kind))
+      )
+        throw new Error("invalid work_item link");
+      if (
         !enums.role.includes(link.role) ||
         (link.source.kind === link.target.kind &&
           link.source.id === link.target.id)
@@ -712,15 +802,52 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
           });
         }
       }
+      for (const wi of workItems) {
+        if (wi.status === "cancelled") continue;
+        if (
+          wi.title.toLowerCase().includes(q) ||
+          wi.goal.toLowerCase().includes(q) ||
+          wi.acceptance.toLowerCase().includes(q)
+        ) {
+          hits.push({
+            ref: wi.ref,
+            title: wi.title,
+            snippet: (wi.goal || wi.acceptance || wi.title).slice(0, 80),
+          });
+        }
+      }
       return hits;
     }),
     deleteObject: vi.fn(async (ref: Ref) => {
       checkRef(ref);
+      if (ref.kind === "entity" && workItems.some((w) => w.ownerId === ref.id))
+        throw new Error(
+          "revision_conflict: entity is still referenced as work item owner",
+        );
+      if (ref.kind === "work_item") {
+        if (multicaExecutions[ref.id]?.phase === "submission_unknown")
+          throw new Error(
+            "revision_conflict: cannot delete work item in submission_unknown phase",
+          );
+        for (const w of workItems) {
+          if (w.blockedBy)
+            w.blockedBy = w.blockedBy.filter((b) => b.id !== ref.id);
+        }
+        delete multicaExecutions[ref.id];
+      }
       const items = collections[ref.kind];
       items.splice(
         items.findIndex((item) => item.ref.id === ref.id),
         1,
       );
+      for (let i = links.length - 1; i >= 0; i -= 1) {
+        const { source, target } = links[i];
+        if (
+          (source.kind === ref.kind && source.id === ref.id) ||
+          (target.kind === ref.kind && target.id === ref.id)
+        )
+          links.splice(i, 1);
+      }
     }),
     rebuildSearch: vi.fn(async () => undefined),
 
@@ -737,6 +864,9 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
         label =
           exchanges.find((ex) => ex.ref.id === page.ref.id)?.title ??
           page.ref.id;
+      } else if (page.ref.kind === "work_item") {
+        label =
+          workItems.find((w) => w.ref.id === page.ref.id)?.title ?? page.ref.id;
       }
       lastContext = { ...page, generation, label };
       return lastContext;
@@ -782,7 +912,301 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
       return modelStatus;
     }),
     testModelConfig: vi.fn(async () => undefined),
+
+    listWorkItems: vi.fn(async () =>
+      [...workItems]
+        .sort(
+          (a, b) =>
+            b.updatedAt.localeCompare(a.updatedAt) ||
+            a.ref.id.localeCompare(b.ref.id),
+        )
+        .map(projectWorkItem),
+    ),
+    getWorkItem: vi.fn(async (id: string) => {
+      const found = workItems.find((w) => w.ref.id === id);
+      if (!found) throw new Error("not_found: work item not found");
+      return projectWorkItem(found);
+    }),
+    saveWorkItem: vi.fn(async (draft) => {
+      if (
+        !draft.title.trim() ||
+        utf8ByteLength(draft.title) > 512 ||
+        utf8ByteLength(draft.goal) > 65536 ||
+        utf8ByteLength(draft.acceptance) > 65536 ||
+        (draft.title + draft.goal + draft.acceptance).includes("\0")
+      ) {
+        throw new Error("invalid work item text");
+      }
+      if (!VALID_WI_STATUSES.has(draft.status)) {
+        throw new Error(`invalid work item status: ${draft.status}`);
+      }
+      if (!VALID_WI_PRIORITIES.has(draft.priority)) {
+        throw new Error(`invalid work item priority: ${draft.priority}`);
+      }
+      if (
+        draft.ownerId &&
+        !entities.some((e) => e.ref.id === draft.ownerId)
+      ) {
+        throw new Error("not_found: owner entity not found");
+      }
+
+      const isNew =
+        draft.ref.kind === "" &&
+        draft.ref.id === "" &&
+        draft.ref.revision === 0;
+      let existingIdx = -1;
+      let id = draft.ref.id;
+      let nextRev = 1;
+      let createdAt = new Date().toISOString();
+
+      if (isNew) {
+        id = `wi_${++nextSeq}`;
+      } else {
+        if (draft.ref.kind !== "work_item") {
+          throw new Error("revision_conflict: invalid work item ref kind");
+        }
+        existingIdx = workItems.findIndex((w) => w.ref.id === draft.ref.id);
+        if (
+          existingIdx < 0 ||
+          workItems[existingIdx].ref.revision !== draft.ref.revision
+        ) {
+          throw new Error("revision_conflict: work item version mismatch");
+        }
+        nextRev = draft.ref.revision + 1;
+        createdAt = workItems[existingIdx].createdAt;
+      }
+
+      const blockedByInput = draft.blockedBy ?? [];
+      const seenBlockers = new Set<string>();
+      for (const b of blockedByInput) {
+        if (seenBlockers.has(b.id)) {
+          throw new Error("revision_conflict: duplicate dependency");
+        }
+        seenBlockers.add(b.id);
+        if (b.id === id) {
+          throw new Error("revision_conflict: invalid dependency or cycle");
+        }
+        if (b.kind !== "work_item") {
+          throw new Error("revision_conflict: invalid dependency or cycle");
+        }
+        const target = workItems.find((w) => w.ref.id === b.id);
+        if (!target || target.ref.revision !== b.revision) {
+          throw new Error("revision_conflict: invalid dependency or cycle");
+        }
+        // Transitive cycle detection: check if `id` is reachable from `b.id`
+        const visited = new Set<string>();
+        const stack = [b.id];
+        while (stack.length > 0) {
+          const cur = stack.pop()!;
+          if (cur === id) {
+            throw new Error("revision_conflict: invalid dependency or cycle");
+          }
+          if (visited.has(cur)) continue;
+          visited.add(cur);
+          const node = workItems.find((w) => w.ref.id === cur);
+          for (const dep of node?.blockedBy ?? []) {
+            stack.push(dep.id);
+          }
+        }
+      }
+
+      const now = new Date().toISOString();
+      const saved: WorkItem = {
+        ref: { kind: "work_item", id, revision: nextRev },
+        title: draft.title,
+        goal: draft.goal,
+        acceptance: draft.acceptance,
+        status: draft.status,
+        priority: draft.priority,
+        ownerId: draft.ownerId,
+        blockedBy: blockedByInput.map((b: Ref) => ({ ...b })),
+        blocks: [],
+        createdAt,
+        updatedAt: now,
+        externalPhase: multicaExecutions[id]?.phase ?? "",
+      };
+      if (existingIdx >= 0) workItems[existingIdx] = saved;
+      else workItems.unshift(saved);
+      return projectWorkItem(saved);
+    }),
+
+    getMulticaConfig: vi.fn(async () => ({ ...multicaConfig })),
+    saveMulticaConfig: vi.fn(async (config) => {
+      if (!isEmptyMulticaConfig(config) && !isValidMulticaConfig(config)) {
+        throw new Error("invalid_multica_config");
+      }
+      multicaConfig = { ...config };
+    }),
+    checkMultica: vi.fn(async (config) => {
+      if (!isValidMulticaConfig(config)) {
+        throw new Error("invalid_multica_config");
+      }
+      if (mockControls.multicaCheckError) {
+        throw new Error(mockControls.multicaCheckError);
+      }
+    }),
+    prepareMultica: vi.fn(async (dispatch) => {
+      if (
+        !isValidMulticaConfig(multicaConfig) ||
+        dispatch.ref.kind !== "work_item" ||
+        !dispatch.title.trim() ||
+        utf8ByteLength(dispatch.title) > 512 ||
+        utf8ByteLength(dispatch.description) > 131072 ||
+        (dispatch.title + dispatch.description).includes("\0") ||
+        !UUID_LOWER_RE.test(dispatch.project) ||
+        (dispatch.assignee !== "" && !UUID_LOWER_RE.test(dispatch.assignee))
+      ) {
+        throw new Error("invalid_dispatch");
+      }
+      const wi = workItems.find((w) => w.ref.id === dispatch.ref.id);
+      if (
+        !wi ||
+        wi.ref.revision !== dispatch.ref.revision ||
+        wi.status === "cancelled"
+      ) {
+        throw new Error("revision_conflict: work item version or status mismatch");
+      }
+      const existing = multicaExecutions[wi.ref.id];
+      if (existing && existing.phase !== "pending") {
+        throw new Error(
+          "revision_conflict: external execution is already submitted or linked",
+        );
+      }
+      const opId = `op_mc_${++nextSeq}`;
+      const exec: MulticaExecution = {
+        operationId: opId,
+        request: { ...dispatch, ref: { ...dispatch.ref } },
+        target: { ...multicaConfig, project: dispatch.project },
+        phase: "pending",
+        issueId: "",
+        identifier: "",
+        snapshot: emptySnapshot(),
+        lastSync: "",
+        syncError: "",
+      };
+      multicaExecutions[wi.ref.id] = exec;
+      wi.externalPhase = "pending";
+      return { ...exec };
+    }),
+    confirmMultica: vi.fn(async (operationId: string, confirmed: boolean) => {
+      if (!confirmed) {
+        throw new Error("confirmation_required");
+      }
+      const entry = Object.entries(multicaExecutions).find(
+        ([, ex]) => ex.operationId === operationId,
+      );
+      if (!entry) {
+        throw new Error("not_found: operation not found");
+      }
+      const [itemId, exec] = entry;
+      if (exec.phase !== "pending") {
+        return { ...exec };
+      }
+      if (
+        multicaConfig.workspace !== exec.target.workspace ||
+        multicaConfig.path !== exec.target.path
+      ) {
+        throw new Error("revision_conflict: multica target config changed");
+      }
+      if (mockControls.multicaCheckError) {
+        throw new Error(mockControls.multicaCheckError);
+      }
+      const wi = workItems.find((w) => w.ref.id === itemId);
+      if (
+        !wi ||
+        wi.ref.revision !== exec.request.ref.revision ||
+        wi.status === "cancelled"
+      ) {
+        throw new Error("revision_conflict: work item changed before confirm");
+      }
+      if (
+        mockControls.multicaConfirmMode === "error" ||
+        mockControls.multicaConfirmMode === "submission_unknown"
+      ) {
+        exec.phase = "submission_unknown";
+        exec.syncError =
+          mockControls.multicaConfirmError || "multica_unavailable";
+        wi.externalPhase = "submission_unknown";
+        return { ...exec };
+      }
+      const issueNum = ++nextSeq;
+      exec.phase = "linked";
+      exec.issueId = `01900000-0000-7000-8000-${String(issueNum).padStart(12, "0")}`;
+      exec.identifier = `DEA-${issueNum}`;
+      exec.syncError = "";
+      exec.snapshot = {
+        status: "todo",
+        revision: 1,
+        comments: [],
+        attachments: [],
+        runs: [],
+        prs: [],
+      };
+      exec.lastSync = new Date().toISOString();
+      wi.externalPhase = "linked";
+      return { ...exec };
+    }),
+    getMultica: vi.fn(async (workItemId: string) => {
+      const exec = multicaExecutions[workItemId];
+      if (!exec) {
+        throw new Error("not_found: external execution not found");
+      }
+      return { ...exec };
+    }),
+    syncMultica: vi.fn(async (workItemId: string) => {
+      const exec = multicaExecutions[workItemId];
+      if (!exec) {
+        throw new Error("not_found: external execution not found");
+      }
+      if (exec.phase === "pending") {
+        throw new Error("confirmation_required");
+      }
+      if (multicaConfig.workspace !== exec.target.workspace) {
+        exec.syncError = "workspace_mismatch";
+        return { ...exec };
+      }
+      if (mockControls.multicaSyncError) {
+        exec.syncError = mockControls.multicaSyncError;
+        return { ...exec };
+      }
+      if (exec.phase === "submission_unknown") {
+        if (!mockControls.multicaReconcileToLinked) {
+          exec.syncError = "multica_unavailable";
+          return { ...exec };
+        }
+        const issueNum = ++nextSeq;
+        exec.phase = "linked";
+        exec.issueId = `01900000-0000-7000-8000-${String(issueNum).padStart(12, "0")}`;
+        exec.identifier = `DEA-${issueNum}`;
+        const wi = workItems.find((w) => w.ref.id === workItemId);
+        if (wi) wi.externalPhase = "linked";
+      }
+      const nextSnap = mockControls.multicaNextSnapshots[workItemId];
+      if (nextSnap) {
+        if (
+          !nextSnap.status ||
+          nextSnap.revision < exec.snapshot.revision
+        ) {
+          exec.syncError = "invalid_multica_response";
+          return { ...exec };
+        }
+        exec.snapshot = { ...nextSnap };
+      }
+      exec.lastSync = new Date().toISOString();
+      exec.syncError = "";
+      return { ...exec };
+    }),
   };
 
-  return { client, entities, documents, exchanges, commitments, claims };
+  return {
+    client,
+    entities,
+    documents,
+    exchanges,
+    commitments,
+    claims,
+    workItems,
+    multicaExecutions,
+    mockControls,
+  };
 }

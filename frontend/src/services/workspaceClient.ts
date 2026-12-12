@@ -1,3 +1,13 @@
+import * as CoDesk from "../../bindings/github.com/iiishop/CoDesk/internal/desktop/service";
+import type {
+  Config as MulticaConfig,
+  Dispatch as MulticaDispatch,
+  Execution as MulticaExecution,
+} from "../../bindings/github.com/iiishop/CoDesk/internal/multica/models";
+import type {
+  Draft as WorkItemDraft,
+  Item as WorkItem,
+} from "../../bindings/github.com/iiishop/CoDesk/internal/workitem/models";
 import * as AgentApi from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/agent";
 import * as ServiceApi from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/service";
 import type {
@@ -78,6 +88,21 @@ export interface WorkspaceClient {
   getModelConfig(): Promise<ModelStatus>;
   setModelConfig(input: ModelSettings): Promise<ModelStatus>;
   testModelConfig(input: ModelSettings): Promise<void>;
+
+  // M3: Work Items & Multica external execution
+  listWorkItems(): Promise<WorkItem[]>;
+  getWorkItem(id: string): Promise<WorkItem>;
+  saveWorkItem(draft: WorkItemDraft): Promise<WorkItem>;
+  getMulticaConfig(): Promise<MulticaConfig>;
+  saveMulticaConfig(config: MulticaConfig): Promise<void>;
+  checkMultica(config: MulticaConfig): Promise<void>;
+  prepareMultica(dispatch: MulticaDispatch): Promise<MulticaExecution>;
+  confirmMultica(
+    operationId: string,
+    confirmed: boolean,
+  ): Promise<MulticaExecution>;
+  getMultica(workItemId: string): Promise<MulticaExecution>;
+  syncMultica(workItemId: string): Promise<MulticaExecution>;
 }
 
 export function emptyRef(): Ref {
@@ -228,4 +253,16 @@ export const wailsWorkspaceClient: WorkspaceClient = {
   getModelConfig: () => AgentApi.GetModelConfig(),
   setModelConfig: (input) => AgentApi.SetModelConfig(input),
   testModelConfig: (input) => AgentApi.TestModelConfig(input),
+
+  listWorkItems: async () => (await CoDesk.ListWorkItems()) ?? [],
+  getWorkItem: (id) => CoDesk.GetWorkItem(id),
+  saveWorkItem: (draft) => CoDesk.SaveWorkItem(draft),
+  getMulticaConfig: () => CoDesk.GetMulticaConfig(),
+  saveMulticaConfig: (config) => CoDesk.SaveMulticaConfig(config),
+  checkMultica: (config) => CoDesk.CheckMultica(config),
+  prepareMultica: (dispatch) => CoDesk.PrepareMultica(dispatch),
+  confirmMultica: (operationId, confirmed) =>
+    CoDesk.ConfirmMultica(operationId, confirmed),
+  getMultica: (workItemId) => CoDesk.GetMultica(workItemId),
+  syncMultica: (workItemId) => CoDesk.SyncMultica(workItemId),
 };
