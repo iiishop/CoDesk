@@ -1,9 +1,10 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Status } from "../bindings/github.com/iiishop/CoDesk/internal/desktop/models";
-import type { DesktopClient } from "./services/desktopClient";
+import { isValidDownloadLanes, type DesktopClient } from "./services/desktopClient";
 import { createMockCanvasClient } from "./test/mockCanvasClient";
+import { createStrictMockDesktopClient } from "./test/mockDesktopClient";
 import { createMockWorkspaceClient } from "./test/mockWorkspaceClient";
 import { App } from "./App";
 
@@ -19,6 +20,7 @@ function createStatus(overrides: Partial<Status> = {}): Status {
     nodeInstall: { phase: "idle", receivedBytes: 0, totalBytes: 0, message: "" },
     piState: "offline",
     piError: "",
+    downloadLanes: 8,
     previewUpdates: false,
     update: {
       phase: "idle",
@@ -48,6 +50,12 @@ function createMockClient(initial: Status) {
     downloadUpdate: vi.fn(async () => undefined),
     cancelUpdate: vi.fn(async () => undefined),
     installUpdate: vi.fn(async () => undefined),
+    setDownloadLanes: vi.fn(async (lanes: number) => {
+      if (!isValidDownloadLanes(lanes)) {
+        throw new Error("invalid download lanes");
+      }
+      current = { ...current, downloadLanes: lanes };
+    }),
     setPreviewUpdates: vi.fn(async () => undefined),
   };
   return { client, setSnapshot };
@@ -543,5 +551,173 @@ describe("CoDesk v0.1 Workspace First shell", () => {
     expect(
       screen.getByText(/\/tmp\/CoDesk\.codesk-backup/),
     ).toBeInTheDocument();
+  });
+
+  it("renders download concurrency lanes segmented control and persists valid selections", async () => {
+    const user = userEvent.setup();
+    window.location.hash = "#/system";
+    const { client } = createStrictMockDesktopClient(createStatus());
+
+    render(<App client={client} activePollMs={60_000} idlePollMs={60_000} />);
+
+    const group = await screen.findByRole("group", { name: "下载并发线程" });
+    const btn1 = within(group).getByRole("button", { name: "1" });
+    const btn2 = within(group).getByRole("button", { name: "2" });
+    const btn4 = within(group).getByRole("button", { name: "4" });
+    const btn8 = within(group).getByRole("button", { name: "8（默认）" });
+    const btn16 = within(group).getByRole("button", { name: "16" });
+
+    expect(btn8).toHaveAttribute("aria-pressed", "true");
+    expect(btn16).toHaveAttribute("aria-pressed", "false");
+    expect(btn1).toHaveAttribute("aria-pressed", "false");
+
+    await user.click(btn16);
+    await waitFor(() => {
+      expect(client.setDownloadLanes).toHaveBeenCalledWith(16);
+      expect(btn16).toHaveAttribute("aria-pressed", "true");
+    });
+    expect(btn8).toHaveAttribute("aria-pressed", "false");
+
+    await user.click(btn2);
+    await waitFor(() => {
+      expect(client.setDownloadLanes).toHaveBeenCalledWith(2);
+      expect(btn2).toHaveAttribute("aria-pressed", "true");
+    });
+    expect(btn4).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("rejects invalid download lanes in strict mock matching Go service contract", async () => {
+    const { client, getSnapshot } = createStrictMockDesktopClient(
+      createStatus({ downloadLanes: 8 }),
+    );
+
+    for (const invalid of [0, 3, 32, -1, 1.5, Number.NaN]) {
+      await expect(client.setDownloadLanes(invalid)).rejects.toThrow(
+        "invalid download lanes",
+      );
+      expect(getSnapshot().downloadLanes).toBe(8);
+    }
+
+    for (const valid of [1, 2, 4, 8, 16]) {
+      await expect(client.setDownloadLanes(valid)).resolves.toBeUndefined();
+      expect(getSnapshot().downloadLanes).toBe(valid);
+    }
+  });
+
+  it("prevents stale poll snapshot from reverting a newly saved downloadLanes value", async () => {
+    const user = userEvent.setup();
+    window.location.hash = "#/system";
+    const { client, getSnapshot } = createStrictMockDesktopClient(
+      createStatus({ downloadLanes: 8 }),
+    );
+
+    render(<App client={client} activePollMs={60_000} idlePollMs={60_000} />);
+
+    const group = await screen.findByRole("group", { name: "下载并发线程" });
+    expect(
+      within(group).getByRole("button", { name: "8（默认）" }),
+    ).toHaveAttribute("aria-pressed", "true");
+
+    // Start a slow refresh snapshot carrying stale downloadLanes=8
+    let releaseStalePoll!: (value: Status) => void;
+    const stalePollPromise = new Promise<Status>((resolve) => {
+      releaseStalePoll = resolve;
+    });
+    vi.mocked(client.getStatus).mockImplementationOnce(() => stalePollPromise);
+
+    // Trigger manual refresh (starts slow getStatus)
+    await user.click(screen.getByRole("button", { name: "刷新状态" }));
+
+    // While slow poll is in flight, switch download lanes to 16
+    const btn16 = within(group).getByRole("button", { name: "16" });
+    await user.click(btn16);
+
+    await waitFor(() => {
+      expect(getSnapshot().downloadLanes).toBe(16);
+      expect(btn16).toHaveAttribute("aria-pressed", "true");
+    });
+
+    // Now resolve the stale poll with downloadLanes=8 -> must be discarded
+    await act(async () => {
+      releaseStalePoll(createStatus({ downloadLanes: 8 }));
+      await stalePollPromise;
+    });
+
+    expect(btn16).toHaveAttribute("aria-pressed", "true");
+    expect(
+      within(group).getByRole("button", { name: "8（默认）" }),
+    ).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("serializes rapid downloadLanes switches and ignores superseded failure", async () => {
+    const user = userEvent.setup();
+    window.location.hash = "#/system";
+    const { client, setSnapshot, getSnapshot } = createStrictMockDesktopClient(
+      createStatus({ downloadLanes: 8 }),
+    );
+
+    let rejectFirst!: (reason?: unknown) => void;
+    vi.mocked(client.setDownloadLanes)
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((_resolve, reject) => {
+            rejectFirst = reject;
+          }),
+      )
+      .mockImplementationOnce(async (lanes: number) => {
+        setSnapshot({ ...getSnapshot(), downloadLanes: lanes });
+      });
+
+    render(<App client={client} activePollMs={60_000} idlePollMs={60_000} />);
+
+    const group = await screen.findByRole("group", { name: "下载并发线程" });
+    const btn16 = within(group).getByRole("button", { name: "16" });
+    const btn4 = within(group).getByRole("button", { name: "4" });
+
+    // Rapidly click 16 then 4 while 16 is still pending
+    await user.click(btn16);
+    await user.click(btn4);
+
+    // Only the first write is dispatched until it finishes
+    expect(client.setDownloadLanes).toHaveBeenCalledTimes(1);
+    expect(client.setDownloadLanes).toHaveBeenNthCalledWith(1, 16);
+
+    // First write fails; queued second write (4) should run and win cleanly
+    await act(async () => {
+      rejectFirst(new Error("transient sqlite busy"));
+    });
+
+    await waitFor(() => {
+      expect(client.setDownloadLanes).toHaveBeenCalledTimes(2);
+      expect(client.setDownloadLanes).toHaveBeenNthCalledWith(2, 4);
+      expect(btn4).toHaveAttribute("aria-pressed", "true");
+    });
+
+    expect(screen.queryByText(/transient sqlite busy/)).not.toBeInTheDocument();
+  });
+
+  it("reverts selection and shows inline error when SetDownloadLanes fails", async () => {
+    const user = userEvent.setup();
+    window.location.hash = "#/system";
+    const { client } = createStrictMockDesktopClient(
+      createStatus({ downloadLanes: 8 }),
+    );
+    vi.mocked(client.setDownloadLanes).mockRejectedValueOnce(
+      new Error("update settings are unavailable"),
+    );
+
+    render(<App client={client} activePollMs={60_000} idlePollMs={60_000} />);
+
+    const group = await screen.findByRole("group", { name: "下载并发线程" });
+    const btn8 = within(group).getByRole("button", { name: "8（默认）" });
+    const btn16 = within(group).getByRole("button", { name: "16" });
+
+    await user.click(btn16);
+
+    expect(
+      await screen.findByText(/下载并发线程保存失败：update settings are unavailable/),
+    ).toBeInTheDocument();
+    expect(btn8).toHaveAttribute("aria-pressed", "true");
+    expect(btn16).toHaveAttribute("aria-pressed", "false");
   });
 });

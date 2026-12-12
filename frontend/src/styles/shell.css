@@ -557,6 +557,18 @@ button {
   min-width: 0;
 }
 
+.cd-update-lanes-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+}
+
+.cd-update-lanes-segmented {
+  align-self: auto;
+}
+
 .cd-summary-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
@@ -1626,6 +1638,7 @@ button {
   .cd-status-pill,
   .cd-summary-tile,
   .cd-btn,
+  .cd-segmented-btn,
   .cd-copy-btn,
   .cd-copy-icon,
   .cd-copy-tip,

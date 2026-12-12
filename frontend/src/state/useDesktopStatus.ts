@@ -27,6 +27,7 @@ export interface DesktopStatusController {
   downloadUpdate: () => Promise<string | null>;
   cancelUpdate: () => Promise<string | null>;
   installUpdate: () => Promise<string | null>;
+  setDownloadLanes: (lanes: number) => Promise<string | null>;
   setPreviewUpdates: (enabled: boolean) => Promise<string | null>;
 }
 
@@ -54,6 +55,12 @@ export function useDesktopStatus(
   const readySentRef = useRef(false);
   const timerRef = useRef<number | undefined>(undefined);
   const isBusyRef = useRef(false);
+  const readSeqRef = useRef(0);
+  const writeEpochRef = useRef(0);
+  const pendingWritesRef = useRef(0);
+  const actionSeqRef = useRef(0);
+  const lanesSeqRef = useRef(0);
+  const lanesWriteQueueRef = useRef<Promise<void>>(Promise.resolve());
 
   const viewModel = useMemo(
     () => (status ? deriveRuntimeViewModel(status) : null),
@@ -70,9 +77,20 @@ export function useDesktopStatus(
   }, [viewModel, status?.piState]);
 
   const fetchSnapshot = useCallback(async () => {
+    const myReadSeq = ++readSeqRef.current;
+    const startWriteEpoch = writeEpochRef.current;
+    const startedWhileWriting = pendingWritesRef.current > 0;
     try {
       const snapshot = await client.getStatus();
       if (!mountedRef.current) return;
+      if (
+        startedWhileWriting ||
+        myReadSeq !== readSeqRef.current ||
+        startWriteEpoch !== writeEpochRef.current ||
+        pendingWritesRef.current > 0
+      ) {
+        return;
+      }
       setStatus(snapshot);
       setLoadError("");
       setLoading(false);
@@ -88,6 +106,14 @@ export function useDesktopStatus(
       }
     } catch (err) {
       if (!mountedRef.current) return;
+      if (
+        startedWhileWriting ||
+        myReadSeq !== readSeqRef.current ||
+        startWriteEpoch !== writeEpochRef.current ||
+        pendingWritesRef.current > 0
+      ) {
+        return;
+      }
       setLoadError(toErrorMessage(err));
       setLoading(false);
     }
@@ -118,6 +144,9 @@ export function useDesktopStatus(
 
   const runAction = useCallback(
     async (name: string, call: () => Promise<void>): Promise<string | null> => {
+      const myActionSeq = ++actionSeqRef.current;
+      pendingWritesRef.current += 1;
+      writeEpochRef.current += 1;
       setActionError("");
       setPendingAction(name);
       let errorMessage: string | null = null;
@@ -125,12 +154,15 @@ export function useDesktopStatus(
         await call();
       } catch (err) {
         errorMessage = toErrorMessage(err);
-        if (mountedRef.current) {
+        if (mountedRef.current && myActionSeq === actionSeqRef.current) {
           setActionError(errorMessage);
         }
       } finally {
-        await fetchSnapshot();
-        if (mountedRef.current) {
+        pendingWritesRef.current = Math.max(0, pendingWritesRef.current - 1);
+        if (pendingWritesRef.current === 0) {
+          await fetchSnapshot();
+        }
+        if (mountedRef.current && myActionSeq === actionSeqRef.current) {
           setPendingAction((current) => (current === name ? null : current));
         }
       }
@@ -191,6 +223,48 @@ export function useDesktopStatus(
     [client, runAction],
   );
 
+  const setDownloadLanes = useCallback(
+    (lanes: number): Promise<string | null> => {
+      const myLaneSeq = ++lanesSeqRef.current;
+      const myActionSeq = ++actionSeqRef.current;
+      pendingWritesRef.current += 1;
+      writeEpochRef.current += 1;
+      setActionError("");
+      setPendingAction("setDownloadLanes");
+
+      const run = async (): Promise<string | null> => {
+        let errorMessage: string | null = null;
+        try {
+          await client.setDownloadLanes(lanes);
+        } catch (err) {
+          errorMessage = toErrorMessage(err);
+          if (mountedRef.current && myLaneSeq === lanesSeqRef.current) {
+            setActionError(errorMessage);
+          }
+        } finally {
+          pendingWritesRef.current = Math.max(0, pendingWritesRef.current - 1);
+          if (pendingWritesRef.current === 0) {
+            await fetchSnapshot();
+          }
+          if (mountedRef.current && myActionSeq === actionSeqRef.current) {
+            setPendingAction((current) =>
+              current === "setDownloadLanes" ? null : current,
+            );
+          }
+        }
+        return errorMessage;
+      };
+
+      const next = lanesWriteQueueRef.current.then(run, run);
+      lanesWriteQueueRef.current = next.then(
+        () => undefined,
+        () => undefined,
+      );
+      return next;
+    },
+    [client, fetchSnapshot],
+  );
+
   const setPreviewUpdates = useCallback(
     (enabled: boolean) =>
       runAction("setPreviewUpdates", () => client.setPreviewUpdates(enabled)),
@@ -215,6 +289,7 @@ export function useDesktopStatus(
     downloadUpdate,
     cancelUpdate,
     installUpdate,
+    setDownloadLanes,
     setPreviewUpdates,
   };
 }

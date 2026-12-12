@@ -225,7 +225,33 @@
   transition:
     color 180ms var(--cd-ease-out),
     background-color 180ms var(--cd-ease-out),
-    box-shadow 180ms var(--cd-ease-out);
+    box-shadow 180ms var(--cd-ease-out),
+    transform 140ms var(--cd-ease-out);
+}
+
+.cd-segmented-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.cd-segmented-btn:focus-visible {
+  outline: none;
+  box-shadow: var(--cd-focus-ring);
+}
+
+.cd-segmented-btn:disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .cd-segmented-btn:hover:not(:disabled):not([aria-selected="true"]):not([aria-pressed="true"]) {
+    color: var(--cd-text);
+  }
+}
+
+.cd-segmented-btn--lanes {
+  min-width: 38px;
+  font-variant-numeric: tabular-nums;
 }
 
 .cd-segmented-btn[aria-selected="true"],
