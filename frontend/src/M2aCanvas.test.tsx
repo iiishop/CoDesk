@@ -1594,4 +1594,236 @@ describe("CoDesk M2a UI flows: 4 internal captures, #26 highlighter, office shap
     });
     unmount();
   });
+
+  it("cancels in-flight doc insert, board delete, non-visible rename (with Enter+blur dedup), and SendToCanvasPopover getPayload on session change/close", async () => {
+    const user = userEvent.setup();
+    const doc = {
+      ref: { kind: "document", id: "doc_defer", revision: 1 },
+      title: "异步截入文档",
+      markdown: "测试挂起 getDocument 后切板必须零 Apply。",
+      recordedAt: "2026-12-12T00:00:00Z",
+    };
+    const ws = createMockWorkspaceClient({ documents: [doc] });
+    const cv = createMockCanvasClient({ documents: ws.documents });
+    for (const [id, title] of [
+      ["board_a", "画布 A"],
+      ["board_b", "画布 B"],
+      ["board_c", "画布 C"],
+    ] as const) {
+      await cv.client.apply({
+        opId: `op_seed_${id}`,
+        canvasId: id,
+        baseRevision: 0,
+        action: "create",
+        title,
+      });
+    }
+
+    const origGetDoc = vi.mocked(ws.client.getDocument).getMockImplementation()!;
+    const origGetBoard = vi.mocked(cv.client.get).getMockImplementation()!;
+    const onToast = vi.fn();
+
+    const { unmount } = render(
+      <CanvasView
+        canvasClient={cv.client}
+        workspaceClient={ws.client}
+        params={new URLSearchParams({ id: "board_a" })}
+        platformOs="darwin"
+        onNavigate={vi.fn()}
+        onToast={onToast}
+      />,
+    );
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "切换画布" })).toHaveTextContent(
+        "画布 A",
+      );
+    });
+
+    // (1) On A, click insert document -> hold getDocument -> click New Board -> release -> ZERO edit Apply on A or new board!
+    let releaseDoc!: () => void;
+    vi.mocked(ws.client.getDocument).mockImplementationOnce(async (...args) => {
+      await new Promise<void>((r) => {
+        releaseDoc = r;
+      });
+      return origGetDoc(...args);
+    });
+    await user.click(screen.getByRole("button", { name: "插入工作台内容" }));
+    await user.click(screen.getByRole("tab", { name: "文档" }));
+    const docBtn = await screen.findByRole("button", { name: "异步截入文档" });
+    await user.click(docBtn);
+
+    // Immediately create and open a new board while getDocument is pending
+    await user.click(screen.getByRole("button", { name: "新建画布" }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "切换画布" })).toHaveTextContent(
+        "未命名画布",
+      );
+    });
+    const applyCallsAfterNew = vi.mocked(cv.client.apply).mock.calls.length;
+    releaseDoc();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(vi.mocked(cv.client.apply).mock.calls.length).toBe(applyCallsAfterNew);
+    expect((await origGetBoard("board_a")).elements).toHaveLength(0);
+    const listAfterNew = await cv.client.list();
+    const createdBoard = listAfterNew.find(
+      (b) => b.id !== "board_a" && b.id !== "board_b" && b.id !== "board_c",
+    )!;
+    expect((await origGetBoard(createdBoard.id)).elements).toHaveLength(0);
+
+    // (2) On B, confirm delete B -> hold Get(B) -> switch to A -> release Get(B) -> 0 Apply(delete) & B preserved!
+    await user.click(screen.getByRole("button", { name: "切换画布" }));
+    await user.click(screen.getByText("画布 B"));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "切换画布" })).toHaveTextContent(
+        "画布 B",
+      );
+    });
+    let releaseDeleteGetB!: () => void;
+    let holdDeleteGetB = true;
+    vi.mocked(cv.client.get).mockImplementation(async (id: string) => {
+      if (id === "board_b" && holdDeleteGetB) {
+        holdDeleteGetB = false;
+        await new Promise<void>((r) => {
+          releaseDeleteGetB = r;
+        });
+      }
+      return origGetBoard(id);
+    });
+    const applyCountBeforeDelete = vi.mocked(cv.client.apply).mock.calls.length;
+    await user.click(screen.getByRole("button", { name: "切换画布" }));
+    await user.click(screen.getByRole("button", { name: "删除画布 画布 B" }));
+    await user.click(screen.getByRole("button", { name: "删除画布" }));
+    // Switch to A while delete's Get(B) is still pending
+    await user.click(screen.getByText("画布 A"));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "切换画布" })).toHaveTextContent(
+        "画布 A",
+      );
+    });
+    releaseDeleteGetB();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(vi.mocked(cv.client.apply).mock.calls.length).toBe(applyCountBeforeDelete);
+    expect((await cv.client.list()).some((b) => b.id === "board_b")).toBe(true);
+    vi.mocked(cv.client.get).mockImplementation(origGetBoard);
+
+    // (3a) On C, inline rename non-visible board A with Enter+blur while Get(A) hangs -> switch to B -> 0 Apply!
+    await user.click(screen.getByRole("button", { name: "切换画布" }));
+    await user.click(screen.getByText("画布 C"));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "切换画布" })).toHaveTextContent(
+        "画布 C",
+      );
+    });
+    let releaseRenameGetA!: () => void;
+    let getACallCount = 0;
+    vi.mocked(cv.client.get).mockImplementation(async (id: string) => {
+      if (id === "board_a") {
+        getACallCount += 1;
+        await new Promise<void>((r) => {
+          releaseRenameGetA = r;
+        });
+      }
+      return origGetBoard(id);
+    });
+    const applyCountBeforeRenameCancel = vi.mocked(cv.client.apply).mock.calls.length;
+    onToast.mockClear();
+    await user.click(screen.getByRole("button", { name: "切换画布" }));
+    await user.click(screen.getByRole("button", { name: "重命名画布 画布 A" }));
+    const renameInput1 = screen.getByLabelText("重命名画布");
+    fireEvent.change(renameInput1, { target: { value: "被取消的 A" } });
+    fireEvent.keyDown(renameInput1, { key: "Enter" });
+    fireEvent.blur(renameInput1);
+    // Enter + blur must only trigger 1 Get(A)
+    expect(getACallCount).toBe(1);
+    // Switch to B before Get(A) resolves
+    await user.click(screen.getByText("画布 B"));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "切换画布" })).toHaveTextContent(
+        "画布 B",
+      );
+    });
+    releaseRenameGetA();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(vi.mocked(cv.client.apply).mock.calls.length).toBe(
+      applyCountBeforeRenameCancel,
+    );
+    expect((await origGetBoard("board_a")).canvas.title).toBe("画布 A");
+    expect(onToast).not.toHaveBeenCalled();
+    vi.mocked(cv.client.get).mockImplementation(origGetBoard);
+
+    // (3b) Without switching, Enter + blur sends strictly 1 Apply(rename)!
+    const applyCountBeforeSingleRename = vi.mocked(cv.client.apply).mock.calls.length;
+    await user.click(screen.getByRole("button", { name: "切换画布" }));
+    await user.click(screen.getByRole("button", { name: "重命名画布 画布 A" }));
+    const renameInput2 = screen.getByLabelText("重命名画布");
+    fireEvent.change(renameInput2, { target: { value: "已重命名 A" } });
+    fireEvent.keyDown(renameInput2, { key: "Enter" });
+    fireEvent.blur(renameInput2);
+    await waitFor(async () => {
+      expect((await origGetBoard("board_a")).canvas.title).toBe("已重命名 A");
+    });
+    const renameApplies = vi
+      .mocked(cv.client.apply)
+      .mock.calls.slice(applyCountBeforeSingleRename)
+      .filter((c) => c[0].action === "rename");
+    expect(renameApplies).toHaveLength(1);
+    unmount();
+
+    // (4) SendToCanvasPopover: hold getPayload -> close popover or unmount -> release -> 0 Apply & no toast!
+    const popToast = vi.fn();
+    let releasePayloadClose!: (p: { kind: "document"; document: typeof doc }) => void;
+    const getPayloadClose = vi.fn(
+      () =>
+        new Promise<{ kind: "document"; document: typeof doc }>((r) => {
+          releasePayloadClose = r;
+        }),
+    );
+    const applyCountBeforePopClose = vi.mocked(cv.client.apply).mock.calls.length;
+    const pop1 = render(
+      <SendToCanvasPopover
+        canvasClient={cv.client}
+        getPayload={getPayloadClose}
+        onToast={popToast}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: "放入画布" }));
+    const boardBItem = await screen.findByRole("button", { name: /画布 B/ });
+    await user.click(boardBItem);
+    // Close popover with Escape while getPayload is still pending
+    fireEvent.keyDown(window, { key: "Escape" });
+    releasePayloadClose({ kind: "document", document: doc });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(vi.mocked(cv.client.apply).mock.calls.length).toBe(
+      applyCountBeforePopClose,
+    );
+    expect(popToast).not.toHaveBeenCalled();
+    pop1.unmount();
+
+    // Also verify unmount during pending getPayload -> 0 Apply & no toast
+    let releasePayloadUnmount!: (p: { kind: "document"; document: typeof doc }) => void;
+    const getPayloadUnmount = vi.fn(
+      () =>
+        new Promise<{ kind: "document"; document: typeof doc }>((r) => {
+          releasePayloadUnmount = r;
+        }),
+    );
+    const applyCountBeforePopUnmount = vi.mocked(cv.client.apply).mock.calls.length;
+    const pop2 = render(
+      <SendToCanvasPopover
+        canvasClient={cv.client}
+        getPayload={getPayloadUnmount}
+        onToast={popToast}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: "放入画布" }));
+    const boardCItem = await screen.findByRole("button", { name: /画布 C/ });
+    await user.click(boardCItem);
+    pop2.unmount();
+    releasePayloadUnmount({ kind: "document", document: doc });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(vi.mocked(cv.client.apply).mock.calls.length).toBe(
+      applyCountBeforePopUnmount,
+    );
+    expect(popToast).not.toHaveBeenCalled();
+  });
 });

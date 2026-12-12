@@ -47,10 +47,23 @@ export function SendToCanvasPopover({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const wrapRef = useRef<HTMLDivElement | null>(null);
+  const attemptTokenRef = useRef(0);
+
+  const invalidateInFlight = () => {
+    attemptTokenRef.current += 1;
+    setBusy(false);
+  };
 
   useEffect(() => {
+    invalidateInFlight();
     setMode(defaultMode);
   }, [defaultMode]);
+
+  useEffect(() => {
+    return () => {
+      attemptTokenRef.current += 1;
+    };
+  }, []);
 
   const reloadBoards = () => {
     setLoading(true);
@@ -99,6 +112,8 @@ export function SendToCanvasPopover({
     window.addEventListener("mousedown", onPointerDown);
     return () => {
       active = false;
+      attemptTokenRef.current += 1;
+      setBusy(false);
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("mousedown", onPointerDown);
     };
@@ -106,9 +121,12 @@ export function SendToCanvasPopover({
 
   const sendToBoard = async (targetBoard: Summary | null) => {
     if (busy) return;
+    const token = ++attemptTokenRef.current;
+    const isStale = () => token !== attemptTokenRef.current;
     setBusy(true);
     try {
       const payload = await getPayload();
+      if (isStale()) return;
       if (!payload) {
         onToast?.({
           title: "暂时无法放入画布",
@@ -126,6 +144,7 @@ export function SendToCanvasPopover({
 
       if (targetBoard) {
         const board = await canvasClient.get(targetBoard.id);
+        if (isStale()) return;
         canvasId = board.canvas.id;
         canvasTitle = board.canvas.title;
         baseRevision = board.canvas.revision;
@@ -134,6 +153,7 @@ export function SendToCanvasPopover({
         nextZ =
           (board.elements ?? []).reduce((max, el) => Math.max(max, el.z), 0) + 1;
       } else {
+        if (isStale()) return;
         canvasId = createCanvasKey("board");
         canvasTitle = `未命名画布 ${boards.length + 1}`;
         baseRevision = await canvasClient.apply({
@@ -143,6 +163,7 @@ export function SendToCanvasPopover({
           action: "create",
           title: canvasTitle,
         });
+        if (isStale()) return;
       }
 
       const frameEl = await createInternalFrameElement(
@@ -153,6 +174,7 @@ export function SendToCanvasPopover({
         nextZ,
         1,
       );
+      if (isStale()) return;
 
       const result = await applyAndSyncBoard(canvasClient, {
         opId: createCanvasKey("op"),
@@ -161,6 +183,7 @@ export function SendToCanvasPopover({
         action: "edit",
         put: [sanitizeElementForApply(frameEl)],
       });
+      if (isStale()) return;
 
       if (result.status === "conflict") {
         setBoards((prev) =>
@@ -191,13 +214,16 @@ export function SendToCanvasPopover({
           : undefined,
       });
     } catch (err) {
+      if (isStale()) return;
       onToast?.({
         title: "放入画布失败",
         detail: err instanceof Error ? err.message : String(err),
         tone: "error",
       });
     } finally {
-      setBusy(false);
+      if (!isStale()) {
+        setBusy(false);
+      }
     }
   };
 
@@ -238,7 +264,10 @@ export function SendToCanvasPopover({
               role="tab"
               aria-selected={mode === "projection"}
               className="cd-segmented-btn"
-              onClick={() => setMode("projection")}
+              onClick={() => {
+                invalidateInFlight();
+                setMode("projection");
+              }}
             >
               实时投影
             </button>
@@ -247,7 +276,10 @@ export function SendToCanvasPopover({
               role="tab"
               aria-selected={mode === "snapshot"}
               className="cd-segmented-btn"
-              onClick={() => setMode("snapshot")}
+              onClick={() => {
+                invalidateInFlight();
+                setMode("snapshot");
+              }}
             >
               定格快照
             </button>

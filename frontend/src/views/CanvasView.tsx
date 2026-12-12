@@ -337,6 +337,7 @@ export function CanvasView({
   // Popovers & Modals
   const [boardMenuOpen, setBoardMenuOpen] = useState(false);
   const [renamingBoardId, setRenamingBoardId] = useState<string | null>(null);
+  const renameCommitLockRef = useRef<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<Summary | null>(null);
   const [zoomMenuOpen, setZoomMenuOpen] = useState(false);
@@ -554,7 +555,7 @@ export function CanvasView({
       workspaceClient.listDocuments(),
       workspaceClient.listCommitments({
         personId: "",
-        direction: "all",
+        direction: "",
         openOnly: false,
         overdueAt: "",
       }),
@@ -688,8 +689,14 @@ export function CanvasView({
   const handleRenameBoard = async (summary: Summary, nextTitle: string) => {
     const ctrl = sessionRef.current;
     if (!ctrl) return;
-    const res = await ctrl.renameBoard(summary, nextTitle);
+    if (renameCommitLockRef.current === summary.id) return;
+    renameCommitLockRef.current = summary.id;
+    const originEpoch = ctrl.captureSessionEpoch();
     setRenamingBoardId(null);
+    const res = await ctrl.renameBoard(summary, nextTitle, originEpoch);
+    if (res.status === "cancelled" || !ctrl.isCurrentSessionEpoch(originEpoch)) {
+      return;
+    }
     if (res.status === "conflict") {
       onToast({
         title: "重命名冲突，已同步最新画布名称",
@@ -707,9 +714,13 @@ export function CanvasView({
   const handleConfirmDeleteBoard = async () => {
     const ctrl = sessionRef.current;
     if (!deleteTarget || !ctrl) return;
+    const originEpoch = ctrl.captureSessionEpoch();
     const target = deleteTarget;
     setDeleteTarget(null);
-    const res = await ctrl.deleteBoard(target);
+    const res = await ctrl.deleteBoard(target, originEpoch);
+    if (res.status === "cancelled") {
+      return;
+    }
     if (res.status === "deleted") {
       if (res.fallbackBoard) {
         setPreviewElements(null);
@@ -1067,13 +1078,13 @@ export function CanvasView({
     }
   };
 
-  // Insert internal workspace page directly from canvas toolbar (origin anchored BEFORE async capture/upload!)
+  // Insert internal workspace page directly from canvas toolbar (origin MUST be captured synchronously by caller BEFORE any await!)
   const handleInsertInternalPayload = async (
     payload: InternalCapturePayload,
+    origin: WriteOrigin | null,
   ) => {
     const ctrl = sessionRef.current;
-    const origin = ctrl?.captureOrigin() ?? null;
-    if (!ctrl || !origin) return;
+    if (!ctrl || !origin || !ctrl.isCurrentSession(origin)) return;
     try {
       const center = screenToWorld(camera, {
         x: stageSize.w / 2,
@@ -1118,7 +1129,7 @@ export function CanvasView({
         const entity = await workspaceClient.resolveEntity(src.id);
         const comms = await workspaceClient.listCommitments({
           personId: entity.ref.id,
-          direction: "all",
+          direction: "",
           openOnly: true,
           overdueAt: "",
         });
@@ -1133,7 +1144,7 @@ export function CanvasView({
       } else if (src.kind === "commitment") {
         const comms = await workspaceClient.listCommitments({
           personId: "",
-          direction: "all",
+          direction: "",
           openOnly: false,
           overdueAt: "",
         });
@@ -2596,8 +2607,10 @@ export function CanvasView({
                         onBlur={() => void handleRenameBoard(item, renameDraft)}
                         onKeyDown={(e) => {
                           if (e.key === "Enter") {
+                            e.preventDefault();
                             void handleRenameBoard(item, renameDraft);
                           } else if (e.key === "Escape") {
+                            renameCommitLockRef.current = item.id;
                             setRenamingBoardId(null);
                           }
                         }}
@@ -2633,6 +2646,7 @@ export function CanvasView({
                         aria-label={`重命名画布 ${item.title}`}
                         title="重命名"
                         onClick={() => {
+                          renameCommitLockRef.current = null;
                           setRenamingBoardId(item.id);
                           setRenameDraft(item.title);
                         }}
@@ -3244,12 +3258,16 @@ export function CanvasView({
                         key={ent.ref.id}
                         type="button"
                         className="cd-canvas-menu-item"
-                        onClick={() =>
-                          void handleInsertInternalPayload({
-                            kind: "entity",
-                            entity: ent,
-                          })
-                        }
+                        onClick={() => {
+                          const origin = sessionRef.current?.captureOrigin() ?? null;
+                          void handleInsertInternalPayload(
+                            {
+                              kind: "entity",
+                              entity: ent,
+                            },
+                            origin,
+                          );
+                        }}
                       >
                         <OrganizationIcon size={14} />
                         <span className="cd-canvas-board-name">{ent.name}</span>
@@ -3265,16 +3283,30 @@ export function CanvasView({
                         key={doc.ref.id}
                         type="button"
                         className="cd-canvas-menu-item"
-                        onClick={() =>
+                        onClick={() => {
+                          const origin = sessionRef.current?.captureOrigin() ?? null;
+                          if (!origin) return;
                           void workspaceClient
                             .getDocument(doc.ref.id, 0)
-                            .then((fullDoc) =>
-                              handleInsertInternalPayload({
-                                kind: "document",
-                                document: fullDoc,
-                              }),
-                            )
-                        }
+                            .then((fullDoc) => {
+                              if (!sessionRef.current?.isCurrentSession(origin)) return;
+                              return handleInsertInternalPayload(
+                                {
+                                  kind: "document",
+                                  document: fullDoc,
+                                },
+                                origin,
+                              );
+                            })
+                            .catch((err) => {
+                              if (!sessionRef.current?.isCurrentSession(origin)) return;
+                              onToast({
+                                title: "读取文档失败",
+                                detail: err instanceof Error ? err.message : String(err),
+                                tone: "error",
+                              });
+                            });
+                        }}
                       >
                         <DocumentIcon size={14} />
                         <span className="cd-canvas-board-name">{doc.title}</span>
@@ -3290,12 +3322,16 @@ export function CanvasView({
                         key={comm.ref.id}
                         type="button"
                         className="cd-canvas-menu-item"
-                        onClick={() =>
-                          void handleInsertInternalPayload({
-                            kind: "commitment",
-                            primary: comm,
-                          })
-                        }
+                        onClick={() => {
+                          const origin = sessionRef.current?.captureOrigin() ?? null;
+                          void handleInsertInternalPayload(
+                            {
+                              kind: "commitment",
+                              primary: comm,
+                            },
+                            origin,
+                          );
+                        }}
                       >
                         <span className="cd-canvas-board-name">{comm.body}</span>
                       </button>
@@ -3310,12 +3346,16 @@ export function CanvasView({
                         key={wi.ref.id}
                         type="button"
                         className="cd-canvas-menu-item"
-                        onClick={() =>
-                          void handleInsertInternalPayload({
-                            kind: "work_item",
-                            workItem: wi,
-                          })
-                        }
+                        onClick={() => {
+                          const origin = sessionRef.current?.captureOrigin() ?? null;
+                          void handleInsertInternalPayload(
+                            {
+                              kind: "work_item",
+                              workItem: wi,
+                            },
+                            origin,
+                          );
+                        }}
                       >
                         <WorkItemsIcon size={14} />
                         <span className="cd-canvas-board-name">{wi.title}</span>

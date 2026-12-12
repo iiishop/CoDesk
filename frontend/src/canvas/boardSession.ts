@@ -51,6 +51,7 @@ export type SwitchBoardOutcome =
 export type DeleteBoardOutcome =
   | { status: "deleted"; fallbackBoard: Board | null }
   | { status: "deleted_fallback_failed"; fallbackId: string; message: string }
+  | { status: "cancelled" }
   | { status: "failed"; message: string };
 
 type Listener = (snap: BoardSessionSnapshot) => void;
@@ -120,6 +121,20 @@ export class BoardSessionController {
       if (prev && prev.revision > s.revision) return prev;
       return s;
     });
+  }
+
+  /**
+   * Captures the current visible session epoch synchronously BEFORE any `await` or `setTimeout`.
+   * Used by board-level management operations (rename/delete) regardless of whether the target
+   * board is the currently visible board or another board in the list.
+   */
+  captureSessionEpoch(): number | null {
+    return this.visible ? this.visible.sessionEpoch : null;
+  }
+
+  isCurrentSessionEpoch(epoch: number | null): boolean {
+    if (epoch === null || !this.visible) return false;
+    return this.visible.sessionEpoch === epoch;
   }
 
   /**
@@ -318,19 +333,30 @@ export class BoardSessionController {
 
   /**
    * Renames a board in the list (and updates `visible` if it is currently visible).
+   * Always gated by `visibleSessionEpoch` captured at confirmation time regardless of whether
+   * `summary.id` is the currently visible board or a non-visible board in the list.
    */
   async renameBoard(
     summary: Summary,
     nextTitle: string,
+    originEpoch?: number | null,
   ): Promise<CommitOutcome> {
     const trimmed = nextTitle.trim();
     if (!trimmed || trimmed === summary.title) {
+      return { status: "cancelled" };
+    }
+    const sessionEpoch =
+      originEpoch !== undefined ? originEpoch : this.captureSessionEpoch();
+    if (!this.isCurrentSessionEpoch(sessionEpoch)) {
       return { status: "cancelled" };
     }
     const visibleAtStart =
       this.visible?.boardId === summary.id ? this.captureOrigin() : null;
     try {
       const latest = await this.client.get(summary.id);
+      if (!this.isCurrentSessionEpoch(sessionEpoch)) {
+        return { status: "cancelled" };
+      }
       if (visibleAtStart && !this.isCurrentSession(visibleAtStart)) {
         return { status: "cancelled" };
       }
@@ -350,6 +376,9 @@ export class BoardSessionController {
       }
       return { status: result.status, board: result.board };
     } catch (err) {
+      if (!this.isCurrentSessionEpoch(sessionEpoch)) {
+        return { status: "cancelled" };
+      }
       return {
         status: "error",
         message: err instanceof Error ? err.message : String(err),
@@ -358,13 +387,26 @@ export class BoardSessionController {
   }
 
   /**
-   * Deletes a board. If deleting the currently visible board:
+   * Deletes a board. Always gated by `visibleSessionEpoch` captured at confirmation time
+   * regardless of whether `target.id` is the currently visible board or another board.
+   * If deleting the currently visible board:
    * - Immediately clears `visible = null` (no ghost editable state on deleted board).
    * - If fallback `Get` fails, enters explicit `recoveryError` state with retry handle.
    */
-  async deleteBoard(target: Summary): Promise<DeleteBoardOutcome> {
+  async deleteBoard(
+    target: Summary,
+    originEpoch?: number | null,
+  ): Promise<DeleteBoardOutcome> {
+    const sessionEpoch =
+      originEpoch !== undefined ? originEpoch : this.captureSessionEpoch();
+    if (!this.isCurrentSessionEpoch(sessionEpoch)) {
+      return { status: "cancelled" };
+    }
     try {
       const latest = await this.client.get(target.id);
+      if (!this.isCurrentSessionEpoch(sessionEpoch)) {
+        return { status: "cancelled" };
+      }
       await this.client.apply({
         opId: createCanvasKey("op"),
         canvasId: target.id,
@@ -372,6 +414,9 @@ export class BoardSessionController {
         action: "delete",
       });
     } catch (err) {
+      if (!this.isCurrentSessionEpoch(sessionEpoch)) {
+        return { status: "cancelled" };
+      }
       return {
         status: "failed",
         message: err instanceof Error ? err.message : String(err),
