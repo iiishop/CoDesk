@@ -15,6 +15,7 @@ import (
 
 	"github.com/iiishop/CoDesk/internal/canvas"
 	"github.com/iiishop/CoDesk/internal/desktop"
+	"github.com/iiishop/CoDesk/internal/skills"
 	"github.com/iiishop/CoDesk/internal/update"
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
@@ -46,6 +47,9 @@ func run() error {
 		updateReady = os.Args[2]
 	case len(os.Args) == 2 && os.Args[1] == "--smoke-ui":
 		smoke = true
+	}
+	if err := skills.Verify(); err != nil {
+		return err
 	}
 	version := strings.TrimSpace(versionFile)
 	if err := checkWebView(); err != nil {

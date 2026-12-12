@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/iiishop/CoDesk/internal/pi"
+	"github.com/iiishop/CoDesk/internal/skills"
 )
 
 const extractInstructions = `Extract explicitly evidenced candidate commitments and relationships in the supplied source only.
@@ -102,7 +103,11 @@ func (a *Agent) prompt(tx *sql.Tx, source Ref, kind string) (pi.Prompt, []Ref, e
 		}
 		data["title"], data["body"], data["entities"], data["participants"] = title, body, entities, participants
 	case "meeting_brief":
-		instructions = briefInstructions
+		body, e := skills.Body("cross-doc-synthesis")
+		if e != nil {
+			return pi.Prompt{}, nil, e
+		}
+		instructions = briefInstructions + "\n" + body
 		if source.Kind != "entity" {
 			return pi.Prompt{}, nil, errors.New("meeting brief requires a person profile")
 		}
