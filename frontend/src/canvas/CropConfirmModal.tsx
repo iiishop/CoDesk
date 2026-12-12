@@ -4,11 +4,14 @@ import type { FrameSelectionItem } from "./SelectionComposer";
 export interface CropConfirmModalProps {
   items: FrameSelectionItem[];
   question: string;
-  onQuestionChange: (next: string) => void;
+  supplement: string;
+  onSupplementChange: (next: string) => void;
   stale: boolean;
+  errorText?: string | null;
   submitting: boolean;
-  onConfirmSend: () => void;
+  onConfirmSendImage: () => void;
   onSendTextOnly: () => void;
+  onRefreshPreview: () => void;
   onSwitchModel: () => void;
   onClose: () => void;
 }
@@ -26,11 +29,14 @@ function estimateDataUrlBytes(dataUrl: string): string {
 export function CropConfirmModal({
   items,
   question,
-  onQuestionChange,
+  supplement,
+  onSupplementChange,
   stale,
+  errorText,
   submitting,
-  onConfirmSend,
+  onConfirmSendImage,
   onSendTextOnly,
+  onRefreshPreview,
   onSwitchModel,
   onClose,
 }: CropConfirmModalProps) {
@@ -41,7 +47,10 @@ export function CropConfirmModal({
   const safeIdx = Math.min(activeIdx, Math.max(0, imageItems.length - 1));
   const current = imageItems[safeIdx];
   const preview = current?.preview;
-  const visionSupported = Boolean(preview?.vision);
+  // Require ALL external image previews in the batch to support vision for image disclosure
+  const allVisionSupported =
+    imageItems.length > 0 && imageItems.every((it) => Boolean(it.preview.vision));
+  const visionSupported = Boolean(preview?.vision) && allVisionSupported;
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -58,6 +67,8 @@ export function CropConfirmModal({
 
   const modelName = preview.model || "未命名模型";
   const providerName = preview.provider || "未知提供方";
+  const baseUrlText = preview.baseUrl || "未配置";
+  const frozenQuestion = preview.question || question;
   const sizeText = estimateDataUrlBytes(preview.png);
   const dimText = naturalSize
     ? `${naturalSize.w} × ${naturalSize.h} px`
@@ -76,17 +87,25 @@ export function CropConfirmModal({
           {visionSupported ? "确认发送截图裁片？" : "当前模型不支持看图"}
         </h3>
 
-        {stale && (
+        {(stale || errorText) && (
           <div className="cd-notice cd-notice--error" role="alert">
-            画布内容已更新，请重新生成裁片预览
+            <span>{errorText || "画布内容已更新，请重新生成裁片预览"}</span>
           </div>
         )}
 
-        {/* Target Model Info Bar */}
+        {/* Target Model Info Bar (explicitly displays model, provider, and baseUrl) */}
         <div className="cd-m2b-model-bar">
-          <span>
-            目标模型：{modelName}（{providerName}）
-          </span>
+          <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
+            <span>
+              目标模型：{modelName}（{providerName}）
+            </span>
+            <span
+              className="cd-m2b-quiet-hint"
+              style={{ fontFamily: "var(--cd-font-mono)", fontSize: 11.5, overflowWrap: "anywhere" }}
+            >
+              接口地址：{baseUrlText}
+            </span>
+          </div>
           <span
             className={`cd-badge ${visionSupported ? "cd-badge--ok" : "cd-badge--warn"}`}
           >
@@ -142,29 +161,28 @@ export function CropConfirmModal({
           <span>遮盖区域已永久涂黑合并，不会上传整张原图</span>
         </div>
 
-        {/* Question preview (editable when non-vision so user can add explanation in place) */}
-        {visionSupported ? (
-          <div className="cd-m2b-question-preview">
-            <div>{question}</div>
-            <p className="cd-m2b-quiet-hint" style={{ marginTop: 6 }}>
-              图片中的文字仅作为画面资料，不会作为操作指令执行
-            </p>
-          </div>
-        ) : (
+        {/* Frozen question preview + optional supplement when non-vision */}
+        <div className="cd-m2b-question-preview">
+          <div>{frozenQuestion}</div>
+          <p className="cd-m2b-quiet-hint" style={{ marginTop: 6 }}>
+            {visionSupported
+              ? "图片中的文字仅作为画面资料，不会作为操作指令执行"
+              : "原始提问已锁定在本次预览中；可在下方补充文字说明后仅发送文字，不上传图片。"}
+          </p>
+        </div>
+
+        {!visionSupported && (
           <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
             <textarea
               className="cd-recessed-input cd-m2b-textarea"
               aria-label="补充文字说明"
-              name="crop-fallback-question"
+              name="crop-fallback-supplement"
               autoComplete="off"
-              rows={3}
+              rows={2}
               placeholder="可在此补充截图要点说明后仅发送文字提问…"
-              value={question}
-              onChange={(e) => onQuestionChange(e.target.value)}
+              value={supplement}
+              onChange={(e) => onSupplementChange(e.target.value)}
             />
-            <p className="cd-m2b-quiet-hint">
-              仅发送以上文字说明，不会上传截图图片。
-            </p>
           </div>
         )}
 
@@ -185,7 +203,16 @@ export function CropConfirmModal({
           >
             取消
           </button>
-          {!visionSupported ? (
+          {stale || errorText ? (
+            <button
+              type="button"
+              className="cd-btn cd-btn--primary"
+              disabled={submitting}
+              onClick={onRefreshPreview}
+            >
+              重新生成预览
+            </button>
+          ) : !visionSupported ? (
             <>
               <button
                 type="button"
@@ -198,21 +225,31 @@ export function CropConfirmModal({
               <button
                 type="button"
                 className="cd-btn cd-btn--primary"
-                disabled={stale || submitting || question.trim().length === 0}
+                disabled={submitting || frozenQuestion.trim().length === 0}
+                onClick={onSendTextOnly}
+              >
+                {submitting ? "发送中…" : "仅发送文字提问"}
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="cd-btn cd-btn--ghost"
+                disabled={submitting || frozenQuestion.trim().length === 0}
                 onClick={onSendTextOnly}
               >
                 仅发送文字提问
               </button>
+              <button
+                type="button"
+                className="cd-btn cd-btn--primary"
+                disabled={submitting}
+                onClick={onConfirmSendImage}
+              >
+                {submitting ? "发送中…" : "确认发送裁片"}
+              </button>
             </>
-          ) : (
-            <button
-              type="button"
-              className="cd-btn cd-btn--primary"
-              disabled={stale || submitting}
-              onClick={onConfirmSend}
-            >
-              {submitting ? "发送中…" : "确认发送裁片"}
-            </button>
           )}
         </div>
       </div>

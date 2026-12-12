@@ -1,7 +1,9 @@
 import { Events } from "@wailsio/runtime";
 import type {
+  Acceptance,
   Action,
   Answer,
+  AskRequest,
   Asset,
   Board,
   Command,
@@ -38,9 +40,11 @@ import {
 } from "../../bindings/github.com/iiishop/CoDesk/internal/canvas/service";
 
 export type {
+  Acceptance,
   Action,
   Anchor,
   Answer,
+  AskRequest,
   Asset,
   Board,
   Box,
@@ -57,6 +61,7 @@ export type {
   Point,
   Port,
   Preview,
+  Retention,
   Row,
   Selection,
   Snapshot,
@@ -91,8 +96,8 @@ export interface CanvasClient {
   // M2b: session, selection, annotation, widget, live subscription & action
   activate(board: string): Promise<string>;
   prepare(q: Selection): Promise<Preview>;
-  ask(ticket: string, keys: string[] | null, confirmed: boolean): Promise<Answer>;
-  accept(ticket: string): Promise<number>;
+  ask(request: AskRequest): Promise<Answer>;
+  accept(acceptance: Acceptance): Promise<number>;
   discard(ticket: string): Promise<void>;
   design(): Promise<string>;
   validateWidget(tree: string): Promise<void>;
@@ -147,6 +152,8 @@ function extractWidgetEventPayload(data: unknown): Snapshot | null {
     return null;
   }
   return normalizeSnapshot({
+    canvasId: typeof s.canvasId === "string" ? s.canvasId : "",
+    elementId: typeof s.elementId === "string" ? s.elementId : "",
     subscriptionId: s.subscriptionId,
     epoch: s.epoch,
     seq: typeof s.seq === "number" ? s.seq : 0,
@@ -155,6 +162,18 @@ function extractWidgetEventPayload(data: unknown): Snapshot | null {
     ...(s.order !== undefined ? { order: Array.isArray(s.order) ? s.order : [] } : {}),
     revoked: Boolean(s.revoked),
   });
+}
+
+/**
+ * Formats an error for structured diagnostics while stripping any sensitive
+ * payloads (Data URLs, base64 image strings, or ephemeral tickets).
+ */
+export function sanitizeDiagnosticError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  return raw
+    .replace(/data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]+/g, "[redacted-image]")
+    .replace(/\b(?:tkt|act|accept)_[a-zA-Z0-9_-]+\b/g, "[redacted-ticket]")
+    .slice(0, 240);
 }
 
 export const wailsCanvasClient: CanvasClient = {
@@ -188,15 +207,11 @@ export const wailsCanvasClient: CanvasClient = {
   async prepare(q: Selection): Promise<Preview> {
     return normalizePreview(await Prepare(q));
   },
-  async ask(
-    ticket: string,
-    keys: string[] | null,
-    confirmed: boolean,
-  ): Promise<Answer> {
-    return normalizeAnswer(await Ask(ticket, keys, confirmed));
+  async ask(request: AskRequest): Promise<Answer> {
+    return normalizeAnswer(await Ask(request));
   },
-  async accept(ticket: string): Promise<number> {
-    return await Accept(ticket);
+  async accept(acceptance: Acceptance): Promise<number> {
+    return await Accept(acceptance);
   },
   async discard(ticket: string): Promise<void> {
     await Discard(ticket);

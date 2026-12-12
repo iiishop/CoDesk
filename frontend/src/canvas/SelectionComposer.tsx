@@ -236,47 +236,103 @@ export function SelectionComposer({
 
       {isCrossFrame && (
         <div className="cd-m2b-candidate-list" role="list" aria-label="跨帧命中清单">
-          {items.map((it, idx) => (
-            <div key={it.frameId} className="cd-m2b-cross-row" role="listitem">
-              <span className="cd-m2b-seq-pill">{idx + 1}</span>
-              {it.frameKind === "image" ? (
-                <>
-                  {it.preview.png && (
-                    <img
-                      src={it.preview.png}
-                      alt={`${it.frameLabel} 裁片预览`}
-                      width={48}
-                      height={36}
-                      className="cd-m2b-crop-thumb cd-m2b-crop-thumb--sm"
-                    />
-                  )}
-                  <span className="cd-m2b-candidate-text" title={it.frameLabel}>
-                    {it.frameLabel}
-                  </span>
-                  <span className="cd-badge cd-badge--warn">待确认外发</span>
-                </>
-              ) : (
-                <>
-                  <span className="cd-m2b-candidate-text" title={it.preview.candidates?.[0]?.excerpt || it.frameLabel}>
-                    {it.preview.candidates?.[0]?.excerpt || it.frameLabel}
-                  </span>
-                  <span className="cd-badge cd-badge--neutral">
-                    {it.preview.candidates?.length ?? 0} 项
-                  </span>
-                </>
-              )}
-              <button
-                type="button"
-                className="cd-m2b-icon-close"
-                style={{ width: 22, height: 22 }}
-                aria-label="移出本次提问范围"
-                title="移出本次提问范围"
-                onClick={() => onRemoveFrame(it.frameId)}
+          {items.map((it, idx) => {
+            const cands = it.preview.candidates ?? [];
+            const isAmbiguousFrame = it.frameKind === "frame" && cands.length > 1;
+            const frameMissingPick = isAmbiguousFrame && it.selectedKeys.length === 0;
+            return (
+              <div
+                key={it.frameId}
+                role="listitem"
+                style={{ display: "flex", flexDirection: "column", gap: 4 }}
               >
-                <CloseIcon size={11} />
-              </button>
-            </div>
-          ))}
+                <div className="cd-m2b-cross-row">
+                  <span className="cd-m2b-seq-pill">{idx + 1}</span>
+                  {it.frameKind === "image" ? (
+                    <>
+                      {it.preview.png && (
+                        <img
+                          src={it.preview.png}
+                          alt={`${it.frameLabel} 裁片预览`}
+                          width={48}
+                          height={36}
+                          className="cd-m2b-crop-thumb cd-m2b-crop-thumb--sm"
+                        />
+                      )}
+                      <span className="cd-m2b-candidate-text" title={it.frameLabel}>
+                        {it.frameLabel}
+                      </span>
+                      <span className="cd-badge cd-badge--warn">待确认外发</span>
+                    </>
+                  ) : (
+                    <>
+                      <span
+                        className="cd-m2b-candidate-text"
+                        title={cands[0]?.excerpt || it.frameLabel}
+                      >
+                        {it.frameLabel}
+                      </span>
+                      <span className="cd-badge cd-badge--neutral">
+                        {isAmbiguousFrame
+                          ? `已选 ${it.selectedKeys.length}/${cands.length}`
+                          : `${cands.length} 项`}
+                      </span>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    className="cd-m2b-icon-close"
+                    style={{ width: 22, height: 22 }}
+                    aria-label="移出本次提问范围"
+                    title="移出本次提问范围"
+                    onClick={() => onRemoveFrame(it.frameId)}
+                  >
+                    <CloseIcon size={11} />
+                  </button>
+                </div>
+
+                {isAmbiguousFrame && (
+                  <div
+                    role="group"
+                    aria-label={`${it.frameLabel} 多义候选`}
+                    style={{ display: "flex", flexDirection: "column", gap: 4, paddingLeft: 26 }}
+                  >
+                    {cands.map((cand) => {
+                      const checked = it.selectedKeys.includes(cand.elementKey);
+                      return (
+                        <label
+                          key={cand.elementKey}
+                          className={`cd-m2b-candidate-row ${checked ? "cd-m2b-candidate-row--selected" : ""}`}
+                        >
+                          <input
+                            type="checkbox"
+                            className="cd-m2b-candidate-check"
+                            checked={checked}
+                            onChange={() => onToggleCandidate(it.frameId, cand.elementKey)}
+                          />
+                          <span className="cd-m2b-candidate-text" title={cand.excerpt}>
+                            {cand.excerpt}
+                          </span>
+                          <span className="cd-badge cd-badge--neutral">
+                            {roleLabel(cand.role, cand.entityRef.kind)}
+                          </span>
+                        </label>
+                      );
+                    })}
+                    {frameMissingPick && (
+                      <p
+                        className="cd-m2b-quiet-hint"
+                        role="alert"
+                        style={{ color: "var(--cd-error-text)" }}
+                      >
+                        请至少勾选 1 项内容
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </div>
       )}
 
@@ -328,7 +384,7 @@ export function SelectionComposer({
       {isNeedsRuntime && (
         <div className="cd-notice cd-notice--warn cd-m2b-degrade-notice" role="status">
           <span>
-            助手运行环境尚未就绪，当前可预览圈选内容；安装后即可向助手提问。
+            Agent 运行环境尚未就绪，当前可预览圈选内容；安装后即可向 Agent 提问。
           </span>
           <button
             type="button"

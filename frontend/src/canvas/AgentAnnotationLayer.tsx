@@ -3,8 +3,12 @@ import type { CanvasElement } from "../services/canvasClient";
 import { worldToScreen, type Camera } from "./geometry";
 
 export interface TemporaryAnnotationBatch {
-  tickets: string[];
+  opId: string;
+  canvasId: string;
+  hostEpoch: string;
   baseRevision: number;
+  allTickets: string[];
+  ticketByElementId: Record<string, string>;
   elements: CanvasElement[];
   expired: boolean;
 }
@@ -38,7 +42,7 @@ export function AgentAnnotationLayer({
   return (
     <div
       className={`cd-canvas-agent-layer ${expired ? "cd-canvas-agent-layer--expired" : ""}`}
-      aria-label="临时助手反画层"
+      aria-label="临时 Agent 反画层"
       data-agent-layer="true"
     >
       {/* SVG Temporary Boxes & Arrows */}
