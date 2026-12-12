@@ -55,11 +55,16 @@ func (s *Service) entity(tx *sql.Tx, id string) (Entity, error) {
 		" FROM entity WHERE id=(SELECT canonical FROM canonical WHERE original=?)", id))
 }
 
+// Existing merges keep aliases on the original IDs. Read and replace the
+// same logical profile, including every earlier step in a redirect chain.
+const aliasOwnersCTE = `WITH RECURSIVE originals(id) AS (
+ SELECT ? UNION ALL SELECT e.id FROM entity e JOIN originals o ON e.redirect_to=o.id WHERE e.deleted=0
+)`
+
 func (s *Service) aliases(tx *sql.Tx, id string) ([]Alias, error) {
-	rows, err := tx.QueryContext(s.ctx, `WITH RECURSIVE originals(id) AS (
-        SELECT ? UNION ALL SELECT e.id FROM entity e JOIN originals o ON e.redirect_to=o.id WHERE e.deleted=0
-        ) SELECT DISTINCT alias,scope,source,valid_from,valid_to
-        FROM entity_alias JOIN originals ON originals.id=entity_id ORDER BY alias,scope,source,valid_from,valid_to`, id)
+	rows, err := tx.QueryContext(s.ctx, aliasOwnersCTE+`
+ SELECT DISTINCT alias,scope,source,valid_from,valid_to
+ FROM entity_alias JOIN originals ON originals.id=entity_id ORDER BY alias,scope,source,valid_from,valid_to`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -164,7 +169,8 @@ func (s *Service) saveEntity(tx *sql.Tx, draft EntityDraft) (Entity, error) {
 		return Entity{}, err
 	}
 	if draft.Aliases != nil {
-		if _, err = tx.ExecContext(s.ctx, "DELETE FROM entity_alias WHERE entity_id=? AND scope<>'former_name'", ref.ID); err != nil {
+		if _, err = tx.ExecContext(s.ctx, aliasOwnersCTE+`
+        DELETE FROM entity_alias WHERE entity_id IN originals AND scope<>'former_name'`, ref.ID); err != nil {
 			return Entity{}, err
 		}
 	}
