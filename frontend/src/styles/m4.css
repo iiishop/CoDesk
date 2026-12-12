@@ -49,14 +49,17 @@
 
 .cd-sidebar--collapsed .cd-nav-badge {
   position: absolute;
-  top: 4px;
-  right: 4px;
+  top: 2px;
+  right: 2px;
   margin-left: 0;
   min-width: 16px;
   height: 16px;
   padding: 0 4px;
   font-size: 10px;
   line-height: 16px;
+  box-shadow:
+    0 0 0 2px rgba(255, 255, 255, 0.94),
+    0 2px 6px rgba(58, 99, 230, 0.24);
 }
 
 /* --- M4 Page Layout --- */

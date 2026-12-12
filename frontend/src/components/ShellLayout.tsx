@@ -237,6 +237,8 @@ export function ShellLayout({
     onNavigate(target, sectionId);
   };
 
+  const shortcutHint = status.os === "darwin" ? "⌘B" : "Ctrl+B";
+
   return (
     <div className="cd-shell">
       <a href="#main-content" className="cd-skip-link">
@@ -267,13 +269,17 @@ export function ShellLayout({
             className="cd-icon-btn cd-sidebar-toggle"
             aria-expanded={!sidebarCollapsed}
             aria-controls="cd-sidebar-nav"
-            aria-label={sidebarCollapsed ? "展开导航栏 (⌘B)" : "收起导航栏 (⌘B)"}
-            title={sidebarCollapsed ? undefined : "收起导航栏 (⌘B)"}
+            aria-label={
+              sidebarCollapsed
+                ? `展开导航栏 (${shortcutHint})`
+                : `收起导航栏 (${shortcutHint})`
+            }
+            title={sidebarCollapsed ? undefined : `收起导航栏 (${shortcutHint})`}
             onClick={toggleSidebar}
           >
             <SidebarToggleIcon size={15} />
             <span className="cd-nav-tooltip" aria-hidden="true">
-              展开导航栏 · ⌘B
+              展开导航栏 · {shortcutHint}
             </span>
           </button>
         </div>

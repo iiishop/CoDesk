@@ -12,7 +12,7 @@ import {
   stepSpring,
 } from "./state/sidebarSpring";
 
-function createTestStatus(): Status {
+function createTestStatus(overrides: Partial<Status> = {}): Status {
   return {
     version: "0.1.2",
     os: "darwin",
@@ -34,6 +34,7 @@ function createTestStatus(): Status {
       message: "",
     },
     lastInstall: "",
+    ...overrides,
   };
 }
 
@@ -64,8 +65,8 @@ function mockMatchMedia(queries: Record<string, boolean>) {
   });
 }
 
-function renderShell(children?: React.ReactNode) {
-  const status = createTestStatus();
+function renderShell(children?: React.ReactNode, statusOverrides: Partial<Status> = {}) {
+  const status = createTestStatus(statusOverrides);
   const viewModel = deriveRuntimeViewModel(status);
   const onNavigate = vi.fn();
   return render(
@@ -288,5 +289,14 @@ describe("Sidebar icon rail (DEA-731 / KitesMotion #27)", () => {
     await user.click(screen.getByRole("button", { name: "展开导航栏 (⌘B)" }));
     expect(sidebar.style.width).toBe(`${SIDEBAR_EXPANDED_WIDTH}px`);
     expect(rafSpy).not.toHaveBeenCalled();
+  });
+
+  it("adapts toggle shortcut hint to Ctrl+B on non-macOS platforms", () => {
+    renderShell(undefined, { os: "windows", architecture: "amd64" });
+    const toggleBtn = screen.getByRole("button", { name: "收起导航栏 (Ctrl+B)" });
+    expect(toggleBtn).toHaveAttribute("title", "收起导航栏 (Ctrl+B)");
+    expect(toggleBtn.querySelector(".cd-nav-tooltip")?.textContent).toBe(
+      "展开导航栏 · Ctrl+B",
+    );
   });
 });
