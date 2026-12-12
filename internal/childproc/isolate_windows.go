@@ -104,7 +104,13 @@ func copyWorker(exe, dir string, sid *windows.SID) (string, error) {
 	return path, windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, acl, nil)
 }
 
-func launch(ctx context.Context, exe string, args []string, child []*os.File, started func() error) (err error) {
+func launch(ctx context.Context, exe string, args []string, child []*os.File, started func() error) error {
+	return launchContainer(ctx, exe, args, child, windows.DETACHED_PROCESS, nil, func(windows.ProcessInformation) error { return started() })
+}
+
+// Both the production launcher and test controls use identical token, Job,
+// handle and child-process restrictions. Only tests install a Job observer.
+func launchContainer(ctx context.Context, exe string, args []string, child []*os.File, mode uint32, observe func(windows.Handle) error, started func(windows.ProcessInformation) error) (err error) {
 	for _, proc := range []*windows.LazyProc{createProfile, deleteProfile, inJob} {
 		if e := proc.Find(); e != nil {
 			return e
@@ -228,7 +234,7 @@ func launch(ctx context.Context, exe string, args []string, child []*os.File, st
 	}
 	env = append(env, 0)
 	var pi windows.ProcessInformation
-	flags := uint32(windows.EXTENDED_STARTUPINFO_PRESENT | windows.CREATE_NO_WINDOW | windows.CREATE_UNICODE_ENVIRONMENT | windows.CREATE_SUSPENDED)
+	flags := uint32(windows.EXTENDED_STARTUPINFO_PRESENT | mode | windows.CREATE_UNICODE_ENVIRONMENT | windows.CREATE_SUSPENDED)
 	if e = ctx.Err(); e != nil {
 		return e
 	}
@@ -239,6 +245,8 @@ func launch(ctx context.Context, exe string, args []string, child []*os.File, st
 		return fmt.Errorf("CreateProcess AppContainer: %w", e)
 	}
 	defer func() { err = errors.Join(err, windows.CloseHandle(pi.Thread), windows.CloseHandle(pi.Process)) }()
+	var session uint32
+	sessionErr := windows.ProcessIdToSessionId(pi.ProcessId, &session)
 	if e = checkToken(pi.Process, job, sid); e == nil {
 		_, e = windows.ResumeThread(pi.Thread)
 	}
@@ -257,7 +265,7 @@ func launch(ctx context.Context, exe string, args []string, child []*os.File, st
 			killed <- nil
 		}
 	}()
-	err = started()
+	err = started(pi)
 	state, e := windows.WaitForSingleObject(pi.Process, windows.INFINITE)
 	close(done)
 	err = errors.Join(err, e, <-killed)
@@ -269,9 +277,9 @@ func launch(ctx context.Context, exe string, args []string, child []*os.File, st
 		return errors.Join(err, e)
 	}
 	if code != 0 {
-		var session uint32
-		sessionErr := windows.ProcessIdToSessionId(windows.GetCurrentProcessId(), &session)
-		return errors.Join(err, fmt.Errorf("worker status %#x (session %d, verified container and job)", code, session), sessionErr)
+		var stats windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+		statsErr := windows.QueryInformationJobObject(job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&stats)), uint32(unsafe.Sizeof(stats)), nil)
+		return errors.Join(err, fmt.Errorf("worker status %#x (child session %d, verified container and job, PeakProcessMemoryUsed=%d)", code, session, stats.PeakProcessMemoryUsed), sessionErr, statsErr)
 	}
 	return err
 }

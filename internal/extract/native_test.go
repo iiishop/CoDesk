@@ -78,17 +78,51 @@ func TestProbeWorker(t *testing.T) {
 }
 func TestNativeIsolation(t *testing.T) {
 	dir := t.TempDir()
-	exe := filepath.Join(dir, "worker.exe")
-	build := exec.Command("go", "test", "-c", "-o", exe, ".")
-	build.Env = append(os.Environ(), "CGO_ENABLED=0")
-	if out, e := build.CombinedOutput(); e != nil {
-		t.Fatal(e, string(out))
+	workers := []string{filepath.Join(dir, "cui.exe")}
+	if runtime.GOOS == "windows" {
+		workers = append(workers, filepath.Join(dir, "gui.exe"), filepath.Join(dir, "production.exe"))
 	}
-	t.Log(runtime.GOOS, runtime.GOARCH, runtime.Version(), "CGO_ENABLED=0")
-	text, state, e := run(t.Context(), exe, ".txt", []byte("入职"))
-	if e != nil || text != "入职" || state != "ready" {
-		t.Fatal(text, state, e)
+	failed := false
+	for i, exe := range workers {
+		args := []string{"test", "-c", "-o", exe, "."}
+		if i == 1 {
+			args = []string{"test", "-c", "-ldflags=-H=windowsgui", "-o", exe, "."}
+		}
+		if i == 2 {
+			args = []string{"build", "-trimpath", "-tags", "production", "-ldflags=-s -w -H=windowsgui", "-o", exe, "../.."}
+		}
+		build := exec.Command("go", args...)
+		build.Env = append(os.Environ(), "CGO_ENABLED=0")
+		if out, e := build.CombinedOutput(); e != nil {
+			t.Fatal(e, string(out))
+		}
+		t.Log(runtime.GOOS, runtime.GOARCH, runtime.Version(), "CGO_ENABLED=0", filepath.Base(exe))
+		text, state, e := run(t.Context(), exe, ".txt", []byte("入职"))
+		if e != nil || text != "入职" || state != "ready" {
+			failed = true
+			t.Error(filepath.Base(exe), text, state, e)
+			continue
+		}
+		t.Log(filepath.Base(exe), "TXT ready")
+		// Production has no test entry point. Both test subsystems exercise
+		// the complete denial suite through the same launcher as production.
+		if i != 2 {
+			t.Run(filepath.Base(exe), func(t *testing.T) { probePermissions(t, exe) })
+		}
 	}
+	if failed && runtime.GOOS == "windows" {
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+		defer cancel()
+		args := []string{"test", "-count=1", "-v", "-run=^TestContainerStartupTrace$", "../childproc", "-args", "startup-trace"}
+		trace := exec.CommandContext(ctx, "go", append(args, workers...)...)
+		trace.Env = append(os.Environ(), "CGO_ENABLED=0")
+		out, e := trace.CombinedOutput()
+		t.Logf("startup diagnostics: %v\n%s", e, out)
+	}
+}
+
+func probePermissions(t *testing.T, exe string) {
+	dir := t.TempDir()
 	var q targets
 	home, e := os.UserHomeDir()
 	if e != nil {

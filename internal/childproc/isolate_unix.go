@@ -23,7 +23,7 @@ const profile = `(version 1)
   (subpath "/private/var/db/dyld"))
 (allow file-read* (literal "/") (literal "/dev/null") (literal "/dev/random") (literal "/dev/urandom"))
 (allow process-info* (target self))
-(allow sysctl-read (sysctl-name "hw.ncpu") (sysctl-name "hw.pagesize")
+(allow sysctl-read (sysctl-name "hw.ncpu") (sysctl-name "hw.pagesize") (sysctl-name "hw.pagesize_compat")
   (sysctl-name "kern.osrelease") (sysctl-name "kern.osversion")
   (sysctl-name "kern.ostype") (sysctl-name "hw.machine"))
 (allow signal (target self))`

@@ -10,7 +10,13 @@ type Pipes struct{ Input, Output *os.File }
 
 // Isolated owns the pipes until both the transport and the child have stopped.
 // The child only inherits its three standard handles.
-func Isolated(ctx context.Context, exe string, args []string, exchange func(Pipes) error) (err error) {
+func Isolated(ctx context.Context, exe string, args []string, exchange func(Pipes) error) error {
+	return isolated(ctx, exe, args, exchange, launch)
+}
+
+type launcher func(context.Context, string, []string, []*os.File, func() error) error
+
+func isolated(ctx context.Context, exe string, args []string, exchange func(Pipes) error, start launcher) (err error) {
 	if err = ctx.Err(); err != nil {
 		return err
 	}
@@ -39,7 +45,7 @@ func Isolated(ctx context.Context, exe string, args []string, exchange func(Pipe
 	}
 	defer func() { err = errors.Join(err, closeChild()) }()
 	started := false
-	err = launch(ctx, exe, args, child, func() error {
+	err = start(ctx, exe, args, child, func() error {
 		started = true
 		if e := closeChild(); e != nil {
 			cancel()
