@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   categoryBadgeClass,
   emptyEventFilter,
@@ -48,11 +48,22 @@ export function RecoveryDigestCard({
   const [categoryFilter, setCategoryFilter] = useState("");
   const [marking, setMarking] = useState(false);
 
+  const mountedRef = useRef(true);
+  const loadSeqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   useEffect(() => {
     setExpanded(defaultExpanded);
   }, [defaultExpanded, summary.id]);
 
   const loadSummaryEvents = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setLoadingEvents(true);
     setLoadError("");
     try {
@@ -61,38 +72,21 @@ export function RecoveryDigestCard({
         targetType: "summary",
         targetId: summary.id,
       });
+      if (!mountedRef.current || loadSeqRef.current !== seq) return;
       setEvents(rows);
     } catch (err) {
+      if (!mountedRef.current || loadSeqRef.current !== seq) return;
       setLoadError(errorMessage(err));
     } finally {
-      setLoadingEvents(false);
+      if (mountedRef.current && loadSeqRef.current === seq) {
+        setLoadingEvents(false);
+      }
     }
   }, [eventClient, summary.id]);
 
   useEffect(() => {
-    let active = true;
-    setLoadingEvents(true);
-    setLoadError("");
-    eventClient
-      .timeline({
-        ...emptyEventFilter(),
-        targetType: "summary",
-        targetId: summary.id,
-      })
-      .then((rows) => {
-        if (!active) return;
-        setEvents(rows);
-        setLoadingEvents(false);
-      })
-      .catch((err) => {
-        if (!active) return;
-        setLoadError(errorMessage(err));
-        setLoadingEvents(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [eventClient, summary.id, summary.count, eventsTick]);
+    void loadSummaryEvents();
+  }, [loadSummaryEvents, summary.count, eventsTick]);
 
   const itemCount = Math.max(summary.count, events.length, 1);
   const isUnread = summary.readAt === 0;

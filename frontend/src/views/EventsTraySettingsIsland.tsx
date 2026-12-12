@@ -96,8 +96,19 @@ export function EventsTraySettingsIsland({
   const [showTrayDiag, setShowTrayDiag] = useState(false);
   const [showNativeDiag, setShowNativeDiag] = useState(false);
 
+  const mountedRef = useRef(true);
   const latestSettingsRef = useRef<Settings | null>(null);
+  const writeEpochRef = useRef(0);
+  const readSeqRef = useRef(0);
+  const settingsSyncStaleRef = useRef(false);
   const writeQueueRef = useRef<Promise<void>>(Promise.resolve());
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const localTimeZone = useMemo(() => {
     try {
@@ -108,6 +119,8 @@ export function EventsTraySettingsIsland({
   }, []);
 
   const loadAll = useCallback(async () => {
+    const myReadSeq = ++readSeqRef.current;
+    const startWriteEpoch = writeEpochRef.current;
     setLoadError("");
     try {
       const [s, ch, events] = await Promise.all([
@@ -115,7 +128,15 @@ export function EventsTraySettingsIsland({
         eventClient.channels(),
         eventClient.timeline(emptyEventFilter()).catch(() => []),
       ]);
+      if (
+        !mountedRef.current ||
+        myReadSeq !== readSeqRef.current ||
+        startWriteEpoch !== writeEpochRef.current
+      ) {
+        return;
+      }
       latestSettingsRef.current = s;
+      settingsSyncStaleRef.current = false;
       setSettings(s);
       setChannels(ch);
       setHasExternalSources(
@@ -133,9 +154,22 @@ export function EventsTraySettingsIsland({
         setQuietEndDraft(lastNonEqualQuietRef.current.end);
       }
     } catch (err) {
+      if (
+        !mountedRef.current ||
+        myReadSeq !== readSeqRef.current ||
+        startWriteEpoch !== writeEpochRef.current
+      ) {
+        return;
+      }
       setLoadError(errorMessage(err));
     } finally {
-      setLoading(false);
+      if (
+        mountedRef.current &&
+        myReadSeq === readSeqRef.current &&
+        startWriteEpoch === writeEpochRef.current
+      ) {
+        setLoading(false);
+      }
     }
   }, [eventClient]);
 
@@ -160,23 +194,48 @@ export function EventsTraySettingsIsland({
         onError?: (err: unknown) => void;
       },
     ): Promise<void> => {
+      writeEpochRef.current += 1;
       const task = writeQueueRef.current.then(async () => {
-        const base =
-          latestSettingsRef.current ?? (await eventClient.getSettings());
+        if (settingsSyncStaleRef.current || !latestSettingsRef.current) {
+          const truth = await eventClient.getSettings();
+          latestSettingsRef.current = truth;
+          settingsSyncStaleRef.current = false;
+          if (mountedRef.current) {
+            setSettings(truth);
+          }
+        }
+        const base = latestSettingsRef.current;
         const next: Settings = { ...base, ...patch };
         await eventClient.saveSettings(next);
-        const [freshSettings, freshChannels] = await Promise.all([
-          eventClient.getSettings(),
-          eventClient.channels(),
-        ]);
-        latestSettingsRef.current = freshSettings;
-        setSettings(freshSettings);
-        setChannels(freshChannels);
-        onEventsMutated();
-        if (options?.onDone) {
-          options.onDone({ saved: freshSettings, channels: freshChannels });
-        } else if (options?.successToast) {
-          onToast?.({ title: options.successToast, tone: "ok" });
+        latestSettingsRef.current = next;
+        if (mountedRef.current) {
+          setSettings(next);
+        }
+        try {
+          const [freshSettings, freshChannels] = await Promise.all([
+            eventClient.getSettings(),
+            eventClient.channels(),
+          ]);
+          latestSettingsRef.current = freshSettings;
+          settingsSyncStaleRef.current = false;
+          if (!mountedRef.current) return;
+          setLoadError("");
+          setSettings(freshSettings);
+          setChannels(freshChannels);
+          onEventsMutated();
+          if (options?.onDone) {
+            options.onDone({ saved: freshSettings, channels: freshChannels });
+          } else if (options?.successToast) {
+            onToast?.({ title: options.successToast, tone: "ok" });
+          }
+        } catch (readErr) {
+          settingsSyncStaleRef.current = true;
+          if (mountedRef.current) {
+            setLoadError(
+              `设置已保存，但回读最新状态失败，请重试：${errorMessage(readErr)}`,
+            );
+          }
+          throw readErr;
         }
       });
       writeQueueRef.current = task.catch((err) => {

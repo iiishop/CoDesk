@@ -176,8 +176,17 @@ export function InboxView({
   const [flashingItemId, setFlashingItemId] = useState<string | null>(null);
   const [markingAll, setMarkingAll] = useState(false);
 
+  const mountedRef = useRef(true);
+  const traceSeqRef = useRef<Map<string, number>>(new Map());
   const eventRowRefs = useRef<Record<string, HTMLElement | null>>({});
   const itemRowRefs = useRef<Record<string, HTMLElement | null>>({});
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const updateRouteParams = useCallback(
     (patch: Record<string, string | undefined>) => {
@@ -271,6 +280,8 @@ export function InboxView({
   const loadTrace = useCallback(
     async (eventId: string) => {
       if (!eventId) return;
+      const seq = (traceSeqRef.current.get(eventId) ?? 0) + 1;
+      traceSeqRef.current.set(eventId, seq);
       setTraceLoadingIds((prev) => ({ ...prev, [eventId]: true }));
       setTraceErrors((prev) => {
         if (!prev[eventId]) return prev;
@@ -280,8 +291,14 @@ export function InboxView({
       });
       try {
         const chain = await eventClient.trace(eventId);
+        if (!mountedRef.current || traceSeqRef.current.get(eventId) !== seq) {
+          return;
+        }
         setTraceCache((prev) => ({ ...prev, [eventId]: chain }));
       } catch (err) {
+        if (!mountedRef.current || traceSeqRef.current.get(eventId) !== seq) {
+          return;
+        }
         const msg = errorMessage(err);
         setTraceErrors((prev) => ({ ...prev, [eventId]: msg }));
         onToast?.({
@@ -290,7 +307,9 @@ export function InboxView({
           tone: "error",
         });
       } finally {
-        setTraceLoadingIds((prev) => ({ ...prev, [eventId]: false }));
+        if (mountedRef.current && traceSeqRef.current.get(eventId) === seq) {
+          setTraceLoadingIds((prev) => ({ ...prev, [eventId]: false }));
+        }
       }
     },
     [eventClient, onToast],

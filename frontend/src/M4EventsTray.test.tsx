@@ -1,5 +1,6 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { Events } from "@wailsio/runtime";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Status } from "../bindings/github.com/iiishop/CoDesk/internal/desktop/models";
 import { App } from "./App";
@@ -8,10 +9,22 @@ import type { DesktopClient } from "./services/desktopClient";
 import {
   emptyEventFilter,
   labelSourceCategory,
+  wailsEventClient,
   type Edge,
   type Event,
   type Item,
 } from "./services/eventClient";
+
+vi.mock("@wailsio/runtime", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@wailsio/runtime")>();
+  return {
+    ...actual,
+    Events: {
+      ...actual.Events,
+      On: vi.fn(() => () => undefined),
+    },
+  };
+});
 import { createMockEventClient } from "./test/mockEventClient";
 import { createMockWorkspaceClient } from "./test/mockWorkspaceClient";
 import { EventsTraySettingsIsland } from "./views/EventsTraySettingsIsland";
@@ -949,5 +962,262 @@ describe("Wave 3-Fix B permanent regressions (Sentinel QA #2-#6 + Iris P1)", () 
     expect(
       await screen.findByText(/已展示最近 2 条，完整 5 条请前往事件脉络查看/),
     ).toBeInTheDocument();
+  });
+});
+
+describe("Wave 3-Fix C monotonic epoch & sequence guard regressions", () => {
+  it("Settings #2a: readback storage_unavailable after turning off native never writes native=true back on subsequent rule toggle", async () => {
+    const mock = createMockEventClient({
+      settings: { native: true, due: true },
+      channels: { native: "ready", tray: "ready" },
+    });
+    const user = userEvent.setup();
+    const toast = vi.fn();
+
+    render(
+      <EventsTraySettingsIsland
+        eventClient={mock.client}
+        eventsTick={0}
+        onNavigate={vi.fn()}
+        onEventsMutated={vi.fn()}
+        onToast={toast}
+      />,
+    );
+
+    const nativeToggle = await screen.findByLabelText("启用系统原生通知");
+    expect(nativeToggle).toBeChecked();
+
+    // First SaveSettings succeeds, but immediate readback GetSettings fails
+    vi.mocked(mock.client.getSettings).mockRejectedValueOnce(
+      new Error("storage_unavailable"),
+    );
+    await user.click(nativeToggle);
+    expect(mock.getSettingsState().native).toBe(false);
+    await waitFor(() => expect(toast).toHaveBeenCalled());
+
+    // Subsequent due toggle must refresh truth first and keep native=false
+    await user.click(screen.getByLabelText("启用承诺到期前提醒"));
+    await waitFor(() => expect(mock.getSettingsState().due).toBe(false));
+    expect(mock.getSettingsState().native).toBe(false);
+
+    // If readback fails AND the subsequent pre-write GetSettings truth re-read also fails, SaveSettings must be aborted
+    vi.mocked(mock.client.getSettings)
+      .mockRejectedValueOnce(new Error("storage_unavailable"))
+      .mockRejectedValueOnce(new Error("storage_unavailable"));
+    await user.click(screen.getByLabelText("启用逾期承诺跟进提醒"));
+    await waitFor(() =>
+      expect(screen.getByText(/回读最新状态失败/)).toBeInTheDocument(),
+    );
+    const saveCallsBefore = vi.mocked(mock.client.saveSettings).mock.calls.length;
+    await user.click(screen.getByLabelText("启用未整理交流每日汇总"));
+    await waitFor(() =>
+      expect(toast).toHaveBeenLastCalledWith(
+        expect.objectContaining({ title: "更新提醒规则失败", tone: "error" }),
+      ),
+    );
+    expect(vi.mocked(mock.client.saveSettings).mock.calls.length).toBe(
+      saveCallsBefore,
+    );
+  });
+
+  it("Settings #2b: late eventsTick refresh cannot overwrite newer SaveSettings(native=false), and explicit re-enable still works", async () => {
+    const mock = createMockEventClient({
+      settings: { native: true, due: true },
+      channels: { native: "ready", tray: "ready" },
+    });
+    const user = userEvent.setup();
+    const toast = vi.fn();
+
+    const view = (tick: number) => (
+      <EventsTraySettingsIsland
+        eventClient={mock.client}
+        eventsTick={tick}
+        onNavigate={vi.fn()}
+        onEventsMutated={vi.fn()}
+        onToast={toast}
+      />
+    );
+    const r = render(view(0));
+    const nativeToggle = await screen.findByLabelText("启用系统原生通知");
+    expect(nativeToggle).toBeChecked();
+
+    // Start a slow refresh that returns stale native=true
+    const staleSnapshot = mock.getSettingsState();
+    let releaseStale!: () => void;
+    vi.mocked(mock.client.getSettings).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          releaseStale = () => resolve(staleSnapshot);
+        }),
+    );
+    r.rerender(view(1));
+
+    // Turn off native while slow refresh is in flight
+    await user.click(nativeToggle);
+    await waitFor(() => expect(nativeToggle).not.toBeChecked());
+    expect(mock.getSettingsState().native).toBe(false);
+
+    // Release stale refresh response -> must be discarded
+    await act(async () => {
+      releaseStale();
+    });
+    expect(nativeToggle).not.toBeChecked();
+
+    // Turning off due rule must keep native=false
+    await user.click(screen.getByLabelText("启用承诺到期前提醒"));
+    await waitFor(() => expect(mock.getSettingsState().due).toBe(false));
+    expect(mock.getSettingsState().native).toBe(false);
+
+    // Explicit user re-enable of native=true must still work
+    await user.click(nativeToggle);
+    await waitFor(() => expect(mock.getSettingsState().native).toBe(true));
+    expect(nativeToggle).toBeChecked();
+  });
+
+  it("Trace #3: late unread Trace success/failure/finally never reverts newer read state or clobbers loading/error", async () => {
+    const sample = sampleEvents();
+    const mock = createMockEventClient(sample);
+    const { client: wsClient } = createMockWorkspaceClient();
+    const user = userEvent.setup();
+
+    const oldChain = await mock.client.trace("evt-due-1");
+    let releaseOldSuccess!: () => void;
+    vi.mocked(mock.client.trace).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          releaseOldSuccess = () => resolve(oldChain);
+        }),
+    );
+
+    const view = (params: Record<string, string>, tick: number) => (
+      <InboxView
+        eventClient={mock.client}
+        workspace={wsClient}
+        params={new URLSearchParams(params)}
+        eventsTick={tick}
+        onNavigate={vi.fn()}
+        onEventsMutated={vi.fn()}
+      />
+    );
+    const r = render(view({ tab: "timeline" }, 0));
+    const trigger = await screen.findByRole("button", {
+      name: /一项承诺将在 24 小时内到期.*已触发/,
+    });
+    await user.click(trigger);
+    await screen.findByText("正在加载因果脉络…");
+
+    // Mark read and trigger eventsTick refresh -> newer trace returns readAt > 0
+    await mock.client.markRead("eff-due-1");
+    r.rerender(view({ tab: "timeline" }, 1));
+    await screen.findByText(/本地收件箱：已加入（已读）/);
+
+    // Release stale unread response -> must NOT revert UI to 当前未读
+    await act(async () => {
+      releaseOldSuccess();
+    });
+    expect(document.querySelector(".cd-trace-panel")).toHaveTextContent(
+      "本地收件箱：已加入（已读）",
+    );
+
+    // Also verify late rejected Trace + finally cannot clobber a newer successful Trace
+    let rejectOld!: (err: Error) => void;
+    vi.mocked(mock.client.trace).mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          rejectOld = reject;
+        }),
+    );
+    r.rerender(view({ tab: "timeline" }, 2));
+    await screen.findByText("正在加载因果脉络…");
+    r.rerender(view({ tab: "timeline" }, 3));
+    await screen.findByText(/本地收件箱：已加入（已读）/);
+    await act(async () => {
+      rejectOld(new Error("stale_failure"));
+    });
+    expect(document.querySelector(".cd-trace-panel")).toHaveTextContent(
+      "本地收件箱：已加入（已读）",
+    );
+    expect(screen.queryByText(/stale_failure/)).toBeNull();
+  });
+
+  it("Completes permanent coverage: historical summary sum-old visible in All tab, subscribe cleanup reports error, and digest refetches on count/tick", async () => {
+    const user = userEvent.setup();
+    const sample = sampleEvents();
+    const mock = createMockEventClient({
+      ...sample,
+      items: [
+        ...sample.items,
+        {
+          id: "sum-old",
+          title: "你有 4 条新提醒",
+          eventId: "",
+          createdAt: NOW_UNIX - 80000,
+          readAt: NOW_UNIX - 70000,
+          summaryId: "",
+          count: 4,
+        },
+      ],
+    });
+    const { client: wsClient } = createMockWorkspaceClient();
+    const nav = vi.fn();
+
+    const { unmount } = render(
+      <InboxView
+        eventClient={mock.client}
+        workspace={wsClient}
+        params={new URLSearchParams({ tab: "inbox" })}
+        eventsTick={0}
+        onNavigate={nav}
+        onEventsMutated={vi.fn()}
+      />,
+    );
+
+    // Switch to 全部 tab -> historical summary sum-old is visible and openable
+    await user.click(await screen.findByRole("tab", { name: /全部 \(2\)/ }));
+    await user.click(await screen.findByRole("button", { name: "展开该摘要" }));
+    expect(nav).toHaveBeenCalledWith("inbox", {
+      params: { tab: "inbox", summary: "sum-old" },
+    });
+    unmount();
+
+    // Digest refetches when same summary id increments count or eventsTick bumps
+    const digestMock = createMockEventClient(sample);
+    const summary = sample.items[1];
+    const renderDigest = (count: number, tick: number) => (
+      <RecoveryDigestCard
+        summary={{ ...summary, count }}
+        eventsTick={tick}
+        eventClient={digestMock.client}
+        defaultExpanded
+        onNavigate={vi.fn()}
+        onMarkRead={vi.fn(async () => undefined)}
+      />
+    );
+    const d = render(renderDigest(2, 0));
+    await waitFor(() => expect(digestMock.client.timeline).toHaveBeenCalledTimes(1));
+    d.rerender(renderDigest(3, 0));
+    await waitFor(() => expect(digestMock.client.timeline).toHaveBeenCalledTimes(2));
+    d.rerender(renderDigest(3, 1));
+    await waitFor(() => expect(digestMock.client.timeline).toHaveBeenCalledTimes(3));
+    d.unmount();
+
+    // Subscribe & cleanup both report errors via onError
+    const onError = vi.fn();
+    vi.mocked(Events.On)
+      .mockReturnValueOnce(() => {
+        throw new Error("cleanup_failed");
+      })
+      .mockImplementationOnce(() => {
+        throw new Error("subscribe_failed");
+      });
+    const off = wailsEventClient.subscribe({
+      onEvents: vi.fn(),
+      onInbox: vi.fn(),
+      onError,
+    });
+    off();
+    expect(
+      onError.mock.calls.map(([e]) => (e as Error).message),
+    ).toEqual(["subscribe_failed", "cleanup_failed"]);
   });
 });
