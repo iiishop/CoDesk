@@ -26,6 +26,7 @@ type Ref struct {
 }
 
 type Service struct {
+	vectorMu       sync.Mutex
 	vectors        vectorCache
 	archive        sync.Mutex
 	ctx            context.Context

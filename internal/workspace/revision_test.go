@@ -140,11 +140,12 @@ func TestPendingRevision(t *testing.T) {
 			want := 2
 			if mode == "cached" {
 				want = 1
-				tx, e := s.db.Begin()
-				must(t, e)
-				hits, e := s.scanVectors(tx, mode, []byte{0, 0, 128, 63}, 100, "")
-				must(t, tx.Rollback())
-				must(t, e)
+				var hits []ranked
+				must(t, s.readRecall(func(read *recallRead) error {
+					var err error
+					hits, err = read.scanVectors(mode, []byte{0, 0, 128, 63}, 100, "")
+					return err
+				}))
 				if len(hits) != 1 || hits[0].score != 1 {
 					t.Fatal(hits)
 				}

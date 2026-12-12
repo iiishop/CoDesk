@@ -161,24 +161,23 @@ func (a *Agent) Embed(req EmbedRequest) (out Retrieval, err error) {
 		return out, store.ErrBusy
 	}
 	a.nextEmbed = time.Now().Add(time.Second)
-	authorize := func() error {
-		return a.s.transaction(func(tx *sql.Tx) error {
-			_, has, current, e := modelconfig.TargetTx(tx)
-			if e != nil {
-				return e
-			}
-			if !has || current != target {
+	validate := func(tx *sql.Tx) error {
+		_, has, current, e := modelconfig.TargetTx(tx)
+		if e != nil {
+			return e
+		}
+		if !has || current != target {
+			return ErrConflict
+		}
+		for _, c := range chunks {
+			var hash string
+			if e = tx.QueryRow("SELECT quote_hash FROM current_chunk WHERE id=?", c.ID).Scan(&hash); e != nil || hash != c.QuoteHash {
 				return ErrConflict
 			}
-			for _, c := range chunks {
-				var hash string
-				if e = tx.QueryRow("SELECT quote_hash FROM current_chunk WHERE id=?", c.ID).Scan(&hash); e != nil || hash != c.QuoteHash {
-					return ErrConflict
-				}
-			}
-			return nil
-		})
+		}
+		return nil
 	}
+	authorize := func() error { return a.s.transaction(validate) }
 	vectors, e := fetchVectors(ctx, req, cfg.APIKey, inputs, authorize)
 	if errors.Is(e, ErrConflict) {
 		return out, e
@@ -193,25 +192,11 @@ func (a *Agent) Embed(req EmbedRequest) (out Retrieval, err error) {
 	}
 	space := sum(identity)
 	err = a.s.transaction(func(tx *sql.Tx) error {
-		_, _, latest, e := modelconfig.TargetTx(tx)
-		if e != nil {
+		if e := validate(tx); e != nil {
 			return e
 		}
-		if latest != target {
-			return ErrConflict
-		}
 		for i, c := range chunks {
-			var hash string
-			if e = tx.QueryRow("SELECT quote_hash FROM current_chunk WHERE id=?", c.ID).Scan(&hash); e != nil || hash != c.QuoteHash {
-				return ErrConflict
-			}
-			if _, e = tx.Exec("INSERT OR IGNORE INTO embedding VALUES(?,?,?)", space, hash, vectors[i]); e != nil {
-				return e
-			}
-		}
-		if req.Query != "" {
-			out.Hits, _, e = a.s.recall(tx, req.Query, 1<<63-1, "", space, vectors[len(vectors)-1])
-			if e != nil {
+			if _, e := tx.Exec("INSERT OR IGNORE INTO embedding VALUES(?,?,?)", space, c.QuoteHash, vectors[i]); e != nil {
 				return e
 			}
 		}
@@ -220,6 +205,19 @@ func (a *Agent) Embed(req EmbedRequest) (out Retrieval, err error) {
 		}
 		return nil
 	})
+	if err == nil && req.Query != "" {
+		err = a.s.readRecall(func(r *recallRead) error {
+			// Configuration or chunk revisions may change between transactions.
+			if e := validate(r.tx); e != nil {
+				return e
+			}
+			hits, _, e := r.recall(req.Query, 1<<63-1, "", space, vectors[len(vectors)-1])
+			if e == nil {
+				out.Hits = hits
+			}
+			return e
+		})
+	}
 	if err == nil {
 		out.Mode = "hybrid"
 		out.Space = space

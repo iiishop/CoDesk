@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/iiishop/CoDesk/internal/store"
+	"maps"
 	"math"
 	"sort"
 	"strings"
@@ -83,13 +84,56 @@ func order(r []ranked) {
 		return r[i].score > r[j].score
 	})
 }
-func (s *Service) scanVectors(tx *sql.Tx, space string, query []byte, h int64, exclude string) (out []ranked, err error) {
-	// The workspace has a single connection, so only one transaction can access this cache.
-	cache := &s.vectors
-	if cache.space != space {
-		*cache = vectorCache{space: space, data: map[string][]byte{}}
+
+// A scan can only stage cache misses. Only readRecall publishes them,
+// after a fresh read transaction succeeds. Embeddings are immutable per
+// (space, input hash), and membership always comes from current_chunk.
+type recallRead struct {
+	tx      *sql.Tx
+	cached  vectorCache
+	pending vectorCache
+}
+
+func (s *Service) readRecall(run func(*recallRead) error) (err error) {
+	if s.db == nil {
+		return errors.New("workspace storage is unavailable")
 	}
-	rows, e := tx.Query(`SELECT c.id,c.quote_hash,e.vector FROM current_chunk c JOIN embedding e ON e.input_hash=c.quote_hash WHERE e.space_id=? AND c.seq<=? AND c.doc<>?`, space, h, exclude)
+	tx, err := s.db.BeginTx(s.ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer store.ReportRollback(tx, &err)
+	// Commit releases the single DB connection before cache publication.
+	// Keep the next reader from taking its snapshot in that gap.
+	s.vectorMu.Lock()
+	defer s.vectorMu.Unlock()
+	r := recallRead{tx: tx, cached: s.vectors}
+	if err = run(&r); err != nil {
+		return err
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	if r.pending.data != nil {
+		if s.vectors.data == nil || s.vectors.space != r.pending.space {
+			s.vectors = r.pending
+		} else {
+			maps.Copy(s.vectors.data, r.pending.data)
+			s.vectors.size += r.pending.size
+		}
+	}
+	return nil
+}
+
+func (r *recallRead) scanVectors(space string, query []byte, h int64, exclude string) (out []ranked, err error) {
+	cache := r.cached
+	if cache.space != space {
+		cache = vectorCache{}
+	}
+	if r.pending.data == nil || r.pending.space != space {
+		r.pending = vectorCache{space: space, data: make(map[string][]byte)}
+	}
+	rows, e := r.tx.Query(`SELECT c.id,c.quote_hash,e.vector FROM current_chunk c JOIN embedding e ON e.input_hash=c.quote_hash WHERE e.space_id=? AND c.seq<=? AND c.doc<>?`, space, h, exclude)
 	if e != nil {
 		return nil, e
 	}
@@ -105,11 +149,14 @@ func (s *Service) scanVectors(tx *sql.Tx, space string, query []byte, h int64, e
 		}
 		v := cache.data[hash]
 		if v == nil {
+			v = r.pending.data[hash]
+		}
+		if v == nil {
 			v = blob
-			if cache.size+len(v)+192 <= 256<<20 {
+			if cache.size+r.pending.size+len(v)+192 <= 256<<20 {
 				v = append([]byte(nil), blob...)
-				cache.data[hash] = v
-				cache.size += len(v) + 192
+				r.pending.data[hash] = v
+				r.pending.size += len(v) + 192
 			}
 		}
 		score := cosine(query, v)
@@ -122,10 +169,11 @@ func (s *Service) scanVectors(tx *sql.Tx, space string, query []byte, h int64, e
 	return out, rows.Err()
 }
 func (s *Service) Recall(q string) (hits []Citation, err error) {
-	err = s.transaction(func(tx *sql.Tx) error { hits, _, err = s.recall(tx, q, math.MaxInt64, "", "", nil); return err })
+	err = s.readRecall(func(r *recallRead) error { hits, _, err = r.recall(q, math.MaxInt64, "", "", nil); return err })
 	return
 }
-func (s *Service) recall(tx *sql.Tx, q string, h int64, exclude, space string, query []byte) ([]Citation, bool, error) {
+func (r *recallRead) recall(q string, h int64, exclude, space string, query []byte) ([]Citation, bool, error) {
+	tx := r.tx
 	q = strings.TrimSpace(q)
 	if q == "" || len(q) > 600 || !utf8.ValidString(q) || strings.ContainsRune(q, 0) {
 		return nil, false, errors.New("invalid recall")
@@ -150,7 +198,7 @@ func (s *Service) recall(tx *sql.Tx, q string, h int64, exclude, space string, q
 		add(id, i+1)
 	}
 	if len(query) > 0 {
-		vectors, e := s.scanVectors(tx, space, query, h, exclude)
+		vectors, e := r.scanVectors(space, query, h, exclude)
 		if e != nil {
 			return nil, false, e
 		}
@@ -193,7 +241,8 @@ type EvidenceWindow struct {
 }
 
 func (s *Service) Window(id string) (w EvidenceWindow, err error) {
-	err = s.transaction(func(tx *sql.Tx) error {
+	err = s.readRecall(func(r *recallRead) error {
+		tx := r.tx
 		c, e := readCitation(tx.QueryRow("SELECT "+columns+" FROM current_chunk c WHERE c.id=?", id))
 		if e != nil {
 			return e
@@ -209,7 +258,7 @@ func (s *Service) Window(id string) (w EvidenceWindow, err error) {
 		if e != nil && !errors.Is(e, sql.ErrNoRows) {
 			return e
 		}
-		w.History, w.Truncated, e = s.recall(tx, c.Body, w.Watermark, c.Doc, space, vector)
+		w.History, w.Truncated, e = r.recall(c.Body, w.Watermark, c.Doc, space, vector)
 		if e != nil {
 			return e
 		}

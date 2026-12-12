@@ -48,11 +48,12 @@ func TestEmbedding(t *testing.T) {
 		v[0] = 1
 		b, e := unit(v)
 		must(t, e)
-		tx, e := s.db.Begin()
-		must(t, e)
-		r, e := s.scanVectors(tx, "other", b, 100, "")
-		must(t, e)
-		must(t, tx.Rollback())
+		var r []ranked
+		must(t, s.readRecall(func(read *recallRead) error {
+			var err error
+			r, err = read.scanVectors("other", b, 100, "")
+			return err
+		}))
 		if len(r) != 0 {
 			t.Fatal("cross space")
 		}
