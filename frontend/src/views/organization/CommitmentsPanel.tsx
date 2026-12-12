@@ -128,7 +128,7 @@ export function CommitmentsPanel({
           source: chosenExchange.ref,
           ...utf8ByteRange(chosenExchange.body, chosenExchange.body.slice(0, 48)),
           quote: chosenExchange.body.slice(0, 48) || chosenExchange.title,
-          stance: "supports",
+          stance: "support",
         }
       : null;
 
@@ -226,7 +226,7 @@ export function CommitmentsPanel({
           startByte,
           endByte,
           quote: note,
-          stance: "supports",
+          stance: "support",
         },
       });
       setFulfillingId(null);

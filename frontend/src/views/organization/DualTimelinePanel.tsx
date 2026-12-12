@@ -261,7 +261,7 @@ export function DualTimelinePanel({
             startByte: range.startByte,
             endByte: range.endByte,
             quote,
-            stance: "supports",
+            stance: "support",
           },
         ],
       });
@@ -289,6 +289,11 @@ export function DualTimelinePanel({
       (Boolean(claim.validTo) && claim.validTo <= nowIso) ||
       claim.status === "superseded" ||
       claim.status === "rejected";
+    const isSubjectView = claim.subjectId === entity.ref.id;
+    const canMutateClaim =
+      isSubjectView &&
+      claim.status === "confirmed" &&
+      (!claim.validTo || claim.validTo > nowIso);
     const targetEntity = claim.objectId ? entityMap.get(claim.objectId) : null;
     const projectEntity = claim.projectId ? entityMap.get(claim.projectId) : null;
     const isDashedLayer =
@@ -372,14 +377,14 @@ export function DualTimelinePanel({
               onClick={() => void handleToggleEvidence(firstEvRef.id)}
             >
               <span>
-                证据（{firstEvRef.stance === "contradicts" ? "反证" : "支持"}）
+                证据（{firstEvRef.stance === "contradict" ? "反证" : "支持"}）
               </span>
             </button>
           ) : (
             <span>暂无原文证据</span>
           )}
 
-          {claim.status === "confirmed" && !claim.validTo && (
+          {canMutateClaim && (
             <div className="cd-actions" style={{ marginLeft: "auto", gap: 6 }}>
               <button
                 type="button"

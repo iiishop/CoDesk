@@ -7,6 +7,7 @@ import type {
   Document,
   Entity,
   Evidence,
+  EvidenceAnchor,
   ExchangeDraft,
   ModelStatus,
   ObjectLink,
@@ -144,9 +145,12 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
     claimTimeline: vi.fn(async (q) => {
       const refTime = q.validAt || new Date().toISOString();
       return claims.filter((c) => {
-        if (q.entityId && c.subjectId !== q.entityId) return false;
+        if (q.entityId && c.subjectId !== q.entityId && c.objectId !== q.entityId)
+          return false;
         if (q.predicate && c.predicate !== q.predicate) return false;
         if (!q.includeHistory) {
+          if (c.status === "superseded" || c.status === "rejected")
+            return false;
           if (c.validFrom && c.validFrom > refTime) return false;
           if (c.validTo && c.validTo <= refTime) return false;
         }
@@ -154,11 +158,31 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
       });
     }),
     saveClaim: vi.fn(async (draft) => {
+      if (!draft.evidence || draft.evidence.length === 0) {
+        throw new Error("claim requires one object or value and supporting evidence");
+      }
+      const normalizedRefs = draft.evidence.map((anchor: EvidenceAnchor) => {
+        const stance = anchor.stance || "support";
+        if (stance !== "support" && stance !== "contradict") {
+          throw new Error("invalid evidence stance");
+        }
+        return { id: `ev_${++nextSeq}`, stance };
+      });
+      if (draft.supersedes.id) {
+        const prevIdx = claims.findIndex((c) => c.ref.id === draft.supersedes.id);
+        if (prevIdx >= 0) {
+          if (draft.replaceMode === "transition") {
+            claims[prevIdx] = { ...claims[prevIdx], validTo: draft.validFrom };
+          } else if (draft.replaceMode === "correction") {
+            claims[prevIdx] = { ...claims[prevIdx], status: "superseded" };
+          }
+        }
+      }
       const saved: Claim = {
         ...draft,
         ref: { kind: "claim", id: `clm_${++nextSeq}`, revision: 1 },
         recordedAt: new Date().toISOString(),
-        evidenceRefs: [{ id: `ev_${nextSeq}`, stance: "supports" }],
+        evidenceRefs: normalizedRefs,
       };
       claims.push(saved);
       return saved;

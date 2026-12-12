@@ -103,7 +103,7 @@ describe("CoDesk M1 Core Loop", () => {
           replaceMode: "",
           evidence: null,
           recordedAt: "2026-03-04T00:00:00Z",
-          evidenceRefs: [{ id: "ev_1", stance: "supports" }],
+          evidenceRefs: [{ id: "ev_1", stance: "support" }],
         },
         {
           ref: { kind: "claim", id: "clm_collab", revision: 1 },
@@ -120,7 +120,7 @@ describe("CoDesk M1 Core Loop", () => {
           replaceMode: "",
           evidence: null,
           recordedAt: "2026-03-04T00:00:00Z",
-          evidenceRefs: [{ id: "ev_1", stance: "supports" }],
+          evidenceRefs: [{ id: "ev_1", stance: "support" }],
         },
       ],
       commitments: [
@@ -251,7 +251,7 @@ describe("CoDesk M1 Core Loop", () => {
                 startByte: 0,
                 endByte: 24,
                 quote: "张伟确认下周三前同步标定脚本",
-                stance: "supports",
+                stance: "support",
               },
               completion: null,
             },
@@ -277,7 +277,7 @@ describe("CoDesk M1 Core Loop", () => {
                 startByte: 24,
                 endByte: 48,
                 quote: "可能安排现场复测",
-                stance: "supports",
+                stance: "support",
               },
               completion: null,
             },
@@ -476,5 +476,370 @@ describe("CoDesk M1 Core Loop", () => {
     expect(
       await screen.findByText(/尚未检测到可用 Node\.js/),
     ).toBeInTheDocument();
+  });
+
+  it("enforces Go support/contradict stance contract, renders contradict evidence accurately, and saves manual claims with support", async () => {
+    const user = userEvent.setup();
+    window.location.hash = "#/organization?entity=ent_zhang&tab=timeline";
+    const { client: ws } = createMockWorkspaceClient({
+      entities: [
+        {
+          ref: { kind: "entity", id: "ent_zhang", revision: 1 },
+          kind: "person",
+          name: "张伟",
+          aliases: [],
+          redirectTo: "",
+        },
+        {
+          ref: { kind: "entity", id: "ent_lin", revision: 1 },
+          kind: "person",
+          name: "林总",
+          aliases: [],
+          redirectTo: "",
+        },
+      ],
+      exchanges: [
+        {
+          ref: { kind: "exchange", id: "ex_1", revision: 1 },
+          title: "03-04 对齐交流",
+          body: "张伟向林总汇报视觉定位项目进展。",
+          context: "",
+          occurredAt: "2026-03-04T10:00:00Z",
+          participants: ["ent_zhang", "ent_lin"],
+        },
+      ],
+      claims: [
+        {
+          ref: { kind: "claim", id: "clm_contra", revision: 1 },
+          subjectId: "ent_zhang",
+          predicate: "preference",
+          objectId: "",
+          value: "仅口头同步即可",
+          projectId: "",
+          layer: "hypothesis",
+          status: "confirmed",
+          validFrom: "2026-03-01T00:00:00Z",
+          validTo: "",
+          supersedes: emptyRef(),
+          replaceMode: "",
+          evidence: null,
+          recordedAt: "2026-03-04T00:00:00Z",
+          evidenceRefs: [{ id: "ev_c", stance: "contradict" }],
+        },
+      ],
+    });
+
+    // Strict mock must reject non-contract "supports" stance just like Go claims.go:148
+    await expect(
+      ws.saveClaim({
+        subjectId: "ent_zhang",
+        predicate: "reports_to",
+        objectId: "ent_lin",
+        value: "",
+        projectId: "",
+        layer: "fact",
+        status: "confirmed",
+        validFrom: "2026-03-04T00:00:00Z",
+        validTo: "",
+        supersedes: emptyRef(),
+        replaceMode: "",
+        evidence: [
+          {
+            source: { kind: "exchange", id: "ex_1", revision: 1 },
+            startByte: 0,
+            endByte: 12,
+            quote: "张伟向林总",
+            stance: "supports",
+          },
+        ],
+      }),
+    ).rejects.toThrow("invalid evidence stance");
+
+    render(
+      <App
+        client={createDesktopMock(createReadyStatus())}
+        workspaceClient={ws}
+        activePollMs={60_000}
+        idlePollMs={60_000}
+      />,
+    );
+
+    // Contradict stance renders as 反证
+    expect(await screen.findByText("证据（反证）")).toBeInTheDocument();
+
+    // Manually saving a new claim via UI submits valid stance: "support"
+    await user.click(screen.getByRole("button", { name: "新增关系" }));
+    await user.click(screen.getByRole("button", { name: "保存关系" }));
+
+    await waitFor(() => {
+      expect(ws.saveClaim).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          evidence: [expect.objectContaining({ stance: "support" })],
+        }),
+      );
+    });
+  });
+
+  it("exposes transition/correction on active future-validTo collaboration for subject only, and hides on ended/superseded/object views", async () => {
+    const user = userEvent.setup();
+    window.location.hash = "#/organization?entity=ent_zhang&tab=timeline";
+    const { client: ws } = createMockWorkspaceClient({
+      entities: [
+        {
+          ref: { kind: "entity", id: "ent_zhang", revision: 1 },
+          kind: "person",
+          name: "张伟",
+          aliases: [],
+          redirectTo: "",
+        },
+        {
+          ref: { kind: "entity", id: "ent_lin", revision: 1 },
+          kind: "person",
+          name: "林总",
+          aliases: [],
+          redirectTo: "",
+        },
+        {
+          ref: { kind: "entity", id: "ent_proj", revision: 1 },
+          kind: "project",
+          name: "工业定位预研",
+          aliases: [],
+          redirectTo: "",
+        },
+      ],
+      exchanges: [
+        {
+          ref: { kind: "exchange", id: "ex_1", revision: 1 },
+          title: "03-04 协作调整",
+          body: "张伟与林总在工业定位预研项目中协作至 2027 年底。",
+          context: "工业定位预研",
+          occurredAt: "2026-03-04T10:00:00Z",
+          participants: ["ent_zhang", "ent_lin"],
+        },
+      ],
+      claims: [
+        {
+          ref: { kind: "claim", id: "clm_active_collab", revision: 1 },
+          subjectId: "ent_zhang",
+          predicate: "collaborates_with",
+          objectId: "ent_lin",
+          value: "",
+          projectId: "ent_proj",
+          layer: "observation",
+          status: "confirmed",
+          validFrom: "2026-03-01T00:00:00Z",
+          validTo: "2027-09-01T00:00:00Z",
+          supersedes: emptyRef(),
+          replaceMode: "",
+          evidence: null,
+          recordedAt: "2026-03-04T00:00:00Z",
+          evidenceRefs: [{ id: "ev_1", stance: "support" }],
+        },
+        {
+          ref: { kind: "claim", id: "clm_ended_collab", revision: 1 },
+          subjectId: "ent_zhang",
+          predicate: "collaborates_with",
+          objectId: "ent_lin",
+          value: "",
+          projectId: "ent_proj",
+          layer: "observation",
+          status: "confirmed",
+          validFrom: "2024-01-01T00:00:00Z",
+          validTo: "2025-01-01T00:00:00Z",
+          supersedes: emptyRef(),
+          replaceMode: "",
+          evidence: null,
+          recordedAt: "2024-01-05T00:00:00Z",
+          evidenceRefs: [{ id: "ev_2", stance: "support" }],
+        },
+        {
+          ref: { kind: "claim", id: "clm_superseded_collab", revision: 1 },
+          subjectId: "ent_zhang",
+          predicate: "collaborates_with",
+          objectId: "ent_lin",
+          value: "",
+          projectId: "ent_proj",
+          layer: "inference",
+          status: "superseded",
+          validFrom: "2026-01-01T00:00:00Z",
+          validTo: "2027-09-01T00:00:00Z",
+          supersedes: emptyRef(),
+          replaceMode: "",
+          evidence: null,
+          recordedAt: "2026-01-05T00:00:00Z",
+          evidenceRefs: [{ id: "ev_3", stance: "support" }],
+        },
+      ],
+    });
+
+    render(
+      <App
+        client={createDesktopMock(createReadyStatus())}
+        workspaceClient={ws}
+        activePollMs={60_000}
+        idlePollMs={60_000}
+      />,
+    );
+
+    // Active future-validTo collaboration on subject profile shows transition & correction buttons
+    expect(await screen.findByText("项目：工业定位预研")).toBeInTheDocument();
+    expect(
+      screen.getAllByRole("button", { name: "变更有效期" }),
+    ).toHaveLength(1);
+    expect(
+      screen.getAllByRole("button", { name: "纠错/标记失效" }),
+    ).toHaveLength(1);
+
+    // Showing ended & superseded history does NOT add buttons to ended/superseded cards
+    await user.click(screen.getByLabelText("显示已结束与已失效记录"));
+    expect(await screen.findByText("已替代")).toBeInTheDocument();
+    expect(
+      screen.getAllByRole("button", { name: "变更有效期" }),
+    ).toHaveLength(1);
+
+    // Execute correction on active collaboration -> supersedes old & creates successor
+    await user.click(screen.getByRole("button", { name: "纠错/标记失效" }));
+    await user.click(screen.getByRole("button", { name: "保存关系" }));
+    await waitFor(() => {
+      expect(ws.saveClaim).toHaveBeenCalledWith(
+        expect.objectContaining({
+          predicate: "collaborates_with",
+          replaceMode: "correction",
+          supersedes: expect.objectContaining({ id: "clm_active_collab" }),
+        }),
+      );
+    });
+
+    // Switch to object profile (林总): collaboration appears, but ZERO mutation buttons exposed
+    await user.click(screen.getAllByRole("button", { name: /^林总/ })[0]);
+    expect(await screen.findByRole("heading", { name: "林总" })).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "变更有效期" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "纠错/标记失效" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("reuses operationId on identical proposal retry and rotates operationId when decision or edit changes", async () => {
+    const user = userEvent.setup();
+    window.location.hash = "#/organization?entity=ent_zhang&tab=exchanges";
+    const { client: ws } = createMockWorkspaceClient({
+      modelStatus: {
+        provider: "openai-compatible",
+        baseUrl: "https://api.deepseek.com/v1",
+        model: "deepseek-chat",
+        hasKey: true,
+        state: "ready",
+      },
+      entities: [
+        {
+          ref: { kind: "entity", id: "ent_zhang", revision: 1 },
+          kind: "person",
+          name: "张伟",
+          aliases: [],
+          redirectTo: "",
+        },
+        {
+          ref: { kind: "entity", id: "ent_me", revision: 1 },
+          kind: "person",
+          name: "我",
+          aliases: [],
+          redirectTo: "",
+        },
+      ],
+      exchanges: [
+        {
+          ref: { kind: "exchange", id: "ex_1", revision: 1 },
+          title: "03-04 同步会",
+          body: "张伟周五前发送测试报告。",
+          context: "",
+          occurredAt: "2026-03-04T10:00:00Z",
+          participants: ["ent_zhang", "ent_me"],
+        },
+      ],
+      activeRun: {
+        id: "run_retry",
+        revision: 1,
+        generation: 1,
+        kind: "extract",
+        invalidProposals: 0,
+        proposals: [
+          {
+            id: "prop_retry",
+            revision: 1,
+            kind: "commitment",
+            state: "pending",
+            result: emptyRef(),
+            claim: null,
+            document: null,
+            commitment: {
+              ref: emptyRef(),
+              promisorId: "ent_zhang",
+              promiseeId: "ent_me",
+              exchangeId: "ex_1",
+              body: "周五前发送测试报告",
+              dueAt: "",
+              status: "agreed",
+              evidence: {
+                source: { kind: "exchange", id: "ex_1", revision: 1 },
+                startByte: 0,
+                endByte: 24,
+                quote: "张伟周五前发送测试报告",
+                stance: "support",
+              },
+              completion: null,
+            },
+          },
+        ],
+      },
+    });
+
+    const seenOpIds: string[] = [];
+    vi.mocked(ws.decide).mockImplementation(async (d) => {
+      seenOpIds.push(d.operationId);
+      if (seenOpIds.length <= 2) {
+        throw new Error("transport timeout");
+      }
+      return {
+        id: d.id,
+        revision: d.revision + 1,
+        kind: "commitment",
+        state: d.decision === "accept" ? "accepted" : "rejected",
+        result: emptyRef(),
+        claim: null,
+        commitment: null,
+        document: null,
+      };
+    });
+
+    render(
+      <App
+        client={createDesktopMock(createReadyStatus())}
+        workspaceClient={ws}
+        activePollMs={60_000}
+        idlePollMs={60_000}
+      />,
+    );
+
+    await screen.findByText("03-04 同步会");
+    await user.click(screen.getByRole("button", { name: "提取关系与承诺" }));
+    await screen.findByText(/待确认变更提案/);
+
+    // 1st click fails transiently
+    await user.click(screen.getByRole("button", { name: "接受并写入" }));
+    // 2nd click (identical decision & content retry) MUST reuse the exact same operationId
+    await user.click(screen.getByRole("button", { name: "接受并写入" }));
+    expect(seenOpIds).toHaveLength(2);
+    expect(seenOpIds[1]).toBe(seenOpIds[0]);
+
+    // 3rd click after editing content MUST generate a new operationId
+    const bodyInput = screen.getByLabelText("编辑提案承诺内容");
+    await user.type(bodyInput, "（含实测数据）");
+    await user.click(screen.getByRole("button", { name: "接受并写入" }));
+    await waitFor(() => {
+      expect(seenOpIds).toHaveLength(3);
+    });
+    expect(seenOpIds[2]).not.toBe(seenOpIds[0]);
   });
 });

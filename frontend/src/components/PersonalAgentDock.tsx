@@ -321,6 +321,9 @@ export function PersonalAgentDock({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const abortFlagRef = useRef(false);
   const lastTriggerNonceRef = useRef<number>(0);
+  const pendingOpRef = useRef<
+    Record<string, { fingerprint: string; operationId: string }>
+  >({});
 
   const nodeReady = status.node.state === "ready";
   const hasModelKey = Boolean(modelStatus?.hasKey);
@@ -414,6 +417,7 @@ export function PersonalAgentDock({
         setProposals(run.proposals ?? []);
         setEditedMap({});
         setConflictMap({});
+        pendingOpRef.current = {};
         if (!run.proposals || run.proposals.length === 0) {
           onToast?.({
             title: "未提取到新的候选变更",
@@ -519,13 +523,27 @@ export function PersonalAgentDock({
     });
     try {
       const edited = editedMap[p.id] ?? null;
+      const editPayload = decision === "accept" ? edited : null;
+      const fingerprint = JSON.stringify({
+        revision: p.revision,
+        decision,
+        edit: editPayload,
+      });
+      const cached = pendingOpRef.current[p.id];
+      const operationId =
+        cached && cached.fingerprint === fingerprint
+          ? cached.operationId
+          : createOperationId(`decide_${p.id}`);
+      pendingOpRef.current[p.id] = { fingerprint, operationId };
+
       const updated = await workspace.decide({
         id: p.id,
         revision: p.revision,
         decision,
-        operationId: createOperationId(`decide_${p.id}`),
-        edit: decision === "accept" ? edited : null,
+        operationId,
+        edit: editPayload,
       });
+      delete pendingOpRef.current[p.id];
       setProposals((prev) =>
         prev.map((item) => (item.id === p.id ? updated : item)),
       );

@@ -138,13 +138,13 @@ export function DocumentsView({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [menuOpen, deleteModalOpen, previewDoc, drawerOpen]);
 
-  // Sync URL params
+  // Sync URL params (only when URL params change)
+  const docParam = params.get("doc");
   useEffect(() => {
-    const docParam = params.get("doc");
-    if (docParam && docParam !== selectedId) {
+    if (docParam) {
       setSelectedId(docParam);
     }
-  }, [params, selectedId]);
+  }, [docParam]);
 
   const handleCreateDoc = useCallback(async () => {
     try {

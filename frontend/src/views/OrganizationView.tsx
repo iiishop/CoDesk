@@ -176,13 +176,15 @@ export function OrganizationView({
 
   const focusedExchangeRef = useRef<ExchangeDraft | null>(null);
 
-  // Sync URL params into local selection/tab
+  // Sync URL params into local selection/tab (only when URL params change)
+  const paramsKey = params.toString();
   useEffect(() => {
-    const paramEntity = params.get("entity");
-    if (paramEntity && paramEntity !== selectedId) {
+    const parsed = new URLSearchParams(paramsKey);
+    const paramEntity = parsed.get("entity");
+    if (paramEntity) {
       setSelectedId(paramEntity);
     }
-    const paramTab = params.get("tab");
+    const paramTab = parsed.get("tab");
     if (
       paramTab === "timeline" ||
       paramTab === "exchanges" ||
@@ -190,10 +192,10 @@ export function OrganizationView({
       paramTab === "documents"
     ) {
       setTab(paramTab);
-    } else if (params.get("compose") === "exchange") {
+    } else if (parsed.get("compose") === "exchange") {
       setTab("exchanges");
     }
-    const paramEx = params.get("exchange");
+    const paramEx = parsed.get("exchange");
     if (paramEx) {
       setTab("exchanges");
       setAnchorHighlight({
@@ -203,7 +205,7 @@ export function OrganizationView({
         nonce: Date.now(),
       });
     }
-  }, [params, selectedId]);
+  }, [paramsKey]);
 
   useEffect(() => {
     if (externalAnchor) {
