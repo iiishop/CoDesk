@@ -720,4 +720,193 @@ describe("CoDesk v0.1 Workspace First shell", () => {
     expect(btn8).toHaveAttribute("aria-pressed", "true");
     expect(btn16).toHaveAttribute("aria-pressed", "false");
   });
+
+  it("keeps Node install progress and cancel button visible while InstallNode is in flight", async () => {
+    const user = userEvent.setup();
+    window.location.hash = "#/system";
+    const { client, setSnapshot, getSnapshot } = createStrictMockDesktopClient(
+      createStatus({
+        node: { state: "missing", path: "", version: "", source: "" },
+      }),
+    );
+
+    let finishInstall!: () => void;
+    vi.mocked(client.installNode).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishInstall = resolve;
+          setSnapshot({
+            ...getSnapshot(),
+            nodeInstall: {
+              phase: "downloading",
+              receivedBytes: 3 * 1024 * 1024,
+              totalBytes: 12 * 1024 * 1024,
+              message: "downloading node",
+            },
+          });
+        }),
+    );
+
+    render(<App client={client} activePollMs={25} idlePollMs={25} />);
+
+    const installBtn = await screen.findByRole("button", {
+      name: "一键安装 Node.js",
+    });
+    await user.click(installBtn);
+
+    // Wait across multiple live GetStatus polls while InstallNode remains in flight
+    expect(
+      await screen.findByRole("progressbar", { name: "Node.js 下载进度" }),
+    ).toBeInTheDocument();
+    const cancelBtn = screen.getByRole("button", { name: "取消下载" });
+    expect(cancelBtn).toBeInTheDocument();
+    await user.click(cancelBtn);
+    expect(client.cancelNodeInstall).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      setSnapshot({
+        ...getSnapshot(),
+        nodeInstall: {
+          phase: "cancelled",
+          receivedBytes: 0,
+          totalBytes: 12 * 1024 * 1024,
+          message: "cancelled",
+        },
+      });
+      finishInstall();
+    });
+  });
+
+  it("keeps update download progress and cancel button visible while DownloadUpdate is in flight", async () => {
+    const user = userEvent.setup();
+    window.location.hash = "#/system";
+    const release = {
+      version: "0.1.2",
+      tag: "v0.1.2",
+      notes: "multithread download",
+      page: "https://github.com/iiishop/CoDesk/releases/tag/v0.1.2",
+      prerelease: false,
+      asset: "CoDesk-0.1.2-macos-arm64.zip",
+      bytes: 12 * 1024 * 1024,
+    };
+    const { client, setSnapshot, getSnapshot } = createStrictMockDesktopClient(
+      createStatus({
+        update: {
+          phase: "available",
+          release,
+          receivedBytes: 0,
+          totalBytes: release.bytes,
+          message: "",
+        },
+      }),
+    );
+
+    let finishDownload!: () => void;
+    vi.mocked(client.downloadUpdate).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishDownload = resolve;
+          setSnapshot({
+            ...getSnapshot(),
+            update: {
+              phase: "downloading",
+              release,
+              receivedBytes: 3 * 1024 * 1024,
+              totalBytes: release.bytes,
+              message: "downloading update",
+            },
+          });
+        }),
+    );
+
+    render(<App client={client} activePollMs={25} idlePollMs={25} />);
+
+    const downloadBtn = await screen.findByRole("button", { name: "下载更新" });
+    await user.click(downloadBtn);
+
+    expect(
+      await screen.findByRole("progressbar", { name: "应用更新下载进度" }),
+    ).toBeInTheDocument();
+    const cancelBtn = screen.getByRole("button", { name: "取消更新" });
+    expect(cancelBtn).toBeInTheDocument();
+    await user.click(cancelBtn);
+    expect(client.cancelUpdate).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      setSnapshot({
+        ...getSnapshot(),
+        update: {
+          phase: "cancelled",
+          release,
+          receivedBytes: 0,
+          totalBytes: release.bytes,
+          message: "cancelled",
+        },
+      });
+      finishDownload();
+    });
+  });
+
+  it("retains saved lanes during in-flight Node install across subsequent status polls", async () => {
+    const user = userEvent.setup();
+    window.location.hash = "#/system";
+    const { client, setSnapshot, getSnapshot } = createStrictMockDesktopClient(
+      createStatus({
+        downloadLanes: 8,
+        node: { state: "missing", path: "", version: "", source: "" },
+      }),
+    );
+
+    let finishInstall!: () => void;
+    vi.mocked(client.installNode).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishInstall = resolve;
+          setSnapshot({
+            ...getSnapshot(),
+            nodeInstall: {
+              phase: "downloading",
+              receivedBytes: 3 * 1024 * 1024,
+              totalBytes: 12 * 1024 * 1024,
+              message: "downloading node",
+            },
+          });
+        }),
+    );
+
+    render(<App client={client} activePollMs={25} idlePollMs={25} />);
+
+    await user.click(
+      await screen.findByRole("button", { name: "一键安装 Node.js" }),
+    );
+    expect(
+      await screen.findByRole("progressbar", { name: "Node.js 下载进度" }),
+    ).toBeInTheDocument();
+
+    // Switch download lanes to 16 while InstallNode is still in flight
+    const group = screen.getByRole("group", { name: "下载并发线程" });
+    const btn16 = within(group).getByRole("button", { name: "16" });
+    const btn8 = within(group).getByRole("button", { name: "8（默认）" });
+    await user.click(btn16);
+
+    await waitFor(() => {
+      expect(getSnapshot().downloadLanes).toBe(16);
+      expect(btn16).toHaveAttribute("aria-pressed", "true");
+    });
+
+    // Wait for at least two more GetStatus polls while InstallNode is still running
+    const callsAfterSave = vi.mocked(client.getStatus).mock.calls.length;
+    await waitFor(() => {
+      expect(vi.mocked(client.getStatus).mock.calls.length).toBeGreaterThanOrEqual(
+        callsAfterSave + 2,
+      );
+    });
+
+    expect(btn16).toHaveAttribute("aria-pressed", "true");
+    expect(btn8).toHaveAttribute("aria-pressed", "false");
+
+    await act(async () => {
+      finishInstall();
+    });
+  });
 });
