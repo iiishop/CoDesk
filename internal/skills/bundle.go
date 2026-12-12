@@ -73,3 +73,18 @@ func Body(name string) (string, error) {
 	}
 	return entries[name], nil
 }
+
+// ForTask takes a trusted task type, never a document, path or user prompt.
+// The caller owns the returned instructions for one turn only.
+func ForTask(task string) (string, error) {
+	switch task {
+	case "archive_plan":
+		return Body("ingest-archive")
+	case "meeting_brief", "compare_sources":
+		return Body("cross-doc-synthesis")
+	case "model_schema":
+		return Body("open-schema-modeling")
+	default:
+		return "", errors.New("no skill for this task")
+	}
+}

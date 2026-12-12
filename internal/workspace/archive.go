@@ -286,12 +286,11 @@ func (s *Service) importFile(in ImportFile, watermark int64) (out Receipt, err e
 
 // Use UTF-8 bytes as a conservative token upper bound, never split a rune.
 func indexChunks(tx *sql.Tx, d Document) error {
-	for start := 0; start < len(d.Markdown); {
-		end := start + len(truncate(d.Markdown[start:], 400))
+	return sections(d.Markdown, d.Title, func(section string, start, end int) error {
 		body := d.Markdown[start:end]
 		hash := sum([]byte(body))
 		var seq int64
-		if err := tx.QueryRow("INSERT INTO chunk(id,doc,rev,section,start,end,quote_hash,body) VALUES(?,?,?,?,?,?,?,?) RETURNING seq", rand.Text(), d.Ref.ID, d.Ref.Revision, d.Title, start, end, hash, body).Scan(&seq); err != nil {
+		if err := tx.QueryRow("INSERT INTO chunk(id,doc,rev,section,start,end,quote_hash,body) VALUES(?,?,?,?,?,?,?,?) RETURNING seq", rand.Text(), d.Ref.ID, d.Ref.Revision, section, start, end, hash, body).Scan(&seq); err != nil {
 			return err
 		}
 		if _, err := tx.Exec("INSERT INTO chunk_fts(rowid,body) VALUES(?,?)", seq, body); err != nil {
@@ -309,15 +308,8 @@ func indexChunks(tx *sql.Tx, d Document) error {
 				return err
 			}
 		}
-		if end == len(d.Markdown) {
-			break
-		}
-		start = end - 50
-		for !utf8.RuneStart(d.Markdown[start]) {
-			start++
-		}
-	}
-	return nil
+		return nil
+	})
 }
 
 // RecoverArchive runs before accepting imports. Disk-only objects are assigned

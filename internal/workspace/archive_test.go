@@ -147,3 +147,34 @@ func TestBatchFiles(t *testing.T) {
 		}
 	}
 }
+func TestStructuralBoundaries(t *testing.T) {
+	s := testWorkspace(t)
+	data := "# 标题\n" + strings.Repeat("甲", 45) + "\n## 第二节\n第二段\n[p1 x0 y0] A\n[p2 x0 y0] B\n[xl/worksheets/sheet1.xml]\nA1=研发\tC1=预算\n" + strings.Repeat("A2=部门\tC2=项目\n", 60)
+	r, e := s.Archive(ImportFile{Operation: "structure", Folder: "root", Name: "file.md", Data: []byte(data)})
+	must(t, e)
+	rows, e := s.db.Query("SELECT section,start,end,quote_hash,body FROM chunk WHERE doc=? ORDER BY seq", r.Ref.ID)
+	must(t, e)
+	defer rows.Close()
+	var last int
+	sections := map[string]bool{}
+	for rows.Next() {
+		var name, hash, body string
+		var i, j int
+		must(t, rows.Scan(&name, &i, &j, &hash, &body))
+		if i > last || j <= last || data[i:j] != body || sum([]byte(body)) != hash || !utf8.ValidString(body) || j-i > 600 {
+			t.Fatal(i, j, last, body)
+		}
+		if strings.Contains(body, "甲") && strings.Contains(body, "第二节") || strings.Contains(body, "[p1 ") && strings.Contains(body, "[p2 ") {
+			t.Fatal("crosses section or page")
+		}
+		if strings.Contains(name, "sheet1") && (!strings.HasSuffix(body, "\n") || !strings.HasPrefix(body, "A") && !strings.HasPrefix(body, "[")) {
+			t.Fatal("split table row", body)
+		}
+		last = j
+		sections[name] = true
+	}
+	must(t, rows.Err())
+	if len(sections) < 5 || last != len(data) {
+		t.Fatal(sections, last)
+	}
+}

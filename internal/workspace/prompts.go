@@ -103,7 +103,7 @@ func (a *Agent) prompt(tx *sql.Tx, source Ref, kind string) (pi.Prompt, []Ref, e
 		}
 		data["title"], data["body"], data["entities"], data["participants"] = title, body, entities, participants
 	case "meeting_brief":
-		body, e := skills.Body("cross-doc-synthesis")
+		body, e := a.TaskInstructions(kind)
 		if e != nil {
 			return pi.Prompt{}, nil, e
 		}
@@ -186,3 +186,6 @@ func (a *Agent) briefDocuments(tx *sql.Tx, person Ref, exchanges []ExchangeDraft
 	}
 	return docs, nil
 }
+
+// TaskInstructions returns only the selected signed text. It grants no tools.
+func (a *Agent) TaskInstructions(task string) (string, error) { return skills.ForTask(task) }

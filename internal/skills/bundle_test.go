@@ -48,7 +48,7 @@ func TestTamper(t *testing.T) {
 	if err := Verify(); err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range []string{"manifest.json", "manifest.sig", "cross-doc-synthesis.skill"} {
+	for _, k := range []string{"manifest.json", "manifest.sig", "cross-doc-synthesis.skill", "ingest-archive.skill", "open-schema-modeling.skill"} {
 		f := fstest.MapFS{}
 		for _, name := range []string{"manifest.json", "manifest.sig", "cross-doc-synthesis.skill", "ingest-archive.skill", "open-schema-modeling.skill"} {
 			b, err := files.ReadFile(name)
@@ -66,5 +66,26 @@ func TestTamper(t *testing.T) {
 	}
 	if _, err := Body("../import"); err == nil {
 		t.Fatal("path accepted")
+	}
+}
+func TestAllTasks(t *testing.T) {
+	for _, task := range []string{"archive_plan", "meeting_brief", "model_schema"} {
+		if _, err := ForTask(task); err != nil {
+			t.Errorf("no trigger %s", task)
+		}
+	}
+}
+func TestScope(t *testing.T) {
+	for task, name := range map[string]string{"archive_plan": "ingest-archive", "compare_sources": "cross-doc-synthesis", "model_schema": "open-schema-modeling"} {
+		a, e := ForTask(task)
+		b, err := Body(name)
+		if e != nil || err != nil || a != b || a == "" {
+			t.Fatal(task, e, err)
+		}
+	}
+	for _, task := range []string{"", "extract", "../ingest-archive", "open-schema-modeling", "imported text"} {
+		if s, e := ForTask(task); e == nil || s != "" {
+			t.Fatal(task)
+		}
 	}
 }
