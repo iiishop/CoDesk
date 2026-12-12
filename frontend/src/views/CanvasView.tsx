@@ -145,6 +145,10 @@ import {
 } from "../services/canvasClient";
 import type { WorkspaceClient } from "../services/workspaceClient";
 import type {
+  CanvasDockBridge,
+  CanvasDockOutcome,
+} from "../components/PersonalAgentDock";
+import type {
   AppRoute,
   NavigateOptions,
   SystemSectionId,
@@ -168,6 +172,7 @@ export interface CanvasViewProps {
   workspaceClient: WorkspaceClient;
   params: URLSearchParams;
   platformOs?: string;
+  onCanvasDockBridgeChange?: (bridge: CanvasDockBridge | null) => void;
   onNavigate: (
     next: AppRoute,
     options?: NavigateOptions | SystemSectionId,
@@ -341,6 +346,7 @@ export function CanvasView({
   workspaceClient,
   params,
   platformOs = "darwin",
+  onCanvasDockBridgeChange,
   onNavigate,
   onToast,
 }: CanvasViewProps) {
@@ -383,6 +389,10 @@ export function CanvasView({
     null,
   );
   const [isDraggingFile, setIsDraggingFile] = useState(false);
+  const [selectionNonce, setSelectionNonce] = useState(0);
+  const [canvasDockSubmitting, setCanvasDockSubmitting] = useState(false);
+  const [lastCanvasOutcome, setLastCanvasOutcome] =
+    useState<CanvasDockOutcome | null>(null);
 
   // Insert internal content popover state
   const [insertTab, setInsertTab] = useState<
@@ -2050,8 +2060,8 @@ export function CanvasView({
           pts.length >= 3 &&
           Math.hypot(last.x - first.x, last.y - first.y) <= 24;
         void prepareSelectionForPath(pts, closed);
-      } else {
-        // Click on blank canvas in lasso mode opens blank-canvas free ask
+      } else if (!onCanvasDockBridgeChange) {
+        // Standalone mode fallback only; unified app uses persistent PersonalAgentDock
         void prepareSelectionForPath([screenPt], false);
       }
       return;
@@ -2567,6 +2577,7 @@ export function CanvasView({
         return;
       }
 
+      setSelectionNonce((n) => n + 1);
       setSelectionState({
         items: preparedItems,
         screenPts: isClickBlank ? [] : screenPts,
@@ -2676,12 +2687,12 @@ export function CanvasView({
       disclosureMode: "image" | "text_only",
       supplement: string,
       op: AgentRequestHandle,
-    ) => {
+    ): Promise<{ kind: "widget" | "annotations" | "empty" | "cancelled"; count: number }> => {
       if (!op.isActive()) {
         for (const it of itemsToAsk) {
           safeDiscardTicket(it.preview.ticket, "discard_inactive_before_ask");
         }
-        return;
+        return { kind: "cancelled", count: 0 };
       }
 
       const allElements: CanvasElement[] = [];
@@ -2695,7 +2706,7 @@ export function CanvasView({
           for (const tkt of allTickets) {
             safeDiscardTicket(tkt, "discard_cancelled_ask_loop");
           }
-          return;
+          return { kind: "cancelled", count: 0 };
         }
         if (!it.preview.ticket) continue;
         const keys = it.frameKind === "frame" ? it.selectedKeys : [];
@@ -2721,7 +2732,7 @@ export function CanvasView({
           for (const tkt of allTickets) {
             safeDiscardTicket(tkt, "discard_late_ask_batch");
           }
-          return;
+          return { kind: "cancelled", count: 0 };
         }
         if (intent === "widget" && ans.tree) {
           generatedTree = ans.tree;
@@ -2741,7 +2752,7 @@ export function CanvasView({
         for (const tkt of allTickets) {
           safeDiscardTicket(tkt, "discard_late_ask_final");
         }
-        return;
+        return { kind: "cancelled", count: 0 };
       }
 
       if (intent === "widget" && generatedTree) {
@@ -2762,7 +2773,7 @@ export function CanvasView({
         setSelectionState(null);
         setCropConfirmOpen(null);
         setTool("select");
-        return;
+        return { kind: "widget", count: 1 };
       }
 
       if (allElements.length > 0) {
@@ -2779,10 +2790,12 @@ export function CanvasView({
         setSelectionState(null);
         setCropConfirmOpen(null);
         setTool("select");
+        return { kind: "annotations", count: allElements.length };
       } else {
         setSelectionState((prev) =>
           prev ? { ...prev, submitting: false, error: "未收到可展示的标注建议，请换个说法再试。" } : null,
         );
+        return { kind: "empty", count: 0 };
       }
     },
     [camera, canvasClient, safeDiscardTicket, stageSize],
@@ -2860,7 +2873,7 @@ export function CanvasView({
         prev ? { ...prev, submitting: true, errorText: null } : null,
       );
       try {
-        await executeSelectionAsk(
+        const result = await executeSelectionAsk(
           selectionState.items,
           "annotate",
           cropConfirmOpen.baseRevision,
@@ -2868,6 +2881,31 @@ export function CanvasView({
           mode === "text_only" ? cropConfirmOpen.supplement : "",
           op,
         );
+        if (onCanvasDockBridgeChange) {
+          if (result.kind === "annotations") {
+            setLastCanvasOutcome({
+              nonce: Date.now(),
+              status: "ok",
+              scopeLabel: "参考：画布选区",
+              summary: `已在画布生成 ${result.count} 条标注建议，请在画布中确认或撤销。`,
+            });
+          } else if (result.kind === "widget") {
+            setLastCanvasOutcome({
+              nonce: Date.now(),
+              status: "ok",
+              scopeLabel: "参考：画布选区",
+              summary: "已生成实时联动控件预览，请在画布中确认放置。",
+            });
+          } else if (result.kind === "empty") {
+            setLastCanvasOutcome({
+              nonce: Date.now(),
+              status: "error",
+              scopeLabel: "参考：画布选区",
+              error: "未收到可展示的标注建议，请换个说法再试。",
+              retryQuestion: selectionState.question,
+            });
+          }
+        }
       } catch (err) {
         if (!op.isActive()) return;
         reportCanvasDiagnostic("ask_crop_rejected", err);
@@ -2883,8 +2921,283 @@ export function CanvasView({
         );
       }
     },
-    [board, cropConfirmOpen, executeSelectionAsk, reportCanvasDiagnostic, selectionState],
+    [board, cropConfirmOpen, executeSelectionAsk, onCanvasDockBridgeChange, reportCanvasDiagnostic, selectionState],
   );
+
+  const handleSubmitUnifiedCanvasPrompt = useCallback(
+    async (
+      question: string,
+    ): Promise<{
+      status: "ok" | "pending_confirm" | "cancelled" | "error";
+      summary?: string;
+      error?: string;
+    }> => {
+      if (!board) return { status: "error", error: "画布未就绪" };
+      const trimmed = question.trim();
+      if (!trimmed) return { status: "cancelled" };
+      const epoch = activeEpochRef.current;
+      if (!epoch) return { status: "error", error: "画布会话未就绪" };
+
+      if (selectionState) {
+        const op = reqCtrlRef.current.begin("selection", board.canvas.id, epoch);
+        const hasExternal = selectionState.items.some((it) => it.frameKind === "image");
+        const nextState = { ...selectionState, question: trimmed };
+        setSelectionState((prev) =>
+          prev ? { ...prev, question: trimmed, submitting: true, error: null } : null,
+        );
+        try {
+          const freshItems = await runPrepareFreshForItems(nextState, "annotate", op);
+          if (!freshItems || !op.isActive()) return { status: "cancelled" };
+          setSelectionState((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  question: trimmed,
+                  items: freshItems,
+                  baseRevision: board.canvas.revision,
+                  submitting: !hasExternal,
+                }
+              : null,
+          );
+          if (hasExternal) {
+            setCropConfirmOpen({
+              op,
+              stale: false,
+              submitting: false,
+              baseRevision: board.canvas.revision,
+              supplement: "",
+              errorText: null,
+            });
+            return { status: "pending_confirm" };
+          }
+          const result = await executeSelectionAsk(
+            freshItems,
+            "annotate",
+            board.canvas.revision,
+            "text_only",
+            "",
+            op,
+          );
+          if (result.kind === "cancelled") return { status: "cancelled" };
+          if (result.kind === "widget") {
+            return {
+              status: "ok",
+              summary: "已生成实时联动控件预览，请在画布中确认放置。",
+            };
+          }
+          if (result.kind === "annotations") {
+            return {
+              status: "ok",
+              summary: `已在画布生成 ${result.count} 条标注建议，请在画布中确认或撤销。`,
+            };
+          }
+          return { status: "error", error: "未收到可展示的标注建议，请换个说法再试。" };
+        } catch (err) {
+          if (!op.isActive()) return { status: "cancelled" };
+          const msg = err instanceof Error ? err.message : String(err ?? "发送提问失败");
+          setSelectionState((prev) =>
+            prev ? { ...prev, submitting: false, error: msg } : null,
+          );
+          return { status: "error", error: msg };
+        }
+      }
+
+      // No active lasso selection -> free-canvas prompt bound to current canvas
+      const op = reqCtrlRef.current.begin("selection", board.canvas.id, epoch);
+      setCanvasDockSubmitting(true);
+      try {
+        const centerWorld = screenToWorld(camera, {
+          x: stageSize.w / 2,
+          y: stageSize.h / 2,
+        });
+        const freePreview = await canvasClient.prepare({
+          version: "selection.v1",
+          workspace: "local",
+          canvasId: op.canvasId,
+          epoch: op.epoch,
+          baseRevision: board.canvas.revision,
+          frameId: "",
+          requestId: createCanvasKey("sel"),
+          intent: "annotate",
+          question: trimmed,
+          camera: { x: camera.panX, y: camera.panY, zoom: camera.zoom },
+          path: [],
+          width: 14,
+          closed: false,
+          masks: [],
+          placement: {
+            x: Math.round(centerWorld.x - 160),
+            y: Math.round(centerWorld.y - 100),
+            w: 640,
+            h: 400,
+          },
+          search: trimmed,
+        });
+        if (!op.isActive()) {
+          safeDiscardTicket(freePreview.ticket, "discard_cancelled_canvas_dock_prompt");
+          return { status: "cancelled" };
+        }
+        const blankItem: FrameSelectionItem = {
+          frameId: "",
+          frameKind: "blank",
+          frameLabel: board.canvas.title || "当前画布",
+          preview: freePreview,
+          selectedKeys: [],
+        };
+        const result = await executeSelectionAsk(
+          [blankItem],
+          "annotate",
+          board.canvas.revision,
+          "text_only",
+          "",
+          op,
+        );
+        if (result.kind === "cancelled") return { status: "cancelled" };
+        if (result.kind === "widget") {
+          return {
+            status: "ok",
+            summary: "已生成实时联动控件预览，请在画布中确认放置。",
+          };
+        }
+        if (result.kind === "annotations") {
+          return {
+            status: "ok",
+            summary: `已在当前画布生成 ${result.count} 条标注建议，请在画布中确认或撤销。`,
+          };
+        }
+        return { status: "error", error: "未收到可展示的标注建议，请换个说法再试。" };
+      } catch (err) {
+        if (!op.isActive()) return { status: "cancelled" };
+        return {
+          status: "error",
+          error: err instanceof Error ? err.message : String(err ?? "画布提问失败"),
+        };
+      } finally {
+        setCanvasDockSubmitting(false);
+      }
+    },
+    [
+      board,
+      camera,
+      canvasClient,
+      executeSelectionAsk,
+      runPrepareFreshForItems,
+      safeDiscardTicket,
+      selectionState,
+      stageSize,
+    ],
+  );
+
+  // Sync Canvas context & selection state to unified persistent PersonalAgentDock
+  useEffect(() => {
+    if (!onCanvasDockBridgeChange) return;
+    if (!board) {
+      onCanvasDockBridgeChange(null);
+      return;
+    }
+    onCanvasDockBridgeChange({
+      canvasId: board.canvas.id,
+      canvasTitle: board.canvas.title,
+      selectionItems: selectionState?.items ?? [],
+      selectionNonce,
+      includeMargin: selectionState?.includeMargin ?? false,
+      includeOverview: selectionState?.includeOverview ?? false,
+      submitting: Boolean(selectionState?.submitting || canvasDockSubmitting),
+      offline,
+      errorText: selectionState?.error ?? null,
+      lastOutcome: lastCanvasOutcome,
+      onToggleMargin: () => {
+        reqCtrlRef.current.cancel("selection");
+        setSelectionState((prev) =>
+          prev ? { ...prev, submitting: false, includeMargin: !prev.includeMargin } : null,
+        );
+      },
+      onToggleOverview: () => {
+        reqCtrlRef.current.cancel("selection");
+        setSelectionState((prev) =>
+          prev ? { ...prev, submitting: false, includeOverview: !prev.includeOverview } : null,
+        );
+      },
+      onToggleCandidate: (frameId, elementKey) => {
+        reqCtrlRef.current.cancel("selection");
+        setSelectionState((prev) => {
+          if (!prev) return null;
+          return {
+            ...prev,
+            submitting: false,
+            items: prev.items.map((it) => {
+              if (it.frameId !== frameId) return it;
+              const exists = it.selectedKeys.includes(elementKey);
+              return {
+                ...it,
+                selectedKeys: exists
+                  ? it.selectedKeys.filter((k) => k !== elementKey)
+                  : [...it.selectedKeys, elementKey],
+              };
+            }),
+          };
+        });
+      },
+      onRemoveFrame: (frameId) => {
+        reqCtrlRef.current.cancel("selection");
+        setSelectionState((prev) => {
+          if (!prev) return null;
+          const target = prev.items.find((it) => it.frameId === frameId);
+          if (target?.preview.ticket) {
+            safeDiscardTicket(target.preview.ticket, "discard_removed_frame");
+          }
+          const nextItems = prev.items.filter((it) => it.frameId !== frameId);
+          return nextItems.length === 0
+            ? null
+            : { ...prev, submitting: false, items: nextItems };
+        });
+      },
+      onClearSelection: () => {
+        reqCtrlRef.current.cancel("selection");
+        setSelectionState((prev) => {
+          if (prev) {
+            for (const it of prev.items) {
+              safeDiscardTicket(it.preview.ticket, "discard_on_clear_selection");
+            }
+          }
+          return null;
+        });
+      },
+      onAbort: () => {
+        reqCtrlRef.current.cancel("selection");
+        setCanvasDockSubmitting(false);
+        setSelectionState((prev) => {
+          if (prev) {
+            for (const it of prev.items) {
+              safeDiscardTicket(it.preview.ticket, "discard_on_abort_selection");
+            }
+          }
+          return prev ? { ...prev, submitting: false } : null;
+        });
+      },
+      onOpenWidgetPrompt: (intentText) => {
+        setSelectionState(null);
+        setWidgetCreatePrompt(intentText);
+        setTool("widget");
+      },
+      onSubmitPrompt: handleSubmitUnifiedCanvasPrompt,
+    });
+  }, [
+    board,
+    canvasDockSubmitting,
+    handleSubmitUnifiedCanvasPrompt,
+    lastCanvasOutcome,
+    offline,
+    onCanvasDockBridgeChange,
+    safeDiscardTicket,
+    selectionNonce,
+    selectionState,
+  ]);
+
+  useEffect(() => {
+    if (!onCanvasDockBridgeChange) return;
+    return () => onCanvasDockBridgeChange(null);
+  }, [onCanvasDockBridgeChange]);
 
   const handleRefreshCropPreview = useCallback(async () => {
     if (!selectionState || !board) return;
@@ -4136,8 +4449,8 @@ export function CanvasView({
         />
       )}
 
-      {/* Layer 30: Selection Anchored Composer Card */}
-      {selectionState && (
+      {/* Layer 30: Selection Anchored Composer Card (standalone fallback only; App uses unified PersonalAgentDock) */}
+      {!onCanvasDockBridgeChange && selectionState && (
         <SelectionComposer
           items={selectionState.items}
           anchorScreen={selectionState.anchorScreen}
@@ -5347,21 +5660,11 @@ export function CanvasView({
             type="button"
             className="cd-canvas-tool-btn"
             aria-label="圈选提问 (Q)"
-            title="圈选或点击空白处向 Agent 提问 (Q)"
+            title="圈选局部内容挂载到底部 Agent 输入框 (Q)"
             aria-pressed={tool === "lasso"}
             onClick={() => setTool((t) => (t === "lasso" ? "select" : "lasso"))}
           >
             <LassoSparkleIcon size={16} />
-          </button>
-          <button
-            type="button"
-            className="cd-btn cd-btn--ghost cd-btn--sm"
-            style={{ height: 32, padding: "0 10px", fontSize: 12.5 }}
-            aria-label="空白处自由提问"
-            title="在画布空白处直接向 Agent 提问"
-            onClick={() => void prepareSelectionForPath([], false)}
-          >
-            空白处提问
           </button>
           <button
             type="button"

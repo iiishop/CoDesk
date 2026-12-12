@@ -37,6 +37,11 @@
   flex-direction: column;
 }
 
+.cd-scroll--canvas.cd-scroll--with-dock {
+  padding-bottom: 0;
+  scroll-padding-block-end: 0;
+}
+
 .cd-container--canvas {
   flex: 1;
   min-height: 0;
@@ -517,40 +522,51 @@
   }
 }
 
-/* ===== Bottom Main Toolbar (z-index: 20) ===== */
+/* ===== Left Vertical Compact Toolbar (z-index: 20, zero overlap with bottom PersonalAgentDock) ===== */
 
 .cd-canvas-toolbar {
   position: absolute;
-  bottom: 16px;
-  left: 50%;
-  transform: translateX(-50%);
+  top: 68px;
+  inset-inline-start: 14px;
+  bottom: auto;
+  left: auto;
+  transform: none;
   z-index: 20;
-  min-height: 48px;
-  padding: 5px 6px;
-  border-radius: var(--cd-radius-pill);
+  width: 48px;
+  max-height: calc(100% - 156px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  padding: 6px 5px;
+  border-radius: 24px;
   background: var(--cd-canvas-glass);
   backdrop-filter: blur(20px);
   -webkit-backdrop-filter: blur(20px);
   box-shadow: var(--cd-canvas-shadow-float);
   border: 1px solid transparent;
   display: inline-flex;
+  flex-direction: column;
   align-items: center;
   gap: 4px;
-  max-width: calc(100% - 28px);
+}
+
+.cd-canvas-toolbar::-webkit-scrollbar {
+  display: none;
 }
 
 .cd-canvas-tool-group {
   display: inline-flex;
+  flex-direction: column;
   align-items: center;
   gap: 2px;
   flex-shrink: 0;
 }
 
 .cd-canvas-tool-sep {
-  width: 1px;
-  height: 20px;
+  width: 20px;
+  height: 1px;
   background: rgba(40, 51, 84, 0.08);
-  margin: 0 4px;
+  margin: 4px 0;
   flex-shrink: 0;
 }
 
@@ -721,16 +737,18 @@
   color: var(--cd-error-text);
 }
 
-/* Contextual sub-bar anchored above bottom toolbar */
+/* Contextual sub-bar anchored beside left vertical toolbar */
 .cd-canvas-subbar-anchor {
   position: absolute;
-  bottom: 74px;
-  left: 50%;
-  transform: translateX(-50%);
+  top: 68px;
+  inset-inline-start: 72px;
+  bottom: auto;
+  left: auto;
+  transform: none;
   z-index: 30;
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: flex-start;
   gap: 10px;
 }
 
@@ -1137,15 +1155,8 @@
   }
 
   .cd-canvas-toolbar {
-    overflow-x: auto;
-    padding-inline: 10px;
-    mask-image: linear-gradient(
-      to right,
-      transparent 0,
-      #000 12px,
-      #000 calc(100% - 12px),
-      transparent 100%
-    );
+    top: 64px;
+    max-height: calc(100% - 148px);
   }
 }
 

@@ -2,13 +2,16 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { Batch } from "../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
+import { App } from "./App";
 import { CropConfirmModal } from "./canvas/CropConfirmModal";
 import { PersonalAgentDock } from "./components/PersonalAgentDock";
 import { createMockCanvasClient } from "./test/mockCanvasClient";
-import { createDefaultDesktopStatus } from "./test/mockDesktopClient";
+import {
+  createDefaultDesktopStatus,
+  createStrictMockDesktopClient,
+} from "./test/mockDesktopClient";
 import { createMockEventClient } from "./test/mockEventClient";
 import { createMockWorkspaceClient } from "./test/mockWorkspaceClient";
-import { CanvasView } from "./views/CanvasView";
 import { DocumentsView } from "./views/DocumentsView";
 import { InboxView } from "./views/InboxView";
 
@@ -212,9 +215,13 @@ describe("CoDesk v0.1.2 Stage 2: Global Agent, Free Canvas, Crop Fix & Batch Rev
     expect(onConfirmSendImage).toHaveBeenCalledTimes(1);
   });
 
-  it("supports blank-canvas free ask without '未命中可识别内容' rejection", async () => {
+  it("supports canvas free ask directly through unified PersonalAgentDock without duplicate blank-ask button or popup", async () => {
     const user = userEvent.setup();
-    const { client: workspaceClient } = createMockWorkspaceClient();
+    window.location.hash = "#/canvas";
+    const { client: desktopClient } = createStrictMockDesktopClient(READY_STATUS);
+    const { client: workspaceClient } = createMockWorkspaceClient({
+      modelStatus: READY_MODEL,
+    });
     const { client: canvasClient } = createMockCanvasClient({
       agent: {
         state: "ready",
@@ -224,32 +231,37 @@ describe("CoDesk v0.1.2 Stage 2: Global Agent, Free Canvas, Crop Fix & Batch Rev
         supportsVision: true,
       },
     });
-    const onToast = vi.fn();
+    const { client: eventClient } = createMockEventClient();
 
     render(
-      <CanvasView
-        canvasClient={canvasClient}
+      <App
+        client={desktopClient}
         workspaceClient={workspaceClient}
-        params={new URLSearchParams()}
-        onNavigate={vi.fn()}
-        onToast={onToast}
+        canvasClient={canvasClient}
+        eventClient={eventClient}
+        activePollMs={60_000}
+        idlePollMs={60_000}
       />,
     );
 
-    const blankBtn = await screen.findByRole("button", { name: "空白处自由提问" });
-    await user.click(blankBtn);
+    const input = await screen.findByLabelText("Personal Agent 指令输入");
+    await waitFor(() => {
+      expect(screen.getByText(/附带：当前画布/)).toBeInTheDocument();
+    });
+    expect(screen.queryByRole("button", { name: "空白处自由提问" })).not.toBeInTheDocument();
+    expect(screen.queryByText("在画布空白处向 Agent 提问")).not.toBeInTheDocument();
 
-    expect(await screen.findByText("在画布空白处向 Agent 提问")).toBeInTheDocument();
-    expect(onToast).not.toHaveBeenCalledWith(
-      expect.objectContaining({ title: expect.stringContaining("未命中") }),
-    );
-
-    await user.type(screen.getByLabelText("向 Agent 提问"), "按资料画一张发布流程图");
-    await user.click(screen.getByRole("button", { name: "发送提问" }));
+    await user.type(input, "按资料画一张发布流程图{Enter}");
 
     await waitFor(() => {
       expect(canvasClient.ask).toHaveBeenCalledWith(
         expect.objectContaining({ mode: "text_only", keys: [], confirmed: true }),
+      );
+    });
+    await waitFor(() => {
+      expect(workspaceClient.appendChatMessage).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ sender: "user", text: "按资料画一张发布流程图" }),
       );
     });
   });

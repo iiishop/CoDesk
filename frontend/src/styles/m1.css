@@ -1525,10 +1525,12 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
+  padding-top: 16px;
 }
 
 .cd-dock-chat-user {
   align-self: flex-end;
+  flex-shrink: 0;
   max-width: 82%;
   padding: 9px 14px;
   border-radius: 16px 16px 4px 16px;
@@ -1541,6 +1543,7 @@
 
 .cd-dock-chat-card {
   width: 100%;
+  flex-shrink: 0;
   padding: 14px 16px;
   border-radius: 16px;
   background: var(--cd-surface-solid);
@@ -1640,20 +1643,114 @@
 .cd-dock-search-btn {
   width: 34px;
   height: 34px;
-  border: 0;
+  border: 1px solid var(--cd-border-soft);
   border-radius: 50%;
-  background: #283354;
-  color: #FFFFFF;
+  background: rgba(40, 51, 84, 0.05);
+  color: var(--cd-text-secondary);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
   flex-shrink: 0;
-  transition: transform 160ms var(--cd-ease-out), background-color 180ms var(--cd-ease-out);
+  transition: transform 160ms var(--cd-ease-out), background-color 180ms var(--cd-ease-out), color 180ms var(--cd-ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .cd-dock-search-btn:hover {
+    background: rgba(40, 51, 84, 0.1);
+    color: var(--cd-text);
+  }
 }
 
 .cd-dock-search-btn:active {
   transform: scale(0.95);
+}
+
+.cd-dock-canvas-scope {
+  padding: 10px 14px;
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  box-shadow: var(--cd-shadow-air);
+  border: 1px solid rgba(255, 255, 255, 0.92);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 220px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.cd-dock-canvas-scope-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cd-dock-canvas-scope-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--cd-accent);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cd-dock-canvas-excerpt {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--cd-text-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.cd-dock-canvas-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cd-dock-canvas-item-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 560;
+}
+
+.cd-dock-canvas-item-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cd-dock-canvas-cands {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.cd-dock-canvas-cand {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--cd-text);
+  cursor: pointer;
+}
+
+.cd-dock-canvas-cand span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .cd-dock-send-btn {
@@ -1730,7 +1827,7 @@
 
 /* P0-3: KitesMotion #18 Three-part fixed head / scrollable body / fixed foot */
 .cd-dock-sheet {
-  max-height: min(580px, calc(100vh - 156px));
+  max-height: min(520px, calc(100vh - 188px));
   overflow: hidden;
   padding: 0;
   border-radius: 22px;
