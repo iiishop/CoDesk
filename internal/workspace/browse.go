@@ -139,7 +139,7 @@ func (s *Service) EditBatch(q BatchEdit) (Batch, error) {
 			if i.ID != q.Item {
 				continue
 			}
-			if i.Kind == "compensation" || i.Kind == "knowledge_type" && strings.TrimSpace(q.Body) == "" {
+			if i.Kind == "assignment" || i.Kind == "compensation" || i.Kind == "knowledge_type" && strings.TrimSpace(q.Body) == "" {
 				return b, ErrConflict
 			}
 			if q.Carrier != "" {

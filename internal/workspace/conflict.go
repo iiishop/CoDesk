@@ -134,7 +134,7 @@ func immutableCitation(tx *sql.Tx, v Value) (Citation, error) {
 // Detail projections are outside the proposal digest. The underlying source
 // IDs, hashes, target revision and before snapshot remain digest-bound.
 func (s *Service) projectBatch(tx *sql.Tx, b *Batch) error {
-	if _, ok := captureSource(*b); ok && b.State == "applied" {
+	if _, ok := captureSource(*b); (ok || b.AssignmentSource != nil) && b.State == "applied" {
 		var event string
 		if e := tx.QueryRow("SELECT id FROM local_event WHERE subject_type='proposal_batch' AND subject_id=? AND outcome='applied'", b.ID).Scan(&event); e != nil {
 			return e
@@ -165,6 +165,12 @@ func (s *Service) projectBatch(tx *sql.Tx, b *Batch) error {
 			}
 			if coreItem(i.Type) && current != `{"deleted":true}` {
 				current, e = s.currentCore(tx, i.Type, i.Title)
+				if e != nil {
+					return e
+				}
+			}
+			if i.Type == "work_item" && current != `{"deleted":true}` {
+				current, e = assignmentSnapshot(tx, i.Title)
 				if e != nil {
 					return e
 				}

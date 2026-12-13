@@ -7,6 +7,10 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as access$0 from "../access/models.js";
+
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as $models from "./models.js";
 
 export function AccessCatalog(): $CancellablePromise<$models.DisclosureCatalog> {
@@ -82,8 +86,16 @@ export function PreviewAccess(d: $models.AccessDraft): $CancellablePromise<$mode
     return $Call.ByID(2425579344, d);
 }
 
+export function RecordAssignment(sessionID: string, messageID: string, at: string, zone: string): $CancellablePromise<access$0.Ref> {
+    return $Call.ByID(849641702, sessionID, messageID, at, zone);
+}
+
 export function SetModelConfig(input: $models.ModelSettings): $CancellablePromise<$models.ModelStatus> {
     return $Call.ByID(3113419605, input);
+}
+
+export function SuggestAssignment(req: $models.ReportRequest): $CancellablePromise<$models.Batch> {
+    return $Call.ByID(2990969641, req);
 }
 
 /**

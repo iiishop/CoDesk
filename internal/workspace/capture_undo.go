@@ -9,7 +9,7 @@ import (
 // writes this exact event is about to undo. Later edits are checked separately.
 func captureDependencies(tx *sql.Tx, event string) ([]Ref, error) {
 	rows, e := tx.Query(`WITH own AS (SELECT object FROM change_set WHERE event_id=?1),
- created AS (SELECT object FROM change_set WHERE event_id=?1 AND from_rev=0 AND kind IN ('entity','exchange','document','commitment','claim')),
+ created AS (SELECT object FROM change_set WHERE event_id=?1 AND from_rev=0 AND kind IN ('entity','exchange','document','commitment','claim','work_item')),
  refs(kind,id) AS (
  SELECT 'entity',id FROM entity WHERE deleted=0 AND (redirect_to IN created OR organization_id IN created)
  UNION SELECT 'organization_relation',id FROM active_organization_relation WHERE source_id IN created OR target_id IN created
@@ -19,6 +19,9 @@ func captureDependencies(tx *sql.Tx, event string) ([]Ref, error) {
  UNION SELECT 'claim',id FROM claim WHERE subject_id IN created OR object_id IN created OR project_id IN created OR supersedes_id IN created
  UNION SELECT 'commitment',id FROM commitment WHERE promisor_id IN created OR promisee_id IN created OR exchange_id IN created
  UNION SELECT 'work_item',id FROM work_item WHERE owner_id IN created
+ UNION SELECT 'work_item',item FROM blocked_by WHERE blocker IN created
+ UNION SELECT 'work_item',work FROM assignment_live l,json_each(l.data,'$.roles') r WHERE r.value->>'$.entity.id' IN created
+ UNION SELECT 'work_item',work FROM assignment_live l,json_each(l.data,'$.waits') r WHERE r.value->>'$.person.entity.id' IN created
  UNION SELECT 'claim',ce.claim_id FROM evidence ev JOIN claim_evidence ce ON ce.evidence_id=ev.id WHERE ev.source_id IN created
  UNION SELECT 'commitment',cm.id FROM evidence ev JOIN commitment cm ON ev.id IN(cm.evidence_id,cm.completion_evidence_id) WHERE ev.source_id IN created
  UNION SELECT 'entry',id FROM entry WHERE doc IN created

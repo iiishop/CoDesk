@@ -12,7 +12,7 @@ import (
 // Never select an aggregate as a fallback for a missing fragment.
 type resourceSpec struct{ kind, parent, query string }
 
-var resourceSpecs = []resourceSpec{
+var resourceSpecs = append([]resourceSpec{
 	{"entity", "", `SELECT id,revision,'',name,NULL FROM entity WHERE deleted=0 AND redirect_to IS NULL`},
 	{"field", "entity", `SELECT id,revision,'name',name||' · 名称',name FROM entity WHERE deleted=0 AND redirect_to IS NULL
  UNION ALL SELECT id,revision,'bio',name||' · 简介',bio FROM entity WHERE deleted=0 AND redirect_to IS NULL AND bio<>''
@@ -35,7 +35,7 @@ var resourceSpecs = []resourceSpec{
 	{"knowledge_record", "", `SELECT id,rev,'',title,NULL FROM knowledge_record WHERE state='active'`},
 	{"knowledge_field", "knowledge_record", `SELECT r.id,r.rev,f.key,r.title||' · '||f.key,NULL FROM field_value f JOIN knowledge_record r ON r.id=f.record_id AND r.rev=f.rev WHERE r.state='active'`},
 	{"summary", "", `SELECT id,revision,'','生成草稿 · '||id,NULL FROM agent_proposal WHERE state='pending'`},
-}
+}, assignmentSpecs...)
 
 func (spec resourceSpec) rows() string {
 	root := spec.kind
@@ -44,9 +44,13 @@ func (spec resourceSpec) rows() string {
 	}
 	// Legacy generated records have no complete fragment lineage. They
 	// remain editable in policy, but cannot supply report text.
+	known := ""
+	if root == "work_item" {
+		known = " OR EXISTS(SELECT 1 FROM assignment_live WHERE work=i.id)"
+	}
 	return `WITH items(id,rev,part,label,payload) AS (` + spec.query + `)
- SELECT id,rev,part,label,CASE WHEN NOT EXISTS(SELECT 1 FROM object_version v WHERE v.object=i.id AND v.kind='` + root + `')
- AND NOT EXISTS(SELECT 1 FROM agent_proposal p WHERE p.result_id=i.id AND p.result_kind='` + root + `') THEN payload END AS fragment FROM items i`
+ SELECT id,rev,part,label,CASE WHEN (NOT EXISTS(SELECT 1 FROM object_version v WHERE v.object=i.id AND v.kind='` + root + `')
+ ` + known + ` ) AND NOT EXISTS(SELECT 1 FROM agent_proposal p WHERE p.result_id=i.id AND p.result_kind='` + root + `') THEN payload END AS fragment FROM items i`
 }
 func adapters() map[string]access.Resolver {
 	m := map[string]access.Resolver{}
@@ -106,6 +110,9 @@ func (spec resourceSpec) resolve(ctx context.Context, tx *sql.Tx, r access.Ref) 
 	}
 	var query string
 	switch r.Kind {
+	case "work_item", "work_role", "work_wait", "work_parent", "work_dependency":
+		n.Sources, e = assignmentSources(ctx, tx, r)
+		return n, e
 	case "relation":
 		query = `SELECT 'entity',source_id,source_revision FROM active_organization_relation WHERE id=?1 UNION ALL SELECT 'entity',target_id,target_revision FROM active_organization_relation WHERE id=?1`
 	case "claim":

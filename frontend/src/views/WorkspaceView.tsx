@@ -1,3 +1,4 @@
+import { Assignments } from "../assignment/Assignments";
 import { useEffect, useMemo, useState } from "react";
 import type { Status } from "../../bindings/github.com/iiishop/CoDesk/internal/desktop/models";
 import type {
@@ -49,7 +50,7 @@ export function WorkspaceView(props: WorkspaceViewProps) {
     <InboxView
       {...props}
       eventsTick={props.eventsTick + props.refreshTick}
-      overview={<TodayOverview {...props} />}
+      overview={<TodayOverview {...props} refreshTick={props.refreshTick + props.eventsTick} />}
     />
   );
 }
@@ -150,6 +151,7 @@ function TodayOverview({
 
   return (
     <>
+      <Assignments workspace={workspace} refreshTick={refreshTick} onNavigate={onNavigate} />
       <section
         className="cd-island cd-island--hero"
         aria-labelledby="ws-hero-title"

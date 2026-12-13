@@ -25,8 +25,16 @@ export function ArchiveBatch(files: $models.ImportFile[] | null): $CancellablePr
     return $Call.ByID(3258874754, files);
 }
 
+export function AssignmentDetails(): $CancellablePromise<$models.AssignmentDetail[] | null> {
+    return $Call.ByID(1439683785);
+}
+
 export function BatchesByTask(task: string): $CancellablePromise<$models.BatchSummary[] | null> {
     return $Call.ByID(4113835696, task);
+}
+
+export function CheckAssignment(work: $models.Ref, rowID: string, checked: boolean): $CancellablePromise<void> {
+    return $Call.ByID(23213017, work, rowID, checked);
 }
 
 export function ClaimTimeline(q: $models.ClaimQuery): $CancellablePromise<$models.Claim[] | null> {
@@ -39,6 +47,10 @@ export function DeleteObject(ref: $models.Ref): $CancellablePromise<void> {
 
 export function DocumentHistory(id: string): $CancellablePromise<$models.Document[] | null> {
     return $Call.ByID(2640806579, id);
+}
+
+export function EditAssignment(q: $models.AssignmentEdit): $CancellablePromise<$models.Batch> {
+    return $Call.ByID(3979979637, q);
 }
 
 /**

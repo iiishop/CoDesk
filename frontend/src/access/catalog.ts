@@ -18,6 +18,9 @@ export const selectorKey = (s: Selector) =>
 const kinds: Record<string, string> = {
   entity: "档案",
   field: "档案字段",
+  work_role: "参与角色", work_wait: "等待回复", work_due: "事项截止",
+  work_deliverable: "预期交付物", work_check: "清单", work_parent: "上级事项",
+  work_dependency: "前置事项", work_evidence: "交办依据",
   work_field: "事项字段",
   conversation_message: "交流原话",
   knowledge_record: "知识记录",
