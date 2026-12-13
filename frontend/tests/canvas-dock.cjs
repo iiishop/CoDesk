@@ -126,7 +126,7 @@ async function checkNarrowCanvas(page, failures) {
 
   await page.getByRole("button", { name: "发送对话" }).click();
   const consent = page.getByRole("dialog", { name: "确认远端模型与检索范围授权" });
-  await consent.locator("div").filter({ hasText: /^授权范围：全库工作空间检索$/ }).waitFor();
+  await consent.locator("div").filter({ hasText: /^授权范围：仅本次提问$/ }).waitFor();
   assert.deepEqual(await page.evaluate(() => window.chatRequests), []);
   await consent.getByRole("button", { name: "确认授权并发送" }).click();
   await page.waitForFunction(() => document.querySelector(".cd-dock-input").value === "");
@@ -134,7 +134,9 @@ async function checkNarrowCanvas(page, failures) {
   assert.equal(requests.length, 1);
   const [request] = requests;
   assert.equal(request.question, draft);
-  assert.equal(request.scope, "workspace");
+  assert.equal(request.scope, "private");
+  assert.deepEqual(request.sources, []);
+  assert.ok(request.token && request.version && request.channel && request.sessionId);
   assert.ok(!Object.hasOwn(request, "page"));
   assert.deepEqual(request.references ?? [], []);
   assert.deepEqual(await page.evaluate(() => window.intents), selectionIntents);

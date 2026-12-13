@@ -1,10 +1,13 @@
 import { AssignmentQuery } from "../assignment/AssignmentQuery";
 import { AccessEntry } from "../access/AccessEntry";
+import { ChatConsent } from "./ChatConsent";
+import { CaptureCard } from "./CaptureCard";
 import { ChatCapture } from "./ChatCapture";
 import {
   useCallback,
   useEffect,
   useMemo,
+  useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
@@ -15,6 +18,7 @@ import type {
   Batch,
   BatchSummary,
   ChatAnswer,
+  ChatRequest,
   ChatMessage as PersistedChatMessage,
   Citation,
   ContextSnapshot,
@@ -44,7 +48,7 @@ import {
   labelPredicate,
 } from "../views/organization/orgLabels";
 import { CloseIcon, SearchIcon, SendIcon } from "./Icons";
-import { scopeFor, useChatReferences, validateReferences } from "./useChatReferences";
+import { scopeFor, useChatReferences, type ReferenceChoice } from "./useChatReferences";
 import { ThinkingPixelPill } from "./ThinkingPixelPill";
 
 export interface AgentTriggerRequest {
@@ -150,9 +154,23 @@ function computeCanvasSelectionFingerprint(
   });
 }
 
+// History is append-only. Each attempt has its own receipt, but only the
+// latest outcome belongs beside the original question.
+const turnId = (task: string) => task.split("_retry_")[0];
+function latestOutcomes(messages: ChatMessage[]) {
+  const latest = new Map<string, ChatMessage>();
+  for (const m of messages) {
+    if (m.sender === "assistant" && m.task?.startsWith("chat_"))
+      latest.set(turnId(m.task), m);
+  }
+  return messages.filter(m => m.sender !== "assistant" || !m.task?.startsWith("chat_") ||
+    latest.get(turnId(m.task)) === m);
+}
+
 function mapPersistedMessages(
   messages: PersistedChatMessage[] | null | undefined,
 ): ChatMessage[] {
+  const outcomes = new Set((messages ?? []).filter(m => m.sender === "assistant" && m.task).map(m => turnId(m.task!)));
   return (messages ?? [])
     .filter((m) => m.sender === "user" || m.sender === "assistant")
     .map<ChatMessage>((m) => ({
@@ -162,7 +180,14 @@ function mapPersistedMessages(
       ...(m.task ? { task: m.task } : {}),
       ...(m.scopeLabel ? { scopeLabel: m.scopeLabel } : {}),
       ...(m.statusNote ? { statusNote: m.statusNote } : {}),
-    }));
+      ...(m.task?.startsWith("chat_") && m.sender === "assistant" && !m.text
+        ? {reconcileTaskId:m.task} : {}),
+    }))
+    .flatMap(m => {
+      if (m.sender !== "user" || !m.task?.startsWith("chat_") || outcomes.has(m.task)) return [m];
+      return [m, {id:"pending-" + m.id, sender:"assistant" as const, text:"", task:m.task,
+        statusNote:"本轮结果待核查。", reconcileTaskId:m.task}];
+    });
 }
 
 function detectCanvasIntent(question: string): "annotate" | "widget" {
@@ -518,7 +543,8 @@ export function PersonalAgentDock({
   const chatBody = useRef<HTMLDivElement>(null);
   const [expandedCiteMsgIds, setExpandedCiteMsgIds] = useState<Record<string, boolean>>({});
   const [staleChunkIds, setStaleChunkIds] = useState<Record<string, boolean>>({});
-  const [grantedConsentKey, setGrantedConsentKey] = useState<string>("");
+  const [retryRoot, setRetryRoot] = useState("");
+  const [retryWarning, setRetryWarning] = useState("");
   const [pendingConsentQuestion, setPendingConsentQuestion] = useState<string>("");
   useEffect(() => {
     const body = chatBody.current;
@@ -559,6 +585,7 @@ export function PersonalAgentDock({
   const lastSelectionNonceRef = useRef<number>(0);
   const lastCanvasOutcomeNonceRef = useRef<number>(0);
   const sessionRef = useRef(createChatSession());
+  const preparation = useRef(0);
   const historyLoadPromiseRef = useRef<Promise<void> | null>(null);
   const pendingOpRef = useRef<
     Record<string, { fingerprint: string; operationId: string }>
@@ -605,7 +632,8 @@ export function PersonalAgentDock({
     (owner: ChatSession, id: string, messages: PersistedChatMessage[] | null | undefined) => {
       if (owner !== sessionRef.current) return;
       if (!id) throw new Error("本地会话标识为空");
-      const restored = mapPersistedMessages(messages);
+      const restored = mapPersistedMessages(messages).filter(m => !m.id.startsWith("pending-") ||
+        (activeTaskRef.current?.taskId !== m.task && !owner.pending.some(p => p.sender === "assistant" && p.task === m.task)));
       setSavingAssignment(current => restored.some(m => m.id === current) || owner.id !== id ? "" : current);
       if (owner.id && owner.id !== id) {
         sessionRef.current = createChatSession(id);
@@ -622,7 +650,7 @@ export function PersonalAgentDock({
         setRetryId("");
         setReconcilingMsgId(null);
         setHistorySyncError("");
-        setChatMessages(restored);
+        setChatMessages(latestOutcomes(restored));
         setChatSheetOpen(restored.length > 0);
         return;
       }
@@ -634,10 +662,10 @@ export function PersonalAgentDock({
       setChatMessages((prev) => {
         // Keep live-only actions (cancel reconciliation, citations) on matching rows.
         const local = new Map(prev.map((m) => [m.id, m]));
-        return [
+        return latestOutcomes([
           ...restored.map((m) => local.get(m.id) ?? m),
           ...prev.filter((m) => !storedIds.has(m.id)),
-        ];
+        ]);
       });
       if (!owner.pending.length) {
         owner.paused = false;
@@ -690,6 +718,7 @@ export function PersonalAgentDock({
 
   const handleClearChatHistory = useCallback(async () => {
     if (clearingChat || retryingHistorySync) return;
+    preparation.current++;
     setClearingChat(true);
     const owner = sessionRef.current;
     const wasPaused = owner.paused;
@@ -804,6 +833,7 @@ export function PersonalAgentDock({
   // Global Cmd+K / Ctrl+K shortcut for instant #21 search morph
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (inputRef.current?.closest("[inert]")) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setMode("search");
@@ -811,7 +841,8 @@ export function PersonalAgentDock({
         window.requestAnimationFrame(() => inputRef.current?.focus());
       } else if (e.key === "Escape") {
         if (e.defaultPrevented || document.querySelector(".capture-dialog[open]")) return;
-        if (mode === "search") {
+        if (pendingConsentQuestion) { setPendingConsentQuestion(""); inputRef.current?.focus(); }
+        else if (mode === "search") {
           setMode("agent");
           setSearchQuery("");
         } else if (offlineGuideOpen) {
@@ -826,7 +857,7 @@ export function PersonalAgentDock({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [mode, offlineGuideOpen, chatSheetOpen, proposals.length]);
+  }, [mode, offlineGuideOpen, chatSheetOpen, proposals.length, pendingConsentQuestion]);
 
   // Offline FTS5 search in search mode (150ms debounce)
   useEffect(() => {
@@ -850,52 +881,89 @@ export function PersonalAgentDock({
   }, [workspace, mode, searchQuery, refreshTick]);
 
   const scopeLabel = scopeFor(chosen);
-  const currentConsentKey = JSON.stringify([modelStatus?.provider, modelStatus?.baseUrl,
-    modelStatus?.model, chosen.map(({ref}) => [ref.kind, ref.id, ref.revision])]);
-  useEffect(() => { setPendingConsentQuestion(""); }, [draft, currentConsentKey, canvasAction]);
-
-  // Invalidate prior consent automatically whenever model target or scope changes
-  useEffect(() => {
-    if (grantedConsentKey && grantedConsentKey !== currentConsentKey) {
-      setGrantedConsentKey("");
+  const currentConsentKey = JSON.stringify([
+    modelStatus?.provider,
+    modelStatus?.baseUrl,
+    modelStatus?.model,
+    chosen.map(({ ref }) => [ref.kind, ref.id, ref.revision]),
+  ]);
+  const historyRows = useRef(chatMessages);
+  useLayoutEffect(() => {
+    historyRows.current = chatMessages;
+  }, [chatMessages]);
+  useLayoutEffect(() => {
+    function invalidate() {
+      preparation.current++;
+      setPendingConsentQuestion("");
     }
-  }, [currentConsentKey, grantedConsentKey]);
+    invalidate();
+    window.addEventListener("codesk:access-changed", invalidate);
+    return () => window.removeEventListener("codesk:access-changed", invalidate);
+  }, [draft, currentConsentKey, canvasAction, mode, hasModelKey]);
+
+  const expireReferences = useCallback(
+    (stale: ReferenceChoice[]) => {
+      setPendingConsentQuestion("");
+      setChosen((prev) => prev.map((r) => (stale.includes(r) ? { ...r, expired: true } : r)));
+    },
+    [setChosen],
+  );
 
   const handleReconcileTask = useCallback(
-    async (msgId: string, taskId: string): Promise<{ ok: boolean; count: number }> => {
+    async (msgId: string, taskId: string) => {
       const owner = sessionRef.current;
       setReconcilingMsgId(msgId);
+      function update(patch: Partial<ChatMessage>) {
+        if (owner === sessionRef.current)
+          setChatMessages((prev) => prev.map((m) => (m.id === msgId ? { ...m, ...patch } : m)));
+      }
       try {
-        const list = await workspace.batchesByTask(taskId);
-        if (owner !== sessionRef.current) return { ok: false, count: -1 };
-        setChatMessages((prev) =>
-          prev.map((m) =>
-            m.id === msgId
-              ? {
-                  ...m,
-                  reconciledBatches: list,
-                  statusNote:
-                    list.length > 0
-                      ? `已查到 ${list.length} 个关联批次，请先查看后再决定是否重试`
-                      : "未查到关联批次（取消状态仍未确认，无法据此判定后台已停止，请确认后再重试）",
-                }
-              : m,
-          ),
-        );
-        return { ok: true, count: list.length };
-      } catch (err) {
-        if (owner !== sessionRef.current) return { ok: false, count: -1 };
-        setChatMessages((prev) =>
-          prev.map((m) =>
-            m.id === msgId
-              ? {
-                  ...m,
-                  statusNote: `按任务核查批次失败：${errorMessage(err)}（已阻止盲目重发）`,
-                }
-              : m,
-          ),
-        );
-        return { ok: false, count: -1 };
+        const [state, rows] = await Promise.all([
+          workspace.chatStatus(taskId),
+          workspace.batchesByTask(taskId),
+        ]);
+        if (owner !== sessionRef.current) return;
+        if (rows.length) {
+          const list = rows.filter((b) => b.task === taskId);
+          if (!list.length) throw Error();
+          for (const row of list) {
+            const batch = await workspace.showBatch(row.batchId);
+            if (batch.task !== taskId || batch.batchId !== row.batchId) throw Error();
+          }
+          update({
+            statusNote: "已查到 " + list.length + " 个关联批次，请核对原提案。",
+            canRetry: false,
+            reconciledBatches: list,
+            reconcileTaskId: undefined,
+          });
+          return;
+        }
+        if (state === "completed" || historyRows.current.some((m) => m.id === msgId && m.text)) {
+          update({
+            statusNote: "本轮已完成，请查看对话记录。",
+            canRetry: false,
+            reconcileTaskId: undefined,
+          });
+          return;
+        }
+        if (state === "running") {
+          update({
+            statusNote: "本轮仍在处理中，请稍后核查。",
+            reconcileTaskId: taskId,
+            canRetry: false,
+          });
+          return;
+        }
+        if (!["failed", "missing", "unknown"].includes(state)) throw Error();
+        const warning =
+          state === "unknown" ? "上次请求可能已发送，本地未提交。确认后将再次发送。" : "";
+        update({ statusNote: warning || "未查到关联批次，可重新核对并授权。", canRetry: true });
+        return { warning };
+      } catch {
+        update({
+          statusNote: "按任务核查批次失败，请重试核查。已阻止重发。",
+          reconcileTaskId: taskId,
+        });
       } finally {
         if (owner === sessionRef.current) setReconcilingMsgId(null);
       }
@@ -920,14 +988,11 @@ export function PersonalAgentDock({
     } catch {
       confirmedCancelled = false;
     }
-    if (sessionRef.current !== owner) return;
-    // A newer task in this session must keep its own busy state.
-    if (activeTaskRef.current === task) {
-      activeTaskRef.current = null;
-      setThinking(false);
-    }
+    if (sessionRef.current !== owner || activeTaskRef.current !== task) return;
+    activeTaskRef.current = null;
+    setThinking(false);
     const cancelMsgId = createOperationId("msg");
-    if (!activeTaskRef.current) setRetryId(cancelMsgId);
+    setRetryId(cancelMsgId);
     const cancelNote = confirmedCancelled
       ? "已停止本次回答"
       : "取消未确认（后台任务可能仍在运行），请先按任务核查批次状态后再重试";
@@ -958,25 +1023,70 @@ export function PersonalAgentDock({
     setChatSheetOpen(true);
   }, [workspace, persistDisplayMessage]);
 
+  async function prepareChat(question: string) {
+    const trimmed = question.trim();
+    if (
+      !trimmed ||
+      activeTaskRef.current ||
+      thinking ||
+      expired ||
+      reconcilingMsgId ||
+      clearingChat ||
+      pendingConsentQuestion
+    )
+      return;
+    if (!nodeReady || !hasModelKey) {
+      setOfflineGuideOpen(true);
+      return;
+    }
+    const owner = sessionRef.current;
+    setChatSheetOpen(true);
+    const attempt = ++preparation.current;
+    await historyLoadPromiseRef.current;
+    if (attempt !== preparation.current) return;
+    if (owner !== sessionRef.current || !owner.id || (owner.paused && !owner.pending.length))
+      return;
+    const user = [...historyRows.current]
+      .reverse()
+      .find((m) => m.sender === "user" && m.task?.startsWith("chat_") && m.text === trimmed);
+    const root = user?.task ?? "";
+    const prior = [...historyRows.current]
+      .reverse()
+      .find((m) => m.sender === "assistant" && m.task && root && turnId(m.task) === root);
+    let warning = "";
+    if (prior?.task && (prior.answer?.batch || prior.reconciledBatches?.length)) {
+      setChatMessages((prev) =>
+        prev.map((m) =>
+          m.id === prior.id ? { ...m, statusNote: "已有关联批次，请核对原提案。" } : m,
+        ),
+      );
+      return;
+    }
+    if (prior?.task) {
+      const result = await handleReconcileTask(prior.id, prior.task);
+      if (!result || owner !== sessionRef.current || attempt !== preparation.current) return;
+      warning = result.warning;
+    }
+    setRetryWarning(warning);
+    setRetryRoot(prior && !prior.text ? root : "");
+    setPendingConsentQuestion(trimmed);
+  }
+
   const runGlobalChat = useCallback(
-    async (question: string, explicitConsent = false) => {
-      if (!nodeReady || !hasModelKey) {
-        setOfflineGuideOpen(true);
-        setNetworkError("");
-        return;
-      }
-      const trimmed = question.trim();
-      if (!trimmed) return;
-
-      if (activeTaskRef.current || thinking || expired) return;
-      if (!explicitConsent && grantedConsentKey !== currentConsentKey) {
-        setPendingConsentQuestion(trimmed);
-        setChatSheetOpen(true);
-        return;
-      }
-
-      const taskId = createOperationId("chat");
+    async (request: ChatRequest) => {
+      const { task: taskId, question: trimmed } = request;
       const owner = sessionRef.current;
+      if (
+        activeTaskRef.current ||
+        thinking ||
+        expired ||
+        owner.id !== request.sessionId ||
+        trimmed !== draft.trim() ||
+        !nodeReady ||
+        !hasModelKey ||
+        clearingChat
+      )
+        return;
       setRetryId("");
       const userMsgId = createOperationId("u");
 
@@ -988,37 +1098,35 @@ export function PersonalAgentDock({
       setNetworkError("");
       setChatSheetOpen(true);
       setThinking(true);
-      setThinkingLabel("正在检索相关资料…");
+      setThinkingLabel("正在处理本次提问…");
 
       try {
-        if (chosen.length) {
-          const stale = await validateReferences(workspace, chosen);
-          if (activeTaskRef.current !== task || sessionRef.current !== owner) return;
-          if (stale.length) {
-            setChosen(chosen.map(r => stale.includes(r) ? { ...r, expired: true } : r));
-            return;
-          }
+        if (!retryRoot) {
+          const userMessage = {
+            id: userMsgId,
+            sender: "user" as const,
+            text: trimmed,
+            task: taskId,
+            scopeLabel,
+          };
+          setChatMessages((prev) => [...prev, userMessage]);
+          persistDisplayMessage(owner, userMessage);
+        } else {
+          const pending = {
+            id: createOperationId("a"),
+            sender: "assistant" as const,
+            task: taskId,
+            text: "",
+            statusNote: "本轮结果待核查。",
+          };
+          persistDisplayMessage(owner, pending);
+          setChatMessages((prev) =>
+            prev.filter(
+              (m) => !(m.sender === "assistant" && m.task && turnId(m.task) === retryRoot),
+            ),
+          );
         }
-        setChatMessages((prev) => [
-          ...prev,
-          { id: userMsgId, sender: "user", text: trimmed, task: taskId, scopeLabel },
-        ]);
-        persistDisplayMessage(owner, {
-          id: userMsgId,
-          sender: "user",
-          text: trimmed,
-          task: taskId,
-          scopeLabel,
-        });
-        const answer = await workspace.chat({
-          task: taskId,
-          question: trimmed,
-          ...(chosen.length ? { references: chosen.map(({ref}) => ({...ref})) } : {}),
-          confirmed: true,
-          scope: "workspace",
-          baseUrl: modelStatus?.baseUrl ?? "",
-          model: modelStatus?.model ?? "",
-        });
+        const answer = await workspace.chat(request);
         // Strict taskId & clear-epoch isolation: drop stale responses after cancel, clear, or newer request B
         if (activeTaskRef.current !== task || sessionRef.current !== owner) {
           return;
@@ -1061,8 +1169,10 @@ export function PersonalAgentDock({
           return;
         }
         const classified = classifyAgentError(err);
-        const groupError = errorMessage(err).includes("invalid_reference:");
-        const statusNote = groupError ? "请重新核对引用，移除不可用的对象或重新选择。" : classified.message;
+        const groupError = errorMessage(err).includes("invalid_reference");
+        const statusNote = groupError
+          ? "请重新核对引用，移除不可用的对象或重新选择。"
+          : classified.message;
         const assistantMsgId = createOperationId("a");
         if (!groupError) setRetryId(assistantMsgId);
         setChatMessages((prev) => [
@@ -1100,14 +1210,13 @@ export function PersonalAgentDock({
       nodeReady,
       hasModelKey,
       thinking,
-      grantedConsentKey,
-      currentConsentKey,
-      chosen,
+      draft,
+      retryRoot,
+      clearingChat,
       expired,
       scopeLabel,
       setChosen,
       workspace,
-      modelStatus,
       onMutated,
       persistDisplayMessage,
     ],
@@ -1323,7 +1432,7 @@ export function PersonalAgentDock({
       void runCanvasPrompt(trimmed);
       return;
     }
-    void runGlobalChat(trimmed);
+    void prepareChat(trimmed);
   };
 
   const handleLocateCitation = useCallback(
@@ -2296,69 +2405,14 @@ export function PersonalAgentDock({
         </div>
       )}
 
-      {/* Explicit Remote Model & Workspace Scope Consent Card (DEA-726 Decision 3) */}
-      {mode === "agent" && pendingConsentQuestion && (
-        <div className="cd-dock-sheet" role="dialog" aria-label="确认远端模型与检索范围授权">
-          <div className="cd-dock-sheet-head">
-            <div className="cd-island-header" style={{ width: "100%" }}>
-              <strong style={{ fontSize: 14.5, fontWeight: 640 }}>
-                确认向远端模型发送工作空间检索请求
-              </strong>
-              <button
-                type="button"
-                className="cd-icon-btn"
-                style={{ width: 28, height: 28 }}
-                aria-label="取消授权"
-                onClick={() => setPendingConsentQuestion("")}
-              >
-                <CloseIcon size={14} />
-              </button>
-            </div>
-          </div>
-          <div className="cd-dock-sheet-body" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-            <div className="cd-tint-box" style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 13 }}>
-              <div>
-                <strong>目标模型：</strong>
-                {modelStatus?.model || "未命名模型"}（{modelStatus?.provider || "未知提供方"}）
-              </div>
-              <div style={{ fontFamily: "var(--cd-font-mono)", fontSize: 12, color: "var(--cd-text-secondary)", overflowWrap: "anywhere" }}>
-                API Base URL：{modelStatus?.baseUrl || "未配置"}
-              </div>
-              <div>
-                <strong>授权范围：</strong>
-                {chosen.length ? scopeLabel+" + 全库工作空间检索" : "全库工作空间检索"}
-              </div>
-            </div>
-            <div style={{ fontSize: 12.5, color: "var(--cd-text-secondary)" }}>
-              本次提问：{pendingConsentQuestion}（模型或范围变更时将重新要求授权）
-            </div>
-          </div>
-          <div className="cd-dock-sheet-foot">
-            <div className="cd-actions" style={{ justifyContent: "flex-end" }}>
-              <button
-                type="button"
-                className="cd-btn cd-btn--ghost cd-btn--sm"
-                onClick={() => setPendingConsentQuestion("")}
-              >
-                取消
-              </button>
-              {!chosen.length && <button type="button" className="cd-btn cd-btn--sm"
-                disabled={!!savingAssignment || clearingChat || !!historySyncError}
-                onClick={() => prepareAssignment(pendingConsentQuestion)}>仅保存为交办原话</button>}
-              <button
-                type="button"
-                className="cd-btn cd-btn--primary cd-btn--sm"
-                onClick={() => {
-                  const q = pendingConsentQuestion;
-                  setGrantedConsentKey(currentConsentKey);
-                  void runGlobalChat(q, true);
-                }}
-              >
-                确认授权并发送
-              </button>
-            </div>
-          </div>
-        </div>
+      {mode === "agent" && pendingConsentQuestion && modelStatus && (
+        <ChatConsent key={currentConsentKey} workspace={workspace} model={modelStatus}
+          sessionId={sessionRef.current.id} question={pendingConsentQuestion}
+          chosen={chosen} expire={expireReferences} retryRoot={retryRoot} warning={retryWarning}
+          cancel={() => { setPendingConsentQuestion(""); inputRef.current?.focus(); }}
+          save={!chosen.length && !savingAssignment && !clearingChat && !historySyncError
+            ? () => prepareAssignment(pendingConsentQuestion) : undefined}
+          send={runGlobalChat} />
       )}
 
       {/* Global Free-Chat Sheet (v0.1.2) */}
@@ -2499,7 +2553,7 @@ export function PersonalAgentDock({
                     </div>
                   )}
 
-                  {msg.task && (batch?.items?.some(it=>it.source) || (!msg.answer && msg.text && !msg.reconcileTaskId)) && (
+                  {msg.task && (batch?.items?.some(it=>it.source) || (!msg.answer && msg.text && !msg.reconcileTaskId && !msg.reconciledBatches?.length)) && (
                     <ChatCapture task={msg.task} knownId={batch?.batchId} workspace={workspace}
                       dock refreshTick={refreshTick} onMutated={onMutated}
                       onNavigate={(route, options) => {
@@ -2540,7 +2594,7 @@ export function PersonalAgentDock({
                           <button
                             type="button"
                             className="cd-btn cd-btn--ghost cd-btn--sm"
-                            disabled={reconcilingMsgId === msg.id}
+                            disabled={!!reconcilingMsgId || thinking}
                             onClick={() => void handleReconcileTask(msg.id, msg.reconcileTaskId!)}
                           >
                             {reconcilingMsgId === msg.id ? "核查中…" : "核查批次状态"}
@@ -2558,19 +2612,15 @@ export function PersonalAgentDock({
                             检查模型设置
                           </button>
                         )}
-                        {msg.canRetry && msg.retryQuestion && (msg.retryMode === "canvas" || (msg.id === retryId && !canvasAction)) && (
+                        {msg.canRetry && msg.retryQuestion && (msg.retryMode === "canvas" || (msg.id === retryId && msg.retryQuestion === draft.trim() && !canvasAction)) && (
                           <button
                             type="button"
                             className="cd-btn cd-btn--ghost cd-btn--sm"
                             disabled={
-                              effectiveThinking || reconcilingMsgId === msg.id ||
+                              effectiveThinking || !!reconcilingMsgId ||
                               (msg.reconciledBatches != null && msg.reconciledBatches.length > 0)
                             }
                             onClick={async () => {
-                              if (msg.reconcileTaskId) {
-                                const check = await handleReconcileTask(msg.id, msg.reconcileTaskId);
-                                if (!check.ok || check.count > 0) return;
-                              }
                               if (msg.retryMode === "canvas") {
                                 if (!canvasBridge || canvasBridge.canvasId !== msg.retryCanvasId) {
                                   const expiredMsg = "已离开原画布，请切回原画布后重新提问。";
@@ -2605,7 +2655,7 @@ export function PersonalAgentDock({
                                 );
                                 return;
                               }
-                              void runGlobalChat(draft);
+                              void prepareChat(draft);
                             }}
                           >
                             {reconcilingMsgId === msg.id ? "核查中…" : "重试"}
@@ -2615,6 +2665,11 @@ export function PersonalAgentDock({
                     </div>
                   )}
 
+                  {msg.reconciledBatches?.map(row => (
+                    <CaptureCard key={row.batchId} id={row.batchId} workspace={workspace} dock
+                      refreshTick={refreshTick} onMutated={onMutated}
+                      onNavigate={(route, options) => {setChatSheetOpen(false); onNavigate(route, options);}} />
+                  ))}
                   {msg.reconciledBatches && msg.reconciledBatches.length > 0 && (
                     <div className="cd-dock-batch-widget">
                       <div style={{ minWidth: 0 }}>
@@ -2622,7 +2677,7 @@ export function PersonalAgentDock({
                           已查到关联批次（{msg.reconciledBatches.length} 个）
                         </div>
                         <div style={{ fontSize: 12, color: "var(--cd-text-muted)" }}>
-                          状态：{msg.reconciledBatches.map((b) => b.state).join(" / ")}
+                          请以批次明细中的最新状态为准
                         </div>
                       </div>
                       <button

@@ -407,7 +407,7 @@ span.pf-chip {
   flex-shrink: 0;
 }
 .cd-org-rail .pf-flex > .cd-select {
-  flex: 1;
+  flex: 1 1 8em;
   min-width: 0;
 }
 .cd-org-rail .cd-rail-meta {
@@ -488,13 +488,6 @@ span.pf-chip {
   min-width: 0;
   flex: 1;
 }
-.pf-veil {
-  position: absolute;
-  inset: 0;
-  z-index: 60;
-  background: rgba(40, 51, 84, 0.09);
-  border-radius: 24px;
-}
 @media (hover: hover) and (pointer: fine) {
   .pf-options button:hover,
   .pf-members button:hover,
@@ -504,15 +497,6 @@ span.pf-chip {
   }
 }
 @media (max-width: 1080px) {
-  .cd-org-rail {
-    visibility: hidden;
-    width: min(100%, 320px);
-    background: var(--cd-surface-solid);
-    overflow-y: auto;
-  }
-  .cd-org-rail.is-drawer-open {
-    visibility: visible;
-  }
   .cd-org-rail-list {
     min-height: 110px;
   }
@@ -635,3 +619,10 @@ span.pf-chip {
 }
 .pf-relation button:not(.pf-action),.pf-event button,.cd-mentions button { background:transparent; padding:4px; font-size:13px; }
 .pf-relation button:hover,.pf-event button:hover { color:var(--cd-accent); text-decoration:underline; }
+.cd-org-rail-list > .cd-entity-row {
+  flex-shrink: 0;
+  height: auto;
+}
+.cd-org-stage {
+  border-radius: var(--cd-radius-xl);
+}

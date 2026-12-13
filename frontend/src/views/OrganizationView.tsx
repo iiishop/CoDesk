@@ -1,3 +1,4 @@
+import { useDrawerTrigger } from "../components/useRailDrawer";
 import { AccessEntry } from "../access/AccessEntry";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Item as WorkItem } from "../../bindings/github.com/iiishop/CoDesk/internal/workitem/models";
@@ -121,9 +122,8 @@ export function OrganizationView({
   const [reload, refresh] = useState(0);
   const [resolveError, setResolveError] = useState("");
   const [listError, setListError] = useState("");
-  const drawerButton = useRef<HTMLButtonElement>(null);
+  const { drawerOpen, setDrawerOpen, drawerButton, dismissDrawer } = useDrawerTrigger();
   useEffect(() => onCategory?.(category), [category, onCategory]);
-  const [drawerOpen, setDrawerOpen] = useState(false);
 
   const [selectedId, setSelectedId] = useState<string>(
     () => params.get("entity") ?? "",
@@ -360,28 +360,9 @@ export function OrganizationView({
   ]);
 
   useEffect(() => {
-    function resize() {
-      if (window.innerWidth > 1080) setDrawerOpen(false);
-    }
-    window.addEventListener("resize", resize);
-    return () => window.removeEventListener("resize", resize);
-  }, []);
-  useEffect(() => {
     const stage = document.querySelector(".cd-org-stage");
     if (stage) stage.scrollTop = 0;
   }, [selectedId, creatingEntity, tab]);
-  const restoreDrawerFocus = useRef(false);
-  const dismissDrawer = useCallback(() => {
-    restoreDrawerFocus.current = true;
-    setDrawerOpen(false);
-  }, []);
-  useLayoutEffect(() => {
-    if (!drawerOpen && restoreDrawerFocus.current) {
-      restoreDrawerFocus.current = false;
-      drawerButton.current?.focus();
-    }
-  }, [drawerOpen]);
-
   // Escape closes modals / menus / drawer
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -442,6 +423,12 @@ export function OrganizationView({
     );
   }, [links, allWorkItems, resolvedEntity?.ref.id]);
 
+  const selectedFromDrawer = useRef("");
+  useLayoutEffect(() => {
+    if (drawerOpen || !resolvedEntity || selectedFromDrawer.current !== resolvedEntity.ref.id) return;
+    selectedFromDrawer.current = "";
+    document.querySelector<HTMLElement>(".cd-profile-name")?.focus();
+  }, [drawerOpen, resolvedEntity]);
   const handleSelectEntity = useCallback(
     (id: string, origin?: Entity, reset = false) =>
       leave(() => {
@@ -455,7 +442,7 @@ export function OrganizationView({
         focusedExchangeRef.current = null;
         setRedirectBanner("");
         setMenuOpen(false);
-        setDrawerOpen(false);
+        if (drawerOpen) { selectedFromDrawer.current = id; dismissDrawer(); }
         if (id !== selectedId) {
           setResolvedEntity(null);
           setLinks([]);
@@ -466,7 +453,7 @@ export function OrganizationView({
         setAnchorHighlight(null);
         setCommitmentHighlight(null);
       }),
-    [leave, selectedId, entities, category],
+    [leave, selectedId, entities, category, drawerOpen, dismissDrawer],
   );
   function edit(next: Mode) {
     leave(() => {
@@ -738,7 +725,7 @@ export function OrganizationView({
                           flexWrap: "wrap",
                         }}
                       >
-                        <h2 className="cd-profile-name">
+                        <h2 tabIndex={-1} className="cd-profile-name">
                           {resolvedEntity.name}
                         </h2>
                         <button
