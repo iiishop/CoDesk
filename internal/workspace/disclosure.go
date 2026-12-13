@@ -1,6 +1,13 @@
 package workspace
 
-import "github.com/iiishop/CoDesk/internal/access"
+import (
+	"crypto/sha256"
+	"database/sql"
+	"fmt"
+	"github.com/iiishop/CoDesk/internal/access"
+	"slices"
+	"strings"
+)
 
 type AccessItem struct {
 	Ref        access.Ref `json:"ref"`
@@ -8,8 +15,9 @@ type AccessItem struct {
 	Selectable bool       `json:"selectable"`
 }
 type AccessIdentity struct {
-	Selector access.Selector `json:"selector"`
-	Label    string          `json:"label"`
+	MemberIDs []string        `json:"memberIds,omitempty"`
+	Selector  access.Selector `json:"selector"`
+	Label     string          `json:"label"`
 }
 type AccessBinding struct {
 	Ref      access.Ref `json:"ref"`
@@ -55,7 +63,58 @@ type AudienceReport struct {
 }
 
 func (a *Agent) AccessCatalog() (DisclosureCatalog, error) {
-	return DisclosureCatalog{}, access.ErrRestricted
+	var c DisclosureCatalog
+	o, channel, model, err := a.disclosureOwner()
+	if err != nil {
+		return c, access.ErrRestricted
+	}
+	c.Channel, c.Model = channel.ID, model
+	err = o.Inspect(a.s.ctx, func(tx *sql.Tx, p access.Policy, v string, m map[access.Selector][]string) error {
+		c.Draft = AccessDraft{Version: v, Scopes: p.Scopes, Projects: p.Projects}
+		for _, b := range p.Bindings {
+			x := AccessBinding{Ref: b.Ref, Scopes: b.Scopes, AI: b.AI, Models: b.Models}
+			if b.Override != nil {
+				x.Override = &b.Override
+			}
+			c.Draft.Bindings = append(c.Draft.Bindings, x)
+		}
+		rows, e := tx.Query("SELECT kind,id,name,count(*) OVER (PARTITION BY name) FROM entity WHERE deleted=0 AND redirect_to IS NULL AND kind!='topic' ORDER BY id")
+		if e != nil {
+			return e
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var sel access.Selector
+			var label string
+			var n int
+			if e = rows.Scan(&sel.Kind, &sel.ID, &label, &n); e != nil {
+				return e
+			}
+			if n > 1 {
+				label += " · " + sel.ID
+			}
+			c.Identities = append(c.Identities, AccessIdentity{m[sel], sel, label})
+			if sel.Kind == "organization" {
+				for k, ids := range m {
+					if k.Kind == "role" && k.ID == sel.ID {
+						if len(ids) != 1 {
+							ids = nil
+						}
+						c.Identities = append(c.Identities, AccessIdentity{ids, k, label + " · " + k.Title})
+					}
+				}
+			}
+		}
+		if e = rows.Err(); e != nil {
+			return e
+		}
+		slices.SortFunc(c.Identities, func(x, y AccessIdentity) int { return strings.Compare(x.Label, y.Label) })
+		return nil
+	})
+	if err != nil {
+		return DisclosureCatalog{}, access.ErrRestricted
+	}
+	return c, nil
 }
 func (a *Agent) SuggestScope(description string) (ScopeSuggestion, error) {
 	return ScopeSuggestion{}, access.ErrRestricted
@@ -71,3 +130,15 @@ func (a *Agent) ViewReport(token string) (AudienceReport, error) {
 	return AudienceReport{}, access.ErrRestricted
 }
 func (a *Agent) ExportReport(token string) (string, error) { return "", access.ErrRestricted }
+
+func (a *Agent) disclosureOwner() (*access.Owner, access.Channel, string, error) {
+	opts, has, key, e := a.config.Target(a.s.ctx)
+	var ch access.Channel
+	var label string
+	if has {
+		ch.ID = fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%q/%q/%q/%x", opts.Provider, opts.BaseURL, opts.Model, key))))
+		label = opts.Model + " · " + opts.BaseURL
+		return access.New(a.s.db, nil, ch), ch, label, e
+	}
+	return access.New(a.s.db, nil), ch, label, e
+}

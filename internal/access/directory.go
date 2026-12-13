@@ -87,3 +87,11 @@ func (d directory) matches(list []Selector, id string) bool {
 	}
 	return false
 }
+
+// Inspect is owner-only. Enumerate labels and effective members in the
+// same snapshot so a roster change cannot be paired with a newer version.
+func (o *Owner) Inspect(ctx context.Context, visit func(*sql.Tx, Policy, string, map[Selector][]string) error) error {
+	return o.with(ctx, false, func(s *snapshot) error {
+		return visit(s.tx, s.policy, s.version, s.dir.members)
+	})
+}

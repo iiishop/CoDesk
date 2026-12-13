@@ -258,13 +258,26 @@ func (s *snapshot) fingerprint(rev, epoch int64, body string) (string, error) {
 	hash := sha256.New()
 	fmt.Fprint(hash, rev, "/", epoch, "/", body)
 	enc := json.NewEncoder(hash)
-	for _, scope := range s.policy.Scopes {
-		for _, list := range [][]Selector{scope.Include, scope.Exclude} {
-			for _, sel := range list {
-				if err := enc.Encode(s.dir.members[sel]); err != nil {
-					return "", err
-				}
-			}
+	// Bind even selectors not yet used by policy (e.g. a report audience).
+	var keys []Selector
+	for k := range s.dir.members {
+		keys = append(keys, k)
+	}
+	slices.SortFunc(keys, func(a, b Selector) int {
+		if a.Kind != b.Kind {
+			return strings.Compare(a.Kind, b.Kind)
+		}
+		if a.ID != b.ID {
+			return strings.Compare(a.ID, b.ID)
+		}
+		return strings.Compare(a.Title, b.Title)
+	})
+	for _, k := range keys {
+		if err := enc.Encode(k); err != nil {
+			return "", err
+		}
+		if err := enc.Encode(s.dir.members[k]); err != nil {
+			return "", err
 		}
 	}
 	return fmt.Sprintf("%x", hash.Sum(nil)), nil

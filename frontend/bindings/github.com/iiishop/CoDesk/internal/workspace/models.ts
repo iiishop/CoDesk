@@ -21,6 +21,7 @@ export interface AccessDraft {
 }
 
 export interface AccessIdentity {
+    "memberIds"?: string[] | null;
     "selector": access$0.Selector;
     "label": string;
 }
