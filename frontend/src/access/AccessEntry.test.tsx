@@ -1,0 +1,203 @@
+import { act, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { it, expect, vi } from "vitest";
+import { AccessEntry } from "./AccessEntry";
+import type { API } from "./catalog";
+import type {
+  AccessDraft,
+  DisclosureCatalog,
+  AudienceReport,
+} from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
+
+// jsdom lacks the native dialog lifecycle. Focus trapping is tested in Chromium.
+HTMLDialogElement.prototype.showModal ??= function () {
+  this.open = true;
+};
+HTMLDialogElement.prototype.close ??= function () {
+  this.open = false;
+};
+const person = { kind: "person", id: "p" };
+const ref = { kind: "paragraph", id: "doc", revision: 2, part: "1" };
+const old = {
+  ref: { ...ref, part: "2" },
+  scopes: ["s"],
+  override: [],
+  ai: "deny",
+  models: null,
+};
+const scope = { name: "试点", id: "s", include: [person], exclude: null };
+const initial: DisclosureCatalog = {
+  draft: { version: "v1", bindings: [old], projects: null, scopes: [scope] },
+  identities: [
+    { selector: person, label: "方晴" },
+    { selector: { kind: "role", id: "o", title: "CTO" }, label: "待核对岗位" },
+  ],
+  items: [
+    { label: "上线日期", ref, selectable: true },
+    { label: "日期附件", ref: old.ref, selectable: false },
+  ],
+  channel: "ch",
+  model: "处理端",
+};
+const report: AudienceReport = {
+  token: "t",
+  body: "私人标记",
+  audience: null,
+  sources: [ref],
+};
+async function open(isReport = false, changes: Partial<API> = {}) {
+  const user = userEvent.setup();
+  const api = {
+    AccessCatalog: vi.fn<API["AccessCatalog"]>().mockResolvedValue(initial),
+    SuggestScope: vi
+      .fn<API["SuggestScope"]>()
+      .mockResolvedValue({ scope, refs: [ref], unresolved: ["林澄"] }),
+    PreviewAccess: vi
+      .fn<API["PreviewAccess"]>()
+      .mockImplementation(async (d) => ({
+        token: "ticket",
+        changes: d.bindings!.map(({ ref }) => ({
+          ref,
+          before: null,
+          after: [],
+        })),
+      })),
+    ConfirmAccess: vi.fn<API["ConfirmAccess"]>().mockResolvedValue(undefined),
+    GenerateReport: vi.fn<API["GenerateReport"]>().mockResolvedValue(report),
+    ViewReport: vi.fn<API["ViewReport"]>().mockResolvedValue(report),
+    ExportReport: vi
+      .fn<API["ExportReport"]>()
+      .mockRejectedValue(Error("SECRET")),
+    ...changes,
+  };
+  render(<AccessEntry api={api} report={isReport} />);
+  const click = async (name: string) =>
+    user.click(await screen.findByRole("button", { name }));
+  await click(isReport ? "准备报告" : "知悉范围");
+  const check = async (name: RegExp) =>
+    user.click(await screen.findByRole("checkbox", { name }));
+  return { user, api, click, check };
+}
+it("requires review of ambiguous suggestions, binds exact revisions, invalidates returned previews and reloads after apply", async () => {
+  const { click, api, user } = await open();
+  await click("Personal Agent");
+  await user.type(screen.getByLabelText("描述范围"), "发布");
+  await click("生成范围草稿");
+  await click("预览授权变化");
+  expect(api.PreviewAccess).not.toHaveBeenCalled();
+  await click("移除建议 · 林澄");
+  expect(screen.queryByText("待核对岗位")).toBeNull();
+  await user.selectOptions(screen.getByLabelText("AI 处理许可"), "models");
+  await click("预览授权变化");
+  const draft: AccessDraft = vi.mocked(api.PreviewAccess).mock.calls[0][0];
+  expect(draft.scopes?.[1].id).not.toBe(scope.id);
+  expect(draft.bindings).toEqual([
+    old,
+    {
+      ref,
+      scopes: [draft.scopes?.[1].id],
+      override: null,
+      ai: "models",
+      models: ["ch"],
+    },
+  ]);
+  await click("返回修改");
+  expect(screen.queryByText("确认应用")).toBeNull();
+  expect(api.ConfirmAccess).not.toHaveBeenCalled();
+  await click("预览授权变化");
+  await click("确认应用");
+  await screen.findByText(/已应用/);
+  expect(api.ConfirmAccess).toHaveBeenCalledExactlyOnceWith("ticket");
+  expect(api.AccessCatalog).toHaveBeenCalledTimes(2);
+});
+it("preserves unchecked history and existing stricter bindings in a batch", async () => {
+  const { api, click, user, check } = await open();
+  await click("历史资料");
+  await user.type(screen.getByLabelText("范围名称"), "发布");
+  await check(/上线日期/);
+  await check(/日期附件/);
+  await check(/日期附件/);
+  await click("预览授权变化");
+  expect(vi.mocked(api.PreviewAccess).mock.calls[0][0].bindings?.[0]).toEqual(
+    old,
+  );
+});
+it("keeps [] distinct from null when changing one item", async () => {
+  const { api, click, user } = await open();
+  await click("单项例外");
+  await user.selectOptions(
+    screen.getByLabelText("选择内容"),
+    screen.getByRole("option", { name: /上线日期/ }),
+  );
+  await user.selectOptions(screen.getByLabelText("单项知悉人"), "fixed");
+  await click("预览授权变化");
+  await click("返回修改");
+  await user.selectOptions(screen.getByLabelText("单项知悉人"), "inherit");
+  await click("预览授权变化");
+  expect(
+    vi
+      .mocked(api.PreviewAccess)
+      .mock.calls.map(([d]) => d.bindings?.[1].override),
+  ).toEqual([[], null]);
+});
+it("withdraws old previews after a directory change and cannot confirm incomplete responses", async () => {
+  const { api, click, user, check } = await open();
+  await user.type(await screen.findByLabelText("范围名称"), "新范围");
+  await check(/上线日期/);
+  await click("预览授权变化");
+  await screen.findByText("确认应用");
+  vi.mocked(api.AccessCatalog).mockResolvedValueOnce({
+    ...initial,
+    draft: { ...initial.draft, version: "v2" },
+  });
+  act(() => window.dispatchEvent(new Event("focus")));
+  await screen.findByRole("alert");
+  expect(screen.queryByText("确认应用")).toBeNull();
+  await click("重新核对");
+  await user.type(await screen.findByLabelText("范围名称"), "恢复");
+  await check(/上线日期/);
+  vi.mocked(api.PreviewAccess).mockResolvedValueOnce({
+    token: "wrong",
+    changes: null,
+  });
+  await click("预览授权变化");
+  await screen.findByRole("alert");
+  expect(api.ConfirmAccess).not.toHaveBeenCalled();
+});
+it("does not show late private text after cancellation and never submits a non-selectable reference", async () => {
+  let finish!: (result: AudienceReport) => void;
+  const pending = new Promise<AudienceReport>((resolve) => {
+    finish = resolve;
+  });
+  const { api, click, check } = await open(true, {
+    GenerateReport: vi.fn(() => pending),
+  });
+  await check(/上线日期/);
+  expect(screen.queryByText("日期附件")).toBeNull();
+  await click("生成私人草稿");
+  await click("取消生成");
+  await act(async () => {
+    finish(report);
+    await pending;
+  });
+  expect(api.GenerateReport).toHaveBeenCalledExactlyOnceWith({
+    version: "v1",
+    refs: [ref],
+    audience: [],
+    confirmed: false,
+    channel: "ch",
+  });
+  expect(api.ViewReport).not.toHaveBeenCalled();
+  expect(screen.queryByText(report.body)).toBeNull();
+});
+it("will not project or export a private response for a confirmed audience", async () => {
+  const { api, click, check } = await open(true);
+  await check(/上线日期/);
+  await check(/方晴/);
+  await click("核对受众");
+  expect(api.GenerateReport).not.toHaveBeenCalled();
+  await click("确认并重新生成");
+  await screen.findByRole("alert");
+  expect(within(screen.getByRole("dialog")).queryByText("私人标记")).toBeNull();
+  expect(api.ExportReport).not.toHaveBeenCalled();
+});

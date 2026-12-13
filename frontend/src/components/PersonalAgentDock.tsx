@@ -1,3 +1,4 @@
+import { AccessEntry } from "../access/AccessEntry";
 import { ChatCapture } from "./ChatCapture";
 import {
   useCallback,
@@ -2789,6 +2790,9 @@ export function PersonalAgentDock({
         </div>
       )}
 
+      {mode === "agent" && !canvasAction && !effectiveThinking && !pendingConsentQuestion && (
+        <div className="access-launch"><AccessEntry api={workspace.disclosure} /><AccessEntry api={workspace.disclosure} report /></div>
+      )}
       {references.chips}
       <div className="cd-composer">
       {references.popup}
