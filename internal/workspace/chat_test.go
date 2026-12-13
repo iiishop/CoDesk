@@ -120,6 +120,19 @@ func TestChatSynthesisReview(t *testing.T) {
 		name := "codesk_stage"
 		var args any
 		switch {
+		case strings.Contains(user, "孙逸超"):
+			if strings.Contains(user, "references") || strings.Contains(user, "page") || strings.Contains(user, "未选页面") {
+				t.Error("page leaked into capture")
+			}
+			switch step {
+			case 0:
+				name = "codesk_search"
+				args = map[string]string{"query": "迦智"}
+			case 1:
+				args = json.RawMessage(proposal)
+			default:
+				finish = "stop"
+			}
 		case strings.Contains(user, "compare-existing"):
 			switch step {
 			case 0:
@@ -327,6 +340,22 @@ func TestChatSynthesisReview(t *testing.T) {
 		if !manual {
 			items[4].Base += 2
 		}
+	}
+	unselected, e := s.SaveDocument(DocumentDraft{Title: "未选页面", Markdown: "private"})
+	must(t, e)
+	_, e = a.SyncContext(PageContext{SchemaVersion: 1, Ref: unselected.Ref})
+	must(t, e)
+	capture := q
+	capture.Chunks = nil
+	for j, text := range []string{interview, interview + "。下一轮该怎么准备？"} {
+		capture.Task = fmt.Sprint("interview", j)
+		capture.Question = text
+		result, e := a.Chat(capture)
+		must(t, e)
+		if result.Batch == nil || result.Batch.State != "pending" {
+			t.Fatal(result)
+		}
+		checkInterview(t, s, *result.Batch, text)
 	}
 }
 

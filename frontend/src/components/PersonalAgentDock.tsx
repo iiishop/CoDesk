@@ -1,3 +1,4 @@
+import { ChatCapture } from "./ChatCapture";
 import {
   useCallback,
   useEffect,
@@ -226,6 +227,7 @@ function renderSafeChatText(
 }
 
 interface PersonalAgentDockProps {
+  refreshTick?: number;
   workspace: WorkspaceClient;
   status: Status;
   modelStatus: ModelStatus | null;
@@ -463,6 +465,7 @@ function renderBriefingBody(
 }
 
 export function PersonalAgentDock({
+  refreshTick,
   workspace,
   status,
   modelStatus,
@@ -783,6 +786,7 @@ export function PersonalAgentDock({
         setOfflineGuideOpen(false);
         window.requestAnimationFrame(() => inputRef.current?.focus());
       } else if (e.key === "Escape") {
+        if (e.defaultPrevented || document.querySelector(".capture-dialog[open]")) return;
         if (mode === "search") {
           setMode("agent");
           setSearchQuery("");
@@ -819,7 +823,7 @@ export function PersonalAgentDock({
         .catch(() => setSearchHits([]));
     }, 150);
     return () => window.clearTimeout(timer);
-  }, [workspace, mode, searchQuery]);
+  }, [workspace, mode, searchQuery, refreshTick]);
 
   const scopeLabel = scopeFor(chosen);
   const currentConsentKey = JSON.stringify([modelStatus?.provider, modelStatus?.baseUrl,
@@ -2442,7 +2446,15 @@ export function PersonalAgentDock({
                     </div>
                   )}
 
-                  {batch && (
+                  {msg.task && (batch?.items?.some(it=>it.source) || (!msg.answer && msg.text && !msg.reconcileTaskId)) && (
+                    <ChatCapture task={msg.task} knownId={batch?.batchId} workspace={workspace}
+                      dock refreshTick={refreshTick} onMutated={onMutated}
+                      onNavigate={(route, options) => {
+                        setChatSheetOpen(false);
+                        onNavigate(route,options);
+                      }} />
+                  )}
+                  {batch && !batch.items?.some(it=>it.source) && (
                     <div className="cd-dock-batch-widget">
                       <div style={{ minWidth: 0 }}>
                         <div style={{ fontSize: 13, fontWeight: 600, color: "var(--cd-text)" }}>

@@ -228,9 +228,21 @@ export function DocumentsView({
   const docParam = params.get("doc");
   useEffect(() => {
     if (docParam) {
+      setRailTab("docs");
       setSelectedId(docParam);
     }
   }, [docParam]);
+
+  const recordParam = params.get("record");
+  const typeParam = params.get("type");
+  useEffect(() => {
+    if (!recordParam && !typeParam) return;
+    setRailTab("knowledge");
+    setSelectedTypeId(typeParam ?? "");
+    setSelectedRecordId(recordParam ?? "");
+    setAttrFilterKey("");
+    setAttrFilterVal("");
+  }, [recordParam, typeParam]);
 
   const handleCreateDoc = useCallback(async () => {
     try {
@@ -321,6 +333,12 @@ export function DocumentsView({
     params,
   ]);
 
+  // A capture on the same page must not replace an unsaved document draft.
+  const editingDocument = useRef("");
+  useEffect(() => {
+    editingDocument.current = saveState === "saved" ? "" : currentDoc?.ref.id ?? "";
+  }, [saveState, currentDoc]);
+
   // Load selected document
   useEffect(() => {
     if (!selectedId) {
@@ -334,7 +352,7 @@ export function DocumentsView({
     workspace
       .getDocument(selectedId, 0)
       .then((doc) => {
-        if (!active) return;
+        if (!active || editingDocument.current === selectedId) return;
         setCurrentDoc(doc);
         setTitleDraft(doc.title);
         setMarkdownDraft(doc.markdown);
@@ -403,7 +421,7 @@ export function DocumentsView({
         .catch(() => setSearchHits([]));
     }, 180);
     return () => window.clearTimeout(timer);
-  }, [workspace, searchQuery]);
+  }, [workspace, searchQuery, refreshTick]);
 
   // Load linked work items for current document
   useEffect(() => {

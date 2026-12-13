@@ -58,7 +58,10 @@
       "knows_about",
       "responsible_for",
       "preference",
-      "decision"
+      "decision",
+      "position",
+      "works_at",
+      "interview"
     ],
     "role": [
       "related",

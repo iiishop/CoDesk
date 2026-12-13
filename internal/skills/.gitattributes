@@ -1,0 +1,4 @@
+manifest.sig binary
+manifest.json text eol=lf
+*.skill text eol=lf
+key.hex text eol=lf

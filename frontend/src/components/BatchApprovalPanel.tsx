@@ -1,3 +1,6 @@
+import { computeBatchSelection, type ConflictChoice } from "./batchSelection";
+import { CaptureCard } from "./CaptureCard";
+import { readBatch } from "./captureSession";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type {
   Batch,
@@ -36,91 +39,7 @@ interface BatchApprovalPanelProps {
 }
 
 type BatchFilter = "pending" | "applied" | "all";
-type ConflictChoice = "keep_both" | "keep_existing" | "use_new";
-
 const BATCH_PAGE_SIZE = 50;
-
-interface BatchSelectionState {
-  /** Items sent in Review.skip (manual unchecks + cascades from manual unchecks). */
-  skipIds: Set<string>;
-  /** Downstream items disabled/skipped because a prerequisite was unchecked OR resolved as keep_existing. */
-  cascadedBy: Map<string, string>;
-  /** Items with `before` that are active (not skipped/cascaded) and still missing a resolution choice. */
-  unresolvedConflicts: BatchItem[];
-  /** Strict Review.resolutions payload: ONLY active (non-skipped, non-cascaded) items with `before`. */
-  resolutions: Record<string, ConflictChoice>;
-  /** Count of active items (including keep_existing resolutions, excluding manually skipped / cascaded). */
-  selectedCount: number;
-}
-
-/**
- * Single source of truth for BOTH UI state (checkboxes, counts, disabled button)
- * and the ReviewBatch submission payload (skip + resolutions).
- */
-function computeBatchSelection(
-  items: BatchItem[],
-  manualSkips: Set<string>,
-  conflictChoices: Record<string, ConflictChoice>,
-): BatchSelectionState {
-  const skipIds = new Set<string>(manualSkips);
-  const cascadedBy = new Map<string, string>();
-  const blockedForChildren = new Set<string>(manualSkips);
-
-  // Propagate manual-uncheck cascades into skipIds & cascadedBy,
-  // and keep_existing cascades into cascadedBy (never into skipIds for the keep_existing item itself).
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (const it of items) {
-      if (!skipIds.has(it.id) && !cascadedBy.has(it.id)) {
-        if (it.before && conflictChoices[it.id] === "keep_existing") {
-          if (!blockedForChildren.has(it.id)) {
-            blockedForChildren.add(it.id);
-            changed = true;
-          }
-        }
-      }
-      if (skipIds.has(it.id) || cascadedBy.has(it.id)) continue;
-      for (const dep of it.depends ?? []) {
-        if (blockedForChildren.has(dep)) {
-          cascadedBy.set(it.id, cascadedBy.get(dep) ?? dep);
-          blockedForChildren.add(it.id);
-          if (skipIds.has(dep)) {
-            skipIds.add(it.id);
-          }
-          changed = true;
-          break;
-        }
-      }
-    }
-  }
-
-  const resolutions: Record<string, ConflictChoice> = {};
-  const unresolvedConflicts: BatchItem[] = [];
-  let selectedCount = 0;
-
-  for (const it of items) {
-    const isInactive = skipIds.has(it.id) || cascadedBy.has(it.id);
-    if (isInactive) continue;
-    selectedCount += 1;
-    if (it.before) {
-      const choice = conflictChoices[it.id];
-      if (choice) {
-        resolutions[it.id] = choice;
-      } else {
-        unresolvedConflicts.push(it);
-      }
-    }
-  }
-
-  return {
-    skipIds,
-    cascadedBy,
-    unresolvedConflicts,
-    resolutions,
-    selectedCount,
-  };
-}
 
 function isCompensationBatch(batch: Batch): boolean {
   const items = batch.items ?? [];
@@ -158,28 +77,29 @@ function stateBadge(state: string, isComp: boolean): { label: string; cls: strin
   }
 }
 
-function formatRestoreJson(raw: string): string {
+const restoreLabels: Record<string,string> = {
+  document:"Markdown 文档", exchange:"交流记录", entity:"档案", claim:"关系与事实", commitment:"承诺",
+  object_link:"关联", entry:"目录项", knowledge_type:"知识类型", knowledge_record:"知识记录",
+};
+
+function formatRestoreJson(raw: string, proposed = false): string {
   if (!raw) return "（空）";
   try {
     const parsed = JSON.parse(raw) as Record<string, unknown>;
-    if (parsed && parsed.deleted === true) {
-      return "将删除此新建项（{\"deleted\":true}）";
-    }
-    const parts: string[] = [];
-    if (typeof parsed.title === "string" && parsed.title) {
-      parts.push(`标题：${parsed.title}`);
-    }
-    if (typeof parsed.body === "string" && parsed.body) {
-      parts.push(`正文：${parsed.body}`);
-    }
-    if (typeof parsed.alias === "string" && parsed.alias) {
-      parts.push(`别名：${parsed.alias}`);
-    }
-    if (typeof parsed.folder === "string" && parsed.folder) {
-      parts.push(`目录：${parsed.folder}`);
-    }
-    if (parts.length > 0) return parts.join(" · ");
-    return JSON.stringify(parsed);
+    if (parsed.deleted === true) return proposed ? "删除本批新建的项目" : "已删除";
+    const fields: Record<string,string> = {
+      title:"标题", body:"正文", markdown:"正文", name:"名称", bio:"简介", tags:"标签",
+      affiliations:"任职", contacts:"联系方式", attributes:"属性", aliases:"别名",
+      alias:"别名", folder:"目录", predicate:"关系", value:"内容", validFrom:"生效", validTo:"截止", role:"关联",
+    };
+    const parts = Object.entries(fields).flatMap(([key,label])=>{
+      const value=parsed[key];
+      if (key === "role" && value === "mentions") return ["原件与记录的关联"];
+      if (!value || Array.isArray(value) && !value.length) return [];
+      return [label+"："+(Array.isArray(value) ? value.map(v=>typeof v==="string"?v:
+        [v.organizationName,v.departmentName,v.title,v.text,v.key,v.value].filter(Boolean).join(" ")).join("、"):String(value))];
+    });
+    return parts.join(" · ") || raw;
   } catch {
     return raw;
   }
@@ -254,7 +174,7 @@ export function BatchApprovalPanel({
         return next;
       });
       try {
-        const detail = await workspace.showBatch(batchId);
+        const detail = await readBatch(workspace, batchId);
         setDetailsById((prev) => ({ ...prev, [batchId]: detail }));
         setSummaries((prev) => {
           const exists = prev.some((s) => s.batchId === detail.batchId);
@@ -302,7 +222,10 @@ export function BatchApprovalPanel({
         setHasMore(page.length >= BATCH_PAGE_SIZE);
         setOffset(nextOffset);
         setSummaries((prev) => {
-          if (!append) return page;
+          if (!append) {
+            const focused = prev.find(s => s.batchId === focusBatchId);
+            return focused && !page.some(s => s.batchId === focusBatchId) ? [focused,...page] : page;
+          }
           const seen = new Set(prev.map((s) => s.batchId));
           return [...prev, ...page.filter((s) => !seen.has(s.batchId))];
         });
@@ -314,7 +237,7 @@ export function BatchApprovalPanel({
         setLoadingList(false);
       }
     },
-    [workspace, fetchBatchDetail],
+    [workspace, fetchBatchDetail, focusBatchId],
   );
 
   useEffect(() => {
@@ -325,8 +248,10 @@ export function BatchApprovalPanel({
   useEffect(() => {
     if (!focusBatchId) return;
     setHighlightedBatchId(focusBatchId);
+    let active = true;
     void (async () => {
       const detail = await fetchBatchDetail(focusBatchId);
+      if (!active) return;
       if (detail) {
         if (detail.state === "applied") setFilter("applied");
         else if (detail.state !== "pending" && detail.state !== "draft" && detail.state !== "conflicted") {
@@ -336,6 +261,7 @@ export function BatchApprovalPanel({
         }
       }
     })();
+    return () => { active = false; };
   }, [focusBatchId, fetchBatchDetail]);
 
   const folderNameById = useMemo(() => {
@@ -450,7 +376,9 @@ export function BatchApprovalPanel({
           batchId: batch.batchId,
           rev: batch.rev,
         });
-        syncBatchDetail(target);
+        await fetchBatchDetail(target.batchId);
+        onMutated();
+        return;
       }
 
       const items = target.items ?? [];
@@ -511,11 +439,12 @@ export function BatchApprovalPanel({
       onMutated();
       await loadSummaries(0, false);
     } catch (err) {
-      onToast?.({
-        title: "审批批次失败",
-        detail: errorMessage(err),
-        tone: "error",
-      });
+      const latest = isCompensationBatch(batch) ? await fetchBatchDetail(batch.batchId) : null;
+      if (Object.values(latest?.restores ?? {}).some((restore) => restore?.stale)) {
+        onToast?.({ title: "记录已再次修改，请刷新后核对", tone: "error" });
+      } else {
+        onToast?.({ title: "审批批次失败", detail: errorMessage(err), tone: "error" });
+      }
     } finally {
       setBusyBatchId(null);
     }
@@ -661,7 +590,7 @@ export function BatchApprovalPanel({
           const isLoadingDetail = Boolean(detailLoadingIds[summary.batchId]);
           const detailErr = detailErrorById[summary.batchId];
 
-          if (!batch) {
+          if (!batch || detailErr) {
             return (
               <article
                 key={summary.batchId}
@@ -673,7 +602,7 @@ export function BatchApprovalPanel({
                       批次提案 · {summary.itemCount} 项
                     </h3>
                     <div style={{ fontSize: 12.5, color: "var(--cd-text-secondary)", marginTop: 4 }}>
-                      {isLoadingDetail ? "正在加载批次明细…" : "未能加载批次明细，已禁用审批操作"}
+                      {isLoadingDetail ? "正在加载批次明细…" : "未能加载明细，请重试后再审批"}
                     </div>
                   </div>
                   <div style={{ display: "flex", gap: 8 }}>
@@ -696,6 +625,12 @@ export function BatchApprovalPanel({
             );
           }
 
+          if (batch.items?.some(item => item.source)) {
+            return <CaptureCard key={batch.batchId} workspace={workspace} id={batch.batchId}
+              focused={highlightedBatchId === batch.batchId}
+              onNavigate={onNavigate} onMutated={onMutated}
+              onReviewed={state => setFilter(state === "applied" ? "applied" : state === "conflicted" ? "pending" : "all")} />;
+          }
           const items = batch.items ?? [];
           const manualSkips = manualSkipByBatch[batch.batchId] ?? new Set<string>();
           const conflictChoices = getBatchConflictChoices(batch);
@@ -713,7 +648,8 @@ export function BatchApprovalPanel({
           const restoreEntries = Object.entries(batch.restores ?? {}).filter(
             ([, r]) => Boolean(r),
           ) as Array<[string, RestorePreview]>;
-          const hasStaleRestore = isComp && restoreEntries.some(([, r]) => r.stale);
+          restoreEntries.sort((a,b) => Number(b[1].modified) - Number(a[1].modified));
+          const hasStaleRestore = isComp && (!restoreEntries.length || restoreEntries.some(([, r]) => r.stale));
 
           const mountItems = items.filter((i) => i.kind === "entry");
           const conflictItems = items.filter((i) => Boolean(i.before) && i.kind !== "compensation");
@@ -968,7 +904,7 @@ export function BatchApprovalPanel({
                       )}
                       {hasStaleRestore && (
                         <span style={{ fontSize: 12, color: "var(--cd-error-text)" }}>
-                          目标已再次变更，禁止继续确认
+                          目标已再次变更，禁止继续确认 <button type="button" onClick={() => void fetchBatchDetail(batch.batchId)}>刷新最新值</button>
                         </span>
                       )}
                       {batch.state === "pending" && !isComp && (
@@ -990,7 +926,7 @@ export function BatchApprovalPanel({
                         {isBusy
                           ? "处理中…"
                           : isComp
-                            ? "确认补偿撤销"
+                            ? batch.state === "draft" ? "提交补偿草案" : "确认补偿撤销"
                             : selectedCount === items.length
                               ? `全部批准 (${items.length})`
                               : `批准所选 (${selectedCount}/${items.length})`}
@@ -1194,18 +1130,15 @@ export function BatchApprovalPanel({
                   <div className="cd-batch-group-title">
                     补偿撤销对照（确认后将按拟恢复值写入）
                   </div>
-                  {items.map((it) => (
-                    <div key={it.id} className="cd-batch-item">
-                      <strong style={{ fontSize: 13.5 }}>{it.title}</strong>
-                      <p style={{ margin: 0, fontSize: 13, color: "var(--cd-text-secondary)" }}>
-                        {it.body}
-                      </p>
+                  {restoreEntries.some(([, r]) => r.modified) && batch.state !== "applied" && (
+                    <div className="capture-warning" role="status">
+                      后续修改可能随恢复一并删除。请逐项核对，关闭草案将保留现值。
                     </div>
-                  ))}
+                  )}
                   {restoreEntries.map(([itemId, r]) => (
                     <div key={itemId} className="cd-batch-item">
                       <div className="cd-batch-item-head">
-                        <strong style={{ fontSize: 13 }}>{itemId}</strong>
+                        <strong style={{ fontSize: 13 }}>{restoreLabels[items.find(i=>i.id===itemId)?.type ?? ""] ?? "变更项"}</strong>
                         <div style={{ display: "flex", gap: 6 }}>
                           {r.modified && (
                             <span className="cd-badge cd-badge--warn">相对原批次已手动修改</span>
@@ -1229,10 +1162,14 @@ export function BatchApprovalPanel({
                             拟恢复值
                           </div>
                           <p style={{ margin: "6px 0 0", fontSize: 12.5, overflowWrap: "anywhere" }}>
-                            {formatRestoreJson(r.proposed)}
+                            {formatRestoreJson(r.proposed, true)}
                           </p>
                         </div>
                       </div>
+                      <details style={{ overflowWrap:"anywhere", fontSize:12 }}>
+                        <summary>查看完整对照</summary>
+                        {itemId}<p>{r.current}</p><p>{r.proposed}</p>
+                      </details>
                     </div>
                   ))}
                 </section>
