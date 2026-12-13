@@ -160,3 +160,23 @@ it("opens knowledge history by trace target, since the event subject is the batc
   await userEvent.click(await screen.findByText("查看审批批次"));
   expect(location.hash).toBe("#/workspace?tab=batches&batch=meeting");
 });
+
+it.each(["pending", "applied"])("distinguishes concurrent edits from approved revisions (%s)", async state => {
+  const batch = proposal(true);
+  batch.state = state;
+  if (state === "applied") batch.resolutions = { launch: "use_new" };
+  batch.latest = { launch: { ...batch.items![0].before!, rev: 2 } };
+  const { client } = createMockWorkspaceClient({ batches: [batch] });
+  window.history.replaceState(null, "", "#/workspace?tab=batches&batch=meeting");
+  render(<App client={createStrictMockDesktopClient().client} workspaceClient={client}
+    eventClient={createMockEventClient().client} />);
+  await screen.findByText("已有记录 · 原文依据（v1）");
+  if (state === "pending") {
+    expect(screen.getByText(/选择处置方式/)).toBeVisible();
+    expect(screen.getByText(/并发最新值（v2）/)).toBeVisible();
+    return;
+  }
+  expect(screen.getByText("处置：采用新资料内容")).toBeVisible();
+  expect(screen.queryByText(/选择处置方式/)).toBeNull();
+  expect(screen.queryByText(/并发最新值/)).toBeNull();
+});

@@ -3,6 +3,34 @@ const assert = require("node:assert/strict");
 const { withDockPage } = require("./canvas-dock.cjs");
 
 withDockPage(async (page) => {
+  // Main can fit even when the old citation spills into the new record.
+  await page.setViewportSize({ width: 820, height: 720 });
+  await page.goto("http://localhost/conflict#/workspace");
+  await page.getByText("展开冲突").click();
+  for (const view of ["今日概览", "待审批与提醒"]) {
+    if (view === "待审批与提醒") await page.getByRole("tab", { name: /^待审批与提醒/ }).click();
+    await page.getByText("基线 v1").waitFor();
+    for (const width of [820, 1440]) {
+      await page.setViewportSize({ width, height: 720 });
+      const layout = await page.locator(".cd-conflict-grid").evaluate((grid) => {
+        const [left, right] = [...grid.children].map(el => el.getBoundingClientRect());
+        const item = grid.closest(".cd-batch-item");
+        const badge = item.querySelector(".cd-batch-item-head .cd-badge").getBoundingClientRect();
+        return {
+          overflow: [...item.querySelectorAll(".cd-conflict-card, .cd-batch-item-head, .cd-evidence-quote"), item, document.querySelector("main")]
+            .map(el => el.scrollWidth - el.clientWidth),
+          stacked: right.top >= left.bottom + 12,
+          baselineVisible: badge.right <= item.getBoundingClientRect().right,
+          checkbox: item.querySelector("input").getBoundingClientRect().width,
+        };
+      });
+      assert.ok(layout.overflow.every(n => n === 0), JSON.stringify({view,width,layout}));
+      assert.equal(layout.stacked, width === 820);
+      assert.ok(layout.baselineVisible);
+      assert.equal(layout.checkbox, 16);
+    }
+  }
+
   // Wrapped navigation reduces the space available to the chat sheet.
   await page.setViewportSize({ width: 320, height: 720 });
   await page.goto("http://localhost/capture#/workspace");

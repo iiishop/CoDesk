@@ -888,7 +888,7 @@ export function BatchApprovalPanel({
             <article
               key={batch.batchId}
               className={`cd-batch-card ${
-                batch.state === "conflicted" || conflictItems.length > 0
+                batch.state === "conflicted" || (isEditable && conflictItems.length > 0)
                   ? "cd-batch-card--conflict"
                   : ""
               } ${highlightedBatchId === batch.batchId ? "is-highlighted" : ""}`}
@@ -1052,9 +1052,11 @@ export function BatchApprovalPanel({
                   <div className="cd-batch-group-title">
                     新旧内容冲突 · {conflictItems.length} 项
                   </div>
-                  <div className="cd-notice cd-notice--warn" role="status">
-                    检测到与已有已批准记录冲突，默认不覆盖旧值，请对照双侧原文引文后选择处置方式
-                  </div>
+                  {unresolvedConflicts.length > 0 && (
+                    <div className="cd-notice cd-notice--warn" role="status">
+                      新资料与已有记录冲突，默认保留旧值。请对照原文后选择处置方式。
+                    </div>
+                  )}
                   {conflictItems.map((it) => {
                     const before = it.before!;
                     const latest = batch.latest?.[it.id];
@@ -1071,7 +1073,7 @@ export function BatchApprovalPanel({
                     return (
                       <div key={it.id} className={`cd-batch-item ${isCascaded ? "is-cascaded" : ""}`}>
                         <div className="cd-batch-item-head">
-                          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                          <div className="cd-conflict-heading">
                             {isEditable && (
                               <input
                                 type="checkbox"
@@ -1120,7 +1122,7 @@ export function BatchApprovalPanel({
                           </div>
                         </div>
 
-                        {latest && latest.rev !== before.rev && (
+                        {(isEditable || batch.state === "conflicted") && latest && latest.rev !== before.rev && (
                           <div className="cd-notice cd-notice--error" role="status">
                             并发最新值（v{latest.rev}）：{latest.body || latest.title}
                           </div>
@@ -1166,7 +1168,7 @@ export function BatchApprovalPanel({
                   </div>
                   {restoreEntries.some(([, r]) => r.modified) && batch.state !== "applied" && (
                     <div className="capture-warning" role="status">
-                      后续修改可能随恢复一并删除。请逐项核对，关闭草案将保留现值。
+                      确认补偿撤销可能删除后续修改。请逐项核对，确认前保留当前值。
                     </div>
                   )}
                   {restoreEntries.map(([itemId, r]) => (

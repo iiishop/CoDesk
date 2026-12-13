@@ -164,6 +164,7 @@ async function withDockPage(check) {
         baseUrl: "https://example.invalid", supportsVision: true, hasKey: true };
       const { client: canvasClient } = createMockCanvasClient({ agent: modelStatus });
       const capture = location.pathname === "/capture";
+      const conflict = location.pathname === "/conflict";
       const length = Number(new URLSearchParams(location.search).get("length"));
       const quote = length
         ? ("我在 12 月初和迦智的 CTO 孙逸超完成了一场面试，岗位为 CTO 助理。" +
@@ -171,6 +172,10 @@ async function withDockPage(check) {
         : "面试";
       const { client: workspaceClient } = createMockWorkspaceClient({
         modelStatus,
+        ...(conflict && { batches: [{batchId:"plan",task:"review",state:"pending",rev:1,digest:"pending",skipped:[],
+          citations:{old:{section:"Q4DeliveryPlan".repeat(4)+".txt",body:"原文"}},
+          items:[{id:"date",kind:"knowledge_record",title:"Q4DeliveryPlan".repeat(6),body:"周四",
+            before:{id:"old",title:"交付",rev:1,values:{日期:{layer:"fact",text:"周三",chunkId:"old"}}}}]}] }),
         ...(capture && {
           chatHistory: {sessionId:"local", messages:[{id:"reply",sender:"assistant",text:"已整理",task:"note"}]},
           batches: [{batchId:"batch",task:"note",state:"pending",rev:3,digest:"pending",skipped:[],
