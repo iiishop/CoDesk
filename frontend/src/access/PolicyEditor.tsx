@@ -32,6 +32,9 @@ export function PolicyEditor({
   const [description, describe] = useState("");
   const [unresolved, resolve] = useState<string[]>([]);
   const [suggested, suggest] = useState(false);
+  const [modelKeys, setModelKeys] = useState<string[]>([]);
+  const [fromModel, setFromModel] = useState(false);
+  const modelItems = data.items.filter((i) => i.selectable);
   const [remove, setRemove] = useState(false);
   const [itemKey, setItemKey] = useState(
     data.items.find((i) => i.ref.id === focusId && !i.ref.part)?.key ?? "",
@@ -102,10 +105,21 @@ export function PolicyEditor({
     pick(itemKey);
     setRemove(false);
   }
-  function propose() {
+  function propose(useModel = false) {
     void run(
       "正在整理建议…",
-      () => api.SuggestScope(description.trim()),
+      () =>
+        useModel
+          ? api.SuggestScopeFrom({
+              version: data.draft.version,
+              channel: data.channel,
+              confirmed: true,
+              audience: [],
+              refs: modelItems
+                .filter((i) => modelKeys.includes(i.key))
+                .map((i) => i.ref),
+            })
+          : api.SuggestScope(description.trim()),
       (result) => {
         if (
           !result.scope ||
@@ -115,6 +129,7 @@ export function PolicyEditor({
         setScope({ ...result.scope, id: crypto.randomUUID() });
         select((result.refs ?? []).map(refKey));
         resolve(result.unresolved ?? []);
+        setFromModel(useModel);
         suggest(true);
         setError("");
       },
@@ -291,7 +306,7 @@ export function PolicyEditor({
             <div key={r.key} className="access-diff">
               <strong>
                 {r.label}
-                <small>{data.items.find((i) => i.key === r.key)?.detail}</small>
+                <small>{data.details.get(r.key)}</small>
                 {history &&
                   !selected.includes(r.key) &&
                   data.labels.has(r.key) && <small>保持原样</small>}
@@ -356,8 +371,13 @@ export function PolicyEditor({
             (suggested ? (
               <div className="access-note access-instruction">
                 <div>
-                  {description}
-                  <small>按本次指令在本地整理。请逐项核对建议。</small>
+                  {fromModel ? "模型建议 · " + data.model : description}
+                  <small>
+                    {fromModel
+                      ? "依据获准处理的所选资料。"
+                      : "按本次指令在本地整理。"}
+                    请逐项核对建议。
+                  </small>
                 </div>
                 <button onClick={() => chooseScope(blank())}>修改指令</button>
               </div>
@@ -377,10 +397,36 @@ export function PolicyEditor({
                 <button
                   className="primary"
                   disabled={!description.trim()}
-                  onClick={propose}
+                  onClick={() => propose()}
                 >
                   生成范围草稿
                 </button>
+                <details>
+                  <summary>根据参考资料获取模型建议</summary>
+                  {data.channel ? (
+                    <>
+                      <Choices
+                        title="建议取材"
+                        options={modelItems}
+                        values={modelKeys}
+                        onChange={setModelKeys}
+                      />
+                      <p className="access-note">
+                        确认后，仅将获准的所选片段交给 {data.model}
+                        ，不附带上方指令或人员目录。
+                      </p>
+                      <button
+                        className="primary"
+                        disabled={!modelKeys.length}
+                        onClick={() => propose(true)}
+                      >
+                        确认并获取建议
+                      </button>
+                    </>
+                  ) : (
+                    <small>暂无可用处理端，请核对模型设置。</small>
+                  )}
+                </details>
               </>
             ))}
           {editing && (

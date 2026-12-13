@@ -18,6 +18,11 @@ export const selectorKey = (s: Selector) =>
 const kinds: Record<string, string> = {
   entity: "档案",
   field: "档案字段",
+  work_field: "事项字段",
+  conversation_message: "交流原话",
+  knowledge_record: "知识记录",
+  knowledge_field: "知识字段",
+  canvas_element: "画布元素",
   relation: "关系",
   claim: "事实与推断",
   document: "文档",
@@ -47,9 +52,7 @@ export function catalog(data: DisclosureCatalog) {
   const items = (data.items ?? []).map((i) => ({
     ...i,
     key: refKey(i.ref),
-    detail: [kinds[i.ref.kind] ?? "工作空间资料", i.ref.part]
-      .filter(Boolean)
-      .join(" · "),
+    detail: kinds[i.ref.kind] ?? "工作空间资料",
   }));
   const people = (data.identities ?? [])
     .filter((i) => i.selector.kind === "person")
@@ -74,6 +77,7 @@ export function catalog(data: DisclosureCatalog) {
   const bindings = new Map(
     (data.draft.bindings ?? []).map((b) => [refKey(b.ref), b]),
   );
+  const details = new Map(items.map((i) => [i.key, i.detail]));
   const labels = new Map(items.map((i) => [i.key, i.label]));
   const retired = [...bindings.keys()].filter((k) => !labels.has(k));
   return {
@@ -84,6 +88,7 @@ export function catalog(data: DisclosureCatalog) {
     identitiesList,
     bindings,
     labels,
+    details,
     retired,
   };
 }
@@ -91,7 +96,7 @@ export type Catalog = ReturnType<typeof catalog>;
 export type EditorProps = {
   api: API;
   data: Catalog;
-  fail: (message?:string) => void;
+  fail: (message?: string) => void;
   close: () => void;
   reload: () => void;
   applying: () => void;

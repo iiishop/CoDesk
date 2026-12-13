@@ -49,6 +49,9 @@ async function open(isReport = false, changes: Partial<API> = {}) {
   const user = userEvent.setup();
   const api = {
     AccessCatalog: vi.fn<API["AccessCatalog"]>().mockResolvedValue(initial),
+    SuggestScopeFrom: vi
+      .fn<API["SuggestScopeFrom"]>()
+      .mockResolvedValue({ scope, refs: [ref], unresolved: null }),
     SuggestScope: vi
       .fn<API["SuggestScope"]>()
       .mockResolvedValue({ scope, refs: [ref], unresolved: ["林澄"] }),
@@ -200,4 +203,24 @@ it("will not project or export a private response for a confirmed audience", asy
   await screen.findByRole("alert");
   expect(within(screen.getByRole("dialog")).queryByText("私人标记")).toBeNull();
   expect(api.ExportReport).not.toHaveBeenCalled();
+});
+it("only sends expressly confirmed references for model suggestions and never confirms automatically", async () => {
+  const { click, check, user, api } = await open();
+  await click("Personal Agent");
+  await user.type(screen.getByLabelText("描述范围"), "不外发的指令");
+  await user.click(screen.getByText("根据参考资料获取模型建议"));
+  await check(/上线日期/);
+  expect(api.SuggestScopeFrom).not.toHaveBeenCalled();
+  await click("确认并获取建议");
+  await screen.findByLabelText("范围名称");
+  expect(api.SuggestScopeFrom).toHaveBeenCalledExactlyOnceWith({
+    channel: "ch",
+    version: "v1",
+    refs: [ref],
+    confirmed: true,
+    audience: [],
+  });
+  expect(api.SuggestScope).not.toHaveBeenCalled();
+  expect(api.PreviewAccess).not.toHaveBeenCalled();
+  expect(api.ConfirmAccess).not.toHaveBeenCalled();
 });
