@@ -1,3 +1,4 @@
+import { ReminderSettings } from "../reminders/ReminderSettings";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import type { Status } from "../../bindings/github.com/iiishop/CoDesk/internal/desktop/models";
 import { CopyButton } from "../components/CopyButton";
@@ -325,6 +326,7 @@ export function SystemView({
 
   return (
     <>
+      <ReminderSettings workspace={workspace} eventClient={eventClient} tick={eventsTick} onSaved={onEventsMutated} />
       {/* 1. 提醒与桌面驻留 */}
       <EventsTraySettingsIsland
         eventClient={eventClient}

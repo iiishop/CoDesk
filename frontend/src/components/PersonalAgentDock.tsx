@@ -2838,7 +2838,7 @@ export function PersonalAgentDock({
           {inputText.trim() && !chosen.length && <AssignmentQuery workspace={workspace} query={inputText.trim()} tick={refreshTick}
             onNavigate={(route, options) => { setChatSheetOpen(false); onNavigate(route, options); }} />}
           <AccessEntry api={workspace.disclosure} />
-          <AccessEntry api={workspace.disclosure} report />
+          <AccessEntry key={refreshTick} api={workspace.disclosure} report />
         </div>
       )}
       {references.chips}

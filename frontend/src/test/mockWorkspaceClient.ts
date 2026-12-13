@@ -563,6 +563,7 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
       ConfirmAccess: restricted,
       SuggestScope: restricted,
       SuggestScopeFrom: restricted,
+      GenerateBriefReport: restricted,
       GenerateReport: restricted,
       ViewReport: restricted,
       ExportReport: restricted,
