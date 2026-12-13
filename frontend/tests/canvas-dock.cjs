@@ -191,11 +191,11 @@ async function withDockPage(check, { offline = false, external = [] } = {}) {
             }}]}],
         }),
       });
+      const { client: canvasClient } = createMockCanvasClient({ agent: modelStatus, documents: liveDocuments });
       if (location.pathname === "/long") {
         const apply = canvasClient.apply;
         canvasClient.apply = cmd => apply(cmd.action === "create" ? { ...cmd, title: "${longTitle}" } : cmd);
       }
-      const { client: canvasClient } = createMockCanvasClient({ agent: modelStatus, documents: liveDocuments });
       if (documents) {
         workspaceClient.readDocumentImage = async path => {
           if (path !== "assets/" + "a".repeat(64) + ".png") throw Error("unknown asset");
