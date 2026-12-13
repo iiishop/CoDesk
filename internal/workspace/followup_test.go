@@ -3,6 +3,7 @@ package workspace
 import (
 	"github.com/iiishop/CoDesk/internal/access"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -400,5 +401,132 @@ func TestFollowUnknownPolicy(t *testing.T) {
 	}
 	if _, e = s.ReviewBatch(reviewAssignment(p, "apply")); e == nil {
 		t.Error("unknown policy write")
+	}
+}
+
+func TestFollowWaitSelection(t *testing.T) {
+	for _, kind := range []string{"reply", "partial"} {
+		for _, scenario := range []string{"choose", "firstClosed", "recheck", "ambiguous", "explicit"} {
+			t.Run(kind+"/"+scenario, func(t *testing.T) {
+				s := testWorkspace(t)
+				wait := func(name, body string) AssignmentWait {
+					return AssignmentWait{Person: AssignmentRole{Name: name}, Body: body, Quote: name + body}
+				}
+				li, wang := wait("李工", "图纸"), wait("王工", "参数")
+				waits := []AssignmentWait{li, wang}
+				if scenario == "ambiguous" {
+					waits = append(waits, wait("王工", "样品"))
+				}
+				setup := localAssignment(t, s, "setup", "请交方案，等李工图纸、王工参数、王工样品", []AssignmentRow{
+					{ID: "a", Kind: "work", Title: "方案", Quote: "方案", Waits: waits},
+					{ID: "b", Kind: "work", Title: "方案", Quote: "方案", Waits: []AssignmentWait{wang}},
+				})
+				refs := applyFollow(t, s, setup).Applied
+				closeFirst := func(ref Ref) Ref {
+					m, e := s.ProposeChange("close", AssignmentChange{Kind: "reply", Target: &ref, WaitIndex: 0, Value: "已到"}, "已到")
+					must(t, e)
+					return applyFollow(t, s, m).Applied["change"]
+				}
+				if scenario == "firstClosed" {
+					refs["a"] = closeFirst(refs["a"])
+				}
+				msg, value := "王工参数已到", "已到"
+				if kind == "partial" {
+					msg, value = "王工参数部分已到，还缺尺寸", "尺寸"
+				}
+				if scenario == "ambiguous" {
+					msg = "王工回复：" + value
+				}
+				b := localAssignment(t, s, "feedback", msg, []AssignmentRow{{ID: "r", Kind: "work", Title: "方案", Quote: msg, Change: &AssignmentChange{Kind: kind, Value: value}}})
+				q := editAssignment(b)
+				if len(q.Rows[0].Matches) != 2 || q.Rows[0].Change.Target != nil {
+					t.Fatal("expected two candidates")
+				}
+				target := refs["a"]
+				if scenario == "recheck" {
+					target = refs["b"]
+				}
+				q.Rows[0].Change.Target = &target
+				q.Rows[0].Change.WaitIndex = 0 // Default sent by AssignmentCard.choose.
+				b, e := s.EditAssignment(q)
+				must(t, e)
+				selectRow := func(b Batch) Batch {
+					q := editAssignment(b)
+					q.Rows[0].Selected = true
+					next, e := s.EditAssignment(q)
+					must(t, e)
+					return next
+				}
+				if scenario == "recheck" {
+					b = selectRow(b)
+					closeFirst(target)
+					if _, e = s.ReviewBatch(reviewAssignment(b, "apply")); e == nil {
+						t.Fatal("stale approval")
+					}
+					b, e = s.RecheckAssignment("refresh", b.ID, b.Rev, b.Digest)
+					must(t, e)
+				}
+				if scenario == "ambiguous" {
+					q = editAssignment(b)
+					c := q.Rows[0].Change
+					if c.WaitIndex != -1 || c.Recipient != "" || c.Before != "" {
+						t.Fatalf("implicit choice %+v", c)
+					}
+					q.Rows[0].Selected = true
+					if _, e = s.EditAssignment(q); e == nil {
+						t.Fatal("ambiguous wait accepted")
+					}
+					q.Rows[0].Selected = false
+					c.WaitIndex = 1
+					b, e = s.EditAssignment(q)
+					must(t, e)
+				}
+				row := b.Items[0].Assignment
+				c := row.Change
+				if row.Selected || c.Target == nil || *c.Target != refs["a"] || c.WaitIndex != 1 || c.Recipient != "王工" || !strings.Contains(c.Before, "王工 · 参数") {
+					t.Fatalf("wrong preview %+v", c)
+				}
+				index := 1
+				if scenario == "explicit" {
+					index = 0
+					q = editAssignment(b)
+					q.Rows[0].Change.WaitIndex = index
+					b, e = s.EditAssignment(q)
+					must(t, e)
+					if b.Items[0].Assignment.Change.Recipient != "李工" {
+						t.Fatal("explicit edit lost")
+					}
+				}
+				applyFollow(t, s, selectRow(b))
+				for _, d := range facts(t, s, "") {
+					if d.Work.ID != refs["a"].ID {
+						continue
+					}
+					got := d.Row.Waits
+					want := "replied"
+					if kind == "partial" {
+						want = "partial"
+						if len(got) != len(waits)+1 || got[len(waits)].Person.Name != waits[index].Person.Name || got[len(waits)].Body != value {
+							t.Fatal(got)
+						}
+					} else if len(got) != len(waits) {
+						t.Fatal(got)
+					}
+					for i := range waits {
+						status := "waiting"
+						if i == index {
+							status = want
+						} else if i == 0 && scenario == "firstClosed" {
+							status = "replied"
+						}
+						if got[i].Status != status {
+							t.Fatalf("wait %d got %s want %s", i, got[i].Status, status)
+						}
+					}
+					return
+				}
+				t.Fatal("missing target")
+			})
+		}
 	}
 }

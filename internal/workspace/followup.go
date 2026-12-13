@@ -131,6 +131,22 @@ func currentAssignment(tx *sql.Tx, ref Ref) (AssignmentDetail, error) {
 	return d, e
 }
 
+// A wait index belongs to one work revision. Never pick the first of
+// several open matches, even when the client supplied a default index.
+func matchOpenWait(waits []AssignmentWait, quote string) (int, string) {
+	index, reason := -1, ""
+	for i, w := range waits {
+		if w.Status == "replied" || !(strings.Contains(quote, w.Person.Name) || strings.Contains(quote, w.Body)) {
+			continue
+		}
+		if index >= 0 {
+			return -1, "多条等待匹配，请选择"
+		}
+		index, reason = i, "等待 "+w.Person.Name+" · "+w.Body
+	}
+	return index, reason
+}
+
 func changeMatches(tx *sql.Tx, r AssignmentRow, src AssignmentSource) (out []AssignmentMatch, err error) {
 	rows, e := tx.Query(`SELECT l.work,l.revision,l.title,l.data,a.session=(SELECT session FROM assignment_source WHERE task=?) FROM assignment_live l JOIN assignment_source a ON l.batch=a.batch WHERE data->>'$.kind'<>'check' ORDER BY l.work`, src.Task)
 	if e != nil {
@@ -161,12 +177,7 @@ func changeMatches(tx *sql.Tx, r AssignmentRow, src AssignmentSource) (out []Ass
 			}
 			m.Reason = "事项详情"
 		case c.Kind == "partial" || c.Kind == "reply":
-			for _, w := range old.Waits {
-				if w.Status != "replied" && (strings.Contains(r.Quote, w.Person.Name) || strings.Contains(r.Quote, w.Body)) {
-					m.Reason = "等待 " + w.Person.Name + " · " + w.Body
-					break
-				}
-			}
+			_, m.Reason = matchOpenWait(old.Waits, r.Quote)
 			if m.Reason == "" {
 				continue
 			}
@@ -251,6 +262,13 @@ func prepareChange(tx *sql.Tx, b Batch, r *AssignmentRow, prior *AssignmentRow, 
 			c.Target = &r.Matches[0].Ref
 		}
 	}
+	waiting := c.Kind == "partial" || c.Kind == "reply"
+	if waiting {
+		c.Recipient = ""
+		if c.Target == nil {
+			c.WaitIndex = -1
+		}
+	}
 	if c.Target == nil {
 		if r.Selected {
 			return ErrConflict
@@ -303,18 +321,8 @@ func prepareChange(tx *sql.Tx, b Batch, r *AssignmentRow, prior *AssignmentRow, 
 		}
 		r.Roles = []AssignmentRole{p}
 	case "partial", "reply":
-		if first && src.Intent != "manual" {
-			c.WaitIndex = -1
-			for j, w := range d.Row.Waits {
-				if w.Status == "replied" || !strings.Contains(r.Quote, w.Person.Name) && !strings.Contains(r.Quote, w.Body) {
-					continue
-				}
-				if c.WaitIndex >= 0 {
-					c.WaitIndex = -1
-					break
-				}
-				c.WaitIndex = j
-			}
+		if src.Intent != "manual" && (first || !sameTarget(prior.Change.Target, c.Target)) {
+			c.WaitIndex, _ = matchOpenWait(d.Row.Waits, r.Quote)
 		}
 		if c.WaitIndex < 0 && !r.Selected {
 			return nil
