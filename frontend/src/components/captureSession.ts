@@ -13,6 +13,7 @@ interface CaptureState {
   loading?: boolean;
   failed?: boolean;
   warning?: string;
+  assignmentNeedsReview?: boolean;
 }
 
 function createSession(workspace: WorkspaceClient, id: string) {
@@ -43,7 +44,7 @@ function createSession(workspace: WorkspaceClient, id: string) {
           batch,
           failed: false,
           warning: "",
-          ...(changed ? { choices: {}, edit: undefined, skips: new Set<string>() } : {}),
+          ...(changed ? { assignmentNeedsReview: false, choices: {}, edit: undefined, skips: new Set<string>() } : {}),
         });
         return batch;
       })

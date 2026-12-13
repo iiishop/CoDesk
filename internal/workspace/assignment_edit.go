@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/iiishop/CoDesk/internal/access"
 )
 
 func (s *Service) EditAssignment(q AssignmentEdit) (Batch, error) {
@@ -18,12 +20,15 @@ func (s *Service) EditAssignment(q AssignmentEdit) (Batch, error) {
 		if b.AssignmentSource == nil || b.State != "pending" || b.Rev != q.Rev || b.Digest != q.Digest || len(q.Rows) != len(b.Items) {
 			return b, ErrConflict
 		}
-		return writeAssignment(tx, b, q.Rows)
+		if e = s.checkAssignmentPermission(tx, b.ID, false); e != nil {
+			return b, e
+		}
+		return s.writeAssignment(tx, b, q.Rows, false)
 	})
 }
 
-func writeAssignment(tx *sql.Tx, b Batch, rows []AssignmentRow) (Batch, error) {
-	items, e := prepareAssignment(tx, b, rows)
+func (s *Service) writeAssignment(tx *sql.Tx, b Batch, rows []AssignmentRow, recheck bool) (Batch, error) {
+	items, e := s.prepareAssignment(tx, b, rows, recheck)
 	if e != nil {
 		return Batch{}, e
 	}
@@ -54,7 +59,7 @@ func validDay(day string) bool {
 	return day == "" || e == nil
 }
 
-func prepareAssignment(tx *sql.Tx, b Batch, rows []AssignmentRow) ([]BatchItem, error) {
+func (s *Service) prepareAssignment(tx *sql.Tx, b Batch, rows []AssignmentRow, recheck bool) ([]BatchItem, error) {
 	if len(rows) == 0 || len(rows) > 64 {
 		return nil, ErrConflict
 	}
@@ -76,6 +81,13 @@ func prepareAssignment(tx *sql.Tx, b Batch, rows []AssignmentRow) ([]BatchItem, 
 	if e != nil {
 		return nil, e
 	}
+	refs := make([]access.Ref, 0, len(existing))
+	for _, m := range existing {
+		refs = append(refs, access.Ref{Kind: m.Ref.Kind, ID: m.Ref.ID, Revision: m.Ref.Revision})
+	}
+	if e = s.authorizeWork(tx, refs, access.Read); e != nil {
+		return nil, e
+	}
 	first := b.Rev == 0
 	var items []BatchItem
 	for i := range rows {
@@ -92,6 +104,18 @@ func prepareAssignment(tx *sql.Tx, b Batch, rows []AssignmentRow) ([]BatchItem, 
 			r.Selected = src.Intent == "assignment"
 			r.Due = assignmentDay(at, r.Due, r.Quote, src.Body)
 			r.Distinct = false
+		}
+		if !first && (r.Change == nil) != (prior.Change == nil) {
+			return nil, ErrConflict
+		}
+		if r.Change != nil {
+			if e = prepareChange(tx, b, r, prior, at, recheck); e != nil {
+				return nil, e
+			}
+			if !r.Distinct {
+				items = append(items, BatchItem{ID: r.ID, Kind: "assignment", Title: r.Title, Assignment: r})
+				continue
+			}
 		}
 		if !validDay(r.Due) || len(r.Roles) > 64 || len(r.Waits) > 64 {
 			return nil, ErrConflict
@@ -131,14 +155,26 @@ func prepareAssignment(tx *sql.Tx, b Batch, rows []AssignmentRow) ([]BatchItem, 
 				return nil, ErrConflict
 			}
 		}
-		r.Matches = nil
-		if r.Kind != "check" {
+		if r.Change == nil {
+			r.Matches = nil
+		}
+		if r.Kind != "check" && r.Change == nil {
 			r.Matches = similarWork(existing, *r)
 			if prior != nil && (prior.Title != r.Title || prior.Deliverable != r.Deliverable || !reflect.DeepEqual(prior.Matches, r.Matches)) {
 				r.Distinct = false
 			}
 		}
 		items = append(items, BatchItem{ID: r.ID, Kind: "assignment", Title: r.Title, Assignment: r})
+	}
+	targets := map[string]bool{}
+	for _, r := range rows {
+		if r.Selected && r.Change != nil && !r.Distinct && r.Change.Target != nil {
+			id := r.Change.Target.ID
+			if targets[id] {
+				return nil, ErrConflict
+			}
+			targets[id] = true
+		}
 	}
 	if e = assignmentGraph(rows); e != nil {
 		return nil, e

@@ -1,4 +1,5 @@
-import { useRef, useState } from "react";
+import { Difference, ChangeEditor, fields } from "./Followup";
+import { useRef, useState, useId } from "react";
 import { useCapture } from "../components/captureSession";
 import { createOperationId } from "../services/workspaceClient";
 import { RowEditor } from "./RowEditor";
@@ -29,6 +30,30 @@ export function Facts({
   row: Row;
   save?: (row: Row) => void;
 }) {
+  if (row.change && !row.distinct) {
+    const target = row.change.target;
+    const match = row.matches?.find((m) => m.ref.id === target?.id);
+    return (
+      <>
+        <p>
+          {target
+            ? "匹配已有事项 · " +
+              (match?.title ?? row.title) +
+              " · 版本 " +
+              target.revision
+            : "请选择要更新的事项"}
+        </p>
+        {match && (
+          <p>
+            {[match.assignor, match.deliverable, match.due, match.reason]
+              .filter(Boolean)
+              .join(" · ")}
+          </p>
+        )}
+        {target && <Difference change={row.change} />}
+      </>
+    );
+  }
   if (row.kind === "check") return <p>{row.quote}</p>;
   return (
     <>
@@ -61,7 +86,14 @@ export function Facts({
       {row.waits?.map((w, i) => (
         <div className="as-source" key={w.quote + i}>
           <div className="as-head">
-            <strong>等待回复 · {personLabel(w.person, profiles)}</strong>
+            <strong>
+              {w.status === "partial"
+                ? "部分收到"
+                : w.status === "replied"
+                  ? "已回复"
+                  : "等待回复"}{" "}
+              · {personLabel(w.person, profiles)}
+            </strong>
             <small>预计 {dateLabel(w.expected)}</small>
           </div>
           <p>
@@ -130,6 +162,7 @@ function Card({
   const rows = (batch.items ?? []).flatMap((it) =>
     it.assignment ? [it.assignment] : [],
   );
+  const group = useId();
   const inspector = useRef<HTMLElement>(null);
   const previewList = useRef<HTMLDivElement>(null);
   const [id, focus] = useState("");
@@ -139,8 +172,14 @@ function Card({
     rev: 0,
   });
   const [error, warn] = useState("");
+  const reviewRequired =
+    batch.state === "pending" && !!session.assignmentNeedsReview;
   const view =
-    mode.digest === batch.digest && mode.rev === batch.rev ? mode.view : "";
+    reviewRequired && mode.view !== "reject"
+      ? ""
+      : mode.digest === batch.digest && mode.rev === batch.rev
+        ? mode.view
+        : "";
   function show(view: string) {
     set({ view, digest: batch.digest, rev: batch.rev });
     warn("");
@@ -151,9 +190,11 @@ function Card({
     dateStyle: "long",
     timeStyle: "short",
   });
-  const pending = batch.state === "pending";
+  const followup = rows.some((r) => r.change);
+  const conflicted = batch.state === "conflicted" || reviewRequired;
+  const pending = batch.state === "pending" && !reviewRequired;
   const chosen = rows.filter((r) => r.selected);
-  const preview = view === "preview";
+  const preview = pending && view === "preview";
   const bound = rows.some(hasBoundPerson);
   const profiles = useProfiles(workspace, bound ? batch : undefined, preview);
   const list = preview || batch.state === "applied" ? chosen : rows;
@@ -163,6 +204,23 @@ function Card({
     onNavigate("workitems", { params: { item } });
   function jump(batch: string) {
     onNavigate("workspace", { params: { tab: "batches", batch } });
+  }
+  async function recheck(operationId: string) {
+    const latest = await workspace.showBatch(batch.batchId);
+    if (
+      latest.batchId !== batch.batchId ||
+      latest.rev < batch.rev ||
+      !latest.digest ||
+      !latest.assignmentSource ||
+      !["pending", "conflicted"].includes(latest.state)
+    )
+      throw Error("批次已变化");
+    return workspace.recheckAssignment(
+      operationId,
+      latest.batchId,
+      latest.rev,
+      latest.digest,
+    );
   }
   async function send(action: string, next?: Row[]) {
     const problem = next
@@ -177,14 +235,26 @@ function Card({
       digest: batch.digest,
       rev: batch.rev,
     };
-    const writing = session.write(batch, () =>
+    const writing = session.write(batch, async () =>
       next
         ? workspace.editAssignment({ ...base, rows: next })
-        : workspace.reviewBatch({ ...base, action, skip: [] }),
+        : action === "recheck"
+          ? recheck(base.operationId)
+          : workspace.reviewBatch({ ...base, action, skip: [] }),
     );
     if (!writing) return;
     try {
       const fresh = await writing;
+      // A rejected apply may leave the same pending snapshot. Both surfaces
+      // must retire that preview until the authoritative comparison changes.
+      if (
+        followup &&
+        action === "apply" &&
+        fresh.state === "pending" &&
+        fresh.rev === batch.rev &&
+        fresh.digest === batch.digest
+      )
+        session.update({ assignmentNeedsReview: true, warning: "" });
       show("");
       onRead(fresh);
       onMutated();
@@ -194,6 +264,14 @@ function Card({
     } catch {
       warn("操作结果未知，请重新核对。");
     }
+  }
+  function choose(row: Row, target: NonNullable<Row["change"]>["target"]) {
+    save({
+      ...row,
+      selected: false,
+      distinct: !target,
+      change: { ...row.change!, target, waitIndex: 0 },
+    });
   }
   function save(row: Row) {
     void send(
@@ -230,7 +308,7 @@ function Card({
             <strong>我的原话 · {intents[source.intent] || "待核对"}</strong>
             <small>
               Personal Agent · {stamp} · {source.zone}
-              {!dock && (
+              {!dock && source.messageId && (
                 <button
                   onClick={() => {
                     const request = new CustomEvent(
@@ -252,7 +330,10 @@ function Card({
           <div className="as-preview" tabIndex={-1} ref={previewList}>
             {tree(chosen).map(({ row }) => (
               <section key={row.id}>
-                <strong>{row.title}</strong> · {kinds[row.kind]}
+                <strong>{row.title}</strong> ·{" "}
+                {row.change && !row.distinct
+                  ? "更新 · " + fields[row.change.kind]
+                  : kinds[row.kind]}
                 {row.parent &&
                   " · 属于「" +
                     rows.find((r) => r.id === row.parent)?.title +
@@ -266,13 +347,22 @@ function Card({
                 <Facts profiles={profiles} row={row} />
               </section>
             ))}
-            <p>仅创建以上内容。本次不授权、不发送。</p>
+            <p>
+              {followup ? "仅采纳以上内容。" : "仅创建以上内容。"}
+              本次不授权、不发送。
+            </p>
           </div>
-        ) : (
+        ) : reviewRequired ? null : (
           <div className="as-columns">
             <section>
               <div className="as-head">
-                <strong>{pending ? "AI 建议的安排" : "事项明细"}</strong>
+                <strong>
+                  {pending
+                    ? followup
+                      ? "待核对的变更"
+                      : "AI 建议的安排"
+                    : "事项明细"}
+                </strong>
                 <small>
                   已勾选 {chosen.length} / {rows.length}
                 </small>
@@ -287,6 +377,9 @@ function Card({
                   {pending && (
                     <input
                       type="checkbox"
+                      disabled={
+                        !!row.change && !row.distinct && !row.change.target
+                      }
                       checked={row.selected}
                       aria-label={"采纳" + row.title}
                       onChange={() => save({ ...row, selected: !row.selected })}
@@ -312,16 +405,20 @@ function Card({
                   >
                     {row.title}
                     <small>
-                      {kinds[row.kind]}
+                      {row.change && !row.distinct
+                        ? "更新 · " + fields[row.change.kind]
+                        : kinds[row.kind]}
                       {row.parent &&
                         " · 上级「" +
                           rows.find((r) => r.id === row.parent)?.title +
                           "」"}
-                      {row.due
-                        ? " · " + dateLabel(row.due)
-                        : row.kind === "work"
-                          ? " · 时间待确认"
-                          : ""}
+                      {row.change && !row.distinct
+                        ? null
+                        : row.due
+                          ? " · " + dateLabel(row.due)
+                          : row.kind === "work"
+                            ? " · 时间待确认"
+                            : ""}
                       {row.blockedBy?.map((dep) => (
                         <span key={dep}>
                           {" "}
@@ -330,10 +427,11 @@ function Card({
                       ))}
                       {!!row.matches?.length &&
                         !row.distinct &&
+                        !row.change?.target &&
                         " · 有相似事项"}
                     </small>
                   </button>
-                  {pending && (
+                  {pending && !row.change && (
                     <button
                       aria-label={"调整" + row.title}
                       onClick={() => {
@@ -351,9 +449,12 @@ function Card({
               <section ref={inspector} tabIndex={-1}>
                 <div className="as-head">
                   <strong>{current.title}</strong>
-                  {pending && (
-                    <button onClick={() => show("edit")}>编辑</button>
-                  )}
+                  {pending &&
+                    (!current.change ||
+                      current.change.target ||
+                      current.distinct) && (
+                      <button onClick={() => show("edit")}>编辑</button>
+                    )}
                   {batch.state === "applied" && batch.applied?.[current.id] && (
                     <button
                       onClick={() => locate(batch.applied![current.id]!.id)}
@@ -368,12 +469,34 @@ function Card({
                   save={pending ? save : undefined}
                 />
                 {!!current.matches?.length && (
-                  <div className="as-source">
-                    <strong>核对相似事项</strong>
+                  <details
+                    key={current.id + batch.rev}
+                    className="as-source"
+                    open={!current.change?.target}
+                  >
+                    <summary>
+                      {current.change?.target
+                        ? "选择其他事项或另行创建"
+                        : "核对相似事项"}
+                    </summary>
+                    {pending && current.change && (
+                      <p>切换事项后，请核对最新值并重新勾选。</p>
+                    )}
                     {current.matches.map((m) => (
                       <p key={m.ref.id}>
+                        {pending && current.change && (
+                          <label className="as-inline">
+                            <input
+                              type="radio"
+                              name={group}
+                              checked={current.change.target?.id === m.ref.id}
+                              onChange={() => choose(current, m.ref)}
+                            />
+                            选择 {m.title} · {m.ref.id}
+                          </label>
+                        )}
                         <button onClick={() => locate(m.ref.id)}>
-                          {m.title}
+                          {pending && current.change ? "查看事项" : m.title}
                         </button>
                         {[m.assignor, m.deliverable, m.due, m.reason]
                           .filter(Boolean)
@@ -383,16 +506,22 @@ function Card({
                     {pending && (
                       <label className="as-inline">
                         <input
-                          type="checkbox"
+                          name={group}
+                          type={current.change ? "radio" : "checkbox"}
                           checked={current.distinct}
                           onChange={() =>
-                            save({ ...current, distinct: !current.distinct })
+                            current.change
+                              ? choose(current, null)
+                              : save({
+                                  ...current,
+                                  distinct: !current.distinct,
+                                })
                           }
                         />
                         确认为不同事项，另行创建
                       </label>
                     )}
-                  </div>
+                  </details>
                 )}
               </section>
             )}
@@ -403,13 +532,30 @@ function Card({
         )}
         <div className="as-actions">
           {busy && (
-            <span role="status">{preview ? "正在创建…" : "正在核对…"}</span>
+            <span role="status">{preview ? "正在提交…" : "正在核对…"}</span>
+          )}
+          {followup && !view && (conflicted || pending) && (
+            <>
+              {conflicted && (
+                <span role="alert">
+                  {reviewRequired
+                    ? "变更未生效，需重新核对最新值并勾选。"
+                    : "提案已过期，未写入。请重新核对并勾选。"}
+                </span>
+              )}
+              <button onClick={() => send("recheck")}>重新核对</button>
+              {conflicted && (
+                <button onClick={() => show("reject")}>拒绝更新</button>
+              )}
+            </>
           )}
           {pending &&
             (!view ? (
               <>
                 <small>未核实的身份和日期保留待确认。</small>
-                <button onClick={() => show("reject")}>拒绝创建</button>
+                <button onClick={() => show("reject")}>
+                  {followup ? "拒绝更新" : "拒绝创建"}
+                </button>
                 <button
                   className="primary"
                   disabled={!chosen.length}
@@ -434,7 +580,7 @@ function Card({
               <>
                 <button onClick={() => show("")}>返回修改</button>
                 <button className="primary" onClick={() => send("apply")}>
-                  确认创建 {chosen.length} 项
+                  {followup ? "确认采纳" : "确认创建"} {chosen.length} 项
                 </button>
               </>
             ) : null)}
@@ -451,7 +597,9 @@ function Card({
             <>
               <span>
                 {view === "reject"
-                  ? "不创建本批任何事项。"
+                  ? followup
+                    ? "保留原值，不采纳本批建议。"
+                    : "不创建本批任何事项。"
                   : "撤销本批 " + chosen.length + " 项，后续手改需另行核对。"}
                 原话和已有档案保留。
               </span>
@@ -463,18 +611,29 @@ function Card({
           )}
         </div>
       </fieldset>
-      {current && (view === "adjust" || view === "edit") && (
-        <RowEditor
-          row={current}
-          rows={rows}
-          adjust={view === "adjust"}
-          busy={busy}
-          workspace={workspace}
-          zone={source.zone}
-          close={() => show("")}
-          save={(rows) => send("edit", rows)}
-        />
-      )}
+      {current &&
+        (view === "adjust" || view === "edit") &&
+        (current.change && !current.distinct ? (
+          <ChangeEditor
+            workspace={workspace}
+            profiles={profiles}
+            row={current}
+            busy={busy}
+            close={() => show("")}
+            save={save}
+          />
+        ) : (
+          <RowEditor
+            row={current}
+            rows={rows}
+            adjust={view === "adjust"}
+            busy={busy}
+            workspace={workspace}
+            zone={source.zone}
+            close={() => show("")}
+            save={(rows) => send("edit", rows)}
+          />
+        ))}
     </article>
   );
 }

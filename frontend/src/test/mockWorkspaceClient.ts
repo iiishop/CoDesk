@@ -571,6 +571,9 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
     suggestAssignment: restricted,
     assignmentDetails: async () => [],
     checkAssignment: restricted,
+    proposeChange: restricted,
+    recheckAssignment: restricted,
+    queryAssignments: vi.fn(async () => []),
     editAssignment: restricted,
     ...relations.api,
     listEntities: vi.fn(async (kind: string) =>

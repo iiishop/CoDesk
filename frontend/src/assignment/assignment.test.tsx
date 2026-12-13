@@ -1,3 +1,5 @@
+import { AssignmentQuery } from "./AssignmentQuery";
+import { Followup } from "./Followup";
 import { emptyProfile } from "../test/profileFixture";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -310,6 +312,7 @@ it("reads current work titles and revision, and checks a formal list independent
     work,
     row: row("方案", { roles: [{ ...person, role: "reporter" }] }),
   };
+  client.queryAssignments = async () => [{ ...main, flags: ["report"] }];
   client.assignmentDetails = async () => [
     main,
     { ...main, row: row("核对参数", { parent: "方案", kind: "check" }) },
@@ -336,7 +339,7 @@ it("reads current work titles and revision, and checks a formal list independent
   const ui = render(<Assignments {...props} />);
   await screen.findByText("新方案");
   ui.rerender(<Assignments {...props} item="work" />);
-  await userEvent.click(screen.getByLabelText("核对参数"));
+  await userEvent.click(await screen.findByLabelText("核对参数"));
   expect(client.checkAssignment).toHaveBeenCalledWith(ref, "核对参数", true);
 });
 it("stages the compensation before permitting rejection and preserves the manual change", async () => {
@@ -553,4 +556,311 @@ it("uses only current departments and exact revisions, deduplicating repeat refe
       ]),
     ),
   ).toBe("李工 · 研发部、李工 · 身份待确认");
+});
+
+const dueChange = {
+  kind: "due",
+  target: work,
+  before: "2026-12-18",
+  value: "2026-12-25",
+  expected: "",
+  waitIndex: 0,
+};
+const match = {
+  ref: work,
+  title: "调研方案",
+  due: dueChange.before,
+  deliverable: "方案",
+  assignor: "CTO",
+  reason: "同一对话",
+};
+it("requires an explicit match and lets a matched date change stand alone", async () => {
+  const update = row("调研方案", { change: dueChange, matches: [match] });
+  expect(
+    validate([{ ...update, change: { ...dueChange, target: null } }], true),
+  ).not.toBe("");
+  expect(validate([update], true)).toBe("");
+  const { chat } = setup([update, row("展会材料", { selected: false })]);
+  render(chat);
+  await userEvent.click(await screen.findByText("核对所选内容"));
+  expect(screen.getByText("确认采纳 1 项")).toBeEnabled();
+  expect(screen.queryByText("展会材料")).toBeNull();
+  expect(screen.getByText("2026-12-18")).toBeVisible();
+  expect(screen.getByText("2026-12-25")).toBeVisible();
+});
+it("reloads the latest comparison after conflict and requires a new selection", async () => {
+  const { client, chat, batch } = setup([
+    row("方案", { change: dueChange, matches: [match] }),
+  ]);
+  client.reviewBatch = vi.fn(async (q) => {
+    if (q.action !== "apply" || q.digest !== "v1" || q.rev !== 1) throw Error();
+    Object.assign(batch, { state: "conflicted", rev: 2, digest: "stale" });
+    return structuredClone(batch);
+  });
+  client.recheckAssignment = vi.fn(async (op, id, rev, digest) => {
+    if (!op || id !== "plan" || rev !== 2 || digest !== "stale") throw Error();
+    Object.assign(batch, { state: "pending", rev: 3, digest: "fresh" });
+    Object.assign(batch.items![0].assignment!, {
+      selected: false,
+      change: { ...dueChange, before: "2026-12-21" },
+    });
+    return structuredClone(batch);
+  });
+  render(chat);
+  await userEvent.click(await screen.findByText("核对所选内容"));
+  await userEvent.click(screen.getByText("确认采纳 1 项"));
+  await screen.findByText(/提案已过期/);
+  expect(screen.queryByText("确认采纳 1 项")).toBeNull();
+  await userEvent.click(screen.getByText("重新核对"));
+  await screen.findByText("2026-12-21");
+  expect(screen.getByLabelText("采纳方案")).not.toBeChecked();
+  expect(screen.getByText("核对所选内容")).toBeDisabled();
+  expect(client.reviewBatch).toHaveBeenCalledTimes(1);
+});
+it("only proposes a partial reply against the selected wait and current revision", async () => {
+  const { props, batch, client } = setup([]);
+  const wait = {
+    person,
+    body: "资料",
+    expected: "",
+    status: "waiting",
+    quote: "请补",
+    promise: null,
+    link: false,
+  };
+  const detail = {
+    source,
+    batchId: "original",
+    checked: false,
+    work,
+    row: row("方案", { waits: [wait, { ...wait, body: "传感器" }] }),
+  };
+  client.proposeChange = vi.fn(async () => batch);
+  render(<Followup {...props} detail={detail} />);
+  const u = userEvent.setup();
+  await u.click(screen.getByText("记录跟进"));
+  await u.selectOptions(screen.getByLabelText("变更字段"), "partial");
+  await u.selectOptions(screen.getByLabelText("对应等待"), "1");
+  await u.type(screen.getByLabelText("仍缺内容"), "传感器参数");
+  await u.type(screen.getByLabelText(/预计回复日期/), "2026-12-17");
+  const text = "资料到了，但还缺传感器参数，请王工明天下午补";
+  await u.type(screen.getByLabelText("依据"), text);
+  await u.click(screen.getByText("生成待审建议"));
+  expect(client.proposeChange).toHaveBeenCalledWith(
+    expect.any(String),
+    {
+      target: work,
+      kind: "partial",
+      before: "",
+      recipient: "",
+      waitIndex: 1,
+      value: "传感器参数",
+      expected: "2026-12-17",
+    },
+    text,
+  );
+  expect(props.onNavigate).toHaveBeenCalledWith("workspace", {
+    params: { tab: "batches", batch: "plan" },
+  });
+  expect(client.reviewBatch).not.toHaveBeenCalled();
+});
+it("uses local facts only and drops the entire previous answer on refresh or denial", async () => {
+  const { client, props } = setup([]);
+  const query = "哪些做完但未汇报";
+  client.queryAssignments = vi.fn(async () => [
+    {
+      source,
+      batchId: "original",
+      checked: false,
+      work,
+      row: row("已完成方案"),
+      flags: ["completed", "report"],
+    },
+  ]);
+  const ui = render(<AssignmentQuery {...props} query={query} />);
+  await userEvent.click(screen.getByText("查询交办"));
+  await screen.findByText("已完成方案");
+  await userEvent.click(screen.getByText("查看来源"));
+  expect(screen.getByText(source.body)).toBeVisible();
+  expect(client.queryAssignments).toHaveBeenCalledWith(
+    query,
+    new Date().toLocaleDateString("sv-SE"),
+  );
+  client.queryAssignments = async () => {
+    throw Error("restricted");
+  };
+  ui.rerender(<AssignmentQuery {...props} query={query} tick={1} />);
+  expect(screen.queryByText(source.body)).toBeNull();
+  await screen.findByRole("alert");
+  expect(screen.queryByText("已完成方案")).toBeNull();
+  expect(client.chat).not.toHaveBeenCalled();
+});
+it("changes a same-name target without carrying approval and permits creating only the separate item", async () => {
+  const other = { ...work, id: "other", revision: 7 };
+  const update = row("调研方案", {
+    change: dueChange,
+    matches: [match, { ...match, ref: other, reason: "同一交办人" }],
+  });
+  const { chat, client } = setup([update, row("展会材料")]);
+  render(chat);
+  const u = userEvent.setup();
+  await u.click(await screen.findByText("选择其他事项或另行创建"));
+  await u.click(screen.getByLabelText("选择 调研方案 · other"));
+  await waitFor(() =>
+    expect(screen.getByLabelText("采纳调研方案")).not.toBeChecked(),
+  );
+  expect(client.editAssignment).toHaveBeenCalledWith(
+    expect.objectContaining({
+      rows: [
+        { ...update, selected: false, change: { ...dueChange, target: other } },
+        row("展会材料"),
+      ],
+    }),
+  );
+  await u.click(screen.getByText("核对所选内容"));
+  expect(screen.getByText("确认采纳 1 项")).toBeEnabled();
+  expect(screen.getByText("展会材料")).toBeVisible();
+  expect(screen.queryByText("2026-12-25")).toBeNull();
+});
+it("wait changes reload the current list and require selection after switching", async () => {
+  const update = row("调研方案", {
+    change: { ...dueChange, kind: "partial", value: "缺参数", before: "资料" },
+    matches: [match],
+  });
+  const { chat, client } = setup([update]);
+  const wait = {
+    person,
+    body: "资料",
+    expected: "",
+    status: "waiting",
+    quote: "请补",
+    promise: null,
+    link: false,
+  };
+  client.assignmentDetails = async () => [
+    {
+      work,
+      source,
+      row: row("调研方案", { waits: [wait, { ...wait, body: "传感器资料" }] }),
+      checked: false,
+      batchId: "origin",
+    },
+  ];
+  render(chat);
+  const u = userEvent.setup();
+  await u.click(await screen.findByText("编辑"));
+  await screen.findByText(/传感器资料/);
+  await u.selectOptions(screen.getByLabelText("对应等待"), "1");
+  await u.click(screen.getByText("保存建议"));
+  await waitFor(() =>
+    expect(screen.getByLabelText("采纳调研方案")).not.toBeChecked(),
+  );
+  expect(client.editAssignment).toHaveBeenCalledWith(
+    expect.objectContaining({
+      rows: [
+        {
+          ...update,
+          selected: false,
+          change: { ...update.change, waitIndex: 1 },
+        },
+      ],
+    }),
+  );
+});
+it("keeps apply and reversal in the same batch distinct in detail and query", async () => {
+  const { client, props } = setup([]);
+  const event = {
+    batchId: "move",
+    revision: 2,
+    at: source.at,
+    source,
+    change: dueChange,
+    reverted: false,
+  };
+  const history = [
+    event,
+    {
+      ...event,
+      revision: 3,
+      reverted: true,
+      change: {
+        ...dueChange,
+        value: dueChange.before,
+        before: dueChange.value,
+      },
+    },
+  ];
+  const d = {
+    work,
+    source,
+    checked: false,
+    row: row("方案"),
+    batchId: "origin",
+    history,
+  };
+  client.assignmentDetails = client.queryAssignments = async () => [d];
+  client.listWorkItems = async () => [
+    {
+      ref: work,
+      title: "方案",
+      status: "todo",
+      ownerId: "",
+      priority: "",
+      goal: "",
+      acceptance: "",
+      blockedBy: [],
+      blocks: [],
+      createdAt: "",
+      updatedAt: "",
+      externalPhase: "",
+      providerId: "",
+    },
+  ];
+  const errors = vi.spyOn(console, "error");
+  try {
+    render(
+      <>
+        <Assignments {...props} item="work" />
+        <AssignmentQuery {...props} query="CTO 交办了什么" />
+      </>,
+    );
+    await screen.findByText(/版本 3 · 已撤销/);
+    const links = screen.getAllByText("查看依据");
+    expect(links).toHaveLength(2);
+    for (const link of links) await userEvent.click(link);
+    expect(props.onNavigate.mock.calls).toEqual(
+      Array(2).fill([
+        "workspace",
+        { params: { tab: "batches", batch: "move" } },
+      ]),
+    );
+    await userEvent.click(screen.getByText("查询交办"));
+    await userEvent.click(await screen.findByText("查看来源"));
+    expect(
+      within(screen.getByRole("dialog")).getAllByText(/事项截止/),
+    ).toHaveLength(2);
+    expect(
+      errors.mock.calls.filter((args) => String(args[0]).includes("same key")),
+    ).toEqual([]);
+  } finally {
+    errors.mockRestore();
+  }
+});
+it("withdraws the old approval across both surfaces when Go rejects a stale pending revision", async () => {
+  const { chat, panel, client, props, batch } = setup([
+    row("方案", { change: dueChange, matches: [match] }),
+  ]);
+  client.reviewBatch = vi.fn(async () => {
+    throw Error("revision_conflict");
+  });
+  const ui = render(chat);
+  await userEvent.click(await screen.findByText("核对所选内容"));
+  await userEvent.click(screen.getByText("确认采纳 1 项"));
+  await screen.findByText(/需重新核对/);
+  ui.rerender(panel);
+  await screen.findByText(/需重新核对/);
+  expect(screen.queryByText("核对所选内容")).toBeNull();
+  expect(screen.queryByText("确认采纳 1 项")).toBeNull();
+  expect(batch.state).toBe("pending");
+  expect(props.onMutated).toHaveBeenCalled();
 });

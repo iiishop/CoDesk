@@ -157,6 +157,14 @@ export function OrganizationRelationHistory(id: string): $CancellablePromise<$mo
     return $Call.ByID(2458470969, id);
 }
 
+export function ProposeChange(operationID: string, change: $models.AssignmentChange, evidence: string): $CancellablePromise<$models.Batch> {
+    return $Call.ByID(3054381910, operationID, change, evidence);
+}
+
+export function QueryAssignments(query: string, day: string): $CancellablePromise<$models.AssignmentDetail[] | null> {
+    return $Call.ByID(1936739138, query, day);
+}
+
 /**
  * ReadDocumentImage resolves a Markdown asset identifier, never a filesystem path.
  */
@@ -170,6 +178,10 @@ export function RebuildSearch(): $CancellablePromise<void> {
 
 export function Recall(q: string): $CancellablePromise<$models.Citation[] | null> {
     return $Call.ByID(2621782469, q);
+}
+
+export function RecheckAssignment(operationID: string, batchID: string, rev: number, digest: string): $CancellablePromise<$models.Batch> {
+    return $Call.ByID(4083228346, operationID, batchID, rev, digest);
 }
 
 export function RecordConversationMessage(message: $models.ConversationMessage): $CancellablePromise<$models.Ref> {

@@ -339,3 +339,19 @@ func (g *Gate) CheckTx(ctx context.Context, tx *sql.Tx, q Request, r Ref, versio
 	}
 	return nil
 }
+
+// AuthorizeTx returns the current policy fingerprint only after all references
+// have been authorized in the caller's transaction. Use CheckTx to commit a
+// proposal against a previously approved fingerprint.
+func (g *Gate) AuthorizeTx(ctx context.Context, tx *sql.Tx, q Request, refs []Ref) (string, error) {
+	s, err := g.snapshotAt(ctx, tx)
+	if err != nil {
+		return "", ErrRestricted
+	}
+	for _, r := range refs {
+		if !s.allowed(q, r) {
+			return "", ErrRestricted
+		}
+	}
+	return s.version, nil
+}

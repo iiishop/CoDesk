@@ -1,3 +1,4 @@
+import { AssignmentQuery } from "../assignment/AssignmentQuery";
 import { AccessEntry } from "../access/AccessEntry";
 import { ChatCapture } from "./ChatCapture";
 import {
@@ -2834,6 +2835,8 @@ export function PersonalAgentDock({
           {inputText.trim() && !chosen.length && <button type="button" className="cd-dock-quick-chip assignment-start"
             disabled={!!savingAssignment || clearingChat || !!historySyncError}
             onClick={() => prepareAssignment(inputText)}>整理交办</button>}
+          {inputText.trim() && !chosen.length && <AssignmentQuery workspace={workspace} query={inputText.trim()} tick={refreshTick}
+            onNavigate={(route, options) => { setChatSheetOpen(false); onNavigate(route, options); }} />}
           <AccessEntry api={workspace.disclosure} />
           <AccessEntry api={workspace.disclosure} report />
         </div>

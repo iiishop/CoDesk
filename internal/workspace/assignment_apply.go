@@ -15,17 +15,24 @@ func (s *Service) applyAssignment(tx *sql.Tx, b Batch, q Review) (Batch, error) 
 	if len(q.Skip) != 0 || len(q.Resolutions) != 0 {
 		return b, ErrConflict
 	}
+	if e := s.checkAssignmentPermission(tx, b.ID, false); e != nil {
+		return b, e
+	}
 	var rows []AssignmentRow
 	for _, i := range b.Items {
 		if i.Assignment == nil {
 			return b, ErrConflict
 		}
 		row := *i.Assignment
+		if row.Change != nil {
+			c := *row.Change
+			row.Change = &c
+		}
 		row.Roles = slices.Clone(row.Roles)
 		row.Waits = slices.Clone(row.Waits)
 		rows = append(rows, row)
 	}
-	checked, e := prepareAssignment(tx, b, rows)
+	checked, e := s.prepareAssignment(tx, b, rows, false)
 	if e != nil {
 		return b, e
 	}
@@ -48,6 +55,13 @@ func (s *Service) applyAssignment(tx *sql.Tx, b Batch, q Review) (Batch, error) 
 			return nil
 		}
 		r := byID[key]
+		if r.Change != nil && !r.Distinct {
+			if !r.Selected || r.Change.Target == nil {
+				return ErrConflict
+			}
+			ids[key] = r.Change.Target.ID
+			return s.applyChange(tx, b, event, r)
+		}
 		if !r.Selected || len(r.Matches) > 0 && !r.Distinct {
 			return ErrConflict
 		}
@@ -61,6 +75,7 @@ func (s *Service) applyAssignment(tx *sql.Tx, b Batch, q Review) (Batch, error) 
 		}
 		id := ids[r.Parent]
 		if r.Kind != "check" {
+			r.Change = nil
 			id = rand.Text()
 			var owner string
 			for _, role := range r.Roles {
@@ -131,21 +146,6 @@ func (s *Service) applyAssignment(tx *sql.Tx, b Batch, q Review) (Batch, error) 
 	return loadBatch(tx, b.ID)
 }
 
-func (s *Service) AssignmentDetails() ([]AssignmentDetail, error) {
-	return browse(s, `SELECT l.batch,a.message,a.task,m.body,m.recorded_at,a.zone,a.intent,l.work,l.revision,l.data,l.checked
- FROM assignment_live l JOIN assignment_source a ON a.batch=l.batch JOIN conversation_message m ON m.id=a.source
- ORDER BY a.rowid DESC,l.ordinal`, func(row *sql.Rows) (d AssignmentDetail, e error) {
-		var raw string
-		src := &d.Source
-		d.Work.Kind = "work_item"
-		e = row.Scan(&d.BatchID, &src.MessageID, &src.Task, &src.Body, &src.At, &src.Zone, &src.Intent, &d.Work.ID, &d.Work.Revision, &raw, &d.Checked)
-		if e == nil {
-			e = json.Unmarshal([]byte(raw), &d.Row)
-		}
-		return
-	})
-}
-
 func (s *Service) CheckAssignment(work Ref, rowID string, checked bool) error {
 	return s.transaction(func(tx *sql.Tx) error {
 		if work.Kind != "work_item" {
@@ -174,7 +174,7 @@ func (s *Service) CheckAssignment(work Ref, rowID string, checked bool) error {
 func assignmentSnapshot(tx *sql.Tx, id string) (string, error) {
 	var current string
 	e := tx.QueryRow(`SELECT json_object('title',title,'goal',goal,'acceptance',acceptance,'ownerId',owner_id,'status',status,'priority',priority,
- 'blockedBy',(SELECT json_group_array(blocker ORDER BY blocker) FROM blocked_by WHERE item=w.id),
+ 'assignment',json((SELECT data FROM assignment_live WHERE work=w.id AND data->>'$.kind'<>'check')), 'blockedBy',(SELECT json_group_array(blocker ORDER BY blocker) FROM blocked_by WHERE item=w.id),
  'checks',(SELECT json_group_object(data->>'$.title',checked ORDER BY ordinal) FROM assignment_live WHERE work=w.id AND data->>'$.kind'='check'))
  FROM work_item w WHERE id=? AND deleted=0`, id).Scan(&current)
 	return current, e
