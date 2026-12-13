@@ -1,6 +1,12 @@
+import { Roster } from "./Roster";
 import { useState } from "react";
 
-export type Option = { key: string; label: string; detail?: string };
+export type Option = {
+  key: string;
+  label: string;
+  detail?: string;
+  members?: { key: string; label: string }[];
+};
 
 type Props = {
   title: string;
@@ -21,9 +27,10 @@ export function Choices({
   const searchable = options.length > 8;
   const shown =
     searchable && query.trim()
-      ? options.filter(({ label, detail }) =>
-          [label, detail].some((value) =>
-            value?.toLowerCase().includes(query.trim().toLowerCase()),
+      ? options.filter(({ label, detail, members }) =>
+          [label, detail, ...(members?.map((m) => m.label) ?? [])].some(
+            (value) =>
+              value?.toLowerCase().includes(query.trim().toLowerCase()),
           ),
         )
       : options;
@@ -45,7 +52,7 @@ export function Choices({
         <small>{options.length ? "没有匹配项" : "暂无可选项"}</small>
       )}
       <div className="access-list">
-        {shown.map(({ key, label, detail }) => {
+        {shown.map(({ key, label, detail, members }) => {
           const checked = values.includes(key);
           return (
             <label key={key} className="access-row">
@@ -63,6 +70,9 @@ export function Choices({
               <span>
                 {label}
                 {detail && <small>{detail}</small>}
+                {!!members?.length && (
+                  <Roster title={label + "的当前成员"} entries={members} />
+                )}
               </span>
               {unchecked && (
                 <small className="access-pill">

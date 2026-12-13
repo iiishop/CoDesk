@@ -1,0 +1,1224 @@
+{
+  "groups": [
+    {
+      "catalog": {
+        "draft": {
+          "version": "995bbf78115c9382c141b2f090ee79baf10b0d7462f24049114eab35b770210b",
+          "scopes": null,
+          "bindings": null,
+          "projects": null
+        },
+        "items": [
+          {
+            "ref": {
+              "kind": "document",
+              "id": "RH6R46SKXUED3K5H5EN6ET2L3L",
+              "revision": 1
+            },
+            "label": "公开纪要",
+            "selectable": false
+          },
+          {
+            "ref": {
+              "kind": "paragraph",
+              "id": "RH6R46SKXUED3K5H5EN6ET2L3L",
+              "revision": 1,
+              "part": "1"
+            },
+            "label": "公开纪要 · 段落 1",
+            "selectable": true
+          },
+          {
+            "ref": {
+              "kind": "entity",
+              "id": "75FKW43SJDXEBMOZHWVETP4K4X",
+              "revision": 2
+            },
+            "label": "李明",
+            "selectable": false
+          },
+          {
+            "ref": {
+              "kind": "entity",
+              "id": "ND4CHZHM5KZDQ3YDF4AJE4Z6L7",
+              "revision": 1
+            },
+            "label": "李明、王芳",
+            "selectable": false
+          },
+          {
+            "ref": {
+              "kind": "entity",
+              "id": "Q3QEPZKJNFY6VXSNF4AMHQWICH",
+              "revision": 2
+            },
+            "label": "王芳",
+            "selectable": false
+          },
+          {
+            "ref": {
+              "kind": "entity",
+              "id": "WZSGL3GQAZWKQPOBR5AVZ5525C",
+              "revision": 1
+            },
+            "label": "试点",
+            "selectable": false
+          },
+          {
+            "ref": {
+              "kind": "field",
+              "id": "75FKW43SJDXEBMOZHWVETP4K4X",
+              "revision": 2,
+              "part": "alias/2"
+            },
+            "label": "李明 · 别名",
+            "selectable": true
+          },
+          {
+            "ref": {
+              "kind": "field",
+              "id": "75FKW43SJDXEBMOZHWVETP4K4X",
+              "revision": 2,
+              "part": "name"
+            },
+            "label": "李明 · 名称",
+            "selectable": true
+          },
+          {
+            "ref": {
+              "kind": "field",
+              "id": "ND4CHZHM5KZDQ3YDF4AJE4Z6L7",
+              "revision": 1,
+              "part": "name"
+            },
+            "label": "李明、王芳 · 名称",
+            "selectable": true
+          },
+          {
+            "ref": {
+              "kind": "field",
+              "id": "Q3QEPZKJNFY6VXSNF4AMHQWICH",
+              "revision": 2,
+              "part": "alias/1"
+            },
+            "label": "王芳 · 别名",
+            "selectable": true
+          },
+          {
+            "ref": {
+              "kind": "field",
+              "id": "Q3QEPZKJNFY6VXSNF4AMHQWICH",
+              "revision": 2,
+              "part": "name"
+            },
+            "label": "王芳 · 名称",
+            "selectable": true
+          },
+          {
+            "ref": {
+              "kind": "field",
+              "id": "WZSGL3GQAZWKQPOBR5AVZ5525C",
+              "revision": 1,
+              "part": "name"
+            },
+            "label": "试点 · 名称",
+            "selectable": true
+          }
+        ],
+        "identities": [
+          {
+            "memberIds": [
+              "75FKW43SJDXEBMOZHWVETP4K4X"
+            ],
+            "selector": {
+              "kind": "person",
+              "id": "75FKW43SJDXEBMOZHWVETP4K4X"
+            },
+            "label": "李明"
+          },
+          {
+            "memberIds": [
+              "ND4CHZHM5KZDQ3YDF4AJE4Z6L7"
+            ],
+            "selector": {
+              "kind": "person",
+              "id": "ND4CHZHM5KZDQ3YDF4AJE4Z6L7"
+            },
+            "label": "李明、王芳"
+          },
+          {
+            "memberIds": [
+              "Q3QEPZKJNFY6VXSNF4AMHQWICH"
+            ],
+            "selector": {
+              "kind": "person",
+              "id": "Q3QEPZKJNFY6VXSNF4AMHQWICH"
+            },
+            "label": "王芳"
+          },
+          {
+            "selector": {
+              "kind": "project",
+              "id": "WZSGL3GQAZWKQPOBR5AVZ5525C"
+            },
+            "label": "试点"
+          }
+        ],
+        "channel": "",
+        "model": ""
+      },
+      "previews": [
+        {
+          "token": "synthetic",
+          "changes": [
+            {
+              "ref": {
+                "kind": "document",
+                "id": "RH6R46SKXUED3K5H5EN6ET2L3L",
+                "revision": 1
+              },
+              "before": null,
+              "after": [
+                "75FKW43SJDXEBMOZHWVETP4K4X",
+                "Q3QEPZKJNFY6VXSNF4AMHQWICH"
+              ]
+            },
+            {
+              "ref": {
+                "kind": "paragraph",
+                "id": "RH6R46SKXUED3K5H5EN6ET2L3L",
+                "revision": 1,
+                "part": "1"
+              },
+              "before": null,
+              "after": [
+                "75FKW43SJDXEBMOZHWVETP4K4X",
+                "Q3QEPZKJNFY6VXSNF4AMHQWICH"
+              ]
+            }
+          ]
+        },
+        {
+          "token": "synthetic",
+          "changes": [
+            {
+              "ref": {
+                "kind": "document",
+                "id": "RH6R46SKXUED3K5H5EN6ET2L3L",
+                "revision": 1
+              },
+              "before": null,
+              "after": [
+                "ND4CHZHM5KZDQ3YDF4AJE4Z6L7"
+              ]
+            },
+            {
+              "ref": {
+                "kind": "paragraph",
+                "id": "RH6R46SKXUED3K5H5EN6ET2L3L",
+                "revision": 1,
+                "part": "1"
+              },
+              "before": null,
+              "after": [
+                "ND4CHZHM5KZDQ3YDF4AJE4Z6L7"
+              ]
+            }
+          ]
+        },
+        {
+          "token": "synthetic",
+          "changes": null
+        },
+        {
+          "token": "synthetic",
+          "changes": null
+        }
+      ],
+      "ids": [
+        "75FKW43SJDXEBMOZHWVETP4K4X",
+        "Q3QEPZKJNFY6VXSNF4AMHQWICH",
+        "ND4CHZHM5KZDQ3YDF4AJE4Z6L7"
+      ]
+    },
+    {
+      "catalog": {
+        "draft": {
+          "version": "2f39b832edffe040ab2f82415d2a99135acbea8a65b5a1a3c5c38e466cacf1dc",
+          "scopes": null,
+          "bindings": null,
+          "projects": null
+        },
+        "items": [
+          {
+            "ref": {
+              "kind": "document",
+              "id": "2I7YTTA5OVXBXXLIDFYEKBRIO2",
+              "revision": 1
+            },
+            "label": "公开纪要",
+            "selectable": false
+          },
+          {
+            "ref": {
+              "kind": "paragraph",
+              "id": "2I7YTTA5OVXBXXLIDFYEKBRIO2",
+              "revision": 1,
+              "part": "1"
+            },
+            "label": "公开纪要 · 段落 1",
+            "selectable": true
+          },
+          {
+            "ref": {
+              "kind": "entity",
+              "id": "65OO33VFODMPV3QL3TYPJYAYEK",
+              "revision": 2
+            },
+            "label": "甲、乙",
+            "selectable": false
+          },
+          {
+            "ref": {
+              "kind": "entity",
+              "id": "P4QW4QUNFADOHTIQEIMNWL7CLQ",
+              "revision": 2
+            },
+            "label": "丙",
+            "selectable": false
+          },
+          {
+            "ref": {
+              "kind": "entity",
+              "id": "PCWSICLJ3WZNWUZ7462S3NMO5E",
+              "revision": 1
+            },
+            "label": "试点",
+            "selectable": false
+          },
+          {
+            "ref": {
+              "kind": "entity",
+              "id": "UMSWYRJSGA4MOSRTSCHWBVI25C",
+              "revision": 2
+            },
+            "label": "甲",
+            "selectable": false
+          },
+          {
+            "ref": {
+              "kind": "entity",
+              "id": "YAYPCV74Q4AKTSPT4ASMUOAQVI",
+              "revision": 2
+            },
+            "label": "乙、丙",
+            "selectable": false
+          },
+          {
+            "ref": {
+              "kind": "field",
+              "id": "65OO33VFODMPV3QL3TYPJYAYEK",
+              "revision": 2,
+              "part": "alias/1"
+            },
+            "label": "甲、乙 · 别名",
+            "selectable": true
+          },
+          {
+            "ref": {
+              "kind": "field",
+              "id": "65OO33VFODMPV3QL3TYPJYAYEK",
+              "revision": 2,
+              "part": "name"
+            },
+            "label": "甲、乙 · 名称",
+            "selectable": true
+          },
+          {
+            "ref": {
+              "kind": "field",
+              "id": "P4QW4QUNFADOHTIQEIMNWL7CLQ",
+              "revision": 2,
+              "part": "alias/2"
+            },
+            "label": "丙 · 别名",
+            "selectable": true
+          },
+          {
+            "ref": {
+              "kind": "field",
+              "id": "P4QW4QUNFADOHTIQEIMNWL7CLQ",
+              "revision": 2,
+              "part": "name"
+            },
+            "label": "丙 · 名称",
+            "selectable": true
+          },
+          {
+            "ref": {
+              "kind": "field",
+              "id": "PCWSICLJ3WZNWUZ7462S3NMO5E",
+              "revision": 1,
+              "part": "name"
+            },
+            "label": "试点 · 名称",
+            "selectable": true
+          },
+          {
+            "ref": {
+              "kind": "field",
+              "id": "UMSWYRJSGA4MOSRTSCHWBVI25C",
+              "revision": 2,
+              "part": "alias/3"
+            },
+            "label": "甲 · 别名",
+            "selectable": true
+          },
+          {
+            "ref": {
+              "kind": "field",
+              "id": "UMSWYRJSGA4MOSRTSCHWBVI25C",
+              "revision": 2,
+              "part": "name"
+            },
+            "label": "甲 · 名称",
+            "selectable": true
+          },
+          {
+            "ref": {
+              "kind": "field",
+              "id": "YAYPCV74Q4AKTSPT4ASMUOAQVI",
+              "revision": 2,
+              "part": "alias/4"
+            },
+            "label": "乙、丙 · 别名",
+            "selectable": true
+          },
+          {
+            "ref": {
+              "kind": "field",
+              "id": "YAYPCV74Q4AKTSPT4ASMUOAQVI",
+              "revision": 2,
+              "part": "name"
+            },
+            "label": "乙、丙 · 名称",
+            "selectable": true
+          }
+        ],
+        "identities": [
+          {
+            "memberIds": [
+              "P4QW4QUNFADOHTIQEIMNWL7CLQ"
+            ],
+            "selector": {
+              "kind": "person",
+              "id": "P4QW4QUNFADOHTIQEIMNWL7CLQ"
+            },
+            "label": "丙"
+          },
+          {
+            "memberIds": [
+              "YAYPCV74Q4AKTSPT4ASMUOAQVI"
+            ],
+            "selector": {
+              "kind": "person",
+              "id": "YAYPCV74Q4AKTSPT4ASMUOAQVI"
+            },
+            "label": "乙、丙"
+          },
+          {
+            "memberIds": [
+              "UMSWYRJSGA4MOSRTSCHWBVI25C"
+            ],
+            "selector": {
+              "kind": "person",
+              "id": "UMSWYRJSGA4MOSRTSCHWBVI25C"
+            },
+            "label": "甲"
+          },
+          {
+            "memberIds": [
+              "65OO33VFODMPV3QL3TYPJYAYEK"
+            ],
+            "selector": {
+              "kind": "person",
+              "id": "65OO33VFODMPV3QL3TYPJYAYEK"
+            },
+            "label": "甲、乙"
+          },
+          {
+            "selector": {
+              "kind": "project",
+              "id": "PCWSICLJ3WZNWUZ7462S3NMO5E"
+            },
+            "label": "试点"
+          }
+        ],
+        "channel": "",
+        "model": ""
+      },
+      "previews": [
+        {
+          "token": "synthetic",
+          "changes": [
+            {
+              "ref": {
+                "kind": "document",
+                "id": "2I7YTTA5OVXBXXLIDFYEKBRIO2",
+                "revision": 1
+              },
+              "before": null,
+              "after": [
+                "65OO33VFODMPV3QL3TYPJYAYEK",
+                "P4QW4QUNFADOHTIQEIMNWL7CLQ"
+              ]
+            },
+            {
+              "ref": {
+                "kind": "paragraph",
+                "id": "2I7YTTA5OVXBXXLIDFYEKBRIO2",
+                "revision": 1,
+                "part": "1"
+              },
+              "before": null,
+              "after": [
+                "65OO33VFODMPV3QL3TYPJYAYEK",
+                "P4QW4QUNFADOHTIQEIMNWL7CLQ"
+              ]
+            }
+          ]
+        },
+        {
+          "token": "synthetic",
+          "changes": [
+            {
+              "ref": {
+                "kind": "document",
+                "id": "2I7YTTA5OVXBXXLIDFYEKBRIO2",
+                "revision": 1
+              },
+              "before": null,
+              "after": [
+                "UMSWYRJSGA4MOSRTSCHWBVI25C",
+                "YAYPCV74Q4AKTSPT4ASMUOAQVI"
+              ]
+            },
+            {
+              "ref": {
+                "kind": "paragraph",
+                "id": "2I7YTTA5OVXBXXLIDFYEKBRIO2",
+                "revision": 1,
+                "part": "1"
+              },
+              "before": null,
+              "after": [
+                "UMSWYRJSGA4MOSRTSCHWBVI25C",
+                "YAYPCV74Q4AKTSPT4ASMUOAQVI"
+              ]
+            }
+          ]
+        },
+        {
+          "token": "synthetic",
+          "changes": null
+        },
+        {
+          "token": "synthetic",
+          "changes": null
+        }
+      ],
+      "ids": [
+        "65OO33VFODMPV3QL3TYPJYAYEK",
+        "P4QW4QUNFADOHTIQEIMNWL7CLQ",
+        "UMSWYRJSGA4MOSRTSCHWBVI25C",
+        "YAYPCV74Q4AKTSPT4ASMUOAQVI"
+      ]
+    }
+  ],
+  "members": {
+    "cases": [
+      {
+        "draft": {
+          "version": "64c88d67ca92808d488ea86893909a840afb658b71077453384779f8bb702aa6",
+          "scopes": [
+            {
+              "id": "demo",
+              "name": "试点成员",
+              "include": [
+                {
+                  "kind": "project",
+                  "id": "X2E2JUDMTTKAZUA66SLZFKT6XS"
+                }
+              ],
+              "exclude": null
+            }
+          ],
+          "bindings": [
+            {
+              "ref": {
+                "kind": "document",
+                "id": "2L3S6ISISWHBG7YIS7MH344L4N",
+                "revision": 1
+              },
+              "scopes": [
+                "demo"
+              ],
+              "override": null,
+              "ai": "deny",
+              "models": null
+            }
+          ],
+          "projects": [
+            {
+              "project": "X2E2JUDMTTKAZUA66SLZFKT6XS",
+              "person": "SQNTTUNQKUJ54M343F6EXQCRYV",
+              "from": "0001-01-01T00:00:00Z",
+              "until": "0001-01-01T00:00:00Z"
+            },
+            {
+              "project": "X2E2JUDMTTKAZUA66SLZFKT6XS",
+              "person": "TJMHCPG3KJPQD64N45EPXR7T55",
+              "from": "0001-01-01T00:00:00Z",
+              "until": "0001-01-01T00:00:00Z"
+            }
+          ]
+        },
+        "ids": [
+          "4WJFZUANPFX6D73US32EHZJDC6",
+          "FLVCCIVXRRCF3QOCJMACWY6SCZ"
+        ],
+        "mode": "remove",
+        "preview": {
+          "token": "synthetic",
+          "changes": [
+            {
+              "ref": {
+                "kind": "document",
+                "id": "2L3S6ISISWHBG7YIS7MH344L4N",
+                "revision": 1
+              },
+              "before": [
+                "4WJFZUANPFX6D73US32EHZJDC6",
+                "FLVCCIVXRRCF3QOCJMACWY6SCZ",
+                "SQNTTUNQKUJ54M343F6EXQCRYV",
+                "TJMHCPG3KJPQD64N45EPXR7T55"
+              ],
+              "after": [
+                "SQNTTUNQKUJ54M343F6EXQCRYV",
+                "TJMHCPG3KJPQD64N45EPXR7T55"
+              ]
+            },
+            {
+              "ref": {
+                "kind": "paragraph",
+                "id": "2L3S6ISISWHBG7YIS7MH344L4N",
+                "revision": 1,
+                "part": "1"
+              },
+              "before": [
+                "4WJFZUANPFX6D73US32EHZJDC6",
+                "FLVCCIVXRRCF3QOCJMACWY6SCZ",
+                "SQNTTUNQKUJ54M343F6EXQCRYV",
+                "TJMHCPG3KJPQD64N45EPXR7T55"
+              ],
+              "after": [
+                "SQNTTUNQKUJ54M343F6EXQCRYV",
+                "TJMHCPG3KJPQD64N45EPXR7T55"
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "draft": {
+          "version": "64c88d67ca92808d488ea86893909a840afb658b71077453384779f8bb702aa6",
+          "scopes": [
+            {
+              "id": "demo",
+              "name": "试点成员",
+              "include": [
+                {
+                  "kind": "project",
+                  "id": "X2E2JUDMTTKAZUA66SLZFKT6XS"
+                }
+              ],
+              "exclude": [
+                {
+                  "kind": "person",
+                  "id": "4WJFZUANPFX6D73US32EHZJDC6"
+                },
+                {
+                  "kind": "person",
+                  "id": "FLVCCIVXRRCF3QOCJMACWY6SCZ"
+                }
+              ]
+            }
+          ],
+          "bindings": [
+            {
+              "ref": {
+                "kind": "document",
+                "id": "2L3S6ISISWHBG7YIS7MH344L4N",
+                "revision": 1
+              },
+              "scopes": [
+                "demo"
+              ],
+              "override": null,
+              "ai": "deny",
+              "models": null
+            }
+          ],
+          "projects": [
+            {
+              "project": "X2E2JUDMTTKAZUA66SLZFKT6XS",
+              "person": "4WJFZUANPFX6D73US32EHZJDC6",
+              "from": "0001-01-01T00:00:00Z",
+              "until": "0001-01-01T00:00:00Z"
+            },
+            {
+              "project": "X2E2JUDMTTKAZUA66SLZFKT6XS",
+              "person": "FLVCCIVXRRCF3QOCJMACWY6SCZ",
+              "from": "0001-01-01T00:00:00Z",
+              "until": "0001-01-01T00:00:00Z"
+            },
+            {
+              "project": "X2E2JUDMTTKAZUA66SLZFKT6XS",
+              "person": "SQNTTUNQKUJ54M343F6EXQCRYV",
+              "from": "0001-01-01T00:00:00Z",
+              "until": "0001-01-01T00:00:00Z"
+            },
+            {
+              "project": "X2E2JUDMTTKAZUA66SLZFKT6XS",
+              "person": "TJMHCPG3KJPQD64N45EPXR7T55",
+              "from": "0001-01-01T00:00:00Z",
+              "until": "0001-01-01T00:00:00Z"
+            }
+          ]
+        },
+        "ids": [
+          "4WJFZUANPFX6D73US32EHZJDC6",
+          "FLVCCIVXRRCF3QOCJMACWY6SCZ"
+        ],
+        "mode": "exclude",
+        "preview": {
+          "token": "synthetic",
+          "changes": [
+            {
+              "ref": {
+                "kind": "document",
+                "id": "2L3S6ISISWHBG7YIS7MH344L4N",
+                "revision": 1
+              },
+              "before": [
+                "4WJFZUANPFX6D73US32EHZJDC6",
+                "FLVCCIVXRRCF3QOCJMACWY6SCZ",
+                "SQNTTUNQKUJ54M343F6EXQCRYV",
+                "TJMHCPG3KJPQD64N45EPXR7T55"
+              ],
+              "after": [
+                "SQNTTUNQKUJ54M343F6EXQCRYV",
+                "TJMHCPG3KJPQD64N45EPXR7T55"
+              ]
+            },
+            {
+              "ref": {
+                "kind": "paragraph",
+                "id": "2L3S6ISISWHBG7YIS7MH344L4N",
+                "revision": 1,
+                "part": "1"
+              },
+              "before": [
+                "4WJFZUANPFX6D73US32EHZJDC6",
+                "FLVCCIVXRRCF3QOCJMACWY6SCZ",
+                "SQNTTUNQKUJ54M343F6EXQCRYV",
+                "TJMHCPG3KJPQD64N45EPXR7T55"
+              ],
+              "after": [
+                "SQNTTUNQKUJ54M343F6EXQCRYV",
+                "TJMHCPG3KJPQD64N45EPXR7T55"
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "draft": {
+          "version": "64c88d67ca92808d488ea86893909a840afb658b71077453384779f8bb702aa6",
+          "scopes": [
+            {
+              "id": "demo",
+              "name": "试点成员",
+              "include": [
+                {
+                  "kind": "project",
+                  "id": "X2E2JUDMTTKAZUA66SLZFKT6XS"
+                }
+              ],
+              "exclude": null
+            }
+          ],
+          "bindings": [
+            {
+              "ref": {
+                "kind": "document",
+                "id": "2L3S6ISISWHBG7YIS7MH344L4N",
+                "revision": 1
+              },
+              "scopes": [
+                "demo"
+              ],
+              "override": null,
+              "ai": "deny",
+              "models": null
+            }
+          ],
+          "projects": [
+            {
+              "project": "X2E2JUDMTTKAZUA66SLZFKT6XS",
+              "person": "4WJFZUANPFX6D73US32EHZJDC6",
+              "from": "0001-01-01T00:00:00Z",
+              "until": "0001-01-01T00:00:00Z"
+            },
+            {
+              "project": "X2E2JUDMTTKAZUA66SLZFKT6XS",
+              "person": "FLVCCIVXRRCF3QOCJMACWY6SCZ",
+              "from": "0001-01-01T00:00:00Z",
+              "until": "0001-01-01T00:00:00Z"
+            }
+          ]
+        },
+        "ids": [
+          "SQNTTUNQKUJ54M343F6EXQCRYV",
+          "TJMHCPG3KJPQD64N45EPXR7T55"
+        ],
+        "mode": "remove",
+        "preview": {
+          "token": "synthetic",
+          "changes": [
+            {
+              "ref": {
+                "kind": "document",
+                "id": "2L3S6ISISWHBG7YIS7MH344L4N",
+                "revision": 1
+              },
+              "before": [
+                "4WJFZUANPFX6D73US32EHZJDC6",
+                "FLVCCIVXRRCF3QOCJMACWY6SCZ",
+                "SQNTTUNQKUJ54M343F6EXQCRYV",
+                "TJMHCPG3KJPQD64N45EPXR7T55"
+              ],
+              "after": [
+                "4WJFZUANPFX6D73US32EHZJDC6",
+                "FLVCCIVXRRCF3QOCJMACWY6SCZ"
+              ]
+            },
+            {
+              "ref": {
+                "kind": "paragraph",
+                "id": "2L3S6ISISWHBG7YIS7MH344L4N",
+                "revision": 1,
+                "part": "1"
+              },
+              "before": [
+                "4WJFZUANPFX6D73US32EHZJDC6",
+                "FLVCCIVXRRCF3QOCJMACWY6SCZ",
+                "SQNTTUNQKUJ54M343F6EXQCRYV",
+                "TJMHCPG3KJPQD64N45EPXR7T55"
+              ],
+              "after": [
+                "4WJFZUANPFX6D73US32EHZJDC6",
+                "FLVCCIVXRRCF3QOCJMACWY6SCZ"
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "draft": {
+          "version": "64c88d67ca92808d488ea86893909a840afb658b71077453384779f8bb702aa6",
+          "scopes": [
+            {
+              "id": "demo",
+              "name": "试点成员",
+              "include": [
+                {
+                  "kind": "project",
+                  "id": "X2E2JUDMTTKAZUA66SLZFKT6XS"
+                }
+              ],
+              "exclude": [
+                {
+                  "kind": "person",
+                  "id": "SQNTTUNQKUJ54M343F6EXQCRYV"
+                },
+                {
+                  "kind": "person",
+                  "id": "TJMHCPG3KJPQD64N45EPXR7T55"
+                }
+              ]
+            }
+          ],
+          "bindings": [
+            {
+              "ref": {
+                "kind": "document",
+                "id": "2L3S6ISISWHBG7YIS7MH344L4N",
+                "revision": 1
+              },
+              "scopes": [
+                "demo"
+              ],
+              "override": null,
+              "ai": "deny",
+              "models": null
+            }
+          ],
+          "projects": [
+            {
+              "project": "X2E2JUDMTTKAZUA66SLZFKT6XS",
+              "person": "4WJFZUANPFX6D73US32EHZJDC6",
+              "from": "0001-01-01T00:00:00Z",
+              "until": "0001-01-01T00:00:00Z"
+            },
+            {
+              "project": "X2E2JUDMTTKAZUA66SLZFKT6XS",
+              "person": "FLVCCIVXRRCF3QOCJMACWY6SCZ",
+              "from": "0001-01-01T00:00:00Z",
+              "until": "0001-01-01T00:00:00Z"
+            },
+            {
+              "project": "X2E2JUDMTTKAZUA66SLZFKT6XS",
+              "person": "SQNTTUNQKUJ54M343F6EXQCRYV",
+              "from": "0001-01-01T00:00:00Z",
+              "until": "0001-01-01T00:00:00Z"
+            },
+            {
+              "project": "X2E2JUDMTTKAZUA66SLZFKT6XS",
+              "person": "TJMHCPG3KJPQD64N45EPXR7T55",
+              "from": "0001-01-01T00:00:00Z",
+              "until": "0001-01-01T00:00:00Z"
+            }
+          ]
+        },
+        "ids": [
+          "SQNTTUNQKUJ54M343F6EXQCRYV",
+          "TJMHCPG3KJPQD64N45EPXR7T55"
+        ],
+        "mode": "exclude",
+        "preview": {
+          "token": "synthetic",
+          "changes": [
+            {
+              "ref": {
+                "kind": "document",
+                "id": "2L3S6ISISWHBG7YIS7MH344L4N",
+                "revision": 1
+              },
+              "before": [
+                "4WJFZUANPFX6D73US32EHZJDC6",
+                "FLVCCIVXRRCF3QOCJMACWY6SCZ",
+                "SQNTTUNQKUJ54M343F6EXQCRYV",
+                "TJMHCPG3KJPQD64N45EPXR7T55"
+              ],
+              "after": [
+                "4WJFZUANPFX6D73US32EHZJDC6",
+                "FLVCCIVXRRCF3QOCJMACWY6SCZ"
+              ]
+            },
+            {
+              "ref": {
+                "kind": "paragraph",
+                "id": "2L3S6ISISWHBG7YIS7MH344L4N",
+                "revision": 1,
+                "part": "1"
+              },
+              "before": [
+                "4WJFZUANPFX6D73US32EHZJDC6",
+                "FLVCCIVXRRCF3QOCJMACWY6SCZ",
+                "SQNTTUNQKUJ54M343F6EXQCRYV",
+                "TJMHCPG3KJPQD64N45EPXR7T55"
+              ],
+              "after": [
+                "4WJFZUANPFX6D73US32EHZJDC6",
+                "FLVCCIVXRRCF3QOCJMACWY6SCZ"
+              ]
+            }
+          ]
+        }
+      }
+    ],
+    "catalog": {
+      "draft": {
+        "version": "64c88d67ca92808d488ea86893909a840afb658b71077453384779f8bb702aa6",
+        "scopes": [
+          {
+            "id": "demo",
+            "name": "试点成员",
+            "include": [
+              {
+                "kind": "project",
+                "id": "X2E2JUDMTTKAZUA66SLZFKT6XS"
+              }
+            ],
+            "exclude": null
+          }
+        ],
+        "bindings": [
+          {
+            "ref": {
+              "kind": "document",
+              "id": "2L3S6ISISWHBG7YIS7MH344L4N",
+              "revision": 1
+            },
+            "scopes": [
+              "demo"
+            ],
+            "override": null,
+            "ai": "deny",
+            "models": null
+          }
+        ],
+        "projects": [
+          {
+            "project": "X2E2JUDMTTKAZUA66SLZFKT6XS",
+            "person": "4WJFZUANPFX6D73US32EHZJDC6",
+            "from": "0001-01-01T00:00:00Z",
+            "until": "0001-01-01T00:00:00Z"
+          },
+          {
+            "project": "X2E2JUDMTTKAZUA66SLZFKT6XS",
+            "person": "FLVCCIVXRRCF3QOCJMACWY6SCZ",
+            "from": "0001-01-01T00:00:00Z",
+            "until": "0001-01-01T00:00:00Z"
+          },
+          {
+            "project": "X2E2JUDMTTKAZUA66SLZFKT6XS",
+            "person": "SQNTTUNQKUJ54M343F6EXQCRYV",
+            "from": "0001-01-01T00:00:00Z",
+            "until": "0001-01-01T00:00:00Z"
+          },
+          {
+            "project": "X2E2JUDMTTKAZUA66SLZFKT6XS",
+            "person": "TJMHCPG3KJPQD64N45EPXR7T55",
+            "from": "0001-01-01T00:00:00Z",
+            "until": "0001-01-01T00:00:00Z"
+          }
+        ]
+      },
+      "items": [
+        {
+          "ref": {
+            "kind": "document",
+            "id": "2L3S6ISISWHBG7YIS7MH344L4N",
+            "revision": 1
+          },
+          "label": "公开纪要",
+          "selectable": false
+        },
+        {
+          "ref": {
+            "kind": "paragraph",
+            "id": "2L3S6ISISWHBG7YIS7MH344L4N",
+            "revision": 1,
+            "part": "1"
+          },
+          "label": "公开纪要 · 段落 1",
+          "selectable": true
+        },
+        {
+          "ref": {
+            "kind": "entity",
+            "id": "4WJFZUANPFX6D73US32EHZJDC6",
+            "revision": 2
+          },
+          "label": "甲、乙",
+          "selectable": false
+        },
+        {
+          "ref": {
+            "kind": "entity",
+            "id": "FLVCCIVXRRCF3QOCJMACWY6SCZ",
+            "revision": 2
+          },
+          "label": "丙",
+          "selectable": false
+        },
+        {
+          "ref": {
+            "kind": "entity",
+            "id": "SQNTTUNQKUJ54M343F6EXQCRYV",
+            "revision": 2
+          },
+          "label": "甲",
+          "selectable": false
+        },
+        {
+          "ref": {
+            "kind": "entity",
+            "id": "TJMHCPG3KJPQD64N45EPXR7T55",
+            "revision": 2
+          },
+          "label": "乙、丙",
+          "selectable": false
+        },
+        {
+          "ref": {
+            "kind": "entity",
+            "id": "X2E2JUDMTTKAZUA66SLZFKT6XS",
+            "revision": 1
+          },
+          "label": "试点",
+          "selectable": false
+        },
+        {
+          "ref": {
+            "kind": "field",
+            "id": "4WJFZUANPFX6D73US32EHZJDC6",
+            "revision": 2,
+            "part": "alias/1"
+          },
+          "label": "甲、乙 · 别名",
+          "selectable": true
+        },
+        {
+          "ref": {
+            "kind": "field",
+            "id": "4WJFZUANPFX6D73US32EHZJDC6",
+            "revision": 2,
+            "part": "name"
+          },
+          "label": "甲、乙 · 名称",
+          "selectable": true
+        },
+        {
+          "ref": {
+            "kind": "field",
+            "id": "FLVCCIVXRRCF3QOCJMACWY6SCZ",
+            "revision": 2,
+            "part": "alias/2"
+          },
+          "label": "丙 · 别名",
+          "selectable": true
+        },
+        {
+          "ref": {
+            "kind": "field",
+            "id": "FLVCCIVXRRCF3QOCJMACWY6SCZ",
+            "revision": 2,
+            "part": "name"
+          },
+          "label": "丙 · 名称",
+          "selectable": true
+        },
+        {
+          "ref": {
+            "kind": "field",
+            "id": "SQNTTUNQKUJ54M343F6EXQCRYV",
+            "revision": 2,
+            "part": "alias/3"
+          },
+          "label": "甲 · 别名",
+          "selectable": true
+        },
+        {
+          "ref": {
+            "kind": "field",
+            "id": "SQNTTUNQKUJ54M343F6EXQCRYV",
+            "revision": 2,
+            "part": "name"
+          },
+          "label": "甲 · 名称",
+          "selectable": true
+        },
+        {
+          "ref": {
+            "kind": "field",
+            "id": "TJMHCPG3KJPQD64N45EPXR7T55",
+            "revision": 2,
+            "part": "alias/4"
+          },
+          "label": "乙、丙 · 别名",
+          "selectable": true
+        },
+        {
+          "ref": {
+            "kind": "field",
+            "id": "TJMHCPG3KJPQD64N45EPXR7T55",
+            "revision": 2,
+            "part": "name"
+          },
+          "label": "乙、丙 · 名称",
+          "selectable": true
+        },
+        {
+          "ref": {
+            "kind": "field",
+            "id": "X2E2JUDMTTKAZUA66SLZFKT6XS",
+            "revision": 1,
+            "part": "name"
+          },
+          "label": "试点 · 名称",
+          "selectable": true
+        }
+      ],
+      "identities": [
+        {
+          "memberIds": [
+            "FLVCCIVXRRCF3QOCJMACWY6SCZ"
+          ],
+          "selector": {
+            "kind": "person",
+            "id": "FLVCCIVXRRCF3QOCJMACWY6SCZ"
+          },
+          "label": "丙"
+        },
+        {
+          "memberIds": [
+            "TJMHCPG3KJPQD64N45EPXR7T55"
+          ],
+          "selector": {
+            "kind": "person",
+            "id": "TJMHCPG3KJPQD64N45EPXR7T55"
+          },
+          "label": "乙、丙"
+        },
+        {
+          "memberIds": [
+            "SQNTTUNQKUJ54M343F6EXQCRYV"
+          ],
+          "selector": {
+            "kind": "person",
+            "id": "SQNTTUNQKUJ54M343F6EXQCRYV"
+          },
+          "label": "甲"
+        },
+        {
+          "memberIds": [
+            "4WJFZUANPFX6D73US32EHZJDC6"
+          ],
+          "selector": {
+            "kind": "person",
+            "id": "4WJFZUANPFX6D73US32EHZJDC6"
+          },
+          "label": "甲、乙"
+        },
+        {
+          "memberIds": [
+            "4WJFZUANPFX6D73US32EHZJDC6",
+            "FLVCCIVXRRCF3QOCJMACWY6SCZ",
+            "SQNTTUNQKUJ54M343F6EXQCRYV",
+            "TJMHCPG3KJPQD64N45EPXR7T55"
+          ],
+          "selector": {
+            "kind": "project",
+            "id": "X2E2JUDMTTKAZUA66SLZFKT6XS"
+          },
+          "label": "试点"
+        }
+      ],
+      "channel": "",
+      "model": ""
+    }
+  }
+}

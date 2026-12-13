@@ -1,3 +1,4 @@
+import rosters from "../../tests/access-rosters.json";
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { it, expect, vi } from "vitest";
@@ -278,7 +279,9 @@ it("edits project membership from empty, keeps periods and other projects, and r
   await check(/方晴/);
   expect.soft(screen.queryByRole("alert")).toBeNull();
   await click("预览授权变化");
-  expect(await screen.findByText(/新增 · 方晴/)).toBeVisible();
+  const added = await screen.findByRole("list", { name: "新增成员" });
+  expect(added).toBeVisible();
+  expect(added.parentElement).toHaveTextContent(/新增 · 方晴/);
   expect(api.ConfirmAccess).not.toHaveBeenCalled();
   expect(vi.mocked(api.PreviewAccess).mock.calls[0][0]).toEqual({
     ...empty.draft,
@@ -287,11 +290,15 @@ it("edits project membership from empty, keeps periods and other projects, and r
   await click("确认应用");
   await screen.findByText(/已应用/);
   expect(read).toHaveBeenCalledTimes(2);
-  expect(screen.getByText("当前生效 · 沈砚")).toBeVisible();
+  const current = screen.getByRole("list", { name: "当前生效" });
+  expect(current).toBeVisible();
+  expect(current.parentElement).toHaveTextContent(/^当前生效 · 沈砚$/);
   await check(/方晴/);
   expect.soft(screen.queryByText(/已应用/)).toBeNull();
   await click("预览授权变化");
-  expect(await screen.findByText(/移除 · 方晴/)).toBeVisible();
+  const removed = await screen.findByRole("list", { name: "移除成员" });
+  expect(removed).toBeVisible();
+  expect(removed.parentElement).toHaveTextContent(/移除 · 方晴/);
   expect(vi.mocked(api.PreviewAccess).mock.calls[1][0]).toEqual({
     ...empty.draft,
     version: "v2",
@@ -314,4 +321,176 @@ it("shows the complete endpoint outside the picker only while enabled", async ()
   expect(screen.getByText(model, { selector: "small" })).toBeVisible();
   await user.selectOptions(picker, "deny");
   expect(screen.queryByText(model, { selector: "small" })).toBeNull();
+});
+
+// Forge's Go catalog and preview responses. IDs belong only to their own fixture.
+function verifyRoster(title: string, data: DisclosureCatalog, ids: string[]) {
+  for (const list of screen.getAllByRole("list", { name: title })) {
+    const people = within(list).getAllByRole("listitem");
+    expect(people).toHaveLength(ids.length);
+    for (const id of ids) {
+      const name = data.identities!.find((i) => i.selector.id === id)!.label;
+      const person = within(list).getByRole("listitem", { name });
+      expect(person).toBeVisible();
+      expect(person).toHaveTextContent(name);
+    }
+  }
+}
+for (const { catalog, ids, previews } of rosters.groups) {
+  for (const [index, selected] of [ids.slice(0, 2), ids.slice(2)].entries()) {
+    it.each(["报告受众", "固定人员", "项目成员名单"])(
+      "keeps %s entries separate for " + selected.join("/"),
+      async (title) => {
+        const audience = title === "报告受众",
+          project = title === "项目成员名单";
+        const data = { ...catalog, channel: "fixture", model: "test" };
+        const { api, click, user, check } = await open(audience, {
+          AccessCatalog: vi.fn<API["AccessCatalog"]>().mockResolvedValue(data),
+          PreviewAccess: vi
+            .fn<API["PreviewAccess"]>()
+            .mockResolvedValue(previews[index + (project ? 2 : 0)]),
+        });
+        if (audience) await check(/公开纪要/);
+        else if (project) await click("项目成员");
+        else {
+          await click("单项例外");
+          await user.selectOptions(
+            screen.getByLabelText("选择内容"),
+            "公开纪要 · 文档",
+          );
+          await user.selectOptions(
+            screen.getByLabelText("单项知悉人"),
+            "fixed",
+          );
+        }
+        const group = within(screen.getByRole("group", { name: title }));
+        for (const id of selected) {
+          const label = data.identities.find(
+            (i) => i.selector.id === id,
+          )!.label;
+          await user.click(
+            group.getByRole("checkbox", {
+              name: new RegExp(
+                "^" +
+                  label +
+                  "\\s*" +
+                  (project ? "新增成员不设期限" : "固定人员，换任后保留") +
+                  "$",
+              ),
+            }),
+          );
+        }
+        if (audience) {
+          await click("核对受众");
+          verifyRoster(title, data, selected);
+          await click("确认并重新生成");
+          expect(api.GenerateReport).toHaveBeenCalledWith(
+            expect.objectContaining({
+              audience: data.identities
+                .map((i) => i.selector.id)
+                .filter((id) => selected.includes(id)),
+              confirmed: true,
+            }),
+          );
+        } else {
+          await click("预览授权变化");
+          await screen.findByText("确认应用");
+          const draft = vi.mocked(api.PreviewAccess).mock.calls[0][0];
+          expect(
+            project
+              ? draft.projects?.map((m) => m.person)
+              : draft.bindings?.[0].override,
+          ).toEqual(selected);
+          verifyRoster(project ? "新增成员" : "固定名单", data, selected);
+          if (!project) verifyRoster("确认后知悉人员", data, selected);
+        }
+      },
+    );
+  }
+}
+const dynamic = rosters.members.catalog;
+it.each(rosters.members.cases)(
+  "preserves dynamic members and $mode boundaries for $ids",
+  async ({ mode, ids, preview, draft }) => {
+    const { api, click, user } = await open(false, {
+      AccessCatalog: vi.fn<API["AccessCatalog"]>().mockResolvedValue(dynamic),
+      PreviewAccess: vi.fn<API["PreviewAccess"]>().mockResolvedValue(preview),
+    });
+    const remove = mode === "remove";
+    if (remove) await click("项目成员");
+    else {
+      await user.selectOptions(
+        await screen.findByLabelText("编辑范围"),
+        "demo",
+      );
+      await user.click(screen.getByText("排除人员"));
+    }
+    verifyRoster(
+      remove ? "当前生效" : "试点的当前成员",
+      dynamic,
+      dynamic.identities.find((i) => i.selector.kind === "project")!.memberIds,
+    );
+    const group = within(
+      screen.getByRole("group", { name: remove ? "项目成员名单" : "排除名单" }),
+    );
+    for (const id of ids) {
+      const label = dynamic.identities.find((i) => i.selector.id === id)!.label;
+      await user.click(
+        group.getByRole("checkbox", {
+          name: new RegExp("^" + label + "\\s*(不限起始|固定人员)"),
+        }),
+      );
+    }
+    await click("预览授权变化");
+    await screen.findByText("确认应用");
+    const sent = vi.mocked(api.PreviewAccess).mock.calls[0][0];
+    if (remove) expect(sent.projects).toEqual(draft.projects);
+    else
+      expect(sent.scopes![0].exclude!.map((s) => s.id).sort()).toEqual(
+        [...ids].sort(),
+      );
+    verifyRoster(remove ? "移除成员" : "排除", dynamic, ids);
+    verifyRoster("当前知悉人员", dynamic, preview.changes[0].before);
+    verifyRoster("确认后知悉人员", dynamic, preview.changes[0].after);
+  },
+);
+
+it("resolves a dynamic audience by ID and removes every owner label in the audience view", async () => {
+  const group = dynamic.identities.find((i) => i.selector.kind === "project")!;
+  const audience = group.memberIds;
+  const result = {
+    ...report,
+    audience,
+    sources: [dynamic.items[1].ref],
+    body: "合成正文",
+  };
+  const { api, click, check } = await open(true, {
+    AccessCatalog: vi
+      .fn<API["AccessCatalog"]>()
+      .mockResolvedValue({ ...dynamic, channel: "fixture", model: "test" }),
+    GenerateReport: vi.fn<API["GenerateReport"]>().mockResolvedValue(result),
+    ViewReport: vi.fn<API["ViewReport"]>().mockResolvedValue(result),
+  });
+  await check(/公开纪要/);
+  await check(/^试点\s*动态项目成员/);
+  await click("核对受众");
+  verifyRoster("报告受众", dynamic, audience);
+  await click("确认并重新生成");
+  await screen.findByText(result.body);
+  expect(api.GenerateReport).toHaveBeenCalledExactlyOnceWith({
+    refs: result.sources,
+    version: dynamic.draft.version,
+    channel: "fixture",
+    confirmed: true,
+    audience,
+  });
+  verifyRoster("报告受众", dynamic, audience);
+  await click("查看受众视图");
+  await screen.findByText("退出受众视图");
+  const dialog = screen.getByRole("dialog");
+  expect(within(dialog).queryByRole("list")).toBeNull();
+  for (const { label, selector } of dynamic.identities) {
+    expect(dialog.innerHTML).not.toContain(label);
+    expect(dialog.innerHTML).not.toContain(selector.id);
+  }
 });

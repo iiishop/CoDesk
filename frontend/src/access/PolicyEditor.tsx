@@ -1,3 +1,4 @@
+import { Roster, People } from "./Roster";
 import { useState, useRef, useLayoutEffect } from "react";
 import type { Scope } from "../../bindings/github.com/iiishop/CoDesk/internal/access/models";
 import type { AccessDraft } from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
@@ -88,9 +89,11 @@ export function PolicyEditor({
   const options = data.identitiesList.filter(
     (i) => i.selector.kind !== "role" || i.memberIds?.length,
   );
-  const exclusions = options
-    .filter((o) => scope.exclude?.some((s) => selectorKey(s) === o.key))
-    .map((o) => o.label);
+  function selectedIdentities(field: "include" | "exclude") {
+    const keys = new Set(scope[field]?.map(selectorKey));
+    return options.filter((o) => keys.has(o.key));
+  }
+  const exclusions = selectedIdentities("exclude");
   const editing = mode !== "agent" || suggested;
   useLayoutEffect(() => {
     if (error)
@@ -331,6 +334,9 @@ export function PolicyEditor({
                 : single.override.length
                   ? "仅此项固定名单"
                   : "仅本人"}
+              {!!single.override?.length && (
+                <People title="固定名单" data={data} ids={single.override} />
+              )}
               <small>
                 {scopes
                   .filter((s) => single.scopes?.includes(s.id))
@@ -343,19 +349,20 @@ export function PolicyEditor({
           {!singleMode && !projectMode && (
             <div className="access-note">
               <strong>{scope.name}</strong>
-              {(["include", "exclude"] as const).map((k) => (
-                <small key={k}>
-                  {k === "include" ? "纳入" : "排除"} ·{" "}
-                  {scope[k]
-                    ?.map((s) =>
-                      [
-                        options.find((i) => i.key === selectorKey(s))?.label,
-                        options.find((i) => i.key === selectorKey(s))?.detail,
-                      ].join(" · "),
-                    )
-                    .join("、") || "无"}
-                </small>
-              ))}
+              {(["include", "exclude"] as const).map((field) => {
+                const title = field === "include" ? "纳入" : "排除";
+                const entries = selectedIdentities(field);
+                return (
+                  <small key={field}>
+                    {title} ·{" "}
+                    {entries.length ? (
+                      <Roster title={title} entries={entries} />
+                    ) : (
+                      "无"
+                    )}
+                  </small>
+                );
+              })}
             </div>
           )}
           {preview.rows.length > 0 && (
@@ -377,12 +384,17 @@ export function PolicyEditor({
               </strong>
               <div>
                 <small>当前</small>
-                {r.before}
+                <People data={data} title="当前知悉人员" ids={r.before} owner />
                 <small>{r.previousAI}</small>
               </div>
               <div>
                 <small>确认后</small>
-                {r.after}
+                <People
+                  data={data}
+                  title="确认后知悉人员"
+                  ids={r.after}
+                  owner
+                />
                 <small>{r.nextAI}</small>
               </div>
             </div>
@@ -665,9 +677,15 @@ export function PolicyEditor({
                       <details>
                         <summary>
                           排除人员
-                          {exclusions.length
-                            ? " · " + exclusions.join("、")
-                            : ""}
+                          {!!exclusions.length && (
+                            <Roster
+                              title="已排除"
+                              entries={exclusions.map(({ key, label }) => ({
+                                key,
+                                label,
+                              }))}
+                            />
+                          )}
                         </summary>
                         {identities("exclude", "排除名单")}
                       </details>

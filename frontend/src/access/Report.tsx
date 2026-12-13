@@ -1,3 +1,4 @@
+import { People } from "./Roster";
 import { useLayoutEffect, useRef, useState } from "react";
 import { type EditorProps, refKey } from "./catalog";
 import { Choices } from "./Choices";
@@ -59,8 +60,6 @@ export function Report({ api, data, fail, close }: EditorProps) {
     ),
   ];
   const refs = items.filter((i) => keys.includes(i.key)).map((i) => i.ref);
-  const names = (ids: string[] | null) =>
-    ids?.map((id) => data.names.get(id)).join("、") || "仅本人";
   function back() {
     cancel();
     show(undefined);
@@ -184,12 +183,14 @@ export function Report({ api, data, fail, close }: EditorProps) {
                     aria-pressed={visible.token === t.token}
                     onClick={() => view(t)}
                   >
-                    {names(t.audience)}
+                    {data.names.get(t.audience![0])}
                   </button>
                 ))}
               </div>
             )}
-            <p className="access-note">{names(visible.audience)}</p>
+            <p className="access-note">
+              <People data={data} title="报告受众" ids={visible.audience} />
+            </p>
             <article>{visible.body}</article>
             <small>
               本人核对来源 ·{" "}
@@ -219,7 +220,9 @@ export function Report({ api, data, fail, close }: EditorProps) {
         )
       ) : confirm ? (
         <>
-          <p className="access-note">{names(audience)}</p>
+          <p className="access-note">
+            <People data={data} title="报告受众" ids={audience} />
+          </p>
           <p>
             {separate && audience.length > 1
               ? "分别生成，每人独立取材"
@@ -253,7 +256,9 @@ export function Report({ api, data, fail, close }: EditorProps) {
                 values={chosen}
                 onChange={choose}
               />
-              <p className="access-note">{names(audience)}</p>
+              <p className="access-note">
+                <People data={data} title="报告受众" ids={audience} />
+              </p>
               {audience.length > 1 && (
                 <label>
                   生成方式

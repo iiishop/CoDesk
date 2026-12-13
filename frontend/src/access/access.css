@@ -176,7 +176,7 @@ dialog.access {
 .access-row + .access-row {
   border-top: 1px solid var(--cd-border-soft);
 }
-.access-row span {
+.access-row > span {
   flex: 1 1 110px;
 }
 .access input[type="checkbox"] {
@@ -310,4 +310,24 @@ dialog.access {
   .access-instruction {
     display: block;
   }
+}
+.access-roster {
+  display: inline-flex;
+  flex-wrap: wrap;
+  vertical-align: middle;
+  max-width: 100%;
+  gap: 4px;
+  margin-block: 2px;
+}
+.access-roster > [role="listitem"] {
+  max-width: 100%;
+  padding: 2px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--cd-border-soft);
+  background: var(--cd-surface-solid);
+  color: var(--cd-text);
+  overflow-wrap: anywhere;
+}
+.access-roster .access-roster {
+  display: flex;
 }

@@ -124,13 +124,16 @@ export function catalog(data: DisclosureCatalog) {
     ...i,
     key: selectorKey(i.selector),
     detail:
+      i.selector.kind === "person" || i.memberIds?.length
+        ? identities[i.selector.kind]
+        : identities[i.selector.kind] + " · 当前成员待核对",
+    members:
       i.selector.kind === "person"
-        ? identities.person
-        : [
-            identities[i.selector.kind],
-            i.memberIds?.map((id) => names.get(id)).join("、") ||
-              "当前成员待核对",
-          ].join(" · "),
+        ? undefined
+        : i.memberIds?.map((key) => ({
+            key,
+            label: names.get(key) ?? "待核对人员",
+          })),
   }));
   const bindings = new Map(
     (data.draft.bindings ?? []).map((b) => [refKey(b.ref), b]),
@@ -210,9 +213,9 @@ export function checkedPreview(
       throw Error();
     function members(ids: string[] | null) {
       if (ids !== null && !Array.isArray(ids)) throw Error();
-      if (!ids?.length) return "仅本人";
+      if (!ids?.length) return [];
       if (ids.some((id) => !data.names.get(id))) throw Error();
-      return "我、" + ids.map((id) => data.names.get(id)).join("、");
+      return ids;
     }
     return {
       key,

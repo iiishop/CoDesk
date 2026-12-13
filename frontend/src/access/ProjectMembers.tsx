@@ -1,3 +1,4 @@
+import { People } from "./Roster";
 import type { Catalog } from "./catalog";
 import { Choices } from "./Choices";
 
@@ -47,16 +48,22 @@ export function ProjectMembers({
   );
   const current = options.find((i) => i.selector.id === project);
   const { added, removed, records } = projectEdit(data, project, selected);
-  const names = (ids: string[]) =>
-    ids.map((id) => data.names.get(id) ?? "待核对人员").join("、");
   if (!current) return <p>暂无可编辑的项目，请先在档案库创建项目。</p>;
   if (reviewing)
     return (
       <div className="access-note">
         <strong>{current.label} · 项目成员变更</strong>
-        {!!added.length && <div>新增 · {names(added)}（不设期限）</div>}
+        {!!added.length && (
+          <div>
+            新增 · <People data={data} ids={added} title="新增成员" />
+            （不设期限）
+          </div>
+        )}
         {!!removed.length && (
-          <div>移除 · {names(removed)}（该项目内的全部时段）</div>
+          <div>
+            移除 · <People data={data} ids={removed} title="移除成员" />
+            （该项目内的全部时段）
+          </div>
         )}
         <small>确认后重新读取生效名单。</small>
       </div>
@@ -87,9 +94,11 @@ export function ProjectMembers({
         </label>
         <p className="access-note">
           当前生效 ·{" "}
-          {current.memberIds?.length
-            ? names(current.memberIds)
-            : "暂无已核实成员"}
+          {current.memberIds?.length ? (
+            <People data={data} ids={current.memberIds} title="当前生效" />
+          ) : (
+            "暂无已核实成员"
+          )}
         </p>
         <small>
           勾选名单包含尚未生效或已到期的记录。取消勾选将移除该成员在本项目的全部时段，保留成员的有效期不变。
