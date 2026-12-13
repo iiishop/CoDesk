@@ -2408,6 +2408,11 @@ export function PersonalAgentDock({
       {mode === "agent" && pendingConsentQuestion && modelStatus && (
         <ChatConsent key={currentConsentKey} workspace={workspace} model={modelStatus}
           sessionId={sessionRef.current.id} question={pendingConsentQuestion}
+          removeReference={(item) => {
+            setChosen((prev) => prev.filter((c) => c !== item));
+            setPendingConsentQuestion("");
+            inputRef.current?.focus();
+          }}
           chosen={chosen} expire={expireReferences} retryRoot={retryRoot} warning={retryWarning}
           cancel={() => { setPendingConsentQuestion(""); inputRef.current?.focus(); }}
           save={!chosen.length && !savingAssignment && !clearingChat && !historySyncError

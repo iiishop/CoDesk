@@ -8,6 +8,35 @@ withDockPage(async (page) => {
     if (process.env.SHOTS)
       await page.screenshot({ path: process.env.SHOTS + "/" + name + ".png" });
   };
+  async function checkLoop(panel) {
+    assert.ok(
+      await panel.evaluate((el) => {
+        const stops = [
+          ...el.querySelectorAll(
+            "button:enabled, input:enabled, select:enabled, a[href], [tabindex]",
+          ),
+        ].filter((node) => node.tabIndex >= 0 && node.getClientRects().length);
+        const first = stops[0],
+          last = stops.at(-1);
+        first.focus();
+        // WebKitGTK reports Shift+Tab with an unidentified key.
+        function tab(shiftKey) {
+          document.activeElement.dispatchEvent(
+            new KeyboardEvent("keydown", {
+              key: "Unidentified",
+              code: "Tab",
+              bubbles: true,
+              cancelable: true,
+              shiftKey,
+            }),
+          );
+          return document.activeElement;
+        }
+        return first !== last && tab(true) === last && tab(false) === first;
+      }),
+      "code=Tab must wrap both ways",
+    );
+  }
   const resize = (width) => page.setViewportSize({ width, height: 720 });
   for (const [kind, title] of Object.entries({
     person: "人物",
@@ -63,6 +92,7 @@ withDockPage(async (page) => {
       );
     }
     assert.ok(await page.locator(".cd-sidebar").evaluate((el) => el.inert));
+    await checkLoop(rail);
     await search.fill("跨类搜索");
     await button("+ 新建" + title).waitFor();
     await search.press("Escape");
@@ -84,6 +114,18 @@ withDockPage(async (page) => {
       document.activeElement.closest(".cd-mobile-rail-bar"),
     );
     await button(title + "目录").click();
+    await page.keyboard.press("Escape");
+    await resize(639);
+    await page.waitForFunction(
+      () => !document.querySelector("#pf-nav-options"),
+    );
+    assert.ok(
+      await button(title + "目录").evaluate(
+        (el) => el === document.activeElement,
+      ),
+      "closed drawer keeps focus at 639",
+    );
+    await button(title + "目录").click();
     await button("+ 新建" + title).click();
     await page.getByRole("heading", { name: "新建" + title }).waitFor();
     await rail.waitFor({ state: "hidden" });
@@ -100,6 +142,7 @@ withDockPage(async (page) => {
     await trigger.click();
     await panel.waitFor();
     await shot(route);
+    await checkLoop(panel);
     assert.equal(await button(create).count(), 1);
     assert.ok(await page.locator(".cd-dock-anchor").evaluate((el) => el.inert));
     for (let i = 0; i < 15; i++) {
