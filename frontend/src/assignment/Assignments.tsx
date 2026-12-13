@@ -145,7 +145,7 @@ export function Assignments({
           <section>
             <strong>跟进记录</strong>
             {current.history.map((event) => (
-              <div key={event.batchId} className="as-source">
+              <div key={event.batchId + ":" + event.revision} className="as-source">
                 <div className="as-head">
                   <small>
                     {new Date(event.at).toLocaleString("zh-CN")} · 版本{" "}

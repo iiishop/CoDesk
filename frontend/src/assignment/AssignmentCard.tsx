@@ -172,8 +172,14 @@ function Card({
     rev: 0,
   });
   const [error, warn] = useState("");
+  const reviewRequired =
+    batch.state === "pending" && !!session.assignmentNeedsReview;
   const view =
-    mode.digest === batch.digest && mode.rev === batch.rev ? mode.view : "";
+    reviewRequired && mode.view !== "reject"
+      ? ""
+      : mode.digest === batch.digest && mode.rev === batch.rev
+        ? mode.view
+        : "";
   function show(view: string) {
     set({ view, digest: batch.digest, rev: batch.rev });
     warn("");
@@ -185,8 +191,8 @@ function Card({
     timeStyle: "short",
   });
   const followup = rows.some((r) => r.change);
-  const conflicted = batch.state === "conflicted";
-  const pending = batch.state === "pending";
+  const conflicted = batch.state === "conflicted" || reviewRequired;
+  const pending = batch.state === "pending" && !reviewRequired;
   const chosen = rows.filter((r) => r.selected);
   const preview = pending && view === "preview";
   const bound = rows.some(hasBoundPerson);
@@ -239,6 +245,16 @@ function Card({
     if (!writing) return;
     try {
       const fresh = await writing;
+      // A rejected apply may leave the same pending snapshot. Both surfaces
+      // must retire that preview until the authoritative comparison changes.
+      if (
+        followup &&
+        action === "apply" &&
+        fresh.state === "pending" &&
+        fresh.rev === batch.rev &&
+        fresh.digest === batch.digest
+      )
+        session.update({ assignmentNeedsReview: true, warning: "" });
       show("");
       onRead(fresh);
       onMutated();
@@ -336,7 +352,7 @@ function Card({
               本次不授权、不发送。
             </p>
           </div>
-        ) : (
+        ) : reviewRequired ? null : (
           <div className="as-columns">
             <section>
               <div className="as-head">
@@ -521,7 +537,11 @@ function Card({
           {followup && !view && (conflicted || pending) && (
             <>
               {conflicted && (
-                <span role="alert">提案已过期，未写入。请重新核对并勾选。</span>
+                <span role="alert">
+                  {reviewRequired
+                    ? "变更未生效，需重新核对最新值并勾选。"
+                    : "提案已过期，未写入。请重新核对并勾选。"}
+                </span>
               )}
               <button onClick={() => send("recheck")}>重新核对</button>
               {conflicted && (
