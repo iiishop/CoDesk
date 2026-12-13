@@ -1,3 +1,4 @@
+import { AssignmentFilter, useAssignments } from "../assignment/AssignmentQuery";
 import { Assignments } from "../assignment/Assignments";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
@@ -402,8 +403,14 @@ export function WorkItemsView({
 
   const showExternalFilterPill = hasConfiguredConnector || hasAnyExternalItem;
 
+  const [assignmentFilter, setAssignmentFilter] = useState("");
+  const { rows: matches, notice } = useAssignments(workspace, assignmentFilter || undefined, refreshTick);
   const filteredItems = useMemo(() => {
     let list = items;
+    if (assignmentFilter) {
+      const ids = new Set(matches?.map(d => d.work.id));
+      list = list.filter(w => ids.has(w.ref.id));
+    }
     if (statusFilter === "active") {
       list = list.filter(
         (w) => w.status !== "done" && w.status !== "cancelled",
@@ -435,6 +442,8 @@ export function WorkItemsView({
     return list;
   }, [
     items,
+    assignmentFilter,
+    matches,
     statusFilter,
     onlyBlocked,
     onlyLinkedExternal,
@@ -579,13 +588,14 @@ export function WorkItemsView({
     creating,
   ]);
 
-  const isFilterModified =
+  const isFilterModified = !!assignmentFilter ||
     statusFilter !== "active" ||
     onlyBlocked ||
     onlyLinkedExternal ||
     searchQuery.trim() !== "";
 
   const resetFilters = () => {
+    setAssignmentFilter("");
     setStatusFilter("active");
     setOnlyBlocked(false);
     setOnlyLinkedExternal(false);
@@ -997,6 +1007,11 @@ export function WorkItemsView({
             ))}
           </select>
 
+          <AssignmentFilter value={assignmentFilter} select={key => {
+            setAssignmentFilter(key);
+            if (key && statusFilter === "active") setStatusFilter("all");
+          }} />
+          {notice}
           <div className="cd-wi-filter-pills">
             <button
               type="button"
@@ -1028,7 +1043,7 @@ export function WorkItemsView({
                 className="cd-wi-filter-reset"
                 onClick={resetFilters}
               >
-                重置
+                {assignmentFilter ? "清除筛选" : "重置"}
               </button>
             )}
           </div>
