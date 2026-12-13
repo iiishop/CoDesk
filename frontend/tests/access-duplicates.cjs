@@ -14,6 +14,95 @@ withDockPage(async (page) => {
     page.getByRole("button", { name, exact: true }).click();
   const box = (name) => dialog.getByRole("checkbox", { name });
   await page.getByRole("button", { name: "知悉范围", exact: true }).waitFor();
+  // Iris original.json and copied.json. Choose by raw Ref, then verify both
+  // what the owner sees and what the host receives, including reversed order.
+  const copied = require("./copied-title.json");
+  for (const [width, height] of [
+    [1440, 900],
+    [390, 844],
+  ]) {
+    await page.setViewportSize({ width, height });
+    const items = [...copied.catalog.items];
+    if (width === 390) {
+      items.reverse();
+      // A ninth item enables the catalog search control.
+      items.push({
+        label: "其他",
+        ref: { kind: "entity", id: "other", revision: 1 },
+        selectable: false,
+      });
+    }
+    await page.evaluate(
+      ({ catalog, cases }) => {
+        Object.assign(window.workspace.disclosure, {
+          AccessCatalog: async () => structuredClone(catalog),
+          PreviewAccess: async (draft) => {
+            window.draft = draft;
+            const result = cases.find(
+              (c) => c.changes[0].ref.id === draft.bindings[0].ref.id,
+            );
+            return { changes: result.changes, token: "preview" };
+          },
+        });
+      },
+      { catalog: { ...copied.catalog, items }, cases: copied.cases },
+    );
+    for (const { draft } of copied.cases) {
+      const { ref } = draft.bindings[0];
+      const tag = ref.id.slice(0, 6);
+      const expected =
+        items.find((i) => i.ref.id === ref.id && !i.ref.part).label +
+        " · #" +
+        tag;
+      await click("知悉范围");
+      await click("单项例外");
+      const picker = dialog.getByLabel("选择内容");
+      await picker.selectOption(
+        JSON.stringify([ref.kind, ref.id, ref.revision, ""]),
+      );
+      await dialog.getByLabel("单项知悉人").selectOption("fixed");
+      await dialog.getByLabel("AI 处理许可").selectOption("local");
+      const name = expected + " · 文档";
+      assert.equal(
+        await picker.getByRole("option", { name, exact: true }).count(),
+        1,
+      );
+      assert.equal(await picker.locator("option:checked").innerText(), name);
+      assert.ok(
+        await dialog.locator("small").filter({ hasText: name }).isVisible(),
+      );
+      await click("预览授权变化");
+      await dialog.getByText("待确认").waitFor();
+      await dialog.locator(".access-diff strong").scrollIntoViewIfNeeded();
+      const sent = await page.evaluate(() => window.draft.bindings);
+      assert.deepEqual(
+        sent.map(({ ref, override, ai }) => ({ ref, override, ai })),
+        [{ ref, override: [], ai: "local" }],
+      );
+      assert.equal(
+        (await dialog.locator(".access-diff strong").innerText()).split(
+          "\n",
+        )[0],
+        expected,
+      );
+      console.log(width, name, sent);
+      await click("关闭");
+      await click("知悉范围");
+      await click("历史资料");
+      if (width === 390)
+        await dialog.getByLabel("筛选适用内容").fill("#RCGPEW");
+      assert.equal(
+        await dialog
+          .getByRole("checkbox", {
+            name: expected + " 文档 不改绑定",
+            exact: true,
+          })
+          .count(),
+        1,
+      );
+      await click("关闭");
+    }
+  }
   await page.evaluate(
     ({ catalog, previews, model }) => {
       catalog.draft.version = "v1";

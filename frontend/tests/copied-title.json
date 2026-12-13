@@ -1,0 +1,166 @@
+{
+  "catalog": {
+    "draft": {
+      "version": "v1",
+      "scopes": null,
+      "bindings": null,
+      "projects": null
+    },
+    "items": [
+      {
+        "ref": {
+          "kind": "document",
+          "id": "7ZOLUOF2RFRBZDI5AX45SGGK7S",
+          "revision": 1
+        },
+        "label": "纪要",
+        "selectable": false
+      },
+      {
+        "ref": {
+          "kind": "paragraph",
+          "id": "7ZOLUOF2RFRBZDI5AX45SGGK7S",
+          "revision": 1,
+          "part": "1"
+        },
+        "label": "纪要 · 段落 1",
+        "selectable": true
+      },
+      {
+        "ref": {
+          "kind": "document",
+          "id": "CHRZ62455EINPCHXULTQ3VCJUE",
+          "revision": 1
+        },
+        "label": "纪要 · #RCGPEW",
+        "selectable": false
+      },
+      {
+        "ref": {
+          "kind": "paragraph",
+          "id": "CHRZ62455EINPCHXULTQ3VCJUE",
+          "revision": 1,
+          "part": "1"
+        },
+        "label": "纪要 · #RCGPEW · 段落 1",
+        "selectable": true
+      },
+      {
+        "ref": {
+          "kind": "document",
+          "id": "RCGPEWJUPJYYJSSHIREBOH5E7B",
+          "revision": 1
+        },
+        "label": "纪要",
+        "selectable": false
+      },
+      {
+        "ref": {
+          "kind": "paragraph",
+          "id": "RCGPEWJUPJYYJSSHIREBOH5E7B",
+          "revision": 1,
+          "part": "1"
+        },
+        "label": "纪要 · 段落 1",
+        "selectable": true
+      },
+      {
+        "ref": {
+          "kind": "entity",
+          "id": "a",
+          "revision": 1
+        },
+        "label": "甲",
+        "selectable": false
+      },
+      {
+        "ref": {
+          "kind": "field",
+          "id": "a",
+          "revision": 1,
+          "part": "name"
+        },
+        "label": "甲 · 名称",
+        "selectable": true
+      }
+    ],
+    "identities": [
+      {
+        "memberIds": [
+          "a"
+        ],
+        "selector": {
+          "kind": "person",
+          "id": "a"
+        },
+        "label": "甲"
+      }
+    ],
+    "channel": "",
+    "model": ""
+  },
+  "cases": [
+    {
+      "draft": {
+        "version": "v1",
+        "scopes": null,
+        "bindings": [
+          {
+            "ref": {
+              "kind": "document",
+              "id": "RCGPEWJUPJYYJSSHIREBOH5E7B",
+              "revision": 1
+            },
+            "scopes": null,
+            "override": [],
+            "ai": "local",
+            "models": null
+          }
+        ],
+        "projects": null
+      },
+      "changes": [
+        {
+          "ref": {
+            "kind": "document",
+            "id": "RCGPEWJUPJYYJSSHIREBOH5E7B",
+            "revision": 1
+          },
+          "before": null,
+          "after": null
+        }
+      ]
+    },
+    {
+      "draft": {
+        "version": "v1",
+        "scopes": null,
+        "bindings": [
+          {
+            "ref": {
+              "kind": "document",
+              "id": "CHRZ62455EINPCHXULTQ3VCJUE",
+              "revision": 1
+            },
+            "scopes": null,
+            "override": [],
+            "ai": "local",
+            "models": null
+          }
+        ],
+        "projects": null
+      },
+      "changes": [
+        {
+          "ref": {
+            "kind": "document",
+            "id": "CHRZ62455EINPCHXULTQ3VCJUE",
+            "revision": 1
+          },
+          "before": null,
+          "after": null
+        }
+      ]
+    }
+  ]
+}

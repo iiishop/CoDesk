@@ -1,3 +1,4 @@
+import copied from "../../tests/copied-title.json";
 import duplicates from "../../tests/duplicate-documents.json";
 import { expect, it } from "vitest";
 import fixture from "../../tests/inherited-preview.json";
@@ -93,3 +94,31 @@ it.each(duplicates.previews.map((changes) => ({ changes })))(
     );
   },
 );
+
+it("keeps copied display names distinct through chained copies, order and filtering", () => {
+  const { items } = copied.catalog;
+  const chain = {
+    ...items[2],
+    ref: { ...items[2].ref, id: "CHAIN1" },
+    label: "纪要 · #RCGPEW · #CHRZ62",
+  };
+  const all = [chain, ...items];
+  const data = catalog({ ...copied.catalog, items: all });
+  const reversed = catalog({ ...copied.catalog, items: [...all].reverse() });
+  expect(data.labels).toEqual(reversed.labels);
+  expect(new Set(data.labels.values()).size).toBe(all.length);
+  expect(data.items[0].label).toBe(chain.label + " · #CHAIN1");
+  for (const { draft, changes } of copied.cases) {
+    const { ref } = draft.bindings[0];
+    const family = data.items.filter((item) => item.ref.id === ref.id);
+    const tag = " · #" + ref.id.slice(0, 6);
+    expect(family.map((item) => item.label)).toEqual(
+      items
+        .filter((item) => item.ref.id === ref.id)
+        .map((item) => item.label + tag),
+    );
+    const { rows } = checkedPreview(data, draft, { changes, token: "preview" });
+    expect(rows.map((row) => row.label)).toEqual([family[0].label]);
+  }
+  expect(items[2].label).toBe("纪要 · #RCGPEW");
+});
