@@ -121,3 +121,61 @@ func TestOwnerExportCurrentRevisionOnly(t *testing.T) {
 		t.Fatal("current export")
 	}
 }
+
+func TestInheritedPreviewAndAmbiguity(t *testing.T) {
+	s := testWorkspace(t)
+	a, e := NewAgent(s, t.TempDir(), nil)
+	must(t, e)
+	_, e = s.db.Exec(`INSERT INTO entity(id,revision,kind,name) VALUES('a',1,'person','甲'),('b',1,'person','乙'),('f',1,'organization','一厂'),('g',1,'organization','二厂');
+ INSERT INTO entity_affiliation VALUES ('a','f',NULL,'CTO',1,'','',''),('b','g',NULL,'CTO',1,'','','')`)
+	must(t, e)
+	doc, e := s.SaveDocument(DocumentDraft{Title: "纪要", Markdown: "first\n\nsecond"})
+	must(t, e)
+	c, e := a.AccessCatalog()
+	must(t, e)
+	x, e := a.SuggestScope("仅 CTO")
+	must(t, e)
+	if len(x.Scope.Include) != 0 || len(x.Unresolved) == 0 {
+		t.Error("ambiguous role", x)
+	}
+	people := []string{"a"}
+	c.Draft.Bindings = []AccessBinding{{Ref: access.Ref{Kind: "document", ID: doc.Ref.ID, Revision: 1}, AI: "deny", Override: &people}}
+	p, e := a.PreviewAccess(c.Draft)
+	must(t, e)
+	if len(p.Changes) != 3 {
+		t.Error("inherited grants missing", p)
+	}
+	for _, change := range p.Changes {
+		if !reflect.DeepEqual(change.After, people) {
+			t.Error(change)
+		}
+	}
+	_, e = s.SaveDocument(DocumentDraft{Ref: doc.Ref, Title: "纪要", Markdown: "second\n\nfirst"})
+	must(t, e)
+	if a.ConfirmAccess(p.Token) == nil {
+		t.Fatal("preview survived reorder")
+	}
+}
+
+func TestRetireDeletedProfilePolicy(t *testing.T) {
+	s := testWorkspace(t)
+	a, e := NewAgent(s, t.TempDir(), nil)
+	must(t, e)
+	x, e := s.SaveEntity(EntityDraft{Kind: "person", Name: "小甲"})
+	must(t, e)
+	c, e := a.AccessCatalog()
+	must(t, e)
+	for _, item := range c.Items {
+		c.Draft.Bindings = append(c.Draft.Bindings, AccessBinding{Ref: item.Ref, AI: "deny"})
+	}
+	v, e := a.PreviewAccess(c.Draft)
+	must(t, e)
+	must(t, a.ConfirmAccess(v.Token))
+	must(t, s.DeleteObject(x.Ref))
+	c, e = a.AccessCatalog()
+	must(t, e)
+	c.Draft.Bindings = nil
+	v, e = a.PreviewAccess(c.Draft)
+	must(t, e)
+	must(t, a.ConfirmAccess(v.Token))
+}

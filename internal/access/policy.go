@@ -173,6 +173,12 @@ func (s *snapshot) people(r Ref) []string {
 }
 
 func (o *Owner) Preview(ctx context.Context, p Policy) (Preview, error) {
+	return o.PreviewIncluding(ctx, p, nil)
+}
+
+// PreviewIncluding includes live children whose effective grant changes
+// through inheritance even though the policy has no binding for them.
+func (o *Owner) PreviewIncluding(ctx context.Context, p Policy, children []Ref) (Preview, error) {
 	var v Preview
 	body, err := json.Marshal(p)
 	if err != nil {
@@ -191,7 +197,7 @@ func (o *Owner) Preview(ctx context.Context, p Policy) (Preview, error) {
 		if err != nil {
 			return err
 		}
-		v = Preview{edges: next.edges(), pending: pending, owner: o, body: string(body), version: s.version}
+		v = Preview{pending: pending, owner: o, body: string(body), version: s.version}
 		for _, b := range p.Bindings {
 			v.Changes = append(v.Changes, Change{b.Ref, s.people(b.Ref), next.people(b.Ref)})
 		}
@@ -200,6 +206,23 @@ func (o *Owner) Preview(ctx context.Context, p Policy) (Preview, error) {
 				v.Changes = append(v.Changes, Change{b.Ref, s.people(b.Ref), next.people(b.Ref)})
 			}
 		}
+		for _, r := range children {
+			if _, ok := s.rules[r]; ok {
+				continue
+			}
+			if _, ok := next.rules[r]; ok {
+				continue
+			}
+			if !next.allowed(Request{Action: Read}, r) {
+				return ErrRestricted
+			}
+			v.inherited = append(v.inherited, r)
+			before, after := s.people(r), next.people(r)
+			if !slices.Equal(before, after) {
+				v.Changes = append(v.Changes, Change{r, before, after})
+			}
+		}
+		v.edges = next.edges()
 		return nil
 	})
 	if err != nil {
@@ -226,6 +249,11 @@ func (o *Owner) Confirm(ctx context.Context, v Preview) error {
 		}
 		if err := s.validate(previous); err != nil {
 			return err
+		}
+		for _, r := range v.inherited {
+			if !s.allowed(Request{Action: Read}, r) {
+				return ErrRestricted
+			}
 		}
 		pending, err := s.fingerprint(0, 0, v.body)
 		if err != nil || pending != v.pending || !s.sameEdges(v.edges) {

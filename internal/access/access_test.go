@@ -487,3 +487,20 @@ func TestRemoveObsoleteDocumentGrants(t *testing.T) {
 	apply(t, o, p)
 	check(t, o, Ref{"paragraph", "d", 2, "1"}, true, "b")
 }
+
+func TestSelectionRejectsBrokenSourceEvenWithOtherAllowedMaterial(t *testing.T) {
+	d, o := setup(t)
+	apply(t, o, draft())
+	q := Request{Action: Private, Channel: local.ID}
+	permitted := first
+	if !o.Check(t.Context(), q, permitted).Allowed {
+		t.Fatal("fixture missing permitted material")
+	}
+	g := New(d, map[string]Resolver{"sample": sample, "broken": func(context.Context, *sql.Tx, Ref) (Node, error) {
+		return Node{Parent: &doc, Sources: []Ref{{"document", "missing", 1, ""}}, Load: func() (string, error) { t.Fatal("loaded broken source"); return "", nil }}, nil
+	}}, cloud, local)
+	v := g.Check(t.Context(), q, permitted).Version
+	if _, e := g.Select(t.Context(), v, q, []Ref{permitted, {"broken", "x", 1, ""}}); e == nil {
+		t.Fatal("silently ignored a missing source")
+	}
+}

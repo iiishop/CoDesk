@@ -62,8 +62,29 @@ func (spec resourceSpec) resolve(ctx context.Context, tx *sql.Tx, r access.Ref) 
 	var available bool
 	e := tx.QueryRowContext(ctx, "SELECT fragment IS NOT NULL"+from, r.ID, r.Revision, r.Part).Scan(&available)
 	if errors.Is(e, sql.ErrNoRows) {
+		// A filtered view cannot prove deletion. Consult the authoritative
+		// head (or a durable canvas operation) before removing an old grant.
+		root := spec.kind
+		if spec.parent != "" {
+			root = spec.parent
+		}
+		var head string
+		switch root {
+		case "entity", "document", "claim", "commitment", "work_item", "exchange":
+			head = "SELECT revision FROM " + root + " WHERE id=?"
+		case "relation":
+			head = "SELECT revision FROM organization_relation_revision WHERE id=?"
+		case "knowledge_record":
+			head = "SELECT rev AS revision FROM knowledge_record WHERE id=?"
+		case "canvas":
+			head = "SELECT revision FROM canvas WHERE id=?1 UNION ALL SELECT revision FROM canvas_op WHERE canvas_id=?1"
+		case "summary":
+			head = "SELECT revision FROM agent_proposal WHERE id=?"
+		default:
+			return n, e
+		}
 		var retired bool
-		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM ("+spec.rows()+") WHERE id=? AND rev>?)", r.ID, r.Revision).Scan(&retired); err != nil {
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM ("+head+") WHERE revision>?)", r.ID, r.Revision).Scan(&retired); err != nil {
 			return n, err
 		}
 		if retired {
