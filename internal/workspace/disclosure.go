@@ -64,6 +64,11 @@ type AudienceReport struct {
 }
 
 func (a *Agent) AccessCatalog() (DisclosureCatalog, error) {
+	return a.accessCatalog(nil)
+}
+
+// Keep original names private and tied to the same membership and item snapshot.
+func (a *Agent) accessCatalog(original map[access.Selector]string) (DisclosureCatalog, error) {
 	var c DisclosureCatalog
 	o, channel, model, err := a.disclosureOwner()
 	if err != nil {
@@ -104,6 +109,11 @@ func (a *Agent) AccessCatalog() (DisclosureCatalog, error) {
 		}
 		if e = rows.Err(); e != nil {
 			return e
+		}
+		if original != nil {
+			for _, identity := range c.Identities {
+				original[identity.Selector] = identity.Label
+			}
 		}
 		distinguishIdentities(c.Identities)
 		slices.SortFunc(c.Identities, func(x, y AccessIdentity) int { return strings.Compare(x.Label, y.Label) })

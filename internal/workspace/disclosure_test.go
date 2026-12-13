@@ -400,3 +400,121 @@ func TestScopeDraftListBoundaries(t *testing.T) {
 		}
 	}
 }
+
+func TestScopeDraftCompoundIdentity(t *testing.T) {
+	s := testWorkspace(t)
+	a, err := NewAgent(s, t.TempDir(), nil)
+	must(t, err)
+	add := func(name string) access.Selector {
+		p, err := s.SaveEntity(EntityDraft{Kind: "person", Name: name})
+		must(t, err)
+		return access.Selector{Kind: "person", ID: p.Ref.ID}
+	}
+	pair := []access.Selector{add("李明"), add("王芳")}
+	other := add("陈晨")
+	const name = "李明、王芳"
+	for n := 0; n <= 2; n++ {
+		if n > 0 {
+			add(name)
+		}
+		for _, prefix := range []string{"允许", "排除"} {
+			v, err := a.SuggestScope(prefix + name)
+			must(t, err)
+			selected := v.Scope.Include
+			if prefix == "排除" {
+				selected = v.Scope.Exclude
+			}
+			if n == 0 {
+				if !reflect.DeepEqual(selected, pair) || len(v.Unresolved) != 0 {
+					t.Errorf("lost unique list: %+v", v)
+				}
+			} else if len(v.Scope.Include)+len(v.Scope.Exclude)+len(v.Refs) != 0 || len(v.Unresolved) != 1 {
+				t.Errorf("%d whole names accepted: %+v", n, v)
+			}
+		}
+	}
+	for _, text := range []string{"允许陈晨，允许李明、王芳", "允许陈晨，排除李明、王芳", "允许陈晨，允许王芳、李明、王芳"} {
+		v, err := a.SuggestScope(text)
+		must(t, err)
+		if !reflect.DeepEqual(v.Scope.Include, []access.Selector{other}) || len(v.Scope.Exclude)+len(v.Refs) != 0 || len(v.Unresolved) != 1 {
+			t.Errorf("mixed directives: %+v", v)
+		}
+	}
+}
+
+func TestScopeDraftNameAlsoDocument(t *testing.T) {
+	for _, whole := range []int{0, 1, 2} {
+		s := testWorkspace(t)
+		a, err := NewAgent(s, t.TempDir(), nil)
+		must(t, err)
+		const name = "李明、王芳"
+		names := []string{"李明", "王芳", "陈晨"}
+		for i := 0; i < whole; i++ {
+			names = append(names, name)
+		}
+		for _, label := range names {
+			_, err := s.SaveEntity(EntityDraft{Kind: "person", Name: label})
+			must(t, err)
+		}
+		for docs := 0; docs <= 2; docs++ {
+			var id string
+			if docs > 0 {
+				d, err := s.SaveDocument(DocumentDraft{Title: name, Markdown: "COMMON"})
+				must(t, err)
+				id = d.Ref.ID
+			}
+			if docs+whole == 0 {
+				continue
+			}
+			for _, prefix := range []string{"允许", "排除"} {
+				v, err := a.SuggestScope("允许陈晨，" + prefix + name)
+				must(t, err)
+				if len(v.Scope.Include) != 1 || len(v.Scope.Exclude)+len(v.Refs) != 0 || len(v.Unresolved) != 1 {
+					t.Errorf("whole=%d docs=%d: %+v", whole, docs, v)
+				}
+			}
+			v, err := a.SuggestScope("把" + name + "开放给陈晨")
+			must(t, err)
+			if docs == 1 {
+				if len(v.Refs) != 1 || v.Refs[0].ID != id || len(v.Scope.Include) != 1 || len(v.Unresolved) != 0 {
+					t.Errorf("explicit selection: %+v", v)
+				}
+			} else if len(v.Refs)+len(v.Scope.Include) != 0 || len(v.Unresolved) != 1 {
+				t.Errorf("ambiguous title: %+v", v)
+			}
+			if whole > 0 && docs == 1 {
+				v, err = a.SuggestScope("把" + name + "开放给" + name)
+				must(t, err)
+				if len(v.Scope.Include)+len(v.Refs) != 0 || len(v.Unresolved) != 1 {
+					t.Errorf("partial directive: %+v", v)
+				}
+			}
+		}
+	}
+}
+
+func TestScopeDraftClauseBoundaries(t *testing.T) {
+	s := testWorkspace(t)
+	a, err := NewAgent(s, t.TempDir(), nil)
+	must(t, err)
+	for _, name := range []string{"乙开放给丙", "丙"} {
+		_, err = s.SaveEntity(EntityDraft{Kind: "person", Name: name})
+		must(t, err)
+	}
+	for _, title := range []string{"甲", "甲开放给乙", "允许丙"} {
+		_, err = s.SaveDocument(DocumentDraft{Title: title, Markdown: "COMMON"})
+		must(t, err)
+	}
+	for _, text := range []string{"把甲开放给乙开放给丙", "允许丙"} {
+		v, err := a.SuggestScope(text)
+		must(t, err)
+		if len(v.Refs)+len(v.Scope.Include)+len(v.Scope.Exclude) != 0 || len(v.Unresolved) != 1 {
+			t.Errorf("multiple interpretations of %q: %+v", text, v)
+		}
+	}
+	v, err := a.SuggestScope("包含甲")
+	must(t, err)
+	if len(v.Refs) != 1 || len(v.Unresolved) != 0 || len(v.Scope.Include) != 0 {
+		t.Fatal(v)
+	}
+}

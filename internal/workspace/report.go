@@ -255,7 +255,8 @@ func (a *Agent) scopeDraft(text string, fromModel bool) (ScopeSuggestion, error)
 	if d == "" || len(d) > 4096 {
 		return ScopeSuggestion{}, access.ErrRestricted
 	}
-	c, e := a.AccessCatalog()
+	original := make(map[access.Selector]string)
+	c, e := a.accessCatalog(original)
 	if e != nil {
 		return ScopeSuggestion{}, e
 	}
@@ -266,53 +267,34 @@ func (a *Agent) scopeDraft(text string, fromModel bool) (ScopeSuggestion, error)
 		out.Scope.Name = d
 		out.Scope.Description = d
 	}
-	candidates := map[string][]AccessIdentity{}
-	widths := map[int]bool{}
-	for _, identity := range c.Identities {
-		name := identity.Label
-		if identity.Selector.Kind == "role" {
-			name = identity.Selector.Title
-		}
-		parts := listParts(name)
-		widths[len(parts)] = true
-		name = strings.Join(parts, "、")
-		candidates[name] = append(candidates[name], identity)
+	index := scopeIndex{
+		names:  make(map[string][]AccessIdentity),
+		widths: make(map[int]bool),
+		refs:   make(map[string][]access.Ref),
 	}
-	labels := map[string][]access.Ref{}
-	if !fromModel {
-		for _, item := range c.Items {
-			if item.Ref.Kind != "entity" && item.Label != "" {
-				labels[item.Label] = append(labels[item.Label], item.Ref)
-			}
+	for _, identity := range c.Identities {
+		if identity.Selector.Kind == "role" {
+			index.add(identity.Selector.Title, identity)
+		} else {
+			index.add(identity.Label, identity)
+		}
+		if raw := original[identity.Selector]; raw != identity.Label {
+			// A displaced name is a possible interpretation, never a
+			// unique selection (even when someone copied a generated label).
+			identity.MemberIDs = nil
+			index.add(raw, identity)
+		}
+	}
+	for _, item := range c.Items {
+		if item.Ref.Kind != "entity" && item.Label != "" {
+			key := scopeKey(item.Label)
+			index.refs[key] = append(index.refs[key], item.Ref)
 		}
 	}
 	for _, clause := range strings.FieldsFunc(d, func(r rune) bool { return strings.ContainsRune("，,。；;\n", r) }) {
 		clause = strings.TrimSpace(clause)
-		target, exclude := scopeDirective(clause)
-		content := target
-		if target == "" {
-			content = clause
-		}
-		if rest, ok := strings.CutPrefix(clause, "把"); ok && !fromModel {
-			if title, to, ok := strings.Cut(rest, "开放给"); ok && len(labels[strings.TrimSpace(title)]) == 1 {
-				content, target = strings.TrimSpace(title), strings.TrimSpace(to)
-			}
-		}
-		target = strings.TrimSpace(strings.TrimLeft(target, "：:"))
-		found := false
-		if !exclude && len(labels[content]) == 1 {
-			out.Refs = append(out.Refs, labels[content][0])
-			found = true
-		}
-		if target != "" && (!found || content != target) {
-			list := &out.Scope.Include
-			if exclude {
-				list = &out.Scope.Exclude
-			}
-			updated, ok := appendSelectors(*list, target, candidates, widths)
-			*list, found = updated, ok
-		}
-		if !found {
+		people, refs, exclude, ok := index.resolve(clause, fromModel)
+		if !ok {
 			if fromModel {
 				if strings.HasPrefix(clause, "依据") {
 					continue
@@ -320,25 +302,98 @@ func (a *Agent) scopeDraft(text string, fromModel bool) (ScopeSuggestion, error)
 				clause = "模型建议中有未确认的人员或资料"
 			}
 			out.Unresolved = append(out.Unresolved, clause)
+			continue
 		}
+		list := &out.Scope.Include
+		if exclude {
+			list = &out.Scope.Exclude
+		}
+		for _, sel := range people {
+			if !slices.Contains(*list, sel) {
+				*list = append(*list, sel)
+			}
+		}
+		out.Refs = append(out.Refs, refs...)
 	}
 	out.Scope.Include = slices.DeleteFunc(out.Scope.Include, func(sel access.Selector) bool { return slices.Contains(out.Scope.Exclude, sel) })
 	out.Unresolved = slices.Compact(out.Unresolved)
 	return out, nil
 }
 
+type scopeIndex struct {
+	names  map[string][]AccessIdentity
+	widths map[int]bool
+	refs   map[string][]access.Ref
+}
+
+func scopeKey(text string) string {
+	return strings.Join(listParts(text), "、")
+}
+
+func (idx scopeIndex) add(name string, identity AccessIdentity) {
+	key := scopeKey(name)
+	idx.widths[1+strings.Count(key, "、")] = true
+	idx.names[key] = append(idx.names[key], identity)
+}
+
+// Resolve the whole clause before mutating either side of the draft.
+// Explicit "把…开放给…" assigns distinct roles to the title and the list.
+func (idx scopeIndex) resolve(clause string, model bool) (people []access.Selector, refs []access.Ref, exclude, ok bool) {
+	literal := idx.refs[scopeKey(clause)]
+	if rest, explicit := strings.CutPrefix(clause, "把"); explicit && strings.Contains(rest, "开放给") {
+		if model || len(literal) != 0 {
+			return nil, nil, false, false
+		}
+		// Titles and names can themselves contain the linking phrase.
+		for offset := range rest {
+			to, split := strings.CutPrefix(rest[offset:], "开放给")
+			if !split {
+				continue
+			}
+			matches := idx.refs[scopeKey(rest[:offset])]
+			if len(matches) == 0 {
+				continue
+			}
+			list, ways := idx.selectors(to)
+			if ways == 0 {
+				continue
+			}
+			if len(refs) != 0 || len(matches) != 1 || ways != 1 {
+				return nil, nil, false, false
+			}
+			people, refs = list, matches
+		}
+		return people, refs, false, len(refs) == 1
+	}
+	target, exclude := scopeDirective(clause)
+	if target == "" {
+		return nil, literal, false, !model && len(literal) == 1
+	}
+	if len(literal) != 0 {
+		return nil, nil, false, false
+	}
+	target = strings.TrimSpace(strings.TrimLeft(target, "：:"))
+	people, ways := idx.selectors(target)
+	refs = idx.refs[scopeKey(target)]
+	if len(refs) > 0 {
+		// Neither exclusions nor model output may nominate references.
+		return nil, refs, false, !exclude && !model && len(refs) == 1 && ways == 0
+	}
+	return people, nil, exclude, ways == 1
+}
+
 // Ignore spacing around potential boundaries in both names and directives.
 func listParts(text string) []string {
 	parts := strings.Split(text, "、")
 	for i := range parts {
-		parts[i] = strings.TrimSpace(parts[i])
+		parts[i] = strings.Join(strings.Fields(parts[i]), " ")
 	}
 	return parts
 }
 
 // A delimiter may be part of a name. Track zero, one or multiple complete
 // parses of each suffix, without enumerating exponentially many groupings.
-func appendSelectors(existing []access.Selector, target string, candidates map[string][]AccessIdentity, widths map[int]bool) ([]access.Selector, bool) {
+func (idx scopeIndex) selectors(target string) ([]access.Selector, int) {
 	parts := listParts(target)
 	type suffix struct {
 		ways     int
@@ -349,7 +404,7 @@ func appendSelectors(existing []access.Selector, target string, candidates map[s
 	paths := make([]suffix, n+1)
 	paths[n].ways = 1
 	for i := n - 1; i >= 0; i-- {
-		for width := range widths {
+		for width := range idx.widths {
 			j := i + width
 			if j > n || paths[j].ways == 0 {
 				continue
@@ -358,11 +413,11 @@ func appendSelectors(existing []access.Selector, target string, candidates map[s
 			title, roleOnly := strings.CutPrefix(name, "现任")
 			// A literal name starting with the role qualifier must not
 			// silently turn into a role (or a role followed by a person).
-			if roleOnly && len(candidates[name]) != 0 {
+			if roleOnly && len(idx.names[name]) != 0 {
 				paths[i].ways = 2
 				break
 			}
-			options := candidates[strings.TrimSpace(title)]
+			options := idx.names[strings.TrimSpace(title)]
 			if len(options) == 0 || roleOnly && len(options) == 1 && options[0].Selector.Kind != "role" {
 				continue
 			}
@@ -375,13 +430,11 @@ func appendSelectors(existing []access.Selector, target string, candidates map[s
 		}
 	}
 	if paths[0].ways != 1 {
-		return existing, false
+		return nil, paths[0].ways
 	}
-	result := existing
+	var result []access.Selector
 	for i := 0; i < n; i = paths[i].next {
-		if sel := paths[i].selector; !slices.Contains(result, sel) {
-			result = append(result, sel)
-		}
+		result = append(result, paths[i].selector)
 	}
-	return result, true
+	return result, 1
 }

@@ -13,10 +13,18 @@ import (
 	"testing"
 )
 
-func TestAudiencePi(t *testing.T) {
+func TestAudiencePi(t *testing.T) { testAudiencePi(t, false) }
+
+func TestCompoundPi(t *testing.T) { testAudiencePi(t, true) }
+
+func testAudiencePi(t *testing.T, duplicate bool) {
 	s := testWorkspace(t)
 	_, e := s.db.Exec("INSERT INTO entity(id,revision,kind,name) VALUES ('p',1,'person','甲'),('q',1,'person','乙'),('r',1,'person','甲、乙')")
 	must(t, e)
+	if duplicate {
+		_, e = s.db.Exec("INSERT INTO entity(id,revision,kind,name) VALUES ('s',1,'person','甲、乙')")
+		must(t, e)
+	}
 	doc, e := s.SaveDocument(DocumentDraft{Title: "HIDDEN_TITLE", Markdown: "COMMON_1\n\nCTO_2\n\nNO_AI_3\n\nPRIVATE_4"})
 	must(t, e)
 	root := t.TempDir()
