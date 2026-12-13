@@ -267,11 +267,15 @@ func (a *Agent) scopeDraft(text string, fromModel bool) (ScopeSuggestion, error)
 		out.Scope.Description = d
 	}
 	candidates := map[string][]AccessIdentity{}
+	widths := map[int]bool{}
 	for _, identity := range c.Identities {
 		name := identity.Label
 		if identity.Selector.Kind == "role" {
 			name = identity.Selector.Title
 		}
+		parts := listParts(name)
+		widths[len(parts)] = true
+		name = strings.Join(parts, "、")
 		candidates[name] = append(candidates[name], identity)
 	}
 	labels := map[string][]access.Ref{}
@@ -305,7 +309,7 @@ func (a *Agent) scopeDraft(text string, fromModel bool) (ScopeSuggestion, error)
 			if exclude {
 				list = &out.Scope.Exclude
 			}
-			updated, ok := appendSelectors(*list, target, candidates)
+			updated, ok := appendSelectors(*list, target, candidates, widths)
 			*list, found = updated, ok
 		}
 		if !found {
@@ -323,18 +327,59 @@ func (a *Agent) scopeDraft(text string, fromModel bool) (ScopeSuggestion, error)
 	return out, nil
 }
 
-// Resolve the entire list before accepting any of it. In a mixed or
-// incomplete directive a later name may still be governed by a negation.
-func appendSelectors(existing []access.Selector, target string, candidates map[string][]AccessIdentity) ([]access.Selector, bool) {
-	result := existing
-	for name := range strings.SplitSeq(target, "、") {
-		title, roleOnly := strings.CutPrefix(strings.TrimSpace(name), "现任")
-		options := candidates[strings.TrimSpace(title)]
-		if len(options) != 1 || len(options[0].MemberIDs) == 0 || roleOnly && options[0].Selector.Kind != "role" {
-			return existing, false
+// Ignore spacing around potential boundaries in both names and directives.
+func listParts(text string) []string {
+	parts := strings.Split(text, "、")
+	for i := range parts {
+		parts[i] = strings.TrimSpace(parts[i])
+	}
+	return parts
+}
+
+// A delimiter may be part of a name. Track zero, one or multiple complete
+// parses of each suffix, without enumerating exponentially many groupings.
+func appendSelectors(existing []access.Selector, target string, candidates map[string][]AccessIdentity, widths map[int]bool) ([]access.Selector, bool) {
+	parts := listParts(target)
+	type suffix struct {
+		ways     int
+		next     int
+		selector access.Selector
+	}
+	n := len(parts)
+	paths := make([]suffix, n+1)
+	paths[n].ways = 1
+	for i := n - 1; i >= 0; i-- {
+		for width := range widths {
+			j := i + width
+			if j > n || paths[j].ways == 0 {
+				continue
+			}
+			name := strings.Join(parts[i:j], "、")
+			title, roleOnly := strings.CutPrefix(name, "现任")
+			// A literal name starting with the role qualifier must not
+			// silently turn into a role (or a role followed by a person).
+			if roleOnly && len(candidates[name]) != 0 {
+				paths[i].ways = 2
+				break
+			}
+			options := candidates[strings.TrimSpace(title)]
+			if len(options) == 0 || roleOnly && len(options) == 1 && options[0].Selector.Kind != "role" {
+				continue
+			}
+			// A contested or unverified identity cannot disambiguate a list.
+			if paths[i].ways != 0 || paths[j].ways > 1 || len(options) != 1 || len(options[0].MemberIDs) == 0 {
+				paths[i].ways = 2
+				break
+			}
+			paths[i] = suffix{1, j, options[0].Selector}
 		}
-		sel := options[0].Selector
-		if !slices.Contains(result, sel) {
+	}
+	if paths[0].ways != 1 {
+		return existing, false
+	}
+	result := existing
+	for i := 0; i < n; i = paths[i].next {
+		if sel := paths[i].selector; !slices.Contains(result, sel) {
 			result = append(result, sel)
 		}
 	}

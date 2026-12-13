@@ -349,9 +349,54 @@ func TestScopeDraftPositiveSelection(t *testing.T) {
 	if len(v.Scope.Include) != 2 {
 		t.Fatal(v)
 	}
+	_, e = s.SaveEntity(EntityDraft{Kind: "person", Name: "现任 CTO、乙"})
+	must(t, e)
+	v, e = a.SuggestScope("允许现任 CTO、乙")
+	must(t, e)
+	if len(v.Scope.Include) != 0 || len(v.Unresolved) != 1 {
+		t.Fatal("role list conflicts with a literal name", v)
+	}
 	v, e = a.SuggestScope("不要把发布安排开放给乙")
 	must(t, e)
 	if len(v.Scope.Include) > 0 || len(v.Unresolved) == 0 {
 		t.Fatal(v)
+	}
+}
+
+func TestScopeDraftListBoundaries(t *testing.T) {
+	s := testWorkspace(t)
+	a, err := NewAgent(s, t.TempDir(), nil)
+	must(t, err)
+	people := map[string]access.Selector{}
+	for _, name := range []string{"李明", "王芳", "李明、王芳", "甲", "甲、乙", "乙、丙", "丙", "丁", "戊", "己、庚"} {
+		p, err := s.SaveEntity(EntityDraft{Kind: "person", Name: name})
+		must(t, err)
+		people[name] = access.Selector{Kind: "person", ID: p.Ref.ID}
+	}
+	for _, model := range []bool{false, true} {
+		for _, directive := range []string{"仅", "排除"} {
+			for _, name := range []string{"李明、王芳", "丁、李明、王芳、戊", "李明 、 王芳", "甲、乙、丙", "丁、未知"} {
+				text := directive + name
+				v, err := a.scopeDraft(text, model)
+				must(t, err)
+				if len(v.Scope.Include) != 0 || len(v.Scope.Exclude) != 0 || len(v.Unresolved) != 1 {
+					t.Errorf("model=%t ambiguous list %q must require clarification: %+v", model, text, v)
+				}
+				if model && (v.Scope.Name != "" || v.Scope.Description != "" || strings.Contains(strings.Join(v.Unresolved, ""), name)) {
+					t.Errorf("model text leaked: %+v", v)
+				}
+			}
+		}
+		v, err := a.scopeDraft("允许丁、戊，排除甲、乙、丙", model)
+		must(t, err)
+		if !reflect.DeepEqual(v.Scope.Include, []access.Selector{people["丁"], people["戊"]}) || len(v.Scope.Exclude) != 0 || len(v.Unresolved) != 1 {
+			t.Errorf("independent directive changed: %+v", v)
+		}
+		v, err = a.scopeDraft("允许甲、乙、丁，排除己、庚、戊", model)
+		must(t, err)
+		if !reflect.DeepEqual(v.Scope.Include, []access.Selector{people["甲、乙"], people["丁"]}) ||
+			!reflect.DeepEqual(v.Scope.Exclude, []access.Selector{people["己、庚"], people["戊"]}) || len(v.Unresolved) != 0 {
+			t.Errorf("unique grouping lost: %+v", v)
+		}
 	}
 }

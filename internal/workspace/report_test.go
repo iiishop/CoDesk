@@ -15,7 +15,7 @@ import (
 
 func TestAudiencePi(t *testing.T) {
 	s := testWorkspace(t)
-	_, e := s.db.Exec("INSERT INTO entity(id,revision,kind,name) VALUES ('p',1,'person','甲'),('q',1,'person','乙')")
+	_, e := s.db.Exec("INSERT INTO entity(id,revision,kind,name) VALUES ('p',1,'person','甲'),('q',1,'person','乙'),('r',1,'person','甲、乙')")
 	must(t, e)
 	doc, e := s.SaveDocument(DocumentDraft{Title: "HIDDEN_TITLE", Markdown: "COMMON_1\n\nCTO_2\n\nNO_AI_3\n\nPRIVATE_4"})
 	must(t, e)
@@ -48,7 +48,7 @@ func TestAudiencePi(t *testing.T) {
 		text := q.Messages[1].Content
 		requests <- q.Messages[0].Content + text
 		if strings.Contains(q.Messages[0].Content, "建议知悉范围") {
-			text = "允许甲，排除乙，依据 PRIVATE_4 乙"
+			text = "允许甲，排除乙，允许甲、乙，排除甲、乙，依据 PRIVATE_4 乙"
 		}
 		select {
 		case token := <-revoke:
@@ -114,6 +114,9 @@ func TestAudiencePi(t *testing.T) {
 	req.Confirmed = true
 	suggestion, err := a.SuggestScopeFrom(req)
 	must(t, err)
+	if len(suggestion.Unresolved) != 1 || strings.Contains(suggestion.Unresolved[0], "甲、乙") {
+		t.Fatalf("ambiguous model list must require private review: %+v", suggestion)
+	}
 	if len(suggestion.Scope.Include) != 1 || len(suggestion.Refs) != 3 || len(requests) != 1 || strings.Contains(<-requests, "NO_AI_3") {
 		t.Fatal("bad suggestion", suggestion)
 	}
