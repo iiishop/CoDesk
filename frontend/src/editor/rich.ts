@@ -1,0 +1,178 @@
+import { CrepeBuilder } from "@milkdown/crepe/builder";
+import { trailingConfig } from "@milkdown/kit/plugin/trailing";
+import {
+  parserCtx,
+  editorViewCtx,
+  editorViewOptionsCtx,
+  remarkStringifyOptionsCtx,
+} from "@milkdown/kit/core";
+import { uploadConfig } from "@milkdown/kit/plugin/upload";
+import { insertTableCommand } from "@milkdown/kit/preset/gfm";
+import {
+  addColumnAfter,
+  addRowAfter,
+  deleteColumn,
+  deleteRow,
+  isInTable,
+  selectedRect,
+} from "@milkdown/kit/prose/tables";
+import type { EditorView, NodeViewConstructor } from "@milkdown/kit/prose/view";
+import { callCommand } from "@milkdown/kit/utils";
+import "@milkdown/kit/prose/view/style/prosemirror.css";
+import { codeView } from "./diagram";
+import { imageView, type DocumentImages } from "./images";
+
+const listView: NodeViewConstructor = (node, view, getPos) => {
+  const dom = document.createElement("li");
+  if (node.attrs.checked == null) return { dom, contentDOM: dom };
+  const check = document.createElement("input");
+  check.type = "checkbox";
+  check.checked = node.attrs.checked;
+  check.contentEditable = "false";
+  check.setAttribute("aria-label", "完成任务");
+  check.onchange = () => {
+    const pos = getPos();
+    if (pos !== undefined)
+      view.dispatch(
+        view.state.tr
+          .setNodeMarkup(pos, undefined, {
+            ...node.attrs,
+            checked: check.checked,
+          })
+          .setMeta("taskToggle", pos),
+      );
+  };
+  const contentDOM = document.createElement("div");
+  dom.className = "cd-check";
+  dom.append(check, contentDOM);
+  return { dom, contentDOM, stopEvent: (e) => e.target === check };
+};
+
+export const tableActions = {
+  加行: addRowAfter,
+  加列: addColumnAfter,
+  删行: deleteRow,
+  删列: deleteColumn,
+};
+
+export function richEditor(
+  root: HTMLElement,
+  value: string,
+  read: DocumentImages["read"],
+  change: (value: string) => void,
+  table: (inside: boolean) => void,
+) {
+  const crepe = new CrepeBuilder({
+    root,
+    defaultValue: value,
+    preserveSource: true,
+  });
+  let ready = false;
+  let source = value;
+  const view = () => crepe.editor.action((ctx) => ctx.get(editorViewCtx));
+  crepe.editor.config((ctx) => {
+    // The default trailing paragraph can rewrite a final table on selection alone.
+    ctx.update(trailingConfig.key, (options) => ({
+      ...options,
+      shouldAppend: () => false,
+    }));
+    ctx.update(remarkStringifyOptionsCtx, (options) => ({
+      ...options,
+      bullet: "-" as const,
+    }));
+    // File events are handled before either editor. Never fall back to blob URLs.
+    ctx.update(uploadConfig.key, (options) => ({
+      ...options,
+      uploader: async () => [],
+    }));
+    ctx.update(editorViewOptionsCtx, (options) => ({
+      ...options,
+      nodeViews: {
+        image: imageView(read),
+        code_block: codeView,
+        list_item: listView,
+      },
+      dispatchTransaction(this: EditorView, tr) {
+        const before = this.state;
+        const after = before.apply(tr);
+        this.updateState(after);
+        if (!ready) return;
+        table(isInTable(after));
+        if (before.doc.eq(after.doc)) return;
+        // Keep even the original list marker and surrounding blank lines.
+        // A marker inside a fence must never be mistaken for the clicked task.
+        const pos = tr.getMeta("taskToggle");
+        if (pos !== undefined) {
+          let index = 0;
+          before.doc.nodesBetween(0, pos, (node, offset) => {
+            if (
+              offset < pos &&
+              node.type.name === "list_item" &&
+              node.attrs.checked != null
+            )
+              index++;
+          });
+          const candidate = source.replace(
+            /^(\s*(?:[-+*]|\d+[.)])\s+\[)([ xX])\]/gm,
+            (match, prefix, mark) =>
+              index-- === 0 ? prefix + (mark === " " ? "x" : " ") + "]" : match,
+          );
+          const task = after.doc.nodeAt(pos);
+          if (
+            candidate !== source &&
+            task &&
+            ctx.get(parserCtx)(candidate).nodeAt(pos)?.eq(task)
+          ) {
+            source = candidate;
+            change(source);
+            return;
+          }
+        }
+        source = crepe.getMarkdown();
+        change(source);
+      },
+    }));
+  });
+  return {
+    async create() {
+      await crepe.create();
+      view().state.doc.descendants((node) => {
+        if (node.type.name === "html") throw new Error("请在源码中编辑 HTML");
+      });
+      ready = true;
+      table(isInTable(view().state));
+      return crepe.getMarkdown();
+    },
+    async destroy() {
+      ready = false;
+      await crepe.destroy();
+    },
+    insert(path: string, alt: string) {
+      const editor = view();
+      const image = editor.state.schema.nodes.image.create({ src: path, alt });
+      editor.dispatch(editor.state.tr.replaceSelectionWith(image));
+      editor.focus();
+    },
+    command(action: keyof typeof tableActions | "插入表格") {
+      const editor = view();
+      const { state, dispatch } = editor;
+      if (action === "插入表格") {
+        if (!isInTable(state))
+          crepe.editor.action(
+            callCommand(insertTableCommand.key, { row: 2, col: 2 }),
+          );
+      } else if (isInTable(state)) {
+        const rect = selectedRect(state);
+        if (
+          action === "删行" &&
+          (!rect.top || rect.bottom - rect.top >= rect.map.height - 1)
+        )
+          return;
+        if (action === "删列" && rect.right - rect.left >= rect.map.width)
+          return;
+        tableActions[action](state, dispatch);
+      }
+      editor.focus();
+    },
+  };
+}

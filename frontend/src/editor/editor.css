@@ -1,0 +1,72 @@
+.cd-md {
+  min-width: 0;
+  font: 15px/1.72 var(--cd-font-sans, sans-serif);
+  color: var(--cd-text, #292d37);
+}
+.cd-md-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+.cd-md-tools button {
+  padding: 5px 10px;
+  border: 1px solid var(--cd-border, #ddd);
+  border-radius: 6px;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+}
+.cd-md-tools button:last-child {
+  margin-left: auto;
+  color: var(--cd-accent, #375cc9);
+}
+.cd-md-tools button:hover {
+  background: var(--cd-surface-tint, #f5f7fb);
+}
+.cd-md .ProseMirror {
+  outline: none;
+  min-height: 360px;
+  overflow-x: auto;
+}
+.cd-md .ProseMirror p {
+  margin: 0;
+}
+.cd-md .ProseMirror > * {
+  margin-block: 0 14px;
+}
+.cd-md .ProseMirror table {
+  border-collapse: collapse;
+  min-width: 60%;
+}
+.cd-md :is(td, th) {
+  border: 1px solid var(--cd-border, #ddd);
+  padding: 6px 12px;
+  min-width: 5em;
+}
+.cd-md :is(th, pre) {
+  background: var(--cd-surface-tint, #f5f7fb);
+}
+.cd-md pre {
+  padding: 12px;
+  white-space: pre-wrap;
+}
+.cd-md img {
+  max-width: 100%;
+  height: auto;
+}
+.cd-check {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.cd-check input {
+  accent-color: var(--cd-accent);
+}
+.cd-diagram {
+  width: 100%;
+  cursor: text;
+  background: transparent;
+  color: inherit;
+  border: none;
+}
