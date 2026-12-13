@@ -271,7 +271,12 @@ it("edits project membership from empty, keeps periods and other projects, and r
     });
   const { api, click, check } = await open(false, { AccessCatalog: read });
   await click("项目成员");
+  await click("预览授权变化");
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "请先增减项目成员",
+  );
   await check(/方晴/);
+  expect.soft(screen.queryByRole("alert")).toBeNull();
   await click("预览授权变化");
   expect(await screen.findByText(/新增 · 方晴/)).toBeVisible();
   expect(api.ConfirmAccess).not.toHaveBeenCalled();
@@ -284,6 +289,7 @@ it("edits project membership from empty, keeps periods and other projects, and r
   expect(read).toHaveBeenCalledTimes(2);
   expect(screen.getByText("当前生效 · 沈砚")).toBeVisible();
   await check(/方晴/);
+  expect.soft(screen.queryByText(/已应用/)).toBeNull();
   await click("预览授权变化");
   expect(await screen.findByText(/移除 · 方晴/)).toBeVisible();
   expect(vi.mocked(api.PreviewAccess).mock.calls[1][0]).toEqual({
@@ -294,4 +300,18 @@ it("edits project membership from empty, keeps periods and other projects, and r
   await click("确认应用");
   expect(api.ConfirmAccess).toHaveBeenCalledTimes(2);
   expect(read).toHaveBeenCalledTimes(3);
+});
+
+it("shows the complete endpoint outside the picker only while enabled", async () => {
+  const model =
+    "workspace-model · https://staging.example.invalid/workspace/v1";
+  const { user } = await open(true, {
+    AccessCatalog: vi
+      .fn<API["AccessCatalog"]>()
+      .mockResolvedValue({ ...initial, model }),
+  });
+  const picker = await screen.findByLabelText("处理方式");
+  expect(screen.getByText(model, { selector: "small" })).toBeVisible();
+  await user.selectOptions(picker, "deny");
+  expect(screen.queryByText(model, { selector: "small" })).toBeNull();
 });

@@ -146,6 +146,7 @@ function AccessDialog({
           {saved && <p role="status">已应用，已重新读取当前权限。</p>}
           <Editor
             api={api}
+            onEdit={() => setSaved(false)}
             applying={() => setApplying(true)}
             data={data}
             focusId={focusId}

@@ -47,10 +47,53 @@ const identities: Record<string, string> = {
   project: "动态项目成员",
   organization: "动态组织",
 };
+// Index the entire owner catalog before filtering. Mark the whole family
+// even when only one paragraph title collides or the documents differ in length.
+function ownerLabels(items: NonNullable<DisclosureCatalog["items"]>) {
+  const titles = new Map<string, string[]>();
+  const prefixes = new Map<string, Set<string>>();
+  const titleKey = (label: string) => label.trim().replace(/\s+/g, " ");
+  for (const { label, ref } of items) {
+    const title = titleKey(label);
+    const ids = titles.get(title) ?? [];
+    ids.push(ref.id);
+    titles.set(title, ids);
+    const prefix = ref.id.slice(0, 6);
+    const matches = prefixes.get(prefix) ?? new Set<string>();
+    matches.add(ref.id);
+    prefixes.set(prefix, matches);
+  }
+
+  const families = new Set<string>();
+  const detailed = new Set<string>();
+  for (const ids of titles.values()) {
+    if (ids.length < 2) continue;
+    const seen = new Set<string>();
+    for (const id of ids) {
+      families.add(id);
+      if (seen.has(id)) detailed.add(id);
+      seen.add(id);
+    }
+  }
+
+  return (label: string, ref: Ref) => {
+    if (!families.has(ref.id)) return label;
+    const prefix = ref.id.slice(0, 6);
+    const id = prefixes.get(prefix)?.size === 1 ? prefix : ref.id;
+    const name = label + " · #" + id;
+    if (!detailed.has(ref.id)) return name;
+    return [name, ref.kind, "v" + ref.revision, ref.part]
+      .filter(Boolean)
+      .join(" · ");
+  };
+}
+
 export function catalog(data: DisclosureCatalog) {
   if (!data.draft.version) throw Error();
+  const label = ownerLabels(data.items ?? []);
   const items = (data.items ?? []).map((i) => ({
     ...i,
+    label: label(i.label, i.ref),
     key: refKey(i.ref),
     detail: kinds[i.ref.kind] ?? "工作空间资料",
   }));
@@ -101,6 +144,7 @@ export type EditorProps = {
   reload: (project?: string) => void;
   savedProject?: string;
   applying: () => void;
+  onEdit: () => void;
   focusId?: string;
 };
 export function aiText(data: Catalog, b?: AccessBinding) {

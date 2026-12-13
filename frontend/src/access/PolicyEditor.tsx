@@ -22,6 +22,7 @@ export function PolicyEditor({
   close,
   fail,
   applying,
+  onEdit,
   savedProject,
   reload,
   focusId,
@@ -58,6 +59,7 @@ export function PolicyEditor({
   );
   const [preview, setPreview] = useState<ReturnType<typeof checkedPreview>>();
   const [error, setError] = useState("");
+  const noMemberChange = "请先增减项目成员。";
   const issue = useRef<HTMLParagraphElement>(null);
   const name = useRef<HTMLInputElement>(null);
   const projectMode = mode === "projects";
@@ -124,6 +126,7 @@ export function PolicyEditor({
     setError("");
   }
   function changeMode(next: string) {
+    onEdit();
     setMode(next);
     if (next === "projects") chooseProject(firstProject ?? "");
     chooseScope(blank());
@@ -213,11 +216,12 @@ export function PolicyEditor({
     (s) => !options.some((o) => o.key === selectorKey(s)),
   );
   function review() {
+    onEdit();
     setError("");
     if (projectMode) {
       const { added, removed } = projectEdit(data, project, members);
       if (!project || (!added.length && !removed.length))
-        return setError("请先增减项目成员。");
+        return setError(noMemberChange);
     } else {
       if (!singleMode && !scope.name.trim()) {
         setError("填写范围名称后再预览");
@@ -279,7 +283,10 @@ export function PolicyEditor({
       project={project}
       selected={members}
       choose={chooseProject}
-      select={setMembers}
+      select={(next) => {
+        setMembers(next);
+        if (error === noMemberChange) setError("");
+      }}
       reviewing={!!preview}
     />
   );
@@ -405,7 +412,15 @@ export function PolicyEditor({
           </footer>
         </div>
       ) : (
-        <fieldset disabled={!!busy}>
+        <fieldset
+          disabled={!!busy}
+          onChange={(event) => {
+            const target = event.target;
+            if (target instanceof HTMLInputElement && target.type === "search")
+              return;
+            onEdit();
+          }}
+        >
           <div className="access-actions">
             {Object.entries({
               agent: "Personal Agent",
@@ -513,6 +528,11 @@ export function PolicyEditor({
                     </select>
                   </label>
                   {single && (
+                    <small translate="no">
+                      {data.labels.get(itemKey)} · {data.details.get(itemKey)}
+                    </small>
+                  )}
+                  {single && (
                     <div className="access-grid">
                       <Choices
                         title="适用范围 · 默认取交集"
@@ -553,7 +573,7 @@ export function PolicyEditor({
                           />
                         )}
                         <small>
-                          只影响所选内容，不能突破父级或来源限制。段落重排后需重新核对。
+                          只修改这一项的设置。下级内容的生效名单也可能变化，请在预览中核对。不能突破父级或来源限制。段落重排后需重新核对。
                         </small>
                       </div>
                     </div>

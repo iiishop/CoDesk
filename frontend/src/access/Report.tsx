@@ -278,6 +278,9 @@ export function Report({ api, data, fail, close }: EditorProps) {
               <option value="deny">禁止 AI</option>
             </select>
           </label>
+          {enabled && data.channel && (
+            <small translate="no">{data.model}</small>
+          )}
           <small>
             {!enabled || !data.channel
               ? "无法使用 AI 生成，请手动整理或在设置中核对模型。"
