@@ -33,6 +33,20 @@ const secondStage = `{"item":{"items":[
 
 const fromTomorrow = "张某是甲公司的CTO，我从明天（12月14号）起在甲公司的研发办公室上班，岗位是技术管培生"
 
+const commaTurn = "张某是甲公司的CTO，我从明天（12月14号）起，在甲公司的研发办公室上班，岗位是技术管培生"
+const undatedTurn = "我现在属于甲公司的研发办公室，岗位是技术管培生"
+const forgedDate = "2020-01-01T00:00:00+08:00"
+
+func jobClaims(stage string) string {
+	return strings.TrimSuffix(stage, `]}}`) + `,
+ {"id":"role","kind":"claim","title":"职位","subjectId":"@p","predicate":"position","value":"技术管培生","layer":"fact"},
+ {"id":"org","kind":"claim","title":"归属","subjectId":"@p","predicate":"works_at","objectId":"@o","layer":"fact"}]}}`
+}
+
+func undated(stage string) string {
+	return strings.Replace(stage, `"validFrom":"2026-12-14T00:00:00+08:00",`, "", 1)
+}
+
 func jobEvent(at string) string {
 	return strings.Replace(secondStage, `"title":"入职"`, `"title":"入职","occurredAt":"`+at+`"`, 1)
 }
@@ -67,8 +81,17 @@ func TestChatPreviewBound(t *testing.T) {
 }
 
 func TestPrivatePiTurns(t *testing.T) {
+	runPrivatePiTurns(t, secondTurn, secondStage)
+}
+
+func TestEmploymentCorrection(t *testing.T) {
+	t.Run("comma", func(t *testing.T) { runPrivatePiTurns(t, commaTurn, jobClaims(secondStage)) })
+	t.Run("undated", func(t *testing.T) { runPrivatePiTurns(t, undatedTurn, jobClaims(undated(secondStage))) })
+}
+
+func runPrivatePiTurns(t *testing.T, finalText, standard string) {
 	var suggestion atomic.Pointer[string]
-	standard := secondStage
+
 	suggestion.Store(&standard)
 	s := testWorkspace(t)
 	node, e := exec.LookPath("node")
@@ -169,7 +192,7 @@ func TestPrivatePiTurns(t *testing.T) {
 	if status, e := a.ChatStatus("bad"); e != nil || status != "failed" {
 		t.Fatal(status, e)
 	}
-	for j, text := range []string{firstTurn, secondTurn} {
+	for j, text := range []string{firstTurn, finalText} {
 		if j == 1 {
 			// Reject conflicting model output before offering any review, then
 			// allow a corrected proposal for the same utterance in this session.
@@ -177,8 +200,17 @@ func TestPrivatePiTurns(t *testing.T) {
 				{"wrong_actor", fromTomorrow, strings.Replace(secondStage, "本人", "张某", 1)},
 				{"wrong_event_date", secondTurn, jobEvent("2025-12-14T00:00:00+08:00")},
 				{"folded_team", secondTurn, foldedJob()},
+				{"comma_actor", commaTurn, strings.Replace(secondStage, "本人", "张某", 1)},
+				{"missing_date", undatedTurn, strings.Replace(secondStage, "2026-12-14T00:00:00+08:00", forgedDate, 1)},
+				{"position_date", undatedTurn, strings.Replace(jobClaims(undated(secondStage)), `"predicate":"position"`, `"predicate":"position","validFrom":"`+forgedDate+`"`, 1)},
+				{"works_at_date", undatedTurn, strings.Replace(jobClaims(undated(secondStage)), `"predicate":"works_at"`, `"predicate":"works_at","validFrom":"`+forgedDate+`"`, 1)},
+				{"event_date", undatedTurn, undated(jobEvent(forgedDate))},
 			} {
+				if tc.question != finalText && !(tc.question == fromTomorrow && finalText == secondTurn) {
+					continue
+				}
 				t.Run(tc.name, func(t *testing.T) {
+					before := jobRows(t, s)
 					suggestion.Store(&tc.stage)
 					answer, err := send(makeReq(tc.name, tc.question))
 					if !errors.Is(err, errClarify) || answer.Batch != nil {
@@ -188,6 +220,9 @@ func TestPrivatePiTurns(t *testing.T) {
 					must(t, err)
 					status, err := a.ChatStatus(tc.name)
 					must(t, err)
+					if after := jobRows(t, s); after != before {
+						t.Fatalf("rejected turn changed rows: %v -> %v", before, after)
+					}
 					if len(batches) != 0 || status != "failed" {
 						t.Fatalf("unexpected receipts: %d %s", len(batches), status)
 					}
@@ -198,7 +233,11 @@ func TestPrivatePiTurns(t *testing.T) {
 		q = makeReq(fmt.Sprint("turn", j), text)
 		answer, e := send(q)
 		must(t, e)
-		if answer.Batch == nil || len(answer.Batch.Items) != 5-j || answer.Batch.State != "pending" {
+		want := 5 - j
+		if j == 1 && finalText != secondTurn {
+			want += 2
+		}
+		if answer.Batch == nil || len(answer.Batch.Items) != want || answer.Batch.State != "pending" {
 			t.Fatal("missing review", answer)
 		}
 		n := calls.Load()
@@ -212,6 +251,24 @@ func TestPrivatePiTurns(t *testing.T) {
 		if state, e := a.ChatStatus(q.Task); e != nil || state != "completed" {
 			t.Fatal(state, e)
 		}
+	}
+	if finalText != secondTurn {
+		from := "2026-12-13 16:00:00"
+		if finalText == undatedTurn {
+			from = ""
+		}
+		var ok bool
+		must(t, s.db.QueryRow(`SELECT
+ (SELECT count(*) FROM entity_affiliation a JOIN entity p ON p.id=a.entity_id JOIN entity d ON d.id=a.department_id
+ JOIN entity o ON o.id=a.organization_id AND o.id=d.organization_id
+ WHERE p.name='本人' AND d.name='研发办公室' AND o.name='甲公司' AND a.title='技术管培生' AND coalesce(datetime(a.valid_from),a.valid_from)=?1)=1
+ AND (SELECT count(*) FROM claim c JOIN entity p ON c.subject_id=p.id WHERE p.name='本人' AND c.predicate IN ('position','works_at') AND coalesce(datetime(c.valid_from),c.valid_from)=?1 AND c.deleted=0)=2
+ AND EXISTS(SELECT 1 FROM exchange WHERE body=?2 AND occurred_at='' AND deleted=0)
+ AND EXISTS(SELECT 1 FROM exchange WHERE body=?3 AND datetime(occurred_at)='2026-12-02 16:00:00' AND deleted=0)`, from, finalText, firstTurn).Scan(&ok))
+		if !ok {
+			t.Fatal("correction lost facts")
+		}
+		return
 	}
 	assertEmployment(t, s)
 	repeated, e := send(makeReq("duplicate", secondTurn))
@@ -249,6 +306,14 @@ func TestPrivatePiTurns(t *testing.T) {
 	}
 }
 
+func jobRows(t *testing.T, s *Service) [6]int {
+	t.Helper()
+	var counts [6]int
+	must(t, s.db.QueryRow(`SELECT (SELECT count(*) FROM proposal_batch),(SELECT count(*) FROM conversation_message),
+ (SELECT count(*) FROM entity),(SELECT count(*) FROM entity_affiliation),(SELECT count(*) FROM claim),(SELECT count(*) FROM exchange)`).Scan(&counts[0], &counts[1], &counts[2], &counts[3], &counts[4], &counts[5]))
+	return counts
+}
+
 func assertEmployment(t *testing.T, s *Service) {
 	t.Helper()
 	var good bool
@@ -266,11 +331,30 @@ func assertEmployment(t *testing.T, s *Service) {
 }
 
 func TestPrivateJobSafety(t *testing.T) {
+	withOther := strings.Replace(jobClaims(secondStage), `{"id":"e"`, `{"id":"other","kind":"entity","title":"张某","profile":{"kind":"person"}},{"id":"e"`, 1)
+	wrongClaim := strings.Replace(withOther, `"subjectId":"@p"`, `"subjectId":"@other"`, 1)
+	wrongEvent := strings.Replace(withOther, `"participants":["@p"]`, `"participants":["@other"]`, 1)
 	for _, tc := range []struct {
 		name, question, stage string
 		want                  error
 	}{
 		{"existing", secondTurn, secondStage, nil},
+		{"today correct", "我今天加入甲公司的研发办公室，岗位是技术管培生", strings.Replace(secondStage, "2026-12-14", "2026-12-13", 1), nil},
+		{"explicit local day", "我现在属于甲公司的研发办公室，2026年12月14号开始上班，岗位是技术管培生", secondStage, nil},
+		{"comma correct", commaTurn, jobClaims(secondStage), nil},
+		{"no comma correct", fromTomorrow, jobClaims(secondStage), nil},
+		{"comma claim actor", commaTurn, wrongClaim, errClarify},
+		{"no comma claim actor", fromTomorrow, wrongClaim, errClarify},
+		{"additional event actor", commaTurn, strings.Replace(withOther, `"participants":["@p"]`, `"participants":["@p","@other"]`, 1), errClarify},
+		{"comma event actor", commaTurn, wrongEvent, errClarify},
+		{"no comma event actor", fromTomorrow, wrongEvent, errClarify},
+		{"unresolved subject", "张某是甲公司的CTO，明天在甲公司的研发办公室上班，岗位是技术管培生", strings.Replace(secondStage, "本人", "张某", 1), errClarify},
+		{"undated", undatedTurn, jobClaims(undated(secondStage)), nil},
+		{"statement punctuation", undatedTurn + "。", undated(secondStage), nil},
+		{"unrelated tomorrow", undatedTurn + "，张某明天出差", secondStage, errClarify},
+		{"unrelated role", "我现在属于甲公司的研发办公室，张某的岗位是技术管培生", undated(secondStage), errClarify},
+		{"undated end", undatedTurn, strings.Replace(undated(secondStage), `"isCurrent"`, `"validTo":"`+forgedDate+`","isCurrent"`, 1), errClarify},
+		{"undated claim end", undatedTurn, strings.Replace(jobClaims(undated(secondStage)), `"layer"`, `"validTo":"`+forgedDate+`","layer"`, 1), errClarify},
 		{"from tomorrow reuse", fromTomorrow, secondStage, nil},
 		{"join workplace", "我明天加入甲公司的研发办公室，岗位是技术管培生", secondStage, nil},
 		{"join missing team", "我明天加入甲公司的研发办公室，岗位是技术管培生", strings.Replace(secondStage, `"departmentId":"@d",`, "", 1), errClarify},
@@ -340,6 +424,15 @@ func TestPrivateJobSafety(t *testing.T) {
 				b := reviewCapture(t, s, *c.result.Batch, "apply")
 				if b.State != "applied" || b.Items[0].Target != org.Ref.ID || b.Items[1].Target != team.Ref.ID || b.Items[2].Target != self.Ref.ID {
 					t.Fatal("wrong reuse")
+				}
+				if tc.name == "undated" {
+					var ok bool
+					must(t, s.db.QueryRow(`SELECT (SELECT count(*) FROM entity_affiliation WHERE entity_id=? AND valid_from='' AND valid_to='')=1
+ AND (SELECT count(*) FROM claim WHERE subject_id=? AND valid_from='' AND valid_to='')=2
+ AND (SELECT count(*) FROM exchange WHERE occurred_at='')=1`, self.Ref.ID, self.Ref.ID).Scan(&ok))
+					if !ok {
+						t.Fatal("undated facts gained dates")
+					}
 				}
 				b = reviewCapture(t, s, b, "revert")
 				if b.State != "reverted" {
