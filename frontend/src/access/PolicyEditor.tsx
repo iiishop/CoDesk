@@ -1,6 +1,7 @@
 import { useState, useRef, useLayoutEffect } from "react";
 import type { Scope } from "../../bindings/github.com/iiishop/CoDesk/internal/access/models";
 import type { AccessDraft } from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
+import { ProjectMembers, projectEdit } from "./ProjectMembers";
 import { Choices } from "./Choices";
 import {
   type EditorProps,
@@ -21,11 +22,14 @@ export function PolicyEditor({
   close,
   fail,
   applying,
+  savedProject,
   reload,
   focusId,
 }: EditorProps) {
   const { busy, run, cancel } = useOperation();
-  const [mode, setMode] = useState(focusId ? "single" : "manual");
+  const [mode, setMode] = useState(
+    savedProject ? "projects" : focusId ? "single" : "manual",
+  );
   const [scope, setScope] = useState(blank);
   const [selected, select] = useState<string[]>([]);
   const [ai, setAI] = useState("keep");
@@ -56,6 +60,26 @@ export function PolicyEditor({
   const [error, setError] = useState("");
   const issue = useRef<HTMLParagraphElement>(null);
   const name = useRef<HTMLInputElement>(null);
+  const projectMode = mode === "projects";
+  const firstProject = data.identitiesList.find(
+    (i) => i.selector.kind === "project",
+  )?.selector.id;
+  function memberIds(id: string) {
+    return [
+      ...new Set(
+        data.draft.projects
+          ?.filter((m) => m.project === id)
+          .map((m) => m.person),
+      ),
+    ];
+  }
+  const [project, setProject] = useState(savedProject ?? "");
+  const [members, setMembers] = useState(() => memberIds(project));
+  function chooseProject(id: string) {
+    setProject(id);
+    setMembers(memberIds(id));
+    setError("");
+  }
   const singleMode = mode === "single";
   const scopes = data.draft.scopes ?? [];
   const existing = scopes.some((s) => s.id === scope.id);
@@ -101,6 +125,7 @@ export function PolicyEditor({
   }
   function changeMode(next: string) {
     setMode(next);
+    if (next === "projects") chooseProject(firstProject ?? "");
     chooseScope(blank());
     pick(itemKey);
     setRemove(false);
@@ -142,6 +167,15 @@ export function PolicyEditor({
       ai === "keep"
         ? {}
         : { ai, models: ai === "models" ? [data.channel] : [] };
+    if (projectMode) {
+      if (remove) for (const k of data.retired) next.delete(k);
+      const { projects } = projectEdit(data, project, members);
+      return {
+        ...data.draft,
+        projects,
+        bindings: remove ? [...next.values()] : data.draft.bindings,
+      };
+    }
     if (singleMode && single) {
       next.set(itemKey, { ...single, ...policy });
     } else {
@@ -180,15 +214,21 @@ export function PolicyEditor({
   );
   function review() {
     setError("");
-    if (!singleMode && !scope.name.trim()) {
-      setError("填写范围名称后再预览");
-      name.current?.focus();
-      return;
+    if (projectMode) {
+      const { added, removed } = projectEdit(data, project, members);
+      if (!project || (!added.length && !removed.length))
+        return setError("请先增减项目成员。");
+    } else {
+      if (!singleMode && !scope.name.trim()) {
+        setError("填写范围名称后再预览");
+        name.current?.focus();
+        return;
+      }
+      if (!singleMode && (unresolved.length || unknown.length))
+        return setError("请先核对或移除待确认项。");
+      if (singleMode ? !single : !selected.length && !existing)
+        return setError("至少选择一条内容。");
     }
-    if (!singleMode && (unresolved.length || unknown.length))
-      return setError("请先核对或移除待确认项。");
-    if (singleMode ? !single : !selected.length && !existing)
-      return setError("至少选择一条内容。");
     if (data.retired.length && !remove) return setError("请先核对旧修订绑定。");
     const draft = build();
     void run(
@@ -233,11 +273,23 @@ export function PolicyEditor({
     );
   }
   const history = mode === "history";
-  const title = singleMode
-    ? "只调整这条内容"
-    : history
-      ? "批量调整历史资料"
-      : "设置知悉范围";
+  const projectPanel = (
+    <ProjectMembers
+      data={data}
+      project={project}
+      selected={members}
+      choose={chooseProject}
+      select={setMembers}
+      reviewing={!!preview}
+    />
+  );
+  const title = projectMode
+    ? "管理项目成员"
+    : singleMode
+      ? "只调整这条内容"
+      : history
+        ? "批量调整历史资料"
+        : "设置知悉范围";
   const heading = useRef<HTMLHeadingElement>(null);
   useLayoutEffect(() => {
     if (suggested && !preview) name.current?.focus();
@@ -259,7 +311,7 @@ export function PolicyEditor({
           {preview ? "预览授权变化" : title}
         </h2>
         <small className="access-pill">
-          {preview ? "待确认" : "默认仅本人"}
+          {preview ? "待确认" : projectMode ? "本人确认" : "默认仅本人"}
         </small>
       </header>
       {preview ? (
@@ -280,7 +332,8 @@ export function PolicyEditor({
               </small>
             </div>
           )}
-          {!singleMode && (
+          {projectMode && projectPanel}
+          {!singleMode && !projectMode && (
             <div className="access-note">
               <strong>{scope.name}</strong>
               {(["include", "exclude"] as const).map((k) => (
@@ -298,16 +351,20 @@ export function PolicyEditor({
               ))}
             </div>
           )}
-          <p>
-            以下名单已计入父级、来源和其他范围限制。AI
-            处理许可仍受上级与来源约束。
-          </p>
+          {preview.rows.length > 0 && (
+            <p>
+              以下名单已计入父级、来源和其他范围限制。AI
+              处理许可仍受上级与来源约束。
+            </p>
+          )}
           {preview.rows.map((r) => (
             <div key={r.key} className="access-diff">
               <strong>
                 {r.label}
                 <small>{data.details.get(r.key)}</small>
+                {r.inherited && <small>继承变化</small>}
                 {history &&
+                  !r.changed &&
                   !selected.includes(r.key) &&
                   data.labels.has(r.key) && <small>保持原样</small>}
               </strong>
@@ -338,7 +395,7 @@ export function PolicyEditor({
                     applying();
                     return api.ConfirmAccess(preview.token);
                   },
-                  reload,
+                  () => reload(projectMode ? project : undefined),
                   () => fail("无法确认调整结果，请重新核对当前权限。"),
                 )
               }
@@ -355,6 +412,7 @@ export function PolicyEditor({
               manual: "手动设置",
               history: "历史资料",
               single: "单项例外",
+              ...(firstProject ? { projects: "项目成员" } : {}),
             }).map(([id, text]) => (
               <button
                 key={id}
@@ -431,8 +489,14 @@ export function PolicyEditor({
             ))}
           {editing && (
             <>
-              {history && <p>保留原件和关联。未选资料保持原样。</p>}
-              {singleMode ? (
+              {history && (
+                <p>
+                  保留原件和关联。未选资料不改绑定，生效名单可能随父级变化。
+                </p>
+              )}
+              {projectMode ? (
+                projectPanel
+              ) : singleMode ? (
                 <>
                   <label>
                     选择内容
@@ -594,7 +658,7 @@ export function PolicyEditor({
                         options={data.items}
                         values={selected}
                         onChange={select}
-                        unchecked={history ? "保持原样" : "排除"}
+                        unchecked={history ? "不改绑定" : "排除"}
                       />
                       <small>
                         多个范围取交集，已设固定名单的内容保留单项例外。

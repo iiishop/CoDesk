@@ -98,7 +98,8 @@ export type EditorProps = {
   data: Catalog;
   fail: (message?: string) => void;
   close: () => void;
-  reload: () => void;
+  reload: (project?: string) => void;
+  savedProject?: string;
   applying: () => void;
   focusId?: string;
 };
@@ -116,23 +117,48 @@ export function checkedPreview(
   result: AccessPreview,
 ) {
   const after = new Map((draft.bindings ?? []).map((b) => [refKey(b.ref), b]));
+  if ([...after.keys()].some((key) => !data.labels.has(key))) throw Error();
   const expected = new Set([...data.bindings.keys(), ...after.keys()]);
-  if (!result.token) throw Error();
+  // The host emits all old/new bindings, plus only the children whose
+  // effective audience changed. A child must match a live catalog fragment.
+  const roots = new Set(
+    [...data.bindings.values(), ...after.values()]
+      .filter((b) => !b.ref.part)
+      .map((b) => JSON.stringify([b.ref.id, b.ref.revision])),
+  );
+  const seen = new Set<string>();
+  if (!result.token || draft.version !== data.draft.version) throw Error();
   const rows = (result.changes ?? []).map((change) => {
     const key = refKey(change.ref);
     if (
-      !expected.delete(key) ||
+      seen.has(key) ||
       change.before === undefined ||
       change.after === undefined
     )
       throw Error();
+    seen.add(key);
+    const inherited = !expected.delete(key);
+    const changed =
+      JSON.stringify([...(change.before ?? [])].sort()) !==
+      JSON.stringify([...(change.after ?? [])].sort());
+    if (
+      inherited &&
+      (!changed ||
+        !data.labels.has(key) ||
+        !change.ref.part ||
+        !roots.has(JSON.stringify([change.ref.id, change.ref.revision])))
+    )
+      throw Error();
     function members(ids: string[] | null) {
+      if (ids !== null && !Array.isArray(ids)) throw Error();
       if (!ids?.length) return "仅本人";
       if (ids.some((id) => !data.names.get(id))) throw Error();
       return "我、" + ids.map((id) => data.names.get(id)).join("、");
     }
     return {
       key,
+      inherited,
+      changed,
       label: data.labels.get(key) ?? "移除旧修订绑定",
       before: members(change.before),
       after: members(change.after),

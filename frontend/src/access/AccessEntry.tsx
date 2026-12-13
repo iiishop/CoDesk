@@ -46,6 +46,7 @@ function AccessDialog({
   const [error, setError] = useState("");
   const [revision, retry] = useState(0);
   const [applying, setApplying] = useState(false);
+  const [savedProject, setSavedProject] = useState<string>();
   const [saved, setSaved] = useState(false);
   function fail(message = "暂时无法核对权限，原预览已失效。请重新核对。") {
     setApplying(false);
@@ -150,7 +151,11 @@ function AccessDialog({
             focusId={focusId}
             fail={fail}
             close={close}
-            reload={() => load(true)}
+            savedProject={saved ? savedProject : undefined}
+            reload={(id) => {
+              setSavedProject(id);
+              load(true);
+            }}
           />
         </>
       )}

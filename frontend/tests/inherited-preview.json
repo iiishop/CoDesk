@@ -1,0 +1,263 @@
+{
+  "catalog": {
+    "draft": {
+      "version": "synthetic-v1",
+      "scopes": null,
+      "bindings": null,
+      "projects": null
+    },
+    "items": [
+      {
+        "ref": {
+          "kind": "document",
+          "id": "5TGBK5ANKM7A5N3LXEWJYRW5T6",
+          "revision": 1
+        },
+        "label": "纪要",
+        "selectable": false
+      },
+      {
+        "ref": {
+          "kind": "paragraph",
+          "id": "5TGBK5ANKM7A5N3LXEWJYRW5T6",
+          "revision": 1,
+          "part": "1"
+        },
+        "label": "纪要 · 段落 1",
+        "selectable": true
+      },
+      {
+        "ref": {
+          "kind": "paragraph",
+          "id": "5TGBK5ANKM7A5N3LXEWJYRW5T6",
+          "revision": 1,
+          "part": "2"
+        },
+        "label": "纪要 · 段落 2",
+        "selectable": true
+      },
+      {
+        "ref": {
+          "kind": "entity",
+          "id": "a",
+          "revision": 1
+        },
+        "label": "甲",
+        "selectable": false
+      },
+      {
+        "ref": {
+          "kind": "entity",
+          "id": "b",
+          "revision": 1
+        },
+        "label": "乙",
+        "selectable": false
+      },
+      {
+        "ref": {
+          "kind": "entity",
+          "id": "f",
+          "revision": 1
+        },
+        "label": "一厂",
+        "selectable": false
+      },
+      {
+        "ref": {
+          "kind": "entity",
+          "id": "g",
+          "revision": 1
+        },
+        "label": "二厂",
+        "selectable": false
+      },
+      {
+        "ref": {
+          "kind": "field",
+          "id": "a",
+          "revision": 1,
+          "part": "affiliation/1"
+        },
+        "label": "甲 · 归属",
+        "selectable": false
+      },
+      {
+        "ref": {
+          "kind": "field",
+          "id": "a",
+          "revision": 1,
+          "part": "name"
+        },
+        "label": "甲 · 名称",
+        "selectable": true
+      },
+      {
+        "ref": {
+          "kind": "field",
+          "id": "b",
+          "revision": 1,
+          "part": "affiliation/2"
+        },
+        "label": "乙 · 归属",
+        "selectable": false
+      },
+      {
+        "ref": {
+          "kind": "field",
+          "id": "b",
+          "revision": 1,
+          "part": "name"
+        },
+        "label": "乙 · 名称",
+        "selectable": true
+      },
+      {
+        "ref": {
+          "kind": "field",
+          "id": "f",
+          "revision": 1,
+          "part": "name"
+        },
+        "label": "一厂 · 名称",
+        "selectable": true
+      },
+      {
+        "ref": {
+          "kind": "field",
+          "id": "g",
+          "revision": 1,
+          "part": "name"
+        },
+        "label": "二厂 · 名称",
+        "selectable": true
+      }
+    ],
+    "identities": [
+      {
+        "memberIds": [
+          "a"
+        ],
+        "selector": {
+          "kind": "organization",
+          "id": "f"
+        },
+        "label": "一厂"
+      },
+      {
+        "memberIds": [
+          "a"
+        ],
+        "selector": {
+          "kind": "role",
+          "id": "f",
+          "title": "CTO"
+        },
+        "label": "一厂 · CTO"
+      },
+      {
+        "memberIds": [
+          "b"
+        ],
+        "selector": {
+          "kind": "person",
+          "id": "b"
+        },
+        "label": "乙"
+      },
+      {
+        "memberIds": [
+          "b"
+        ],
+        "selector": {
+          "kind": "organization",
+          "id": "g"
+        },
+        "label": "二厂"
+      },
+      {
+        "memberIds": [
+          "b"
+        ],
+        "selector": {
+          "kind": "role",
+          "id": "g",
+          "title": "CTO"
+        },
+        "label": "二厂 · CTO"
+      },
+      {
+        "memberIds": [
+          "a"
+        ],
+        "selector": {
+          "kind": "person",
+          "id": "a"
+        },
+        "label": "甲"
+      }
+    ],
+    "channel": "",
+    "model": ""
+  },
+  "draft": {
+    "version": "synthetic-v1",
+    "scopes": null,
+    "bindings": [
+      {
+        "ref": {
+          "kind": "document",
+          "id": "5TGBK5ANKM7A5N3LXEWJYRW5T6",
+          "revision": 1
+        },
+        "scopes": null,
+        "override": [
+          "a"
+        ],
+        "ai": "deny",
+        "models": null
+      }
+    ],
+    "projects": null
+  },
+  "preview": {
+    "token": "synthetic-preview",
+    "changes": [
+      {
+        "ref": {
+          "kind": "document",
+          "id": "5TGBK5ANKM7A5N3LXEWJYRW5T6",
+          "revision": 1
+        },
+        "before": null,
+        "after": [
+          "a"
+        ]
+      },
+      {
+        "ref": {
+          "kind": "paragraph",
+          "id": "5TGBK5ANKM7A5N3LXEWJYRW5T6",
+          "revision": 1,
+          "part": "1"
+        },
+        "before": null,
+        "after": [
+          "a"
+        ]
+      },
+      {
+        "ref": {
+          "kind": "paragraph",
+          "id": "5TGBK5ANKM7A5N3LXEWJYRW5T6",
+          "revision": 1,
+          "part": "2"
+        },
+        "before": null,
+        "after": [
+          "a"
+        ]
+      }
+    ]
+  }
+}

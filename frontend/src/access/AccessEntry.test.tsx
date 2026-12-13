@@ -224,3 +224,74 @@ it("only sends expressly confirmed references for model suggestions and never co
   expect(api.PreviewAccess).not.toHaveBeenCalled();
   expect(api.ConfirmAccess).not.toHaveBeenCalled();
 });
+
+it("edits project membership from empty, keeps periods and other projects, and reads effective names from the host", async () => {
+  const project = {
+    selector: { kind: "project", id: "alpha" },
+    label: "联排项目",
+    memberIds: null,
+  };
+  const other = {
+    project: "beta",
+    person: "q",
+    from: "2025-02-01T00:00:00Z",
+    until: "2027-01-01T00:00:00Z",
+  };
+  const empty = {
+    ...initial,
+    identities: [
+      project,
+      { selector: { kind: "project", id: "beta" }, label: "文档项目" },
+      { selector: { kind: "person", id: "q" }, label: "沈砚" },
+      ...initial.identities!,
+    ],
+    draft: { ...initial.draft, projects: [other] },
+  };
+  const retained = { ...other, person: "q", project: "alpha" };
+  const enrolled = {
+    project: "alpha",
+    person: "p",
+    from: "0001-01-01T00:00:00Z",
+    until: "0001-01-01T00:00:00Z",
+  };
+  const read = vi
+    .fn<API["AccessCatalog"]>()
+    .mockResolvedValueOnce(empty)
+    .mockResolvedValue({
+      ...empty,
+      identities: [
+        { ...project, memberIds: ["q"] },
+        ...empty.identities.slice(1),
+      ],
+      draft: {
+        ...empty.draft,
+        version: "v2",
+        projects: [other, retained, enrolled],
+      },
+    });
+  const { api, click, check } = await open(false, { AccessCatalog: read });
+  await click("项目成员");
+  await check(/方晴/);
+  await click("预览授权变化");
+  expect(await screen.findByText(/新增 · 方晴/)).toBeVisible();
+  expect(api.ConfirmAccess).not.toHaveBeenCalled();
+  expect(vi.mocked(api.PreviewAccess).mock.calls[0][0]).toEqual({
+    ...empty.draft,
+    projects: [other, enrolled],
+  });
+  await click("确认应用");
+  await screen.findByText(/已应用/);
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(screen.getByText("当前生效 · 沈砚")).toBeVisible();
+  await check(/方晴/);
+  await click("预览授权变化");
+  expect(await screen.findByText(/移除 · 方晴/)).toBeVisible();
+  expect(vi.mocked(api.PreviewAccess).mock.calls[1][0]).toEqual({
+    ...empty.draft,
+    version: "v2",
+    projects: [other, retained],
+  });
+  await click("确认应用");
+  expect(api.ConfirmAccess).toHaveBeenCalledTimes(2);
+  expect(read).toHaveBeenCalledTimes(3);
+});
