@@ -48,6 +48,58 @@ func TestAccessDirectory(t *testing.T) {
 	if d.Draft.Version == c.Draft.Version {
 		t.Fatal("stale directory")
 	}
+
+	// A name can copy another person's rendered label, repeatedly.
+	add := func(name string) string {
+		v, err := s.SaveEntity(EntityDraft{Kind: "person", Name: name})
+		must(t, err)
+		return v.Ref.ID
+	}
+	add("公司 · CTO")
+	_, e = s.db.Exec("UPDATE entity_affiliation SET is_current=1; INSERT INTO entity_affiliation VALUES ('q','o',NULL,'CTO',1,'','','')")
+	must(t, e)
+	first, second := add("小林"), add("小林")
+	check := func(ids ...string) map[string]string {
+		t.Helper()
+		catalog, err := a.AccessCatalog()
+		must(t, err)
+		seen, names := map[string]string{}, map[string]string{}
+		for _, i := range catalog.Identities {
+			key := strings.Join(strings.Fields(i.Label), " ")
+			if other, ok := seen[key]; ok {
+				t.Errorf("label %q maps to both %s and %s", key, other, i.Selector.ID)
+			}
+			seen[key] = i.Selector.ID
+			if i.Selector.Kind == "role" && len(i.MemberIDs) != 0 {
+				t.Errorf("ambiguous role exposed members: %+v", i)
+			}
+			if i.Selector.Kind == "person" {
+				names[i.Selector.ID] = i.Label
+				if !reflect.DeepEqual(i.MemberIDs, []string{i.Selector.ID}) {
+					t.Errorf("changed membership: %+v", i)
+				}
+			}
+		}
+		for _, id := range ids {
+			if !strings.Contains(names[id], id) {
+				t.Errorf("missing identity %s in %q", id, names[id])
+			}
+		}
+		return names
+	}
+	copied := check(first, second)[first]
+	third := add(copied)
+	chained := check(first, second, third)[third]
+	fourth := add(chained)
+	left, right := add("林 明"), add("林   明")
+	check(first, second, third, fourth, left, right)
+	for _, name := range []string{"CTO", "小林", copied, chained, "林 明"} {
+		suggestion, err := a.SuggestScope("仅 " + name)
+		must(t, err)
+		if len(suggestion.Scope.Include) != 0 || len(suggestion.Unresolved) == 0 {
+			t.Errorf("ambiguous name %q resolved: %+v", name, suggestion)
+		}
+	}
 }
 
 func TestResourceCatalog(t *testing.T) {

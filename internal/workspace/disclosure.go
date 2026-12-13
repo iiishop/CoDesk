@@ -79,7 +79,7 @@ func (a *Agent) AccessCatalog() (DisclosureCatalog, error) {
 			}
 			c.Draft.Bindings = append(c.Draft.Bindings, x)
 		}
-		rows, e := tx.Query("SELECT kind,id,name,count(*) OVER (PARTITION BY name) FROM entity WHERE deleted=0 AND redirect_to IS NULL AND kind!='topic' ORDER BY id")
+		rows, e := tx.Query("SELECT kind,id,name FROM entity WHERE deleted=0 AND redirect_to IS NULL AND kind!='topic' ORDER BY id")
 		if e != nil {
 			return e
 		}
@@ -87,12 +87,8 @@ func (a *Agent) AccessCatalog() (DisclosureCatalog, error) {
 		for rows.Next() {
 			var sel access.Selector
 			var label string
-			var n int
-			if e = rows.Scan(&sel.Kind, &sel.ID, &label, &n); e != nil {
+			if e = rows.Scan(&sel.Kind, &sel.ID, &label); e != nil {
 				return e
-			}
-			if n > 1 {
-				label += " · " + sel.ID
 			}
 			c.Identities = append(c.Identities, AccessIdentity{m[sel], sel, label})
 			if sel.Kind == "organization" {
@@ -109,6 +105,7 @@ func (a *Agent) AccessCatalog() (DisclosureCatalog, error) {
 		if e = rows.Err(); e != nil {
 			return e
 		}
+		distinguishIdentities(c.Identities)
 		slices.SortFunc(c.Identities, func(x, y AccessIdentity) int { return strings.Compare(x.Label, y.Label) })
 		return catalogItems(a.s.ctx, tx, &c)
 	})
@@ -142,4 +139,41 @@ func (a *Agent) Embed(req EmbedRequest) (Retrieval, error) {
 		return Retrieval{}, access.ErrRestricted
 	}
 	return a.legacyEmbed(req)
+}
+
+// Reserve even superseded labels so a copied name cannot take over a
+// previously ambiguous suggestion. Each identity enters the queue once.
+func distinguishIdentities(ids []AccessIdentity) {
+	key := func(label string) string { return strings.Join(strings.Fields(label), " ") }
+	// Roles sharing an organization ID need a stable tie-breaker.
+	slices.SortStableFunc(ids, func(a, b AccessIdentity) int { return strings.Compare(a.Selector.Title, b.Selector.Title) })
+	owners := map[string][]int{}
+	for i, item := range ids {
+		k := key(item.Label)
+		owners[k] = append(owners[k], i)
+	}
+	var pending []int
+	for _, item := range ids {
+		k := key(item.Label)
+		if matches := owners[k]; len(matches) > 1 {
+			pending = append(pending, matches...)
+			owners[k] = nil
+		}
+	}
+	for len(pending) > 0 {
+		item := &ids[pending[0]]
+		pending = pending[1:]
+		label := item.Label + " · " + item.Selector.ID
+		for n := 2; ; n++ {
+			k := key(label)
+			matches, reserved := owners[k]
+			owners[k] = nil
+			if !reserved {
+				item.Label = label
+				break
+			}
+			pending = append(pending, matches...)
+			label = fmt.Sprintf("%s · %d · %s", item.Label, n, item.Selector.ID)
+		}
+	}
 }
