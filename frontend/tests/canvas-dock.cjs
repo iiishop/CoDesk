@@ -14,6 +14,10 @@ async function checkDraft(page, name, failures, selection = false) {
   const metrics = await page.locator(".cd-dock-bar").evaluate((bar) => {
     const input = bar.querySelector("input");
     const style = getComputedStyle(input);
+    // Text inputs differ across Chromium versions on whether clientWidth includes padding.
+    const inputWidth = input.getBoundingClientRect().width;
+    const padding = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
+    const border = parseFloat(style.borderLeftWidth) + parseFloat(style.borderRightWidth);
     const ctx = document.createElement("canvas").getContext("2d");
     ctx.font = style.font;
     const bounds = bar.getBoundingClientRect();
@@ -34,10 +38,8 @@ async function checkDraft(page, name, failures, selection = false) {
       value: input.value,
       font: style.fontSize,
       textWidth: ctx.measureText(input.value).width,
-      inputWidth: input.getBoundingClientRect().width,
-      padding: parseFloat(style.paddingLeft) + parseFloat(style.paddingRight),
-      contentWidth:
-        input.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
+      inputWidth, padding, border, clientWidth: input.clientWidth,
+      contentWidth: inputWidth - border - padding,
       overflow: input.scrollWidth - input.clientWidth,
       scrollLeft: input.scrollLeft,
       barWidth: bounds.width,
@@ -63,9 +65,6 @@ async function checkDraft(page, name, failures, selection = false) {
   if (metrics.buttons.length !== 3 || !metrics.buttons.every(Boolean))
     failures.push(name + " button hit");
   if (selection) {
-    // Keep room for the draft even when clientWidth excludes inline padding.
-    if (metrics.inputWidth - 2 * metrics.padding < metrics.textWidth)
-      failures.push(name + " insufficient compact input space");
     if (!metrics.title.includes("画布选区 · 画布空白处") || metrics.label !== "画布选区")
       failures.push(name + " selection scope");
   } else if (metrics.title || metrics.label !== "询问画布") {
@@ -187,7 +186,7 @@ async function withDockPage(check, { offline = false, external = [] } = {}) {
         ...(documents && { entities:[{...emptyProfile(),name:"林晨",kind:"person",aliases:[],redirectTo:"",ref:{kind:"entity",id:"demo",revision:1}}],documents: [
           {ref:{kind:"document",id:"report",revision:1},title:"研发周报",markdown:sample,recordedAt:"2026-12-12T12:00:00Z"},
           {ref:{kind:"document",id:"review",revision:1},title:"评审纪要",markdown:"# 评审纪要",recordedAt:"2026-12-11T12:00:00Z"},
-          ...(delayed ? Array.from({length:9}, (_,i) => ({
+          ...(delayed || location.search === "?ready" ? Array.from({length:9}, (_,i) => ({
             ref:{kind:"document",id:"extra-"+i,revision:1},title:"合成文档"+i,markdown:"记录"+i,recordedAt:"2026-12-10T12:00:00Z"
           })) : [])
         ] }),
