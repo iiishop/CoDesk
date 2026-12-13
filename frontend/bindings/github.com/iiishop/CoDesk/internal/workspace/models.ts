@@ -76,6 +76,73 @@ export interface Alias {
     "validTo": string;
 }
 
+export interface AssignmentDetail {
+    "batchId": string;
+    "source": AssignmentSource;
+    "work": Ref;
+    "row": AssignmentRow;
+    "checked": boolean;
+}
+
+export interface AssignmentEdit {
+    "operationId": string;
+    "batchId": string;
+    "rev": number;
+    "digest": string;
+    "rows": AssignmentRow[] | null;
+}
+
+export interface AssignmentMatch {
+    "ref": Ref;
+    "title": string;
+    "due": string;
+    "deliverable": string;
+    "assignor": string;
+    "reason": string;
+}
+
+export interface AssignmentRole {
+    "role": string;
+    "name": string;
+    "entity": Ref | null;
+    "candidates": Ref[] | null;
+}
+
+export interface AssignmentRow {
+    "id": string;
+    "kind": string;
+    "title": string;
+    "parent": string;
+    "blockedBy": string[] | null;
+    "selected": boolean;
+    "quote": string;
+    "due": string;
+    "deliverable": string;
+    "roles": AssignmentRole[] | null;
+    "waits": AssignmentWait[] | null;
+    "matches": AssignmentMatch[] | null;
+    "distinct": boolean;
+}
+
+export interface AssignmentSource {
+    "messageId": string;
+    "task": string;
+    "body": string;
+    "at": string;
+    "zone": string;
+    "intent": string;
+}
+
+export interface AssignmentWait {
+    "person": AssignmentRole;
+    "body": string;
+    "expected": string;
+    "status": string;
+    "quote": string;
+    "promise": Ref | null;
+    "link": boolean;
+}
+
 export interface Attribute {
     "key": string;
     "value": string;
@@ -90,6 +157,7 @@ export interface AudienceReport {
 }
 
 export interface Batch {
+    "assignmentSource"?: AssignmentSource | null;
     "blockedBy"?: Ref[] | null;
     "applied"?: { [_ in string]?: Ref } | null;
     "citations"?: { [_ in string]?: Citation } | null;
@@ -119,6 +187,7 @@ export interface BatchEdit {
 }
 
 export interface BatchItem {
+    "assignment"?: AssignmentRow | null;
     "profile"?: EntityDraft | null;
     "participants"?: string[] | null;
     "occurredAt"?: string;

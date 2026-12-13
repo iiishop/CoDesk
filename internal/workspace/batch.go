@@ -24,6 +24,7 @@ type Value struct {
 	Hash  string `json:"quoteHash"`
 }
 type BatchItem struct {
+	Assignment   *AssignmentRow   `json:"assignment,omitempty"`
 	Profile      *EntityDraft     `json:"profile,omitempty"`
 	Participants []string         `json:"participants,omitempty"`
 	OccurredAt   string           `json:"occurredAt,omitempty"`
@@ -61,20 +62,21 @@ type BatchItem struct {
 	Base         int64            `json:"baseRev,omitempty"`
 }
 type Batch struct {
-	BlockedBy    []Ref                     `json:"blockedBy,omitempty"`
-	Applied      map[string]Ref            `json:"applied,omitempty"`
-	Citations    map[string]Citation       `json:"citations,omitempty"`
-	Restores     map[string]RestorePreview `json:"restores,omitempty"`
-	Resolutions  map[string]string         `json:"resolutions,omitempty"`
-	Latest       map[string]RecordSnapshot `json:"latest,omitempty"`
-	ID           string                    `json:"batchId"`
-	Rev          int64                     `json:"rev"`
-	Task         string                    `json:"task"`
-	State        string                    `json:"state"`
-	Digest       string                    `json:"digest"`
-	Items        []BatchItem               `json:"items"`
-	Skipped      []string                  `json:"skipped"`
-	Compensation string                    `json:"compensation,omitempty"`
+	AssignmentSource *AssignmentSource         `json:"assignmentSource,omitempty"`
+	BlockedBy        []Ref                     `json:"blockedBy,omitempty"`
+	Applied          map[string]Ref            `json:"applied,omitempty"`
+	Citations        map[string]Citation       `json:"citations,omitempty"`
+	Restores         map[string]RestorePreview `json:"restores,omitempty"`
+	Resolutions      map[string]string         `json:"resolutions,omitempty"`
+	Latest           map[string]RecordSnapshot `json:"latest,omitempty"`
+	ID               string                    `json:"batchId"`
+	Rev              int64                     `json:"rev"`
+	Task             string                    `json:"task"`
+	State            string                    `json:"state"`
+	Digest           string                    `json:"digest"`
+	Items            []BatchItem               `json:"items"`
+	Skipped          []string                  `json:"skipped"`
+	Compensation     string                    `json:"compensation,omitempty"`
 }
 type StageRequest struct {
 	Task      string     `json:"task"`
@@ -175,7 +177,7 @@ func (s *Service) command(principal, op string, request any, fn func(*sql.Tx) (B
 }
 func (s *Service) Stage(action string, q StageRequest) (Batch, error) {
 	return s.command("local-stage", q.Operation, []any{action, q}, func(tx *sql.Tx) (Batch, error) {
-		if q.Item != nil && (coreItem(q.Item.Kind) || hasCaptureFields(*q.Item) || usesMessage(*q.Item)) {
+		if q.Item != nil && (q.Item.Assignment != nil || coreItem(q.Item.Kind) || hasCaptureFields(*q.Item) || usesMessage(*q.Item)) {
 			return Batch{}, ErrConflict
 		}
 		return stage(tx, action, q)
