@@ -69,9 +69,10 @@ func (c *conversation) stageTool(raw []byte) (any, error) {
 	if len(group.Items) == 0 {
 		return nil, ErrConflict
 	}
-	text := strings.TrimSpace(c.question)
-	carrier := classifyCapture(text)
-	if text != "" && carrier == "" {
+	if c.capture.raw != c.question {
+		c.capture = classifyCapture(c.question)
+	}
+	if c.question != "" && c.capture.carrier == "" {
 		return map[string]bool{"answerOnly": true}, nil
 	}
 	start := len(c.items)
@@ -82,7 +83,7 @@ func (c *conversation) stageTool(raw []byte) (any, error) {
 			c.items = c.items[:start]
 			return nil, ErrConflict
 		}
-		result, err = c.propose(i, carrier)
+		result, err = c.propose(i)
 		if err != nil {
 			c.items = c.items[:start]
 			return nil, err
@@ -91,7 +92,7 @@ func (c *conversation) stageTool(raw []byte) (any, error) {
 	return result, nil
 }
 
-func (c *conversation) proposeCore(i BatchItem, carrier string) (any, error) {
+func (c *conversation) proposeCore(i BatchItem) (any, error) {
 	if c.question == "" || len(c.searches) == 0 || i.Base != 0 && i.Target == "" || i.Source != nil || i.PriorClaim != nil || i.References != nil || i.Type != "" || i.Entry != "" || i.Folder != "" || len(i.Fields)+len(i.Values) > 0 || len(i.Reason) > 1024 {
 		return nil, ErrConflict
 	}
@@ -129,7 +130,7 @@ func (c *conversation) proposeCore(i BatchItem, carrier string) (any, error) {
 		if slices.ContainsFunc(c.items, func(j BatchItem) bool { return j.Source != nil }) {
 			return nil, ErrConflict
 		}
-		i.Kind = carrier
+		i.Kind = c.capture.carrier
 		if i.Markdown != "" {
 			i.Body = i.Markdown
 		}

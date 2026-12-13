@@ -10,12 +10,12 @@ var (
 	// Parse the request head without interpreting the text to be saved.
 	courtesy             = regexp.MustCompile(`^((请|麻烦|劳烦)(你|您)?|能不能|能否|可否|可以|能|帮我|替我|为我|给我)[ \t]*`)
 	lookup               = regexp.MustCompile(`^(查|搜|检索|找一下|看看|解释|问)`)
-	saveCommand          = regexp.MustCompile(`^(?:(?:把|将).+)?(?:(存成文档|写篇复盘|记成笔记|新建文档|保存为文档|记笔记)|(记一条交流|记进时间线|记为交流|记成交流))(?:一下|吧|好吗|可以吗|吗)?$`)
+	saveCommand          = regexp.MustCompile(`^(?:(?:把|将).+?)?(?:(存成文档|写篇复盘|记成笔记|新建文档|保存为文档|记笔记)|(记一条交流|记进时间线|记为交流|记成交流))`)
 	structured           = regexp.MustCompile(`(?m)^\s*(#{1,6} |[-*+] |[0-9]+[.、] |\|.*\|)|逐字稿|专题复盘|方案笔记`)
 	quotedText           = regexp.MustCompile("“[^”]*”|‘[^’]*’|「[^」]*」|『[^』]*』|\"[^\"]*\"|`[^`]*`")
-	sentences            = regexp.MustCompile(`[^。！？!?；;\n]+[？?]?`)
+	sentences            = regexp.MustCompile(`[^。！？!?；;.\n]+[。！？!?；;.]?`)
 	inquiry              = regexp.MustCompile(`(?i)怎么|什么|哪些|如何|为什么|谁是|是谁|是否|能否|可否|能不能|[？?]$|[吗呢]$|^(请问|谁|哪里|何时|你好$|谢谢$|who |what |how |where |when )`)
-	mentionOnly          = regexp.MustCompile(`^(例如|示例|举例|引用|指令是|命令是|不要|不用|无需|别|不想|禁止)|^□(这条指令|这个指令|这个命令|只是|仅是)`)
+	mentionOnly          = regexp.MustCompile(`^(?:(?:以下|下面)(?:是|为)?)?(例如|示例|举例|例子|比如|引用|引文|假设|假如|示范|指令是|命令是|不要|不用|无需|别|不想|禁止|>)|^□(这条指令|这个指令|这个命令|只是|仅是)`)
 	embeddedQuestion     = regexp.MustCompile(`(决定|确定|约定|讨论|明确|记录|解决)了(是否|如何|怎么|哪些|什么)`)
 	factBeforeQuestion   = regexp.MustCompile(`改到|定在|改任|担任|确认|决定|承诺|答应|负责|入职|离职|完成|[^为]了`)
 	followUp             = regexp.MustCompile(`请问|怎么|什么|如何|为什么|哪些|下一步|下一轮|接下来`)
@@ -32,82 +32,114 @@ func requestHead(s string) string {
 	}
 }
 
-func nonAssertion(s string) bool {
-	head := requestHead(s)
-	return strings.Trim(head, "□ ，,：:") == "" || mentionOnly.MatchString(head) || lookup.MatchString(head)
+// The same parse is reused for every tool call in this turn. Keep the raw
+// source for provenance. Only assertions may establish or retract promises.
+type captureIntent struct {
+	raw        string
+	carrier    string
+	assertions []string
 }
 
-// A quoted command is masked, but a quoted object after 把/将 is still a
-// valid operand. A colon separates the outer command from arbitrary content.
-func requestedCarrier(s string) string {
-	head := s
-	if j := strings.IndexAny(s, "：:，,"); j >= 0 {
-		head = s[:j]
-	}
-	head = strings.TrimSpace(head)
-	cmd := requestHead(head)
-	if head != cmd {
-		cmd = strings.TrimRight(cmd, "？?")
-	}
+var (
+	paragraphs = regexp.MustCompile(`\n[ \t\r]*\n`)
+	factHeader = regexp.MustCompile(`^(?:事实|实际情况|真实情况|实际发生|补充事实|新事实|事实记录)\s*[：:]`)
+	usage      = regexp.MustCompile(`^(?:的(?:用法|方法|含义|步骤|操作|功能)|是什么|是什么意思|(?:怎么|如何)(?:用|使用|操作)|有何|能否|是否可以|需要什么|可以吗|吗|[?？])`)
+)
+
+// Match the command, not the end of its operand. A clear separator permits
+// arbitrary text, including a question about the command itself.
+func requestedCarrier(s string) (kind, body string) {
+	cmd := requestHead(s)
 	m := saveCommand.FindStringSubmatch(cmd)
 	if m == nil {
-		return ""
+		return "", s
 	}
+	tail := strings.TrimSpace(cmd[len(m[0]):])
+	if cmd != s && strings.Trim(tail, "吗呢？? ") == "" {
+		tail = ""
+	}
+	if usage.MatchString(tail) || (cmd == s && inquiry.MatchString(tail) && !strings.HasPrefix(tail, "：") && !strings.HasPrefix(tail, ":")) {
+		return "", ""
+	}
+	kind = "document"
 	if m[2] != "" {
-		return "exchange"
+		kind = "exchange"
 	}
-	return "document"
+	return kind, strings.TrimLeft(tail, "：: ")
 }
 
-// Carrier selection never filters or rewrites the evidence used for a promise.
-func classifyCapture(text string) string {
+func classifyCapture(text string) captureIntent {
+	intent := captureIntent{raw: text}
 	masked := quotedText.ReplaceAllString(text, "□")
-	fact := false
-	for _, sentence := range sentences.FindAllString(masked, -1) {
-		s := strings.TrimSpace(sentence)
-		if nonAssertion(s) {
-			// An outer lookup or prohibition introducing a block owns its
-			// continuation lines, just as a save command does.
-			if strings.HasSuffix(s, "：") || strings.HasSuffix(s, ":") {
-				break
+	for _, paragraph := range paragraphs.Split(masked, -1) {
+		var excluded bool
+		for _, sentence := range sentences.FindAllString(paragraph, -1) {
+			// A plain lookup ends at a sentence boundary. A labelled block (or
+			// an unfinished request continued on another line) persists until
+			// a fact header or paragraph break.
+			terminated := strings.ContainsAny(sentence, "。！？!?；;.")
+			sentence = strings.TrimRight(sentence, "。！!；;.")
+			var parts []string
+			for _, part := range strings.FieldsFunc(sentence, func(r rune) bool { return r == '，' || r == ',' }) {
+				part = strings.TrimSpace(part)
+				if heading := factHeader.FindString(part); heading != "" {
+					excluded = false
+					part = strings.TrimSpace(part[len(heading):])
+				}
+				if excluded || part == "" {
+					continue
+				}
+				kind, body := requestedCarrier(part)
+				if kind != "" && intent.carrier == "" {
+					intent.carrier = kind
+				}
+				head := requestHead(body)
+				if strings.Trim(head, "□ ，,：:") == "" {
+					continue
+				}
+				if mentionOnly.MatchString(head) || lookup.MatchString(head) {
+					if !terminated || strings.ContainsAny(head, "：:") {
+						excluded = true
+						continue
+					}
+					break
+				}
+				parts = append(parts, body)
 			}
-			continue
-		}
-		if kind := requestedCarrier(s); kind != "" {
-			return kind
-		}
-		// A fact and a trailing request can share a sentence.
-		if j := strings.LastIndexAny(s, "，,"); j >= 0 {
-			if kind := requestedCarrier(strings.TrimLeft(s[j:], "，, ")); kind != "" {
-				return kind
-			}
-		}
-		if confirmationQuestion.MatchString(s) {
-			continue
-		}
-		statement := embeddedQuestion.ReplaceAllString(s, "${1}了")
-		if j := strings.LastIndexAny(statement, "，,"); j >= 0 && followUp.MatchString(statement[j:]) && factBeforeQuestion.MatchString(statement[:j]) {
-			statement = statement[:j]
-		}
-		if !inquiry.MatchString(statement) {
-			fact = true
+			intent.addStatement(parts)
 		}
 	}
-	if !fact {
-		return ""
+	if intent.carrier == "" && len(intent.assertions) > 0 {
+		intent.carrier = "exchange"
+		n := utf8.RuneCountInString(text)
+		if structured.MatchString(text) || n > 350 || n > 300 && strings.Contains(text, "\n") {
+			intent.carrier = "document"
+		}
 	}
-	n := utf8.RuneCountInString(text)
-	if structured.MatchString(text) || n > 350 || n > 300 && strings.Contains(text, "\n") {
-		return "document"
+	return intent
+}
+
+func (intent *captureIntent) addStatement(parts []string) {
+	if len(parts) == 0 {
+		return
 	}
-	return "exchange"
+	statement := strings.Join(parts, "，")
+	if confirmationQuestion.MatchString(statement) {
+		return
+	}
+	if j := len(parts) - 1; j > 0 && followUp.MatchString(parts[j]) && factBeforeQuestion.MatchString(strings.Join(parts[:j], "，")) {
+		parts = parts[:j]
+		statement = strings.Join(parts, "，")
+	}
+	if !inquiry.MatchString(embeddedQuestion.ReplaceAllString(statement, "${1}了")) {
+		intent.assertions = append(intent.assertions, parts...)
+	}
 }
 
 const withdrawalVerb = `(?:撤回|收回|取消|撤销|否认|作废|反悔|作罢)`
 
 var (
 	promiseVerb = regexp.MustCompile(`(?i)承诺|答应|约定|保证|将会|负责|\b(?:will|promised?)\b`)
-	clauses     = regexp.MustCompile(`[^，,。.!！？?;；\n]+[？?]?`)
 	conditional = regexp.MustCompile(`(?i)^(如果|假如|假设|若|倘若|假定|if )`)
 	transition  = regexp.MustCompile(`^(但|不过|然而|随后|后来|之后|后|接着|随即|又|已经|已|最终|还是|他|她)+`)
 	withdraw    = regexp.MustCompile(`^` + withdrawalVerb + `(了)?((这一|这项|该|这个|之前的|上述|刚才的)?(承诺|约定|决定|待办|此事))?$`)
@@ -143,15 +175,11 @@ func withdrawsPrevious(part, from string) bool {
 // Only a new affirmative statement of this same promise can reinstate it.
 func (c *conversation) supportsCommitment(i BatchItem) bool {
 	from, to := c.partyName(i.PromisorID), c.partyName(i.PromiseeID)
-	if from == "" || to == "" || from == to || !strings.Contains(c.question, i.Body) {
+	if from == "" || to == "" || from == to || !strings.Contains(c.capture.raw, i.Body) {
 		return false
 	}
 	supported, adjacent, conditionalNext := false, false, false
-	for _, part := range clauses.FindAllString(quotedText.ReplaceAllString(c.question, "□"), -1) {
-		part = strings.TrimSpace(part)
-		if part == "" {
-			continue
-		}
+	for _, part := range c.capture.assertions {
 		last := adjacent
 		adjacent = false
 		hypothetical := conditionalNext
@@ -160,7 +188,7 @@ func (c *conversation) supportsCommitment(i BatchItem) bool {
 			supported = false
 			continue
 		}
-		if hypothetical || conditionalNext || inquiry.MatchString(part) || nonAssertion(part) {
+		if hypothetical || conditionalNext {
 			continue
 		}
 		if !strings.Contains(part, i.Body) {

@@ -33,6 +33,7 @@ type ChatAnswer struct {
 	Truncated bool          `json:"truncated"`
 }
 type conversation struct {
+	capture  captureIntent
 	question string
 	stamp    string
 	searches []string
@@ -334,12 +335,12 @@ func (c *conversation) tool(ctx context.Context, name string, raw json.RawMessag
 	}
 	return nil, ErrConflict
 }
-func (c *conversation) propose(i BatchItem, carrier string) (any, error) {
+func (c *conversation) propose(i BatchItem) (any, error) {
 	if !logical(i.ID) || !logical(i.Title) || len(i.Body) > 4096 || i.Before != nil || i.Target != "" && i.Kind != "knowledge_record" && i.Kind != "entity" || i.Current != "" || i.Link != nil || len(i.Depends) > 0 || len(c.items) >= 12 {
 		return nil, ErrConflict
 	}
 	if coreItem(i.Kind) {
-		return c.proposeCore(i, carrier)
+		return c.proposeCore(i)
 	}
 	if hasCaptureFields(i) {
 		return nil, ErrConflict
