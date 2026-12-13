@@ -42,7 +42,30 @@ func (a *Agent) PreviewAccess(d AccessDraft) (AccessPreview, error) {
 		}
 		p.Bindings = append(p.Bindings, x)
 	}
-	v, e := o.Preview(a.s.ctx, p)
+	catalog, e := a.AccessCatalog()
+	if e != nil || catalog.Draft.Version != d.Version {
+		return AccessPreview{}, access.ErrRestricted
+	}
+	parents := map[string]string{"paragraph": "document"}
+	for _, spec := range resourceSpecs {
+		if spec.parent != "" {
+			parents[spec.kind] = spec.parent
+		}
+	}
+	roots := map[access.Ref]bool{}
+	for _, list := range [][]AccessBinding{d.Bindings, catalog.Draft.Bindings} {
+		for _, b := range list {
+			roots[b.Ref] = true
+		}
+	}
+	var children []access.Ref
+	for _, item := range catalog.Items {
+		r := item.Ref
+		if kind := parents[r.Kind]; kind != "" && roots[access.Ref{Kind: kind, ID: r.ID, Revision: r.Revision}] {
+			children = append(children, r)
+		}
+	}
+	v, e := o.PreviewIncluding(a.s.ctx, p, children)
 	if e != nil || v.Version() != d.Version {
 		return AccessPreview{}, access.ErrRestricted
 	}
@@ -214,6 +237,12 @@ func (a *Agent) SuggestScope(description string) (ScopeSuggestion, error) {
 		return ScopeSuggestion{}, e
 	}
 	out := ScopeSuggestion{Scope: access.Scope{ID: rand.Text(), Description: d, Name: d}}
+	roles := map[string]int{}
+	for _, i := range c.Identities {
+		if i.Selector.Kind == "role" {
+			roles[i.Selector.Title]++
+		}
+	}
 	for _, clause := range strings.FieldsFunc(d, func(r rune) bool { return strings.ContainsRune("，,。；;\n", r) }) {
 		negative := strings.Contains(clause, "排除") || strings.Contains(clause, "不含") || strings.Contains(clause, "除外") || strings.Contains(clause, "不允许")
 		var found bool
@@ -225,7 +254,9 @@ func (a *Agent) SuggestScope(description string) (ScopeSuggestion, error) {
 			if !strings.Contains(clause, name) {
 				continue
 			}
-			if len(i.MemberIDs) == 0 || i.Selector.Kind == "role" && strings.Count(d, name) > 1 {
+			if len(i.MemberIDs) == 0 || i.Selector.Kind == "role" && roles[name] != 1 {
+				out.Unresolved = append(out.Unresolved, clause)
+				found = true
 				continue
 			}
 			found = true
@@ -236,6 +267,9 @@ func (a *Agent) SuggestScope(description string) (ScopeSuggestion, error) {
 			}
 		}
 		for _, i := range c.Items {
+			if i.Ref.Kind == "entity" {
+				continue
+			}
 			if i.Label != "" && strings.Contains(clause, i.Label) && !negative {
 				out.Refs = append(out.Refs, i.Ref)
 				found = true
@@ -245,5 +279,6 @@ func (a *Agent) SuggestScope(description string) (ScopeSuggestion, error) {
 			out.Unresolved = append(out.Unresolved, clause)
 		}
 	}
+	out.Unresolved = slices.Compact(out.Unresolved)
 	return out, nil
 }

@@ -94,7 +94,9 @@ func run(s *workspace.Service, db *store.DB, q Request) (any, error) {
 	// The CLI has no confirmed audience or processing identity. Expose
 	// only the fixed workspace root, never user folder names or aliases.
 	if len(a) == 2 && a[0] == "folder" && a[1] == "list" {
-		return json.RawMessage(`[{"kind":"folder","id":"root","parent":null,"name":"/","rev":1,"doc":null}]`), nil
+		var raw string
+		e := db.QueryRow(`SELECT json_group_array(json_object('kind','folder','id',id,'parent',parent,'name',name,'rev',rev,'doc',NULL)) FROM folder WHERE id='root' AND parent IS NULL AND name='/'`).Scan(&raw)
+		return json.RawMessage(raw), e
 	}
 	return nil, denied
 }

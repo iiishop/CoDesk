@@ -314,7 +314,7 @@ func (o *Owner) Select(ctx context.Context, version string, q Request, refs []Re
 		seen := map[Ref]bool{}
 		for _, r := range refs {
 			n, e := s.resolve(r)
-			if e != nil || n.Load == nil || seen[r] {
+			if e != nil || n.Load == nil || seen[r] || !s.allowed(Request{Action: Read}, r) {
 				return ErrRestricted
 			}
 			seen[r] = true

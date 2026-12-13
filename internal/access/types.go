@@ -117,6 +117,7 @@ type Change struct {
 	After  []string `json:"after"`
 }
 type Preview struct {
+	inherited     []Ref
 	edges         map[Ref][]Ref
 	Changes       []Change
 	owner         *Owner

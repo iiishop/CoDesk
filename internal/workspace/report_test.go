@@ -29,6 +29,9 @@ func TestAudiencePi(t *testing.T) {
 	defer b.Close()
 	a, e := NewAgent(s, root, func() *pi.Bridge { return b })
 	must(t, e)
+	history, e := a.GetChatHistory()
+	must(t, e)
+	must(t, a.AppendChatMessage(history.SessionID, ChatMessage{ID: "m", Sender: "user", Text: "HISTORY_RAW"}))
 	requests := make(chan string, 12)
 	revoke := make(chan string, 1)
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -129,7 +132,7 @@ func TestAudiencePi(t *testing.T) {
 		}
 		check := func(text string) {
 			t.Helper()
-			if !strings.Contains(text, "COMMON_1") || strings.Contains(text, "NO_AI_3") || strings.Contains(text, "HIDDEN_TITLE") || strings.Contains(text, "CTO_2") != (len(aud) == 0 || len(aud) == 1 && aud[0] == "p") || strings.Contains(text, "PRIVATE_4") != (len(aud) == 0) {
+			if !strings.Contains(text, "COMMON_1") || strings.Contains(text, "NO_AI_3") || strings.Contains(text, "HISTORY_RAW") || strings.Contains(text, "HIDDEN_TITLE") || strings.Contains(text, "CTO_2") != (len(aud) == 0 || len(aud) == 1 && aud[0] == "p") || strings.Contains(text, "PRIVATE_4") != (len(aud) == 0) {
 				t.Fatal("wrong audience", aud, text)
 			}
 		}
@@ -158,6 +161,7 @@ func TestAudiencePi(t *testing.T) {
 				t.Fatal("wrong model")
 			}
 			req.Channel = c.Channel
+			bindings := c.Draft.Bindings
 			c.Draft.Bindings = nil
 			v, e := a.PreviewAccess(c.Draft)
 			must(t, e)
@@ -170,6 +174,43 @@ func TestAudiencePi(t *testing.T) {
 			}
 			if _, e = a.ViewReport(out.Token); e == nil {
 				t.Fatal("revoked view")
+			}
+			<-requests
+			// Restore the original policy and generate a fresh copy before editing.
+			c, e = a.AccessCatalog()
+			must(t, e)
+			c.Draft.Bindings = bindings
+			v, e = a.PreviewAccess(c.Draft)
+			must(t, e)
+			must(t, a.ConfirmAccess(v.Token))
+			c, e = a.AccessCatalog()
+			must(t, e)
+			req.Version = c.Draft.Version
+			fresh, e := a.GenerateReport(req)
+			must(t, e)
+			check(<-requests)
+			_, e = s.SaveDocument(DocumentDraft{Ref: doc.Ref, Title: "HIDDEN_TITLE", Markdown: "NO_AI_3\n\nCOMMON_1"})
+			must(t, e)
+			if _, e = a.ExportReport(fresh.Token); e == nil {
+				t.Fatal("reorder survived export")
+			}
+			if _, e = a.GenerateReport(req); e == nil || len(requests) != 0 {
+				t.Fatal("reordered stale selection")
+			}
+			_, e = a.SetModelConfig(ModelSettings{Provider: "openai-compatible", BaseURL: api.URL + "/v1", Model: "other", APIKey: "synthetic"})
+			must(t, e)
+			updated, e := a.AccessCatalog()
+			must(t, e)
+			if updated.Channel == c.Channel {
+				t.Fatal("model switch reused channel")
+			}
+			if _, e = a.GenerateReport(req); e == nil || len(requests) != 0 {
+				t.Fatal("old model invoked")
+			}
+			history, e = a.GetChatHistory()
+			must(t, e)
+			if len(history.Messages) != 1 || history.Messages[0].Text != "HISTORY_RAW" {
+				t.Fatal("history contamination")
 			}
 		}
 	}
