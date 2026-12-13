@@ -1,3 +1,4 @@
+import { useDrawerTrigger, useRailDrawer } from "../components/useRailDrawer";
 import { ReminderPanel } from "../reminders/ReminderPanel";
 import { AssignmentFilter, useAssignments } from "../assignment/AssignmentQuery";
 import { Assignments } from "../assignment/Assignments";
@@ -148,7 +149,8 @@ export function WorkItemsView({
   );
   const [searchQuery, setSearchQuery] = useState("");
   const [searchHits, setSearchHits] = useState<SearchHit[] | null>(null);
-  const [drawerOpen, setDrawerOpen] = useState(false);
+  const { drawerOpen, setDrawerOpen, drawerButton, dismissDrawer } = useDrawerTrigger();
+  const rail = useRailDrawer(drawerOpen, setDrawerOpen, drawerButton);
 
   // Create form state
   const [newTitle, setNewTitle] = useState("");
@@ -575,7 +577,7 @@ export function WorkItemsView({
       else if (menuOpen) setMenuOpen(false);
       else if (addingBlocker) setAddingBlocker(false);
       else if (addingLink) setAddingLink(false);
-      else if (drawerOpen) setDrawerOpen(false);
+      else if (drawerOpen) dismissDrawer();
       else if (creating) setCreating(false);
     };
     window.addEventListener("keydown", onKeyDown);
@@ -907,10 +909,11 @@ export function WorkItemsView({
   return (
     <div className="cd-wi-layout">
       {/* Mobile Rail Bar (<= 1080px) */}
-      <div className="cd-mobile-rail-bar">
+      <div className="cd-mobile-rail-bar" inert={drawerOpen}>
         <button
           type="button"
           className="cd-btn cd-btn--sm"
+          ref={drawerButton} aria-expanded={drawerOpen}
           onClick={() => setDrawerOpen(true)}
         >
           事项列表（{filteredItems.length}）
@@ -946,14 +949,15 @@ export function WorkItemsView({
       <div
         className={`cd-wi-mobile-drawer-backdrop ${drawerOpen ? "is-open" : ""}`}
         aria-hidden="true"
-        onClick={() => setDrawerOpen(false)}
+        onClick={dismissDrawer}
       />
 
       {/* Left Rail */}
       <aside
         className={`cd-wi-rail ${drawerOpen ? "is-open" : ""}`}
-        aria-label="工作事项列表"
+        ref={rail} aria-label="工作事项列表"
       >
+        {drawerOpen && <button className="pf-action" onClick={dismissDrawer}>关闭</button>}
         <div className="cd-wi-search-row">
           <div className="cd-wi-search-wrap">
             <input
@@ -1103,7 +1107,7 @@ export function WorkItemsView({
                   onClick={() => {
                     setCreating(false);
                     setSelectedId(wi.ref.id);
-                    setDrawerOpen(false);
+                    if (drawerOpen) dismissDrawer();
                   }}
                 >
                   <span className="cd-wi-row-top">
@@ -1182,7 +1186,7 @@ export function WorkItemsView({
       </aside>
 
       {/* Right Stage */}
-      <div className="cd-wi-stage">
+      <div className="cd-wi-stage" inert={drawerOpen}>
         {creating ? (
           <section
             className="cd-island cd-wi-create-card"
@@ -1197,7 +1201,7 @@ export function WorkItemsView({
             <div className="cd-field">
               <label htmlFor="new-wi-title">事项标题（必填）</label>
               <input
-                id="new-wi-title"
+                autoFocus id="new-wi-title"
                 type="text"
                 className="cd-recessed-input"
                 placeholder="例如：整理下季度团队目标评审材料…"
@@ -1315,6 +1319,7 @@ export function WorkItemsView({
             <button
               type="button"
               className="cd-btn cd-btn--primary"
+              style={{ visibility: drawerOpen ? "hidden" : "visible" }}
               onClick={() => setCreating(true)}
             >
               创建第一个工作事项

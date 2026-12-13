@@ -1,0 +1,279 @@
+const assert = require("node:assert/strict");
+const { withDockPage } = require("./canvas-dock.cjs");
+
+withDockPage(async (page) => {
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const rail = page.locator(".cd-org-rail");
+  const shot = async (name) => {
+    if (process.env.SHOTS)
+      await page.screenshot({ path: process.env.SHOTS + "/" + name + ".png" });
+  };
+  async function checkLoop(panel) {
+    assert.ok(
+      await panel.evaluate((el) => {
+        const stops = [
+          ...el.querySelectorAll(
+            "button:enabled, input:enabled, select:enabled, a[href], [tabindex]",
+          ),
+        ].filter((node) => node.tabIndex >= 0 && node.getClientRects().length);
+        const first = stops[0],
+          last = stops.at(-1);
+        first.focus();
+        // WebKitGTK reports Shift+Tab with an unidentified key.
+        function tab(shiftKey) {
+          document.activeElement.dispatchEvent(
+            new KeyboardEvent("keydown", {
+              key: "Unidentified",
+              code: "Tab",
+              bubbles: true,
+              cancelable: true,
+              shiftKey,
+            }),
+          );
+          return document.activeElement;
+        }
+        return first !== last && tab(true) === last && tab(false) === first;
+      }),
+      "code=Tab must wrap both ways",
+    );
+  }
+  const resize = (width) => page.setViewportSize({ width, height: 720 });
+  for (const [kind, title] of Object.entries({
+    person: "人物",
+    organization: "组织",
+    project: "项目",
+    topic: "主题",
+  })) {
+    await resize(1080);
+    await page.goto(
+      "http://localhost/documents?" + kind + "#/organization?category=" + kind,
+    );
+    await rail.waitFor();
+    await rail.getByRole("heading", { name: title + "目录" }).waitFor();
+    const search = rail.getByRole("searchbox");
+    await search.focus();
+    await page.evaluate(() => document.fonts.ready);
+    await shot(kind);
+    assert.equal(await page.locator(".cd-mobile-rail-bar").isVisible(), false);
+    assert.equal(
+      await page.locator(".cd-org-stage").evaluate((el) => el.inert),
+      true,
+    );
+    assert.equal(
+      await page
+        .locator("button:visible")
+        .filter({ hasText: "新建" + title })
+        .count(),
+      1,
+    );
+    assert.equal(
+      await search.evaluate(
+        (el) => getComputedStyle(el).boxShadow.match(/rgba?\(/g)?.length,
+      ),
+      1,
+    );
+    for (const select of await rail.locator("select").all()) {
+      await page.keyboard.press("Tab");
+      assert.ok(
+        await select.evaluate(
+          (el) =>
+            document.activeElement === el &&
+            getComputedStyle(el).appearance === "none" &&
+            getComputedStyle(el).backgroundImage !== "none" &&
+            el.clientWidth >= 75,
+        ),
+      );
+    }
+    await search.focus();
+    for (let i = 0; i < 4; i++) {
+      await page.keyboard.press("Shift+Tab");
+      assert.ok(
+        await rail.evaluate((el) => el.contains(document.activeElement)),
+      );
+    }
+    assert.ok(await page.locator(".cd-sidebar").evaluate((el) => el.inert));
+    await checkLoop(rail);
+    await search.fill("跨类搜索");
+    await button("+ 新建" + title).waitFor();
+    await search.press("Escape");
+    assert.equal(await search.inputValue(), "");
+    assert.ok(await rail.isVisible());
+    await page.keyboard.press("Escape");
+    assert.ok(
+      await button(title + "目录").evaluate(
+        (el) => el === document.activeElement,
+      ),
+    );
+    await button(title + "目录").click();
+    await resize(1081);
+    await page.locator(".cd-rail-veil").waitFor({ state: "detached" });
+    await rail.waitFor();
+    await search.focus();
+    await resize(640);
+    await page.waitForFunction(() =>
+      document.activeElement.closest(".cd-mobile-rail-bar"),
+    );
+    await button(title + "目录").click();
+    await page.keyboard.press("Escape");
+    await resize(639);
+    await page.waitForFunction(
+      () => !document.querySelector("#pf-nav-options"),
+    );
+    assert.ok(
+      await button(title + "目录").evaluate(
+        (el) => el === document.activeElement,
+      ),
+      "closed drawer keeps focus at 639",
+    );
+    await button(title + "目录").click();
+    await button("+ 新建" + title).click();
+    await page.getByRole("heading", { name: "新建" + title }).waitFor();
+    await rail.waitFor({ state: "hidden" });
+  }
+  for (const [route, selector, create] of [
+    ["documents", ".cd-doc-rail", "新建文档"],
+    ["workitems", ".cd-wi-rail", "新建"],
+  ]) {
+    await resize(820);
+    await page.goto("http://localhost/documents?" + route + "#/" + route);
+    const trigger = page.locator(".cd-mobile-rail-bar button").first();
+    const panel = page.locator(selector);
+    await trigger.waitFor();
+    await trigger.click();
+    await panel.waitFor();
+    await shot(route);
+    await checkLoop(panel);
+    assert.equal(await button(create).count(), 1);
+    assert.ok(await page.locator(".cd-dock-anchor").evaluate((el) => el.inert));
+    for (let i = 0; i < 15; i++) {
+      await page.keyboard.press("Tab");
+      assert.ok(
+        await panel.evaluate((el) => el.contains(document.activeElement)),
+      );
+    }
+    await page.keyboard.press("Escape");
+    await panel.waitFor({ state: "hidden" });
+    assert.ok(await trigger.evaluate((el) => el === document.activeElement));
+    await trigger.click();
+    await resize(1081);
+    await page.waitForFunction(
+      () => !document.querySelector(".cd-mobile-rail-bar").inert,
+    );
+    await resize(1080);
+    await panel.waitFor({ state: "hidden" });
+    await trigger.click();
+    await panel.getByRole("button", { name: create, exact: true }).click();
+    await panel.waitFor({ state: "hidden" });
+    if (route === "documents") {
+      await page.waitForFunction(
+        () =>
+          document.querySelector(".cd-doc-title-input")?.value === "未命名文档",
+      );
+      assert.ok(
+        await page
+          .locator(".cd-doc-title-input")
+          .evaluate((el) => el === document.activeElement),
+      );
+      await resize(1440);
+      await page.keyboard.press("Control+Backslash");
+      await panel.waitFor({ state: "detached" });
+      await resize(820);
+      await trigger.click();
+      await panel.waitFor();
+    } else
+      await page.waitForFunction(
+        () => document.activeElement.id === "new-wi-title",
+      );
+  }
+  await resize(980);
+  await page.goto(
+    "http://localhost/documents?select#/organization?category=person",
+  );
+  await rail.locator(".cd-entity-row").first().press("Enter");
+  await page.waitForFunction(() =>
+    document.activeElement.matches(".cd-profile-name"),
+  );
+  await button("人物目录").click();
+  await page.locator(".cd-rail-veil").click({ position: { x: 500, y: 60 } });
+  assert.ok(
+    await button("人物目录").evaluate((el) => el === document.activeElement),
+  );
+  await page.evaluate(async () => {
+    for (let i = 0; i < 26; i++) {
+      const [sample] = await window.workspace.listEntities("person");
+      await window.workspace.saveEntity({
+        ...sample,
+        ref: { id: "", kind: "", revision: 0 },
+        name: "试验成员" + i,
+        tags: ["试验"],
+        affiliations: [
+          {
+            organizationName: i < 25 ? "甲公司" : "乙公司",
+            departmentName: "研发部",
+            organizationId: "",
+            departmentId: "",
+            title: "研究员",
+            note: "",
+            validFrom: "",
+            validTo: "",
+            isCurrent: true,
+          },
+        ],
+      });
+    }
+    window.dispatchEvent(new Event("codesk:access-changed"));
+  });
+  await button("人物目录").click();
+  await rail.getByText("27 份档案").waitFor();
+  const org = rail.getByLabel("按组织筛选");
+  const team = rail.getByLabel("按部门筛选");
+  const tag = rail.getByLabel("按标签筛选");
+  for (const select of [org, team, tag]) {
+    await select.press("ArrowDown");
+    await select.press("Enter");
+    assert.ok(await select.inputValue());
+  }
+  await rail.getByText("25 份档案").waitFor();
+  await shot("filters");
+  const list = rail.locator(".cd-org-rail-list");
+  const bottom = await list.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+    return el.scrollTop;
+  });
+  assert.ok(bottom > 0);
+  await button("关闭").click();
+  await button("人物目录").click();
+  assert.equal(await list.evaluate((el) => el.scrollTop), bottom);
+  await org.press("ArrowDown");
+  assert.equal(await team.inputValue(), "");
+  await button("清空筛选").click();
+  await button("关闭").click();
+  await resize(320);
+  await button("人物目录").click();
+  await page.addStyleTag({
+    content: ".cd-org-rail-list .cd-ws-row-main > span {font-size:28px}",
+  });
+  assert.ok(
+    await rail
+      .locator(".cd-entity-row")
+      .first()
+      .evaluate(
+        (el) =>
+          el.offsetHeight >= el.querySelector(".cd-ws-row-main").offsetHeight,
+      ),
+  );
+  assert.ok(
+    await list.evaluate((el) =>
+      Array.from(el.children).every(
+        (row, i) =>
+          i === 0 ||
+          row.getBoundingClientRect().top >=
+            row.previousElementSibling.getBoundingClientRect().bottom,
+      ),
+    ),
+  );
+  await shot("narrow");
+}).catch((err) => {
+  console.error(err);
+  process.exitCode = 1;
+});

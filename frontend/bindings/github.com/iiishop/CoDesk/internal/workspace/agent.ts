@@ -26,12 +26,15 @@ export function CancelChat(task: string): $CancellablePromise<boolean> {
 }
 
 /**
- * The old aggregate requests cannot attest complete fragment lineage.
- * Keep the desktop signatures for existing clients. No fallbacks to
- * unfiltered prompts, cached vectors or stored chat history.
+ * Consume the preview before dispatch. A task can cross the model boundary
+ * only once, including after restart and when there was no proposal.
  */
 export function Chat(q: $models.ChatRequest): $CancellablePromise<$models.ChatAnswer> {
     return $Call.ByID(2635261924, q);
+}
+
+export function ChatStatus(task: string): $CancellablePromise<string> {
+    return $Call.ByID(2466967502, task);
 }
 
 export function ClearChatHistory(sessionID: string): $CancellablePromise<string> {
@@ -58,6 +61,11 @@ export function ExportReport(token: string): $CancellablePromise<string> {
     return $Call.ByID(2083687490, token);
 }
 
+/**
+ * The old aggregate requests cannot attest complete fragment lineage.
+ * Keep the desktop signatures for existing clients. No fallbacks to
+ * unfiltered prompts, cached vectors or stored chat history.
+ */
 export function Generate(generation: number, kind: string): $CancellablePromise<$models.AgentRun> {
     return $Call.ByID(2349712045, generation, kind);
 }
@@ -88,6 +96,14 @@ export function ListActiveProposals(): $CancellablePromise<$models.Proposal[] | 
 
 export function PreviewAccess(d: $models.AccessDraft): $CancellablePromise<$models.AccessPreview> {
     return $Call.ByID(2425579344, d);
+}
+
+/**
+ * PreviewChat binds one explicit turn, never a whole workspace or history.
+ * Manual mentions are supplied as concrete permitted fragments in Sources.
+ */
+export function PreviewChat(q: $models.ChatRequest): $CancellablePromise<string> {
+    return $Call.ByID(3847678792, q);
 }
 
 export function RecordAssignment(sessionID: string, messageID: string, at: string, zone: string): $CancellablePromise<access$0.Ref> {

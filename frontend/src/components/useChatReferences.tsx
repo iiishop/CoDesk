@@ -68,43 +68,6 @@ async function candidates(ws: WorkspaceClient, q: string) {
   return choices;
 }
 
-// Check live versions without resolving a redirected selection to a different ID.
-// The chat service performs the authoritative visibility check inside the recall read.
-export async function validateReferences(
-  ws: WorkspaceClient,
-  refs: ReferenceChoice[],
-) {
-  const results = await Promise.allSettled(
-    refs.map(async ({ ref }) => {
-      const { id, kind } = ref;
-      const current = await (kind === "entity"
-        ? ws.resolveEntity(id)
-        : kind === "document"
-          ? ws.getDocument(id, 0)
-          : kind === "exchange"
-            ? ws.getExchange(id)
-            : kind === "commitment"
-              ? ws.getCommitment(id)
-              : ws.getWorkItem(id));
-      if (
-        !current ||
-        current.ref.id !== id ||
-        current.ref.kind !== kind ||
-        current.ref.revision !== ref.revision ||
-        ("status" in current &&
-          kind === "work_item" &&
-          current.status === "cancelled")
-      )
-        return false;
-      return true;
-    }),
-  );
-  return refs.filter((_, i) => {
-    const result = results[i];
-    return result.status === "rejected" || !result.value;
-  });
-}
-
 function branchLabel(parent: string) {
   const chars = Array.from(parent);
   return chars.length > 9 ? "…" + chars.slice(-5).join("") : parent;

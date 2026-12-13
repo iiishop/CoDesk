@@ -121,10 +121,10 @@ describe("CoDesk v0.1.2 Stage 2: Global Agent, Free Canvas, Crop Fix & Batch Rev
 
     const input = screen.getByLabelText("Personal Agent 指令输入");
     await user.type(input, "任务 A 提问{Enter}");
-    expect(await screen.findByText("确认向远端模型发送工作空间检索请求")).toBeInTheDocument();
+    expect(await screen.findByText("确认向远端模型发送本次提问")).toBeInTheDocument();
     expect(client.chat).not.toHaveBeenCalled();
 
-    await user.click(screen.getByRole("button", { name: "确认授权并发送" }));
+    await user.click(await screen.findByRole("button", { name: "确认授权并发送" }));
     await waitFor(() => expect(client.chat).toHaveBeenCalledTimes(1));
 
     await user.click(screen.getByRole("button", { name: "停止本次回答" }));
@@ -137,6 +137,7 @@ describe("CoDesk v0.1.2 Stage 2: Global Agent, Free Canvas, Crop Fix & Batch Rev
     expect(await screen.findByText(/已查到 1 个关联批次/)).toBeInTheDocument();
 
     await user.type(input, "任务 B 提问{Enter}");
+    await user.click(await screen.findByRole("button", { name: "确认授权并发送" }));
     expect(await screen.findByText(/任务 B 正常回答/)).toBeInTheDocument();
     deferred.reject?.(new Error("late_task_a_network_failure"));
     await waitFor(() => {
@@ -157,7 +158,7 @@ describe("CoDesk v0.1.2 Stage 2: Global Agent, Free Canvas, Crop Fix & Batch Rev
       />,
     );
     await user.type(input, "切换模型后提问{Enter}");
-    expect(await screen.findByText("确认向远端模型发送工作空间检索请求")).toBeInTheDocument();
+    expect(await screen.findByText("确认向远端模型发送本次提问")).toBeInTheDocument();
     expect(client.chat).toHaveBeenCalledTimes(2);
   });
 

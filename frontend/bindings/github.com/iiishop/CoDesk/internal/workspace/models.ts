@@ -284,6 +284,11 @@ export interface ChatMessage {
 }
 
 export interface ChatRequest {
+    "sessionId"?: string;
+    "version"?: string;
+    "channel"?: string;
+    "sources"?: access$0.Ref[] | null;
+    "token"?: string;
     "task": string;
     "question": string;
     "references"?: Ref[] | null;

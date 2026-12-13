@@ -756,23 +756,21 @@ it("sends ordered refs only, keeps draft on failure and checks revisions again b
   await choose("复盘 @林知夏", /林知夏/);
   await user.click(button("组织"));
   await screen.findByRole("heading", { name: "迦智" });
-  vi.mocked(client.chat).mockRejectedValueOnce(
-    Error("model_http_error: HTTP 503"),
-  );
+  vi.mocked(client.chat).mockRejectedValueOnce(Error("model_http_error: HTTP 503"));
   await send();
   await screen.findByRole("button", { name: "重试" });
   const call = vi.mocked(client.chat);
-  expect(call.mock.calls[0][0].references).toEqual([
-    (await client.resolveEntity(first.departmentId)).ref,
-    one.ref,
+  expect(call.mock.calls[0][0]).not.toHaveProperty("references");
+  expect(call.mock.calls[0][0].sources).toEqual([
+    { ...(await client.resolveEntity(first.departmentId)).ref, kind: "field", part: "name" },
+    { ...one.ref, kind: "field", part: "name" },
   ]);
   expect(call.mock.calls[0][0]).not.toHaveProperty("page");
   expect(dock).toHaveValue("复盘 ");
   await user.click(button("重试"));
+  await user.click(await screen.findByRole("button", { name: "确认授权并发送" }));
   await waitFor(() => expect(dock).toHaveValue(""));
-  expect(call.mock.calls[1][0].references).toEqual(
-    call.mock.calls[0][0].references,
-  );
+  expect(call.mock.calls[1][0].sources).toEqual(call.mock.calls[0][0].sources);
   expect(screen.queryByText("清空引用")).toBeNull();
   await user.type(dock, "下一条");
   await send();
@@ -796,11 +794,15 @@ it("rejects mixed, hidden, stale and unsupported references atomically in the tr
   const req = {
     task: "chat_demo",
     question: "核对",
-    confirmed: true,
-    scope: "workspace",
+    confirmed: false,
+    scope: "private",
+    sessionId: (await client.getChatHistory()).sessionId,
+    version: (await client.disclosure.AccessCatalog()).draft.version,
+    channel: (await client.disclosure.AccessCatalog()).channel,
     model: config.model,
     baseUrl: config.baseUrl,
   };
+  const name = { ...one.ref, kind: "field", part: "name" };
   const onChat = vi.fn(() => ({
     text: "ok",
     truncated: false,
@@ -809,26 +811,34 @@ it("rejects mixed, hidden, stale and unsupported references atomically in the tr
   }));
   mockControls.onChat = onChat;
   for (const ref of [
-    { ...one.ref, kind: "claim" },
-    { ...one.ref, revision: 0 },
-    { ...one.ref, id: "missing" },
+    name,
+    { ...name, kind: "claim" },
+    { ...name, revision: 0 },
+    { ...name, id: "missing" },
   ]) {
-    await expect(
-      client.chat({ ...req, references: [one.ref, ref] }),
-    ).rejects.toThrow("invalid_reference:");
+    await expect(client.previewChat({ ...req, sources: [name, ref] })).rejects.toThrow(
+      "invalid_reference:",
+    );
   }
-  await expect(
-    client.chat({ ...req, chunks: ["chunk"], references: [one.ref] }),
-  ).rejects.toThrow("invalid_reference:");
-  await expect(client.chat({ ...req, confirmed: false })).rejects.toThrow(
-    "consent_required",
-  );
-  await expect(client.chat({ ...req, model: "other" })).rejects.toThrow(
-    "revision_conflict",
+  for (const extra of [
+    { references: [one.ref] },
+    { chunks: ["chunk"] },
+    { model: "other" },
+    { confirmed: true },
+  ])
+    await expect(client.previewChat({ ...req, ...extra })).rejects.toThrow("restricted");
+  await expect(client.chat(req)).rejects.toThrow("consent_required");
+  const q = { ...req, sources: [name] };
+  const token = await client.previewChat(q);
+  await expect(client.chat({ ...q, token, confirmed: true, question: "替换" })).rejects.toThrow(
+    "restricted",
   );
   expect(onChat).not.toHaveBeenCalled();
-  await client.chat({ ...req, references: [one.ref, one.ref] });
-  expect(onChat).toHaveBeenCalledWith({ ...req, references: [one.ref] });
+  const confirmed = { ...q, confirmed: true, token: await client.previewChat(q) };
+  await client.chat(confirmed);
+  expect(onChat).toHaveBeenCalledWith(confirmed);
+  await expect(client.chat(confirmed)).rejects.toThrow("restricted");
+  expect(onChat).toHaveBeenCalledTimes(1);
 });
 
 it("distinguishes long branch names and blocks only the stale department before history or transport", async () => {
@@ -859,7 +869,7 @@ it("distinguishes long branch names and blocks only the stale department before 
   expect(sh).toHaveTextContent(teams[0].ref.id);
   expect(hz).toHaveTextContent(teams[1].ref.id);
   await client.saveEntity({ ...teams[0], name: "平台研发部" });
-  await send();
+  await user.click(button("发送对话"));
   await screen.findByText("引用已失效。请移除后重新选择。");
   expect(sh).toHaveAccessibleName(/已失效/);
   expect(hz).not.toHaveTextContent("已失效");
@@ -872,8 +882,8 @@ it("distinguishes long branch names and blocks only the stale department before 
   await user.click(sh);
   await send();
   await waitFor(() => expect(dock).toHaveValue(""));
-  expect(vi.mocked(client.chat).mock.calls[0][0].references).toEqual([
-    teams[1].ref,
+  expect(vi.mocked(client.chat).mock.calls[0][0].sources).toEqual([
+    { ...teams[1].ref, kind: "field", part: "name" },
   ]);
 });
 it("keeps both references unmarked when only the server reports a group error", async () => {

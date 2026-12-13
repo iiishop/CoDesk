@@ -874,12 +874,19 @@
     left: 12px;
     bottom: 12px;
     width: min(336px, 88vw);
+    visibility: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    background: var(--cd-surface-solid);
     z-index: 45;
     transform: translateX(-110%);
     transition: transform 240ms var(--cd-spring);
   }
 
   .cd-wi-rail.is-open {
+    visibility: visible;
     transform: translateX(0);
   }
 
@@ -887,7 +894,7 @@
     display: block;
     position: fixed;
     inset: 0;
-    background: rgba(24, 32, 54, 0.24);
+    background: var(--cd-neutral-bg);
     z-index: 40;
   }
 }

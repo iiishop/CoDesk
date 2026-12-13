@@ -443,7 +443,7 @@
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
   box-shadow: var(--cd-shadow-air);
-  border: 1px solid transparent;
+  border: 0;
   min-height: 0;
   gap: 10px;
 }
@@ -2200,3 +2200,76 @@
 .cd-scroll--with-dock { --cd-dock-space: calc(96px + var(--cd-reference-space, 0px)); }
 .cd-dock-sheet-head .cd-badge { min-width:0; text-overflow:ellipsis; overflow:hidden; white-space:nowrap; display:block; }
 .cd-dock-chat-user small { color:var(--cd-text-secondary); }
+
+/* Reserve the header slot while the rail owns its actions. */
+.cd-mobile-rail-bar[inert] {
+  visibility: hidden;
+}
+.cd-rail-veil {
+  position: absolute;
+  inset: 0;
+  z-index: 60;
+  border-radius: var(--cd-radius-xl);
+  touch-action: none;
+}
+@media (max-width: 1080px) {
+  .cd-org-rail, .cd-doc-rail {
+    visibility: hidden;
+    width: min(320px, 100%);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    background-color: var(--cd-surface-solid);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    box-shadow: 4px 6px 22px rgba(40, 51, 84, 0.12);
+  }
+  .cd-org-rail.is-drawer-open, .cd-doc-rail.is-drawer-open {
+    visibility: visible;
+  }
+  .cd-desktop-create { display: none; }
+  .cd-doc-list-wrap {
+    min-height: 110px;
+  }
+}
+.cd-dock-anchor[inert] {
+  visibility: hidden;
+}
+@media (max-width: 1080px) {
+  :is(.cd-org-layout, .cd-doc-layout):has(.cd-rail-veil) {
+    border-radius: var(--cd-radius-xl);
+    overflow: hidden;
+  }
+  .cd-doc-rail > :not(.cd-doc-list-wrap) { flex-shrink: 0; }
+}
+@media (max-width: 420px) {
+  .cd-rail-veil ~ :is(.cd-org-stage, .cd-doc-editor-island) { visibility: hidden; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cd-doc-rail { transition: none; }
+}
+
+.cd-chat-consent .cd-dock-sheet-body > * {
+  flex-shrink: 0;
+}
+.cd-consent-count {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 13px;
+  margin-bottom: 6px;
+}
+.cd-chat-consent .cd-dock-sheet-foot {
+  padding: 8px 12px;
+}
+@media (max-height: 540px) {
+  .cd-dock-sheet.cd-chat-consent {
+    max-height: calc(100dvh - 124px - var(--cd-reference-space, 0px));
+  }
+  .cd-chat-consent .cd-dock-sheet-head {
+    padding-block: 6px;
+  }
+}
+.cd-consent-review .access-row {
+  content-visibility: visible;
+}

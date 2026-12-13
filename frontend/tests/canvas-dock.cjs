@@ -14,6 +14,10 @@ async function checkDraft(page, name, failures, selection = false) {
   const metrics = await page.locator(".cd-dock-bar").evaluate((bar) => {
     const input = bar.querySelector("input");
     const style = getComputedStyle(input);
+    // Text inputs differ across Chromium versions on whether clientWidth includes padding.
+    const inputWidth = input.getBoundingClientRect().width;
+    const padding = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
+    const border = parseFloat(style.borderLeftWidth) + parseFloat(style.borderRightWidth);
     const ctx = document.createElement("canvas").getContext("2d");
     ctx.font = style.font;
     const bounds = bar.getBoundingClientRect();
@@ -34,8 +38,8 @@ async function checkDraft(page, name, failures, selection = false) {
       value: input.value,
       font: style.fontSize,
       textWidth: ctx.measureText(input.value).width,
-      contentWidth:
-        input.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
+      inputWidth, padding, border, clientWidth: input.clientWidth,
+      contentWidth: inputWidth - border - padding,
       overflow: input.scrollWidth - input.clientWidth,
       scrollLeft: input.scrollLeft,
       barWidth: bounds.width,
@@ -126,7 +130,7 @@ async function checkNarrowCanvas(page, failures) {
 
   await page.getByRole("button", { name: "发送对话" }).click();
   const consent = page.getByRole("dialog", { name: "确认远端模型与检索范围授权" });
-  await consent.locator("div").filter({ hasText: /^授权范围：全库工作空间检索$/ }).waitFor();
+  await consent.locator("div").filter({ hasText: /^授权范围：仅本次提问$/ }).waitFor();
   assert.deepEqual(await page.evaluate(() => window.chatRequests), []);
   await consent.getByRole("button", { name: "确认授权并发送" }).click();
   await page.waitForFunction(() => document.querySelector(".cd-dock-input").value === "");
@@ -134,7 +138,9 @@ async function checkNarrowCanvas(page, failures) {
   assert.equal(requests.length, 1);
   const [request] = requests;
   assert.equal(request.question, draft);
-  assert.equal(request.scope, "workspace");
+  assert.equal(request.scope, "private");
+  assert.deepEqual(request.sources, []);
+  assert.ok(request.token && request.version && request.channel && request.sessionId);
   assert.ok(!Object.hasOwn(request, "page"));
   assert.deepEqual(request.references ?? [], []);
   assert.deepEqual(await page.evaluate(() => window.intents), selectionIntents);
@@ -162,9 +168,12 @@ async function withDockPage(check, { offline = false, external = [] } = {}) {
 
       const modelStatus = { state: "ready", provider: "openai-compatible", model: "test",
         baseUrl: "https://example.invalid", supportsVision: true, hasKey: true };
+      if (location.search === "?unconfigured")
+        Object.assign(modelStatus, {state:"needs_model", hasKey:false, model:""});
       import { sample, sampleImage } from "../tests/editorSample";
       import { emptyProfile } from "./test/profileFixture";
       const documents = location.pathname === "/documents";
+      const delayed = location.search === "?delayed";
       const capture = location.pathname === "/capture";
       const conflict = location.pathname === "/conflict";
       const length = Number(new URLSearchParams(location.search).get("length"));
@@ -176,7 +185,10 @@ async function withDockPage(check, { offline = false, external = [] } = {}) {
         modelStatus,
         ...(documents && { entities:[{...emptyProfile(),name:"林晨",kind:"person",aliases:[],redirectTo:"",ref:{kind:"entity",id:"demo",revision:1}}],documents: [
           {ref:{kind:"document",id:"report",revision:1},title:"研发周报",markdown:sample,recordedAt:"2026-12-12T12:00:00Z"},
-          {ref:{kind:"document",id:"review",revision:1},title:"评审纪要",markdown:"# 评审纪要",recordedAt:"2026-12-11T12:00:00Z"}
+          {ref:{kind:"document",id:"review",revision:1},title:"评审纪要",markdown:"# 评审纪要",recordedAt:"2026-12-11T12:00:00Z"},
+          ...(delayed || location.search === "?ready" ? Array.from({length:9}, (_,i) => ({
+            ref:{kind:"document",id:"extra-"+i,revision:1},title:"合成文档"+i,markdown:"记录"+i,recordedAt:"2026-12-10T12:00:00Z"
+          })) : [])
         ] }),
         ...(conflict && { batches: [{batchId:"plan",task:"review",state:"pending",rev:1,digest:"pending",skipped:[],
           citations:{old:{section:"Q4DeliveryPlan".repeat(4)+".txt",body:"原文"}},
@@ -202,6 +214,11 @@ async function withDockPage(check, { offline = false, external = [] } = {}) {
           return sampleImage();
         };
         window.workspace = workspaceClient;
+      }
+      if (delayed) {
+        const config = workspaceClient.getModelConfig;
+        const gate = new Promise(resolve => { window.releaseConfig = resolve; });
+        workspaceClient.getModelConfig = async () => { await gate; return config(); };
       }
       window.chatRequests = [];
       const chat = workspaceClient.chat;

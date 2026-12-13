@@ -93,7 +93,10 @@ var followupSchema string
 //go:embed migrations/015-reminders.sql
 var reminderSchema string
 
-var migrations = []migration{script(initial), script(workspace), script(work), migrateEvents, migrateConnectors, migratePairs, script(archive), migrateBatch, script(fields), script(profiles), script(organizationRelations), script(accessSchema), script(assignmentSchema), script(followupSchema), script(reminderSchema)}
+//go:embed migrations/016-chat.sql
+var chatSchema string
+
+var migrations = []migration{script(initial), script(workspace), script(work), migrateEvents, migrateConnectors, migratePairs, script(archive), migrateBatch, script(fields), script(profiles), script(organizationRelations), script(accessSchema), script(assignmentSchema), script(followupSchema), script(reminderSchema), script(chatSchema)}
 
 const Filename = "workspace.sqlite"
 

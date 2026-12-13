@@ -1,4 +1,5 @@
-import { useEffect, useState, useRef, type RefObject } from "react";
+import { useRailDrawer } from "../../components/useRailDrawer";
+import { useEffect, useState, type RefObject } from "react";
 import type {
   Entity,
   SearchHit,
@@ -102,7 +103,7 @@ export function Directory({
           e.aliases?.some((a) => a.text.toLowerCase().includes(lower)),
       )
     : directoryRows(entities, category, filters);
-  const rail = useRef<HTMLElement>(null);
+  const rail = useRailDrawer(drawerOpen, setDrawerOpen, drawerButton);
   const [closed, setClosed] = useState(new Set<string>());
   const orgs = entities.filter((e) => e.kind === "organization");
   const teams = entities.filter((e) => e.kind === "team");
@@ -152,9 +153,7 @@ export function Directory({
         list.scrollTop += rect.bottom - bounds.bottom;
     }
   }, [selectedId, loadingList, query, parent, closed]);
-  useEffect(() => {
-    if (drawerOpen) rail.current?.querySelector("input")?.focus();
-  }, [drawerOpen]);
+
   const title = labelEntityKind(category);
   const active = !!(
     filters.organizationId ||
@@ -287,6 +286,7 @@ export function Directory({
         <button
           className="cd-btn cd-btn--sm"
           ref={drawerButton}
+          aria-expanded={drawerOpen}
           onClick={() => setDrawerOpen(true)}
         >
           {title}目录 <ChevronDownIcon />
@@ -295,7 +295,7 @@ export function Directory({
           新建{title}
         </button>
       </div>
-      {drawerOpen && <div className="pf-veil" onClick={dismissDrawer} />}
+      {drawerOpen && <div className="cd-rail-veil" onClick={dismissDrawer} />}
       <aside
         ref={rail}
         aria-label="实体目录"
@@ -304,14 +304,12 @@ export function Directory({
         <div className="pf-pair">
           <h2>{query ? "跨分类搜索" : title + "目录"}</h2>
           <div className="pf-flex">
-            {!query && (
-              <button
-                className="pf-action pf-new"
-                onClick={() => create(category)}
-              >
-                + 新建{title}
-              </button>
-            )}
+            <button
+              className="pf-action pf-new"
+              onClick={() => create(category)}
+            >
+              + 新建{title}
+            </button>
             {drawerOpen && (
               <button className="pf-action" onClick={dismissDrawer}>
                 关闭
@@ -326,6 +324,13 @@ export function Directory({
           placeholder="搜索所有分类…"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
+          onKeyDown={e => {
+            if (e.key === "Escape" && search && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              e.stopPropagation();
+              setSearch("");
+            }
+          }}
         />
         {!query && (
           <>

@@ -364,6 +364,9 @@ func (s *Service) ReviewBatch(q Review) (Batch, error) {
 			skip[id] = true
 		}
 		if q.Action == "apply" {
+			if e = s.checkChatApproval(tx, b.ID); e != nil {
+				return b, e
+			}
 			if e = resolveChoices(b.Items, skip, q.Resolutions); e != nil {
 				return b, e
 			}

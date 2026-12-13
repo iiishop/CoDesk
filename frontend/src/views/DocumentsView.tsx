@@ -1,3 +1,4 @@
+import { useDrawerTrigger, useRailDrawer } from "../components/useRailDrawer";
 import { AccessEntry } from "../access/AccessEntry";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Item as WorkItem } from "../../bindings/github.com/iiishop/CoDesk/internal/workitem/models";
@@ -133,7 +134,8 @@ export function DocumentsView({
   }>({ top: 0, height: 54, visible: false });
   const [dragOver, setDragOver] = useState(false);
   const [railVisible, setRailVisible] = useState(true);
-  const [drawerOpen, setDrawerOpen] = useState(false);
+  const { drawerOpen, setDrawerOpen, drawerButton, dismissDrawer } = useDrawerTrigger();
+  const rail = useRailDrawer(drawerOpen, setDrawerOpen, drawerButton);
 
   // Menus & dialogs
   const [menuOpen, setMenuOpen] = useState(false);
@@ -259,12 +261,14 @@ export function DocumentsView({
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key === "\\") {
         e.preventDefault();
-        setRailVisible((prev) => !prev);
+        if (window.innerWidth > 1080) setRailVisible(prev => !prev);
+        else if (drawerOpen) dismissDrawer();
+        else { setRailVisible(true); setDrawerOpen(true); }
       } else if (e.key === "Escape") {
         if (menuOpen) setMenuOpen(false);
         else if (deleteModalOpen) setDeleteModalOpen(false);
         else if (previewDoc) { setHighlight(undefined); setPreviewDoc(null); }
-        else if (drawerOpen) setDrawerOpen(false);
+        else if (drawerOpen) dismissDrawer();
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -292,6 +296,15 @@ export function DocumentsView({
   // Select in CM against the cited revision rather than guessing a DOM offset.
   const [highlight, setHighlight] = useState<ReturnType<typeof sourceRange>>();
   const loadedId = currentDoc?.ref.id;
+  const newDocId = useRef("");
+  const titleInput = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => {
+    if (loadedId && loadedId === newDocId.current && titleInput.current) {
+      newDocId.current = "";
+      titleInput.current.focus();
+      titleInput.current.select();
+    }
+  }, [loadedId]);
   useEffect(() => {
     setHighlight(undefined);
     if (!loadedId || loadedId !== docParam || !params.has("endByte")) return;
@@ -336,6 +349,9 @@ export function DocumentsView({
         title: "未命名文档",
         markdown: "# 未命名文档\n\n",
       });
+      newDocId.current = created.ref.id;
+      setDrawerOpen(false);
+      setRailTab("docs");
       onNavigate("documents", { params: { doc: created.ref.id } });
       onMutated();
     } catch (err) {
@@ -1137,11 +1153,13 @@ export function DocumentsView({
 
   return (
     <div className="cd-doc-layout">
-      <div className="cd-mobile-rail-bar">
+      <div className="cd-mobile-rail-bar" inert={drawerOpen}>
         <button
           type="button"
           className="cd-btn cd-btn--sm"
-          onClick={() => setDrawerOpen((prev) => !prev)}
+          ref={drawerButton}
+          aria-expanded={drawerOpen}
+          onClick={() => { setRailVisible(true); setDrawerOpen(true); }}
         >
           {currentDoc ? `文档：${currentDoc.title}` : "文档目录"}
         </button>
@@ -1156,8 +1174,9 @@ export function DocumentsView({
       </div>
 
       {/* Left Document Rail with #22 Liquid Glass Hover Lens */}
+      {drawerOpen && <div className="cd-rail-veil" onClick={dismissDrawer} />}
       {railVisible && (
-        <aside
+        <aside ref={rail}
           className={`cd-doc-rail ${dragOver ? "is-drag-over" : ""} ${
             drawerOpen ? "is-drawer-open" : ""
           }`}
@@ -1175,6 +1194,7 @@ export function DocumentsView({
             });
           }}
         >
+          {drawerOpen && <button className="pf-action" onClick={dismissDrawer}>关闭</button>}
           {dragOver && (
             <div className="cd-notice cd-notice--ok" style={{ fontSize: 12, padding: "8px 10px" }}>
               松开即可批量归档原件（支持 .md / .txt / .pdf / .docx / .pptx / .xlsx / 图片）
@@ -1449,6 +1469,7 @@ export function DocumentsView({
                           });
                         }}
                         onClick={() => {
+                          if (drawerOpen) dismissDrawer();
                           setSelectedRecordId(rec.id);
                           setRecordHistoryOpen(false);
                         }}
@@ -1513,7 +1534,7 @@ export function DocumentsView({
                     }}
                     onClick={() => {
                       onNavigate("documents", { params: { doc: doc.ref.id } });
-                      setDrawerOpen(false);
+                      if (drawerOpen) dismissDrawer();
                     }}
                   >
                     <div
@@ -1556,7 +1577,7 @@ export function DocumentsView({
       )}
 
       {/* Center Paper-White CodeMirror 6 Island / Open Knowledge Reader */}
-      <section className="cd-doc-editor-island" aria-label={railTab === "knowledge" ? "开放知识记录详情区" : "本地文档编辑区"}>
+      <section inert={drawerOpen} className="cd-doc-editor-island" aria-label={railTab === "knowledge" ? "开放知识记录详情区" : "本地文档编辑区"}>
         {/* Non-blocking Batch Archive Progress Bar (v0.1.2) */}
         {archiveItems.length > 0 && (
           <div className="cd-archive-progress-bar" role="status" aria-label="批量归档进度">
@@ -1925,13 +1946,15 @@ export function DocumentsView({
                 记录会议结论、方案草稿或会前简报，所有内容以 Markdown 保存在本地。
               </p>
               <div className="cd-actions">
-                <button
-                  type="button"
-                  className="cd-btn cd-btn--primary cd-btn--sm"
-                  onClick={() => void handleCreateDoc()}
-                >
-                  新建文档
-                </button>
+                {!railVisible && (
+                  <button
+                    type="button"
+                    className="cd-btn cd-btn--primary cd-btn--sm cd-desktop-create"
+                    onClick={() => void handleCreateDoc()}
+                  >
+                    新建文档
+                  </button>
+                )}
                 <button
                   type="button"
                   className="cd-btn cd-btn--sm"
@@ -1956,6 +1979,7 @@ export function DocumentsView({
               >
                 <input
                   type="text"
+                  ref={titleInput}
                   aria-label="文档标题"
                   className="cd-doc-title-input"
                   value={previewDoc ? previewDoc.title : titleDraft}

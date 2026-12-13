@@ -271,6 +271,7 @@ describe("DEA-732 Personal Agent hotfix regressions", () => {
     // Verify in rendered PersonalAgentDock: model_delivery_unknown also NEVER shows 核查批次状态
     vi.mocked(client.chat).mockRejectedValueOnce(new Error("model_delivery_unknown"));
     await user.type(input, "测试传输未知报错{Enter}");
+    await user.click(await screen.findByRole("button", { name: "确认授权并发送" }));
     expect(await screen.findByText(/传输结果未知/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "核查批次状态" })).not.toBeInTheDocument();
   });
@@ -497,14 +498,17 @@ describe("DEA-732 Personal Agent hotfix regressions", () => {
 
     const input = screen.getByLabelText("Personal Agent 指令输入");
     await user.type(input, "启动中先发一条{Enter}");
-    await user.click(await screen.findByRole("button", { name: "确认授权并发送" }));
-    expect(await screen.findByText("启动中回复：启动中先发一条")).toBeInTheDocument();
-
-    // Release delayed GetChatHistory after startup Q&A completed
+    // A preview must bind the actual session, even during a delayed startup.
+    expect(client.previewChat).not.toHaveBeenCalled();
+    expect(client.chat).not.toHaveBeenCalled();
+    expect(input).toHaveValue("启动中先发一条");
     resolveHistory({
       sessionId: "sess_delayed_1",
       messages: [{ id: "old_1", sender: "assistant", text: "启动前已存在的旧记录" }],
     });
+
+    await user.click(await screen.findByRole("button", { name: "确认授权并发送" }));
+    expect(await screen.findByText("启动中回复：启动中先发一条")).toBeInTheDocument();
 
     // Both old history and new Q&A must be visible, and both new messages persisted in order
     expect(await screen.findByText("启动前已存在的旧记录")).toBeInTheDocument();
@@ -538,6 +542,7 @@ describe("DEA-732 Personal Agent hotfix regressions", () => {
         }),
     );
     await user.type(input, "清空前的在途请求{Enter}");
+    await user.click(await screen.findByRole("button", {name:"确认授权并发送"}));
     await waitFor(() => expect(client.chat).toHaveBeenCalledTimes(2));
     await user.click(screen.getByRole("button", { name: "清空对话" }));
     await waitFor(() => expect(client.clearChatHistory).toHaveBeenCalledTimes(1));
@@ -600,7 +605,7 @@ describe("DEA-732 Personal Agent hotfix regressions", () => {
       expect(canvasClient.ask).toHaveBeenCalledTimes(2);
     });
     expect(workspaceClient.chat).not.toHaveBeenCalled();
-    expect(screen.queryByText("确认向远端模型发送工作空间检索请求")).not.toBeInTheDocument();
+    expect(screen.queryByText("确认向远端模型发送本次提问")).not.toBeInTheDocument();
 
     // 2. Unselected canvas widget generation from unified dock calls prepare(intent: "widget")
     await user.click(screen.getByRole("button", { name: "询问画布" }));
@@ -1018,7 +1023,7 @@ describe("DEA-732 Personal Agent hotfix regressions", () => {
         />,
       );
       const input = screen.getByLabelText("Personal Agent 指令输入");
-      const click = (name: string) => user.click(screen.getByRole("button", { name }));
+      const click = async (name: string) => user.click(await screen.findByRole("button", { name }));
       const visible = () => Array.from(
         document.querySelectorAll(".cd-dock-chat-user, .cd-dock-chat-card"),
         (node) => node.textContent,
@@ -1053,6 +1058,7 @@ describe("DEA-732 Personal Agent hotfix regressions", () => {
         expect(screen.queryByText("核查批次状态")).toBeNull();
         expect(screen.queryByText("重试同步")).toBeNull();
         await user.type(input, "新问题{Enter}");
+        await user.click(await screen.findByRole("button", { name: "确认授权并发送" }));
         await screen.findByText("答：新问题");
         expect(visible()).toEqual(["新问题", "答：新问题"]);
         expect(append.mock.calls.slice(1).map(([sid]) => sid)).toEqual([history.sessionId, history.sessionId]);
@@ -1105,11 +1111,12 @@ describe("DEA-732 Personal Agent hotfix regressions", () => {
     );
     const input = screen.getByLabelText("Personal Agent 指令输入");
     await user.type(input, "甲{Enter}");
-    await user.click(screen.getByRole("button", { name: "确认授权并发送" }));
+    await user.click(await screen.findByRole("button", { name: "确认授权并发送" }));
     await screen.findByText("答：甲");
     await user.click(screen.getByRole("button", { name: "清空对话" }));
     await user.click(screen.getByRole("button", { name: "重试同步" }));
     await user.type(input, "乙{Enter}");
+    await user.click(await screen.findByRole("button", { name: "确认授权并发送" }));
     await screen.findByText("答：乙");
     expect(append).toHaveBeenCalledTimes(2);
     await act(async () => release());
@@ -1123,5 +1130,167 @@ describe("DEA-732 Personal Agent hotfix regressions", () => {
       document.querySelectorAll(".cd-dock-chat-user, .cd-dock-chat-card"),
       (node) => node.textContent,
     )).toEqual(expected);
+  });
+});
+
+describe("DEA-761 单轮授权与任务对账", () => {
+  function setup() {
+    const user = userEvent.setup();
+    const { client, batches } = createMockWorkspaceClient({
+      modelStatus: READY_MODEL,
+      onChat: ({ question }) => ({
+        text: "答：" + question,
+        evidence: { mode: "keyword", citations: [], objects: [] },
+        batch: null,
+        truncated: false,
+      }),
+    });
+    const props = {
+      workspace: client,
+      status: READY_STATUS,
+      modelStatus: READY_MODEL,
+      contextSnapshot: null,
+      entities: [],
+      onNavigate: vi.fn(),
+      onLocateSource: vi.fn(),
+      onMutated: vi.fn(),
+    };
+    const view = render(<PersonalAgentDock {...props} />);
+    const input = screen.getByLabelText("Personal Agent 指令输入");
+    const click = async (name: string) => user.click(await screen.findByRole("button", { name }));
+    return { client, batches, user, input, click, view, props, chat: vi.mocked(client.chat) };
+  }
+
+  it("requires fresh consent for each question and invalidates a changed draft", async () => {
+    const { user, input, click, chat } = setup();
+    await user.type(input, "第一轮{Enter}");
+    await click("确认授权并发送");
+    await screen.findByText("答：第一轮");
+    await user.type(input, "第二轮{Enter}");
+    expect(chat).toHaveBeenCalledTimes(1);
+    await screen.findByRole("button", { name: "确认授权并发送" });
+    await user.type(input, "补充");
+    expect(screen.queryByText("确认授权并发送")).toBeNull();
+    expect(input).toHaveValue("第二轮补充");
+    expect(chat).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["重试", "回车"])(
+    "checks the original task before %s and keeps one question after reload",
+    async (action) => {
+      const { user, input, click, chat, client, view, props } = setup();
+      chat.mockRejectedValueOnce(Error("revision_conflict"));
+      await user.type(input, "甲公司{Enter}");
+      await click("确认授权并发送");
+      await screen.findByText(/已发生变更/);
+      expect(input).toHaveValue("甲公司");
+      if (action === "重试") await click("重试");
+      if (action === "回车") await user.type(input, "{Enter}");
+      const task = chat.mock.calls[0][0].task;
+      await waitFor(() => expect(client.batchesByTask).toHaveBeenCalledWith(task));
+      expect(chat).toHaveBeenCalledTimes(1);
+      await click("确认授权并发送");
+      await screen.findByText("答：甲公司");
+      expect(chat).toHaveBeenCalledTimes(2);
+      expect(screen.getAllByText("甲公司")).toHaveLength(1);
+      expect(screen.queryByText(/已发生变更/)).toBeNull();
+      view.unmount();
+      render(<PersonalAgentDock {...props} />);
+      await user.click(screen.getByLabelText("Personal Agent 指令输入"));
+      await screen.findByText("答：甲公司");
+      expect(screen.getAllByText("甲公司")).toHaveLength(1);
+      expect(screen.queryByText(/已发生变更/)).toBeNull();
+    },
+  );
+
+  it("blocks blind resend on lookup failure or an existing proposal, including Enter", async () => {
+    const { user, input, click, chat, client, batches } = setup();
+    chat.mockRejectedValueOnce(Error("model_delivery_unknown"));
+    await user.type(input, "补充记录{Enter}");
+    await click("确认授权并发送");
+    await screen.findByText(/传输结果未知/);
+    vi.mocked(client.batchesByTask).mockRejectedValueOnce(Error("private-detail"));
+    await user.type(input, "{Enter}");
+    await screen.findByText(/核查批次失败/);
+    expect(screen.queryByText(/private-detail/)).toBeNull();
+    batches.push({
+      task: chat.mock.calls[0][0].task,
+      batchId: "found",
+      rev: 1,
+      state: "pending",
+      digest: "one",
+      items: [],
+      skipped: [],
+    });
+    await click("重试");
+    await screen.findByText(/已查到 1 个关联批次/);
+    await user.type(input, "{Enter}");
+    expect(screen.queryByText("确认授权并发送")).toBeNull();
+    expect(chat).toHaveBeenCalledTimes(1);
+    expect(screen.getAllByText("补充记录")).toHaveLength(1);
+  });
+
+  it.each(["running", "completed", "unknown"])(
+    "checks %s before issuing a fresh task",
+    async (state) => {
+      const { user, input, click, chat, client } = setup();
+      chat.mockRejectedValueOnce(Error("lost_receipt"));
+      await user.type(input, "原话{Enter}");
+      await click("确认授权并发送");
+      await screen.findByText(/请求结果未知/);
+      const first = chat.mock.calls[0][0];
+      vi.mocked(client.chatStatus).mockResolvedValueOnce(state);
+      await click("重试");
+      expect(client.chatStatus).toHaveBeenCalledWith(first.task);
+      expect(client.batchesByTask).toHaveBeenCalledWith(first.task);
+      expect(chat).toHaveBeenCalledTimes(1);
+      if (state === "unknown") {
+        await screen.findByText(/上次请求可能已发送/);
+        await click("确认授权并发送");
+        await screen.findByText("答：原话");
+        expect(chat.mock.calls[1][0].task).not.toBe(first.task);
+        expect(chat.mock.calls[1][0].token).not.toBe(first.token);
+      } else {
+        await screen.findByText(state === "running" ? /仍在处理中/ : /本轮已完成/);
+        expect(screen.queryByText("确认授权并发送")).toBeNull();
+        expect(input).toHaveValue("原话");
+      }
+      expect(screen.getAllByText("原话")).toHaveLength(1);
+    },
+  );
+
+  it.each([
+    ["restricted", /授权不可用/],
+    ["invalid_proposal", /建议格式有误/],
+    ["clarification_required", /补充本人身份/],
+  ] as const)("keeps the draft and never echoes internal fields for %s", async (error, message) => {
+    const { user, input, click, chat } = setup();
+    chat.mockRejectedValueOnce(Error(error + ": temporary_id"));
+    await user.type(input, "保留草稿{Enter}");
+    await click("确认授权并发送");
+    await screen.findByText(message);
+    expect(screen.queryByText(/temporary_id/)).toBeNull();
+    expect(input).toHaveValue("保留草稿");
+    expect(chat).toHaveBeenCalledTimes(1);
+  });
+
+  it("recovers a user-only history row by task instead of resending", async () => {
+    const { user, client, view, props, chat } = setup();
+    view.unmount();
+    const { sessionId } = await client.getChatHistory();
+    await client.appendChatMessage(sessionId, {
+      id: "u1",
+      sender: "user",
+      task: "chat_before",
+      text: "恢复原话",
+    });
+    vi.mocked(client.chatStatus).mockResolvedValueOnce("completed");
+    render(<PersonalAgentDock {...props} />);
+    await user.type(screen.getByLabelText("Personal Agent 指令输入"), "恢复原话{Enter}");
+    await screen.findByText(/本轮已完成/);
+    expect(client.chatStatus).toHaveBeenCalledWith("chat_before");
+    expect(screen.getAllByText("恢复原话")).toHaveLength(1);
+    expect(chat).not.toHaveBeenCalled();
+    expect(client.previewChat).not.toHaveBeenCalled();
   });
 });

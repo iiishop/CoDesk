@@ -1194,5 +1194,7 @@
 
 /* Keep deep-link scrolling inside main, including for tall trace panels. */
 .cd-main-column:has(.cd-workbench, #system-reminders) {
+  /* Clipping keeps the automatic flex minimum content-sized in a column. */
+  min-height: 0;
   overflow: clip;
 }
