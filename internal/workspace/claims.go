@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"errors"
+	"strings"
 )
 
 type ClaimDraft struct {
@@ -65,7 +66,11 @@ func (s *Service) saveClaim(tx *sql.Tx, draft ClaimDraft) (Claim, error) {
 		return Claim{}, errors.New("claim requires one object or value and supporting evidence")
 	}
 	stamp := now()
-	draft.ValidFrom, err = date(draft.ValidFrom, stamp)
+	fallback := stamp
+	if len(draft.Evidence) > 0 && draft.Evidence[0].Source.Kind == "conversation_message" && strings.HasPrefix(draft.Evidence[0].Source.ID, "chat:") {
+		fallback = ""
+	}
+	draft.ValidFrom, err = date(draft.ValidFrom, fallback)
 	if err != nil {
 		return Claim{}, err
 	}
@@ -94,7 +99,7 @@ func (s *Service) saveClaim(tx *sql.Tx, draft ClaimDraft) (Claim, error) {
 		if draft.Predicate == "reports_to" && draft.ProjectID != "" {
 			return Claim{}, errors.New("formal reporting is independent of project collaboration")
 		}
-	case "knows_about", "responsible_for", "preference", "decision":
+	case "knows_about", "responsible_for", "preference", "decision", "position", "works_at", "interview":
 	default:
 		return Claim{}, errors.New("unsupported claim predicate")
 	}

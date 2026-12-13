@@ -81,7 +81,7 @@ func resolveChoices(items []BatchItem, skip map[string]bool, choices map[string]
 				skip[i.ID] = true
 			}
 		}
-		if i.Before == nil || skip[i.ID] {
+		if i.Before == nil && i.PriorClaim == nil || skip[i.ID] {
 			continue
 		}
 		switch choices[i.ID] {
@@ -128,16 +128,25 @@ func checkRecord(tx *sql.Tx, i BatchItem) error {
 	return nil
 }
 func immutableCitation(tx *sql.Tx, v Value) (Citation, error) {
-	c, e := readCitation(tx.QueryRow("SELECT "+columns+" FROM chunk c WHERE c.id=?", v.Chunk))
-	if errors.Is(e, sql.ErrNoRows) || e == nil && c.QuoteHash != v.Hash {
-		return Citation{}, ErrConflict
-	}
-	return c, e
+	return valueCitation(tx, v, true)
 }
 
 // Detail projections are outside the proposal digest. The underlying source
 // IDs, hashes, target revision and before snapshot remain digest-bound.
-func projectBatch(tx *sql.Tx, b *Batch) error {
+func (s *Service) projectBatch(tx *sql.Tx, b *Batch) error {
+	if _, ok := captureSource(*b); ok && b.State == "applied" {
+		var event string
+		if e := tx.QueryRow("SELECT id FROM local_event WHERE subject_type='proposal_batch' AND subject_id=? AND outcome='applied'", b.ID).Scan(&event); e != nil {
+			return e
+		}
+		refs, e := captureDependencies(tx, event)
+		if e != nil {
+			return e
+		}
+		if len(refs) > 0 {
+			b.BlockedBy = refs
+		}
+	}
 	b.Citations = map[string]Citation{}
 	b.Restores = map[string]RestorePreview{}
 	b.Latest = map[string]RecordSnapshot{}
@@ -147,18 +156,24 @@ func projectBatch(tx *sql.Tx, b *Batch) error {
 			var current string
 			e := tx.QueryRow(`SELECT c.to_rev,r.head_rev,CASE WHEN r.deleted THEN '{"deleted":true}'
  WHEN c.kind='entry' THEN (SELECT json_object('folder',folder,'alias',alias) FROM entry WHERE id=c.object)
- ELSE (SELECT snapshot FROM object_version WHERE kind=c.kind AND object=c.object AND rev=r.head_rev) END
+ ELSE coalesce((SELECT snapshot FROM object_version WHERE kind=c.kind AND object=c.object AND rev=r.head_rev),'') END
  FROM change_set c JOIN object_ref r ON r.kind=c.kind AND r.id=c.object
  JOIN local_event l ON l.id=c.event_id JOIN proposal_batch p ON p.caused_by=l.subject_id
  WHERE p.id=? AND l.subject_type='proposal_batch' AND l.outcome='applied' AND c.item=? AND c.kind=? AND c.object=?`, b.ID, i.ID, i.Type, i.Title).Scan(&rev, &head, &current)
 			if e != nil {
 				return e
 			}
+			if coreItem(i.Type) && current != `{"deleted":true}` {
+				current, e = s.currentCore(tx, i.Type, i.Title)
+				if e != nil {
+					return e
+				}
+			}
 			proposed := i.Body
 			if proposed == "{}" {
 				proposed = `{"deleted":true}`
 			}
-			b.Restores[i.ID] = RestorePreview{current, proposed, head != rev, head != i.Base}
+			b.Restores[i.ID] = RestorePreview{current, proposed, head != rev || i.Reason != "", head != i.Base}
 			continue
 		}
 		if i.Kind != "knowledge_record" {

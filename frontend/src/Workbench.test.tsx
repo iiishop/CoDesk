@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 import { App } from "./App";
@@ -8,7 +8,8 @@ import { createMockEventClient } from "./test/mockEventClient";
 import { proposal, reminders } from "./test/workbenchFixture";
 import { listPendingBatches } from "./services/pendingBatches";
 
-function setup(conflict = false) {
+function setup(conflict = false, hash = "#/workspace") {
+  window.history.replaceState(null, "", hash);
   const workspace = createMockWorkspaceClient({ batches: [proposal(conflict)] }).client;
   const events = createMockEventClient(reminders()).client;
   const user = userEvent.setup();
@@ -70,6 +71,7 @@ it("counts pending pages independently of historical batches", async () => {
 });
 
 it("does not report zero while loading or when batch queries fail, and retries", async () => {
+  window.history.replaceState(null, "", "#/workspace");
   const { client } = createMockWorkspaceClient();
   vi.mocked(client.listBatches).mockRejectedValueOnce(new Error("offline"));
   const user = userEvent.setup();
@@ -82,4 +84,79 @@ it("does not report zero while loading or when batch queries fail, and retries",
   screen.getByRole("tab", { name: "今日概览" }).focus();
   await userEvent.keyboard("{ArrowRight}");
   expect(screen.getByRole("tab", { name: "待审批与提醒 · 0" })).toHaveFocus();
+});
+
+it.each(["#inbox", "#/inbox"])("normalizes %s without losing the delivery filter", async prefix => {
+  const query = "?tab=timeline&event=due&targetType=delivery&targetId=d%2B1";
+  const { events } = setup(false, prefix + query);
+  await waitFor(() => expect(location.hash).toBe("#/workspace" + query));
+  await waitFor(() => expect(events.timeline).toHaveBeenCalledWith(expect.objectContaining({
+    targetType: "delivery", targetId: "d+1",
+  })));
+});
+
+it("shows one combined badge on the six-entry navigation", async () => {
+  setup();
+  const nav = await screen.findByRole("navigation", { name: "主导航" });
+  expect(nav.querySelectorAll(".cd-nav-label")).toHaveLength(6);
+  expect(nav).not.toHaveTextContent("收件箱");
+  expect(await screen.findByLabelText("2 项待处理")).toHaveTextContent("2");
+  expect(nav.querySelector('[href="#/workspace"]')).toHaveTextContent("2");
+});
+
+it("keeps an older applied batch highlighted across a first-page refresh", async () => {
+  const batches = Array.from({ length: 51 }, (_, i) => ({
+    ...proposal(), batchId: String(i), state: "applied",
+  }));
+  window.history.replaceState(null, "", "#inbox?tab=batches&batch=50");
+  const { client } = createMockWorkspaceClient({ batches });
+  render(<App client={createStrictMockDesktopClient().client} workspaceClient={client}
+    eventClient={createMockEventClient().client} />);
+  const refresh = await screen.findByText("刷新批次");
+  await waitFor(() => expect(refresh).toBeEnabled());
+  expect(location.hash).toBe("#/workspace?tab=batches&batch=50");
+  expect(client.showBatch).toHaveBeenCalledWith("50");
+  expect(document.querySelectorAll(".cd-batch-card.is-highlighted")).toHaveLength(1);
+  await userEvent.click(refresh);
+  await waitFor(() => expect(refresh).toBeEnabled());
+  expect(document.querySelectorAll(".cd-batch-card.is-highlighted")).toHaveLength(1);
+  expect(screen.getByRole("tab", { name: "已生效 (51)" })).toHaveAttribute("aria-selected", "true");
+});
+
+it("deduplicates across state reads and refreshes the preview on events", async () => {
+  window.history.replaceState(null, "", "#/workspace");
+  const { client } = createMockWorkspaceClient({ batches: [proposal()] });
+  const events = createMockEventClient(reminders());
+  const rows = await client.listBatches("pending", 0);
+  vi.mocked(client.listBatches).mockResolvedValue(rows);
+  render(<App client={createStrictMockDesktopClient().client} workspaceClient={client}
+    eventClient={events.client} />);
+  await screen.findByText("全部批准 (1)");
+  expect(screen.getByLabelText("2 项待处理")).toBeVisible();
+  vi.mocked(client.listBatches).mockResolvedValue([]);
+  act(() => events.emitEvents());
+  await screen.findByLabelText("1 项待处理");
+  expect(screen.queryByText("全部批准 (1)")).toBeNull();
+});
+
+it("opens knowledge history by trace target, since the event subject is the batch", async () => {
+  const record = proposal().items![0];
+  window.history.replaceState(null, "", "#/documents?tab=knowledge");
+  const { client } = createMockWorkspaceClient({ records: [record], batches: [proposal()] });
+  const seed = reminders();
+  const events = createMockEventClient({
+    events: [{ ...seed.events![0], kind: "batch.applied", title: "", outcome: "applied",
+      subjectType: "proposal_batch", subjectId: "meeting", sourceType: "proposal_batch" }],
+    edges: { due: [{ ...seed.edges!.due[0], targetType: "knowledge_record", targetId: record.id }] },
+  });
+  render(<App client={createStrictMockDesktopClient().client} workspaceClient={client}
+    eventClient={events.client} />);
+  await userEvent.click(await screen.findByText("查看来源脉络"));
+  await screen.findByRole("tab", { name: "事件脉络" });
+  expect(events.client.timeline).toHaveBeenCalledWith(expect.objectContaining({
+    targetType: "knowledge_record", targetId: record.id, subjectType: "", subjectId: "",
+  }));
+  await userEvent.click(await screen.findByText("提案批次已生效"));
+  await userEvent.click(await screen.findByText("查看审批批次"));
+  expect(location.hash).toBe("#/workspace?tab=batches&batch=meeting");
 });

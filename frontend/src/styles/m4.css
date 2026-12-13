@@ -49,8 +49,8 @@
 
 .cd-sidebar--collapsed .cd-nav-badge {
   position: absolute;
-  top: 2px;
-  right: 2px;
+  top: -6px;
+  right: -5px;
   margin-left: 0;
   min-width: 16px;
   height: 16px;
@@ -1167,4 +1167,9 @@
   border-top: 1px solid var(--cd-border-soft);
   padding-top: 12px;
   font-size: 14px;
+}
+
+/* Keep deep-link scrolling inside main, including for tall trace panels. */
+.cd-main-column:has(.cd-workbench) {
+  overflow: clip;
 }

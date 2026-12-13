@@ -228,9 +228,21 @@ export function DocumentsView({
   const docParam = params.get("doc");
   useEffect(() => {
     if (docParam) {
+      setRailTab("docs");
       setSelectedId(docParam);
     }
   }, [docParam]);
+
+  const recordParam = params.get("record");
+  const typeParam = params.get("type");
+  useEffect(() => {
+    if (!recordParam && !typeParam) return;
+    setRailTab("knowledge");
+    setSelectedTypeId(typeParam ?? "");
+    setSelectedRecordId(recordParam ?? "");
+    setAttrFilterKey("");
+    setAttrFilterVal("");
+  }, [recordParam, typeParam]);
 
   const handleCreateDoc = useCallback(async () => {
     try {
@@ -321,6 +333,12 @@ export function DocumentsView({
     params,
   ]);
 
+  // A capture on the same page must not replace an unsaved document draft.
+  const editingDocument = useRef("");
+  useEffect(() => {
+    editingDocument.current = saveState === "saved" ? "" : currentDoc?.ref.id ?? "";
+  }, [saveState, currentDoc]);
+
   // Load selected document
   useEffect(() => {
     if (!selectedId) {
@@ -334,7 +352,7 @@ export function DocumentsView({
     workspace
       .getDocument(selectedId, 0)
       .then((doc) => {
-        if (!active) return;
+        if (!active || editingDocument.current === selectedId) return;
         setCurrentDoc(doc);
         setTitleDraft(doc.title);
         setMarkdownDraft(doc.markdown);
@@ -403,7 +421,7 @@ export function DocumentsView({
         .catch(() => setSearchHits([]));
     }, 180);
     return () => window.clearTimeout(timer);
-  }, [workspace, searchQuery]);
+  }, [workspace, searchQuery, refreshTick]);
 
   // Load linked work items for current document
   useEffect(() => {
@@ -854,8 +872,8 @@ export function DocumentsView({
           title: "已生成跨文档整理批次提案",
           detail:
             uncoveredChunks > 0
-              ? `已覆盖 ${coveredChunks}/${totalChunks} 片段（另有 ${uncoveredChunks} 个单片超限未覆盖），请前往收件箱核对。`
-              : "请前往收件箱核对并确认后生效。",
+              ? `已覆盖 ${coveredChunks}/${totalChunks} 片段（另有 ${uncoveredChunks} 个单片超限未覆盖），请前往工作台核对。`
+              : "请前往工作台核对并确认后生效。",
           tone: "ok",
         });
         onMutated();
@@ -1542,7 +1560,7 @@ export function DocumentsView({
                     type="button"
                     className="cd-btn cd-btn--primary cd-btn--sm"
                     onClick={() =>
-                      onNavigate("inbox", {
+                      onNavigate("workspace", {
                         params: { tab: "batches", batch: synthBatchId },
                       })
                     }
@@ -1746,7 +1764,7 @@ export function DocumentsView({
               <div className="cd-empty-state">
                 <h2 className="cd-empty-title">还没有结构化知识记录</h2>
                 <p className="cd-empty-desc">
-                  批量导入资料后，经 Agent 跨文档整理并在收件箱确认，批准的知识类型与记录会显示在这里。
+                  批量导入资料后，经 Agent 跨文档整理并在工作台确认，批准的知识类型与记录会显示在这里。
                 </p>
                 <div className="cd-actions">
                   <button
@@ -1791,11 +1809,11 @@ export function DocumentsView({
                     type="button"
                     className="cd-btn cd-btn--ghost cd-btn--sm"
                     onClick={() =>
-                      onNavigate("inbox", {
+                      onNavigate("workspace", {
                         params: {
                           tab: "timeline",
-                          subjectType: "knowledge_record",
-                          subjectId: selectedRecord.id,
+                          targetType: "knowledge_record",
+                          targetId: selectedRecord.id,
                         },
                       })
                     }

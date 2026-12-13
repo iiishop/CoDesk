@@ -560,7 +560,8 @@ it("allows a queued history resize callback after navigation removes the section
   try {
     const { user } = openApp(ws);
     await screen.findByText("历史履历 · 曾任 (1)");
-    expect(callbacks.length).toBeGreaterThan(0);
+    // Jobs registers its observer in a passive effect after the history is rendered.
+    await waitFor(() => expect(callbacks.length).toBeGreaterThan(0));
     await user.click(button("主题"));
     await screen.findByRole("heading", { name: "主题目录" });
     expect(() => callbacks.forEach((cb) => cb())).not.toThrow();

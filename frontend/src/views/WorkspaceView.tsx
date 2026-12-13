@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { Status } from "../../bindings/github.com/iiishop/CoDesk/internal/desktop/models";
 import type {
   Commitment,
@@ -23,6 +23,8 @@ import type {
 } from "../state/router";
 
 interface WorkspaceViewProps {
+  params: URLSearchParams;
+  onCountChange: (count: number) => void;
   status: Status;
   viewModel: RuntimeViewModel;
   modelStatus: ModelStatus | null;
@@ -43,25 +45,10 @@ interface WorkspaceViewProps {
 }
 
 export function WorkspaceView(props: WorkspaceViewProps) {
-  const [params, setParams] = useState(() => new URLSearchParams({ tab: "today" }));
-  const { onNavigate } = props;
-  // Keep internal links local until the shell owns workbench routing.
-  const navigate = useCallback<WorkspaceViewProps["onNavigate"]>((route, options) => {
-    if (route !== "inbox") return onNavigate(route, options);
-    const next = new URLSearchParams();
-    if (typeof options !== "string") {
-      for (const [key, value] of Object.entries(options?.params ?? {})) {
-        if (value) next.set(key, value);
-      }
-    }
-    setParams(next);
-  }, [onNavigate]);
-
   return (
     <InboxView
       {...props}
-      params={params}
-      onNavigate={navigate}
+      eventsTick={props.eventsTick + props.refreshTick}
       overview={<TodayOverview {...props} />}
     />
   );

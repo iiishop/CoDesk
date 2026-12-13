@@ -387,7 +387,7 @@ describe("M4 Inbox, Recovery Digest, Event Timeline & Progressive Disclosure", (
 
     // Sidebar badge shows unread count (2 top-level unread items), topbar has NO 5th pill
     const nav = await screen.findByRole("navigation", { name: "主导航" });
-    expect(await within(nav).findByLabelText("2 条未读提醒")).toHaveTextContent("2");
+    expect(await within(nav).findByLabelText("2 项待处理")).toHaveTextContent("2");
     const statusStrip = screen.getByLabelText("系统状态摘要");
     expect(within(statusStrip).queryByText(/托盘|提醒|通知/)).not.toBeInTheDocument();
 
@@ -524,6 +524,8 @@ describe("M4 Inbox, Recovery Digest, Event Timeline & Progressive Disclosure", (
     await waitFor(() => {
       expect(window.location.hash).toContain("tab=timeline");
       expect(window.location.hash).toContain("event=evt-due-1");
+      expect(window.location.hash).toContain("#/workspace?tab=timeline");
+      expect(window.location.hash).toContain("targetType=delivery&targetId=del-1");
     });
     expect(await screen.findByText("发生了什么")).toBeInTheDocument();
 
@@ -663,7 +665,7 @@ describe("Wave 3-Fix B permanent regressions (Sentinel QA #2-#6 + Iris P1)", () 
       name: /一项承诺将在 24 小时内到期/,
     });
     await user.click(triggers[0]);
-    await screen.findByText("去收件箱定位");
+    await screen.findByText("定位到提醒");
 
     // Simulate codesk:events refresh -> open trace must refetch and stay accurate
     rerender(
@@ -791,7 +793,7 @@ describe("Wave 3-Fix B permanent regressions (Sentinel QA #2-#6 + Iris P1)", () 
       />,
     );
     await user.click(await screen.findByRole("button", { name: "查看该摘要" }));
-    expect(nav).toHaveBeenCalledWith("inbox", {
+    expect(nav).toHaveBeenCalledWith("workspace", {
       params: { tab: "inbox", summary: "sum-1" },
     });
   });
@@ -901,7 +903,7 @@ describe("Wave 3-Fix B permanent regressions (Sentinel QA #2-#6 + Iris P1)", () 
 
     const kindSelect = await screen.findByLabelText("按事件类型筛选");
     await user.selectOptions(kindSelect, "overdue");
-    expect(nav).toHaveBeenCalledWith("inbox", {
+    expect(nav).toHaveBeenCalledWith("workspace", {
       params: expect.objectContaining({ tab: "timeline", kind: "overdue" }),
     });
 
@@ -913,7 +915,7 @@ describe("Wave 3-Fix B permanent regressions (Sentinel QA #2-#6 + Iris P1)", () 
     );
     expect(acmeOpt).toBeDefined();
     await user.selectOptions(sourceSelect, acmeOpt!.value);
-    expect(nav).toHaveBeenLastCalledWith("inbox", {
+    expect(nav).toHaveBeenLastCalledWith("workspace", {
       params: expect.objectContaining({
         providerId: "acme::corp",
         sourceType: "issue",
@@ -1186,7 +1188,7 @@ describe("Wave 3-Fix C monotonic epoch & sequence guard regressions", () => {
     // Switch to 全部 tab -> historical summary sum-old is visible and openable
     await user.click(await screen.findByRole("tab", { name: /全部 \(2\)/ }));
     await user.click(await screen.findByRole("button", { name: "展开该摘要" }));
-    expect(nav).toHaveBeenCalledWith("inbox", {
+    expect(nav).toHaveBeenCalledWith("workspace", {
       params: { tab: "inbox", summary: "sum-old" },
     });
     unmount();
@@ -1349,7 +1351,7 @@ describe("Wave 3-Fix C monotonic epoch & sequence guard regressions", () => {
     r.rerender(view({ tab: "timeline" }, 1));
     await waitFor(() => expect(trigger()).not.toBeNull());
     await user.click(trigger());
-    await screen.findByText("去收件箱定位");
+    await screen.findByText("定位到提醒");
     expect(document.querySelector(".cd-trace-panel")).toHaveTextContent(
       "本地收件箱：已加入（已读）",
     );
@@ -1380,11 +1382,11 @@ describe("Wave 3-Fix C monotonic epoch & sequence guard regressions", () => {
 
     // Expand normal row -> first Trace call
     await user.click(trigger());
-    await screen.findByText("去收件箱定位");
+    await screen.findByText("定位到提醒");
     expect(mock.client.trace).toHaveBeenCalledTimes(1);
 
     // Switch to 待处理提醒, click 刷新, then switch back to 事件脉络 -> must trigger 2nd Trace and render chain
-    await user.click(screen.getByRole("tab", { name: /待处理提醒/ }));
+    await user.click(screen.getByRole("tab", { name: /待审批与提醒/ }));
     await user.click(await screen.findByRole("button", { name: "刷新" }));
     await screen.findByRole("button", { name: "标为已读" });
     await user.click(await timelineTab());
@@ -1402,7 +1404,7 @@ describe("Wave 3-Fix C monotonic epoch & sequence guard regressions", () => {
       releaseStale = () => resolve(staleUnread);
     });
     vi.mocked(mock.client.trace).mockReturnValueOnce(stalePromise);
-    await user.click(screen.getByRole("tab", { name: /待处理提醒/ }));
+    await user.click(screen.getByRole("tab", { name: /待审批与提醒/ }));
     await user.click(await screen.findByRole("button", { name: "标为已读" }));
     await user.click(await timelineTab());
     await waitFor(() => expect(trigger()).not.toBeNull());

@@ -15,6 +15,7 @@ import {
   type WorkspaceClient,
 } from "../../services/workspaceClient";
 import {
+  isFormalPredicate,
   labelClaimLayer,
   labelClaimStatus,
   labelPredicate,
@@ -35,14 +36,6 @@ interface DualTimelinePanelProps {
     tone: "ok" | "warn" | "error" | "neutral";
   }) => void;
 }
-
-const COLLAB_PREDICATES = [
-  "collaborates_with",
-  "responsible_for",
-  "knows_about",
-  "preference",
-  "decision",
-] as const;
 
 function nextDateString(shortDate: string): string {
   const d = new Date(`${shortDate}T00:00:00Z`);
@@ -153,31 +146,17 @@ export function DualTimelinePanel({
         ? toRfc3339Date(historyDate, true)
         : "";
 
-    Promise.all([
-      workspace
-        .claimTimeline({
-          entityId: entity.ref.id,
-          predicate: "reports_to",
-          validAt,
-          knownAt,
-          includeHistory,
-        })
-        .catch(() => []),
-      ...COLLAB_PREDICATES.map((pred) =>
-        workspace
-          .claimTimeline({
-            entityId: entity.ref.id,
-            predicate: pred,
-            validAt,
-            knownAt,
-            includeHistory,
-          })
-          .catch(() => []),
-      ),
-    ]).then(([formal, ...collabs]) => {
+    workspace.claimTimeline({
+      entityId: entity.ref.id, predicate: "", validAt, knownAt, includeHistory,
+    }).then(claims => {
       if (!active) return;
-      setFormalClaims(formal);
-      setCollabClaims(collabs.flat());
+      setFormalClaims(claims.filter(c => isFormalPredicate(c.predicate)));
+      setCollabClaims(claims.filter(c => !isFormalPredicate(c.predicate)));
+      setLoading(false);
+    }).catch(() => {
+      if (!active) return;
+      setFormalClaims([]);
+      setCollabClaims([]);
       setLoading(false);
     });
 
@@ -276,7 +255,7 @@ export function DualTimelinePanel({
     setProjectId(claim.projectId);
     setLayer(claim.layer);
     if (mode === "correction") {
-      setValidFrom(origValidFromDate || new Date().toISOString().slice(0, 10));
+      setValidFrom(origValidFromDate);
     } else {
       const today = new Date().toISOString().slice(0, 10);
       setValidFrom(
@@ -292,10 +271,10 @@ export function DualTimelinePanel({
     setComposerOpen(true);
   };
 
+  const usesObject = replaceTarget ? !!replaceTarget.claim.objectId :
+    predicate === "reports_to" || predicate === "collaborates_with";
   const handleSaveClaim = async () => {
     setFormError("");
-    const usesObject =
-      predicate === "reports_to" || predicate === "collaborates_with";
     if (usesObject && !objectId) {
       setFormError("请选择目标人物实体。");
       return;
@@ -399,8 +378,8 @@ export function DualTimelinePanel({
     const projectEntity = claim.projectId ? entityMap.get(claim.projectId) : null;
     const isDashedLayer =
       claim.layer === "inference" || claim.layer === "hypothesis";
-    const firstEvRef = claim.evidenceRefs?.[0];
-    const expandedEv = firstEvRef ? evidenceCache[firstEvRef.id] : undefined;
+    const expandedRef = claim.evidenceRefs?.find(ev => ev.id === expandedEvidenceId);
+    const expandedEv = expandedRef ? evidenceCache[expandedRef.id] : undefined;
 
     return (
       <article
@@ -469,25 +448,27 @@ export function DualTimelinePanel({
         </div>
 
         <div className="cd-claim-meta">
-          <span>
+          {(claim.validFrom || claim.validTo) && <span>
             生效：{formatShortDate(claim.validFrom)} —{" "}
             {claim.validTo
               ? `${formatShortDate(claim.validTo)}${claim.validTo <= nowIso ? " · 已结束" : ""}`
               : "至今"}
-          </span>
+          </span>}
           <span>记录于 {formatShortDate(claim.recordedAt)}</span>
 
-          {firstEvRef ? (
+          {claim.evidenceRefs?.length ? claim.evidenceRefs.map((ev, index) => (
             <button
               type="button"
+              key={ev.id}
               className="cd-evidence-chip"
-              onClick={() => void handleToggleEvidence(firstEvRef.id)}
+              aria-expanded={ev.id === expandedEvidenceId}
+              onClick={() => void handleToggleEvidence(ev.id)}
             >
               <span>
-                证据（{firstEvRef.stance === "contradict" ? "反证" : "支持"}）
+                证据（{ev.stance === "contradict" ? "反证" : "支持"}）{claim.evidenceRefs!.length > 1 && index + 1}
               </span>
             </button>
-          ) : (
+          )) : (
             <span>暂无原文证据</span>
           )}
 
@@ -524,14 +505,14 @@ export function DualTimelinePanel({
           )}
         </div>
 
-        {firstEvRef && expandedEvidenceId === firstEvRef.id && (
+        {expandedRef && expandedEvidenceId === expandedRef.id && (
           <div className="cd-evidence-quote">
             <span>
               {expandedEv
                 ? `「${expandedEv.quote}」`
                 : "正在加载原文证据摘录…"}
             </span>
-            {expandedEv && (
+            {expandedEv?.source.kind === "conversation_message" ? <small>对话原话</small> : expandedEv && (
               <div>
                 <button
                   type="button"
@@ -695,6 +676,12 @@ export function DualTimelinePanel({
                       <option value="responsible_for">负责事项</option>
                       <option value="knows_about">熟悉领域</option>
                       <option value="preference">协作偏好</option>
+                      {replaceTarget && <>
+                        <option value="works_at">任职于</option>
+                        <option value="position">职位</option>
+                        <option value="interview">面试</option>
+                        <option value="decision">关键决策</option>
+                      </>}
                     </select>
                   </div>
 
@@ -714,18 +701,18 @@ export function DualTimelinePanel({
                   </div>
                 </div>
 
-                {predicate === "reports_to" || predicate === "collaborates_with" ? (
+                {usesObject ? (
                   <div className="cd-model-grid">
                     <div className="cd-field">
-                      <label htmlFor="claim-target">目标人物</label>
+                      <label htmlFor="claim-target">{predicate === "works_at" ? "任职组织" : "目标人物"}</label>
                       <select
                         id="claim-target"
                         className="cd-select"
                         value={objectId}
                         onChange={(e) => setObjectId(e.target.value)}
                       >
-                        <option value="">请选择人物…</option>
-                        {people.map((p) => (
+                        <option value="">{predicate === "works_at" ? "请选择组织…" : "请选择人物…"}</option>
+                        {(predicate === "works_at" ? entities.filter(e => e.kind === "organization" || e.kind === "team") : people).map((p) => (
                           <option key={p.ref.id} value={p.ref.id}>
                             {p.name}
                           </option>

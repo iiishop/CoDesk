@@ -40,6 +40,7 @@ import type {
 
 interface InboxViewProps {
   overview?: ReactNode;
+  onCountChange?: (count: number) => void;
   refreshTick?: number;
   eventClient: EventClient;
   workspace: WorkspaceClient;
@@ -87,7 +88,13 @@ function parseSourceOptionKey(key: string): {
   return { providerId: key, sourceType: "" };
 }
 
+function eventTitle(event: Event): string {
+  if (event.title || event.subjectType !== "proposal_batch") return event.title;
+  return "提案批次" + labelEventOutcome(event.outcome);
+}
+
 function summarizeEventLine(event: Event, chain?: Chain): string {
+  if (event.subjectType === "proposal_batch") return "批次审批与变更记录";
   const edges = chain?.edges ?? [];
   const primaryRuleEdge =
     edges.find((e) => e.reasonCode) ??
@@ -128,6 +135,7 @@ function summarizeEventLine(event: Event, chain?: Chain): string {
 
 export function InboxView({
   overview,
+  onCountChange,
   refreshTick = 0,
   eventClient,
   workspace,
@@ -144,13 +152,17 @@ export function InboxView({
   );
 
   const focusBatchId = parsedParams.get("batch") ?? "";
-  const today = Boolean(overview) && parsedParams.get("tab") === "today";
+  const today = Boolean(overview) && (parsedParams.get("tab") ?? "today") === "today";
   const tab: InboxTab = today ? "today" :
     parsedParams.get("tab") === "timeline"
       ? "timeline"
       : parsedParams.get("tab") === "batches" || Boolean(focusBatchId)
         ? "batches"
         : "inbox";
+  useEffect(() => {
+    document.getElementById("main-content")?.scrollTo?.(0, 0);
+  }, [tab]);
+
   const outcomeParam = (parsedParams.get("outcome") ?? "") as OutcomeFilter;
   const providerParam = parsedParams.get("providerId") ?? "";
   const sourceTypeParam = parsedParams.get("sourceType") ?? "";
@@ -238,7 +250,7 @@ export function InboxView({
       next.forEach((v, k) => {
         record[k] = v;
       });
-      onNavigate("inbox", { params: record });
+      onNavigate("workspace", { params: record });
     },
     [paramsKey, onNavigate],
   );
@@ -435,8 +447,8 @@ export function InboxView({
     setFlashingEventId(focusEventId);
     const raf = window.requestAnimationFrame(() => {
       eventRowRefs.current[focusEventId]?.scrollIntoView?.({
-        behavior: "smooth",
-        block: "center",
+        behavior: "auto",
+        block: "nearest",
       });
     });
     const timer = window.setTimeout(() => setFlashingEventId(null), 1300);
@@ -457,8 +469,8 @@ export function InboxView({
     setFlashingItemId(focusItemId);
     const raf = window.requestAnimationFrame(() => {
       itemRowRefs.current[focusItemId]?.scrollIntoView?.({
-        behavior: "smooth",
-        block: "center",
+        behavior: "auto",
+        block: "nearest",
       });
     });
     const timer = window.setTimeout(() => setFlashingItemId(null), 1300);
@@ -577,9 +589,7 @@ export function InboxView({
     map.set(formatSourceOptionKey("local", "commitment"), "承诺提醒");
     map.set(formatSourceOptionKey("local", "exchange"), "交流整理");
     for (const ev of allEvents) {
-      if (ev.providerId === "local" && ev.sourceType === "settings") {
-        map.set(formatSourceOptionKey("local", "settings"), "提醒设置");
-      } else if (ev.providerId && ev.providerId !== "local") {
+      if (ev.providerId && ev.sourceType) {
         const key = formatSourceOptionKey(ev.providerId, ev.sourceType);
         map.set(key, labelSourceCategory(ev.providerId, ev.sourceType));
       }
@@ -604,7 +614,7 @@ export function InboxView({
         ev.sourceType,
       ).toLowerCase();
       return (
-        ev.title.toLowerCase().includes(kw) ||
+        eventTitle(ev).toLowerCase().includes(kw) ||
         sourceLabel.includes(kw) ||
         labelSubjectShort(ev.subjectType).toLowerCase().includes(kw)
       );
@@ -668,11 +678,14 @@ export function InboxView({
 
   const count = batchError || inboxError || !pending || !hasInbox
     ? null : pendingBatchCount + unreadCount;
+  useEffect(() => {
+    if (count !== null) onCountChange?.(count);
+  }, [count, onCountChange]);
   const tabs = overview && (
     <WorkbenchTabs
       tab={tab}
       count={count}
-      select={value => onNavigate("inbox", { params: {
+      select={value => onNavigate("workspace", { params: {
         tab: value === "batches" && !pendingBatchCount && unreadCount ? "inbox" : value,
       } })}
     />
@@ -1005,7 +1018,7 @@ export function InboxView({
                               type="button"
                               className="cd-btn cd-btn--ghost cd-btn--sm"
                               onClick={() =>
-                                onNavigate("inbox", {
+                                onNavigate("workspace", {
                                   params: {
                                     tab: "inbox",
                                     summary: item.id,
@@ -1022,7 +1035,7 @@ export function InboxView({
                             title="查看该提醒是如何触发的"
                             onClick={() => {
                               if (itemIsSummary) {
-                                onNavigate("inbox", {
+                                onNavigate("workspace", {
                                   params: {
                                     tab: "timeline",
                                     targetType: "summary",
@@ -1030,14 +1043,14 @@ export function InboxView({
                                   },
                                 });
                               } else if (item.eventId) {
-                                onNavigate("inbox", {
+                                onNavigate("workspace", {
                                   params: {
                                     tab: "timeline",
                                     event: item.eventId,
                                   },
                                 });
                               } else {
-                                onNavigate("inbox", {
+                                onNavigate("workspace", {
                                   params: {
                                     tab: "timeline",
                                     targetType: "inbox",
@@ -1141,6 +1154,11 @@ export function InboxView({
               <option value="overdue">承诺逾期</option>
               <option value="daily">交流汇总</option>
               <option value="notification">通知通道</option>
+              {["applied", "rejected", "reverted"].map(state =>
+                allEvents.some(ev => ev.kind === "batch." + state) && (
+                  <option key={state} value={"batch." + state}>批次{labelEventOutcome(state)}</option>
+                )
+              )}
               {hasExternalEvents && <option value="change">外部进展变化</option>}
             </select>
 
@@ -1192,7 +1210,7 @@ export function InboxView({
                     ? "摘要关联事件"
                     : targetTypeParam === "delivery"
                       ? "通知定位事件"
-                      : "提醒关联事件"}
+                      : targetTypeParam === "knowledge_record" ? "知识记录关联事件" : "提醒关联事件"}
                 </span>
                 <button
                   type="button"
@@ -1231,7 +1249,7 @@ export function InboxView({
                 type="button"
                 className="cd-btn cd-btn--ghost cd-btn--sm"
                 onClick={() =>
-                  onNavigate("inbox", { params: { tab: "timeline" } })
+                  onNavigate("workspace", { params: { tab: "timeline" } })
                 }
               >
                 清除筛选
@@ -1268,7 +1286,7 @@ export function InboxView({
                   type="button"
                   className="cd-btn cd-btn--sm"
                   onClick={() =>
-                    onNavigate("inbox", { params: { tab: "timeline" } })
+                    onNavigate("workspace", { params: { tab: "timeline" } })
                   }
                 >
                   查看全部事件
@@ -1343,7 +1361,7 @@ export function InboxView({
                             </span>
 
                             <span className="cd-event-main-col">
-                              <span className="cd-event-title">{ev.title}</span>
+                              <span className="cd-event-title">{eventTitle(ev)}</span>
                               <span className="cd-event-sub">
                                 {summarizeEventLine(ev, chain)}
                               </span>
@@ -1419,7 +1437,7 @@ export function InboxView({
                                                 发生了什么
                                               </div>
                                               <p className="cd-trace-step-text">
-                                                {ev.title}（{formatNaturalTime(ev.occurredAt)}）
+                                                {eventTitle(ev)}（{formatNaturalTime(ev.occurredAt)}）
                                               </p>
                                               {subjectAction && ev.subjectId && (
                                                 <div className="cd-trace-step-actions">
@@ -1472,7 +1490,9 @@ export function InboxView({
                                                             : edge.ruleTitle}
                                                         </strong>
                                                       )}
-                                                      <span>{edge.explanation}</span>
+                                                      <span>{edge.ruleId === "manual_review"
+                                                        ? labelSubjectShort(edge.targetType) + " · " + labelEventOutcome(edge.outcome)
+                                                        : edge.explanation}</span>
                                                     </li>
                                                   ))}
                                                 </ul>
@@ -1504,7 +1524,7 @@ export function InboxView({
                                                       type="button"
                                                       className="cd-btn cd-btn--ghost cd-btn--sm"
                                                       onClick={() =>
-                                                        onNavigate("inbox", {
+                                                        onNavigate("workspace", {
                                                           params: {
                                                             tab: "inbox",
                                                             summary: targetSummaryId,
@@ -1528,7 +1548,7 @@ export function InboxView({
                                                       type="button"
                                                       className="cd-btn cd-btn--ghost cd-btn--sm"
                                                       onClick={() =>
-                                                        onNavigate("inbox", {
+                                                        onNavigate("workspace", {
                                                           params: {
                                                             tab: "inbox",
                                                             item: primaryInboxItem.id,
@@ -1536,7 +1556,7 @@ export function InboxView({
                                                         })
                                                       }
                                                     >
-                                                      去收件箱定位
+                                                      定位到提醒
                                                     </button>
                                                   </div>
                                                 ) : (

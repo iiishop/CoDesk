@@ -171,19 +171,8 @@ func writeRecord(tx *sql.Tx, id string, i BatchItem, base int64, restoring bool)
 		if v.Layer != "fact" && v.Layer != "inference" {
 			return ErrConflict
 		}
-		source := "current_chunk"
-		if restoring {
-			source = "chunk"
-		}
-		c, e := readCitation(tx.QueryRow("SELECT "+columns+" FROM "+source+" c WHERE c.id=?", v.Chunk))
-		if errors.Is(e, sql.ErrNoRows) {
-			return ErrConflict
-		}
-		if e != nil {
+		if _, e = valueCitation(tx, v, restoring); e != nil {
 			return e
-		}
-		if c.QuoteHash != v.Hash {
-			return ErrConflict
 		}
 		if _, e = tx.Exec("INSERT INTO field_value VALUES(?,?,?,?,?)", id, rev, f.Key, text, v.Layer); e != nil {
 			return e
@@ -193,8 +182,12 @@ func writeRecord(tx *sql.Tx, id string, i BatchItem, base int64, restoring bool)
 				return e
 			}
 		}
-		if _, e = tx.Exec("INSERT INTO evidence_ref VALUES(?,?,?,?,?,'support')", id, rev, f.Key, v.Chunk, v.Hash); e != nil {
-			return e
+		// Conversation evidence uses the immutable message id/hash in attrs and
+		// object_version. evidence_ref has a foreign key exclusively to file chunks.
+		if !strings.HasPrefix(v.Chunk, "chat:") {
+			if _, e = tx.Exec("INSERT INTO evidence_ref VALUES(?,?,?,?,?,'support')", id, rev, f.Key, v.Chunk, v.Hash); e != nil {
+				return e
+			}
 		}
 		n++
 	}
@@ -208,12 +201,21 @@ func writeRecord(tx *sql.Tx, id string, i BatchItem, base int64, restoring bool)
 	_, e = tx.Exec("INSERT INTO index_job VALUES(?,?,?,'','embed')", id, rev, sum([]byte(text)))
 	return e
 }
-func applyItem(tx *sql.Tx, batch, event string, i BatchItem, ids map[string]string, choice string) (string, error) {
+func (s *Service) applyItem(tx *sql.Tx, b Batch, event string, i BatchItem, ids map[string]string, choice string) (string, error) {
 	id := rand.Text()
 	before := "{}"
 	base := int64(0)
 	var e error
 	switch i.Kind {
+	case "entity", "exchange", "document", "claim", "commitment":
+		r, prior, err := s.applyCore(tx, b, event, i, ids, choice)
+		if err != nil {
+			return "", err
+		}
+		if prior == "" {
+			return r.ID, nil
+		}
+		return r.ID, recordDelta(tx, b.ID, event, i.ID, r, prior, i)
 	case "knowledge_type":
 		e = createType(tx, id, i)
 	case "knowledge_record":
@@ -250,7 +252,7 @@ func applyItem(tx *sql.Tx, batch, event string, i BatchItem, ids map[string]stri
 		e = writeRecord(tx, id, i, base, false)
 		if e == nil && choice == "keep_both" {
 			for key, v := range i.Before.Values {
-				if next, ok := i.Values[key]; ok && next.Chunk != v.Chunk {
+				if next, ok := i.Values[key]; ok && next.Chunk != v.Chunk && !strings.HasPrefix(v.Chunk, "chat:") {
 					if _, e = tx.Exec("INSERT INTO evidence_ref VALUES(?,1,?,?,?,'contradict')", id, key, v.Chunk, v.Hash); e != nil {
 						return "", e
 					}
@@ -282,15 +284,7 @@ func applyItem(tx *sql.Tx, batch, event string, i BatchItem, ids map[string]stri
 	if e != nil {
 		return "", e
 	}
-	raw, e := json.Marshal(i)
-	if e != nil {
-		return "", e
-	}
-	if _, e = tx.Exec("INSERT INTO object_version VALUES(?,?,?,?,?,'desktop',unixepoch(),?,?)", i.Kind, id, base+1, batch, i.ID, string(raw), sum(raw)); e != nil {
-		return "", e
-	}
-	_, e = tx.Exec("INSERT INTO change_set VALUES(?,?,?,?,?,?,?,NULL)", event, i.ID, i.Kind, id, base, base+1, before)
-	return id, e
+	return id, recordDelta(tx, b.ID, event, i.ID, Ref{i.Kind, id, base + 1}, before, i)
 }
 func (s *Service) RecordHistory(id string) (out []string, err error) {
 	err = s.transaction(func(tx *sql.Tx) error {
@@ -303,10 +297,10 @@ func (s *Service) RecordHistory(id string) (out []string, err error) {
 	})
 	return
 }
-func undo(tx *sql.Tx, b Batch, review *Batch) (Batch, error) {
+func (s *Service) undo(tx *sql.Tx, b Batch, review *Batch) (Batch, error) {
 	type delta struct {
 		event, item, kind, id, inverse string
-		rev                            int64
+		appliedRev, rev                int64
 	}
 	var compensation bool
 	if e := tx.QueryRow("SELECT caused_by IS NOT NULL FROM proposal_batch WHERE id=?", b.ID).Scan(&compensation); e != nil {
@@ -320,7 +314,7 @@ func undo(tx *sql.Tx, b Batch, review *Batch) (Batch, error) {
 		return b, e
 	}
 	changes, e := collect(rows, func(r *sql.Rows) (d delta, e error) {
-		e = r.Scan(&d.event, &d.item, &d.kind, &d.id, &d.inverse, &d.rev)
+		e = r.Scan(&d.event, &d.item, &d.kind, &d.id, &d.inverse, &d.appliedRev)
 		return
 	})
 	if e != nil {
@@ -329,7 +323,21 @@ func undo(tx *sql.Tx, b Batch, review *Batch) (Batch, error) {
 	if review != nil && len(review.Items) != len(changes) {
 		return b, ErrConflict
 	}
+	_, capture := captureSource(b)
+	if capture && len(changes) > 0 {
+		b.BlockedBy, e = captureDependencies(tx, changes[0].event)
+		if e != nil {
+			return b, e
+		}
+		if len(b.BlockedBy) == 0 {
+			b.BlockedBy = nil
+		}
+		if len(b.BlockedBy) > 0 && review != nil {
+			return b, ErrConflict
+		}
+	}
 	var proposed []BatchItem
+	modified := false
 	needsReview := false
 	// An earlier inverse in this order can free a name for a later one.
 	released := map[string]bool{}
@@ -347,7 +355,17 @@ func undo(tx *sql.Tx, b Batch, review *Batch) (Batch, error) {
 		if e != nil {
 			return b, e
 		}
+		// Restoring an existing profile or claim keeps its identity and links.
+		if coreItem(d.kind) && d.inverse != "{}" {
+			dependency = false
+		}
 		current := ""
+		if coreItem(d.kind) && !deleted {
+			current, e = s.currentCore(tx, d.kind, d.id)
+			if e != nil {
+				return b, e
+			}
+		}
 		if d.kind == "entry" {
 			if e = tx.QueryRow("SELECT json_object('folder',folder,'alias',alias) FROM entry WHERE id=?", d.id).Scan(&current); e != nil {
 				return b, e
@@ -360,21 +378,35 @@ func undo(tx *sql.Tx, b Batch, review *Batch) (Batch, error) {
 			dependency = dependency || e == nil && !released[occupant]
 			released[d.id] = true
 		}
+		d.rev = rev
 		if review != nil {
 			item := review.Items[idx]
-			if deleted || dependency || item.ID != d.item || item.Title != d.id || item.Base != rev || item.Current != current || item.Body != d.inverse || item.Type != d.kind || rev != d.rev && d.kind != "entry" {
+			if deleted || dependency || item.Kind != "compensation" || item.ID != d.item || item.Title != d.id ||
+				item.Base != rev || item.Current != current || item.Body != d.inverse || item.Type != d.kind {
 				return b, ErrConflict
 			}
-			if rev != d.rev {
+			if rev != d.appliedRev {
+				// Only a reviewed, complete snapshot can replace a newer manual edit.
+				allowed := d.kind == "entry" || capture && matchesCaptureHead(Ref{d.kind, d.id, rev}, current)
+				if rev < d.appliedRev || !allowed {
+					return b, ErrConflict
+				}
 				if _, e = tx.Exec("INSERT INTO object_version VALUES(?,?,?,?,?,'manual',unixepoch(),?,?)", d.kind, d.id, rev, review.ID, d.item, current, sum([]byte(current))); e != nil {
 					return b, e
 				}
-				d.rev = rev
 			}
 		} else {
-			needsReview = needsReview || rev != d.rev || deleted || dependency
-			proposed = append(proposed, BatchItem{ID: d.item, Kind: "compensation", Type: d.kind, Title: d.id, Body: d.inverse, Base: rev, Current: current})
+			modified = modified || rev != d.appliedRev || deleted
+			needsReview = needsReview || modified || dependency
+			reason := ""
+			if dependency {
+				reason = "存在后续引用，不能自动撤销"
+			}
+			proposed = append(proposed, BatchItem{Reason: reason, ID: d.item, Kind: "compensation", Type: d.kind, Title: d.id, Body: d.inverse, Base: rev, Current: current})
 		}
+	}
+	if !modified && len(b.BlockedBy) > 0 {
+		return b, nil
 	}
 	if needsReview {
 		b.Compensation = rand.Text()
@@ -418,6 +450,11 @@ func undo(tx *sql.Tx, b Batch, review *Batch) (Batch, error) {
 	for _, d := range changes {
 		snapshot := `{"deleted":true}`
 		switch d.kind {
+		case "entity", "exchange", "document", "claim", "commitment":
+			e = s.restoreCore(tx, Ref{d.kind, d.id, d.rev}, d.appliedRev, d.inverse)
+			if d.inverse != "{}" {
+				snapshot = d.inverse
+			}
 		case "object_link":
 			_, e = tx.Exec("DELETE FROM object_link WHERE id=? AND rev=?", d.id, d.rev)
 		case "entry":

@@ -47,6 +47,8 @@ export interface Attribute {
 }
 
 export interface Batch {
+    "blockedBy"?: Ref[] | null;
+    "applied"?: { [_ in string]?: Ref } | null;
     "citations"?: { [_ in string]?: Citation } | null;
     "restores"?: { [_ in string]?: RestorePreview } | null;
     "resolutions"?: { [_ in string]?: string } | null;
@@ -62,6 +64,7 @@ export interface Batch {
 }
 
 export interface BatchEdit {
+    "carrier"?: string;
     "operationId": string;
     "batchId": string;
     "rev": number;
@@ -73,6 +76,25 @@ export interface BatchEdit {
 }
 
 export interface BatchItem {
+    "profile"?: EntityDraft | null;
+    "participants"?: string[] | null;
+    "occurredAt"?: string;
+    "context"?: string;
+    "markdown"?: string;
+    "subjectId"?: string;
+    "predicate"?: string;
+    "objectId"?: string;
+    "value"?: string;
+    "layer"?: string;
+    "validFrom"?: string;
+    "validTo"?: string;
+    "promisorId"?: string;
+    "promiseeId"?: string;
+    "dueAt"?: string;
+    "reason"?: string;
+    "source"?: Citation | null;
+    "references"?: Ref[] | null;
+    "priorClaim"?: Claim | null;
     "target"?: string;
     "before"?: RecordSnapshot | null;
     "link"?: LinkDraft | null;
