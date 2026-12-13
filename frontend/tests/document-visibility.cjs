@@ -20,6 +20,17 @@ withDockPage(
             requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
           ),
       );
+    async function setSidebar(collapsed) {
+      if (
+        Boolean(await page.locator(".cd-sidebar--collapsed").count()) !==
+        collapsed
+      )
+        await page.locator(".cd-sidebar-toggle").click();
+      await page.waitForFunction(
+        (w) => document.querySelector(".cd-sidebar").offsetWidth === w,
+        collapsed ? 64 : 240,
+      );
+    }
     await page.goto("http://localhost/documents#/documents?doc=review");
     assert.equal(await page.evaluate(() => navigator.onLine), false);
     await page.locator(".ProseMirror").waitFor();
@@ -30,15 +41,7 @@ withDockPage(
     ]) {
       await page.setViewportSize({ width, height });
       for (const collapsed of [false, true]) {
-        if (
-          Boolean(await page.locator(".cd-sidebar--collapsed").count()) !==
-          collapsed
-        )
-          await page.locator(".cd-sidebar-toggle").click();
-        await page.waitForFunction(
-          (w) => document.querySelector(".cd-sidebar").offsetWidth === w,
-          collapsed ? 64 : 240,
-        );
+        await setSidebar(collapsed);
         for (const mode of ["rich", "source"]) {
           await page
             .locator(mode === "rich" ? ".ProseMirror" : ".cm-content")
@@ -194,6 +197,109 @@ withDockPage(
         await page.keyboard.press("ArrowDown");
         const line = await checkCaret("down" + i);
         if (i === 34) assert.match(line.text, /第40段/);
+      }
+    }
+    // Populate through the same action that users take from Recent Documents.
+    await page.setViewportSize({ width: 1440, height: 960 });
+    await page.goto("http://localhost/documents#/workspace");
+    await page.getByText("研发周报", { exact: true }).click();
+    await page.locator(".ProseMirror").waitFor();
+    const picker = page.getByRole("dialog", { name: "选择目标画布" });
+    for (let i = 1; i <= 6; i++) {
+      await click("放入画布");
+      await picker.getByRole("button", { name: /新建画布并放入/ }).click();
+      await page.getByText(`已放入画布「未命名画布 ${i}」`).waitFor();
+    }
+    await page
+      .getByText(/^已放入画布/)
+      .first()
+      .waitFor({ state: "hidden", timeout: 10000 });
+    for (const [width, height] of [
+      [640, 660],
+      [820, 660],
+      [820, 760],
+    ]) {
+      await page.setViewportSize({ width, height });
+      for (const collapsed of [false, true]) {
+        await setSidebar(collapsed);
+        for (const mode of ["rich", "source"]) {
+          await page
+            .locator(mode === "rich" ? ".ProseMirror" : ".cm-content")
+            .waitFor();
+          await click("放入画布");
+          const rows = picker.locator(".cd-send-canvas-list button");
+          await rows.nth(5).waitFor();
+          assert.equal(await rows.count(), 6);
+          await page.mouse.move(0, 0);
+          await frames();
+          const measure = () =>
+            picker.evaluate((el) => {
+              const island = el.closest(".cd-doc-editor-island");
+              const box = island.getBoundingClientRect();
+              const bottom = box.bottom - island.clientTop;
+              const panel = el.getBoundingClientRect();
+              const list = el.querySelector(".cd-send-canvas-list");
+              const viewport = list.getBoundingClientRect();
+              const create = el.querySelector(".cd-canvas-board-footer button");
+              const button = create.getBoundingClientRect();
+              const last = list.lastElementChild;
+              const row = last.getBoundingClientRect();
+              const hit = (node, rect) =>
+                node.contains(
+                  document.elementFromPoint(
+                    rect.left + rect.width / 2,
+                    rect.top + rect.height * 0.9,
+                  ),
+                );
+              return {
+                margin: bottom - panel.bottom,
+                gap:
+                  panel.top -
+                  el.previousElementSibling.getBoundingClientRect().bottom,
+                tabs: el
+                  .querySelector('[role="tablist"]')
+                  .getBoundingClientRect().top,
+                button: [button.top, button.bottom],
+                inside:
+                  button.top >= viewport.bottom &&
+                  button.bottom <= bottom &&
+                  button.left >= box.left + island.clientLeft &&
+                  button.right <= box.right - island.clientLeft,
+                lowerHit: hit(create, button),
+                listHeight: viewport.height,
+                scroll: list.scrollTop,
+                lastVisible:
+                  row.top >= viewport.top &&
+                  row.bottom <= viewport.bottom + 1 &&
+                  hit(last, row),
+              };
+            });
+          const before = await measure();
+          await rows.last().scrollIntoViewIfNeeded();
+          await frames();
+          const after = await measure();
+          const name = [
+            width + "x" + height,
+            collapsed ? "collapsed" : "expanded",
+            mode,
+            "full",
+          ].join("-");
+          console.log(JSON.stringify({ name, before, after }));
+          await shot(name);
+          if (
+            [before, after].some(
+              (m) => m.margin < 12 || m.gap !== 8 || !m.inside || !m.lowerHit,
+            ) ||
+            before.tabs !== after.tabs ||
+            before.button[0] !== after.button[0] ||
+            !after.lastVisible ||
+            after.scroll <= before.scroll
+          )
+            failures.push(name);
+          await page.keyboard.press("Escape");
+          await picker.waitFor({ state: "hidden" });
+          await click(mode === "rich" ? "源码" : "排版编辑");
+        }
       }
     }
     assert.deepEqual(external, []);

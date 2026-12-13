@@ -91,6 +91,13 @@
 .cd-doc-editor-island {
   container-type: inline-size;
 }
+.cd-doc-topbar .cd-send-canvas-popover {
+  /* Reserve the trigger gap and the paper's bottom inset. */
+  max-height: calc(var(--cd-picker-space) - 8px - 12px);
+}
+.cd-doc-topbar .cd-send-canvas-popover > :not(.cd-send-canvas-list) {
+  flex-shrink: 0;
+}
 .cd-doc-cm-scroll:has(.cd-source-highlight) {
   scroll-behavior: smooth;
 }
