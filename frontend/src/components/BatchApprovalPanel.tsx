@@ -1,7 +1,8 @@
 import { computeBatchSelection, type ConflictChoice } from "./batchSelection";
 import { CaptureCard } from "./CaptureCard";
 import { readBatch } from "./captureSession";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { BATCH_PAGE_SIZE, isPendingBatch } from "../services/pendingBatches";
 import type {
   Batch,
   BatchItem,
@@ -25,6 +26,9 @@ import type {
 interface BatchApprovalPanelProps {
   workspace: WorkspaceClient;
   focusBatchId?: string;
+  preview?: BatchSummary[];
+  pending?: BatchSummary[];
+  onRefresh?: () => void;
   refreshTick: number;
   onNavigate: (
     next: AppRoute,
@@ -39,7 +43,6 @@ interface BatchApprovalPanelProps {
 }
 
 type BatchFilter = "pending" | "applied" | "all";
-const BATCH_PAGE_SIZE = 50;
 
 function isCompensationBatch(batch: Batch): boolean {
   const items = batch.items ?? [];
@@ -135,11 +138,16 @@ function extractValueCitations(
 export function BatchApprovalPanel({
   workspace,
   focusBatchId,
+  preview,
+  pending,
+  onRefresh,
   refreshTick,
   onNavigate,
   onMutated,
   onToast,
 }: BatchApprovalPanelProps) {
+  const listSequence = useRef(0);
+  const panel = useRef<HTMLDivElement>(null);
   const [summaries, setSummaries] = useState<BatchSummary[]>([]);
   const [detailsById, setDetailsById] = useState<Record<string, Batch>>({});
   const [detailLoadingIds, setDetailLoadingIds] = useState<Record<string, boolean>>({});
@@ -150,6 +158,7 @@ export function BatchApprovalPanel({
   const [offset, setOffset] = useState(0);
   const [hasMore, setHasMore] = useState(false);
 
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [filter, setFilter] = useState<BatchFilter>("pending");
   const [busyBatchId, setBusyBatchId] = useState<string | null>(null);
   const [manualSkipByBatch, setManualSkipByBatch] = useState<Record<string, Set<string>>>({});
@@ -166,7 +175,7 @@ export function BatchApprovalPanel({
   const [highlightedBatchId, setHighlightedBatchId] = useState<string>(focusBatchId ?? "");
 
   const fetchBatchDetail = useCallback(
-    async (batchId: string) => {
+    async (batchId: string, addIfMissing = true) => {
       setDetailLoadingIds((prev) => ({ ...prev, [batchId]: true }));
       setDetailErrorById((prev) => {
         const next = { ...prev };
@@ -189,6 +198,7 @@ export function BatchApprovalPanel({
           if (exists) {
             return prev.map((s) => (s.batchId === detail.batchId ? nextSummary : s));
           }
+          if (!addIfMissing) return prev;
           return [nextSummary, ...prev];
         });
         return detail;
@@ -209,17 +219,24 @@ export function BatchApprovalPanel({
     [workspace],
   );
 
+  // Start the pending filter with the same rows as the workbench badge,
+  // including proposals older than the first page of history.
   const loadSummaries = useCallback(
     async (nextOffset = 0, append = false) => {
+      const sequence = ++listSequence.current;
       setLoadingList(true);
       setListError("");
       try {
-        const [page, folderList] = await Promise.all([
-          workspace.listBatches("", nextOffset),
+        const [history, folderList] = await Promise.all([
+          preview ?? workspace.listBatches("", nextOffset),
           workspace.listFolders().catch(() => []),
         ]);
+        if (sequence !== listSequence.current) return;
+        const page = pending && !append
+          ? [...new Map([...history, ...pending.slice(0, BATCH_PAGE_SIZE)].map(row => [row.batchId, row])).values()]
+          : history;
         setFolders(folderList);
-        setHasMore(page.length >= BATCH_PAGE_SIZE);
+        setHasMore(!preview && history.length >= BATCH_PAGE_SIZE);
         setOffset(nextOffset);
         setSummaries((prev) => {
           if (!append) {
@@ -230,14 +247,14 @@ export function BatchApprovalPanel({
           return [...prev, ...page.filter((s) => !seen.has(s.batchId))];
         });
         // Load real details via ShowBatch(id) for every summary on this page
-        await Promise.all(page.map((s) => fetchBatchDetail(s.batchId)));
+        await Promise.all(page.map((s) => fetchBatchDetail(s.batchId, false)));
       } catch (err) {
-        setListError(errorMessage(err));
+        if (sequence === listSequence.current) setListError(errorMessage(err));
       } finally {
-        setLoadingList(false);
+        if (sequence === listSequence.current) setLoadingList(false);
       }
     },
-    [workspace, fetchBatchDetail, focusBatchId],
+    [workspace, fetchBatchDetail, focusBatchId, preview, pending],
   );
 
   useEffect(() => {
@@ -246,8 +263,8 @@ export function BatchApprovalPanel({
 
   // Deep-link ?batch=<id>: always ensure ShowBatch(focusBatchId) is loaded even if not on page 1
   useEffect(() => {
+    setHighlightedBatchId(focusBatchId ?? "");
     if (!focusBatchId) return;
-    setHighlightedBatchId(focusBatchId);
     let active = true;
     void (async () => {
       const detail = await fetchBatchDetail(focusBatchId);
@@ -272,9 +289,7 @@ export function BatchApprovalPanel({
 
   const pendingCount = useMemo(
     () =>
-      summaries.filter(
-        (b) => b.state === "pending" || b.state === "conflicted" || b.state === "draft",
-      ).length,
+      summaries.filter(isPendingBatch).length,
     [summaries],
   );
   const appliedCount = useMemo(
@@ -284,15 +299,19 @@ export function BatchApprovalPanel({
 
   const visibleSummaries = useMemo(() => {
     if (filter === "pending") {
-      return summaries.filter(
-        (b) => b.state === "pending" || b.state === "conflicted" || b.state === "draft",
-      );
+      return summaries.filter(isPendingBatch);
     }
     if (filter === "applied") {
       return summaries.filter((b) => b.state === "applied");
     }
     return summaries;
   }, [summaries, filter]);
+
+  const focusedVisible = visibleSummaries.some(row => row.batchId === highlightedBatchId);
+  useEffect(() => {
+    if (!focusedVisible || loadingList) return;
+    panel.current?.querySelector(".cd-batch-card.is-highlighted")?.scrollIntoView?.({ block: "nearest" });
+  }, [highlightedBatchId, focusedVisible, loadingList]);
 
   const syncBatchDetail = (updated: Batch) => {
     setDetailsById((prev) => ({ ...prev, [updated.batchId]: updated }));
@@ -437,7 +456,7 @@ export function BatchApprovalPanel({
         }
       }
       onMutated();
-      await loadSummaries(0, false);
+      if (!preview) await loadSummaries(0, false);
     } catch (err) {
       const latest = isCompensationBatch(batch) ? await fetchBatchDetail(batch.batchId) : null;
       if (Object.values(latest?.restores ?? {}).some((restore) => restore?.stale)) {
@@ -501,7 +520,7 @@ export function BatchApprovalPanel({
         onToast?.({ title: "已整批撤销该批次变更", tone: "ok" });
       }
       onMutated();
-      await loadSummaries(0, false);
+      if (!preview) await loadSummaries(0, false);
     } catch (err) {
       onToast?.({
         title: "撤销批次失败",
@@ -514,8 +533,8 @@ export function BatchApprovalPanel({
   };
 
   return (
-    <div className="cd-batch-panel">
-      {/* Lightweight state filter */}
+    <div ref={panel} className="cd-batch-panel">
+      {!preview && (
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
         <div className="cd-segmented" role="tablist" aria-label="批次审批状态筛选">
           <button
@@ -525,7 +544,7 @@ export function BatchApprovalPanel({
             className={`cd-segmented-btn cd-tabular ${filter === "pending" ? "is-active" : ""}`}
             onClick={() => setFilter("pending")}
           >
-            待处理 ({pendingCount})
+            待处理 ({pending?.length ?? pendingCount})
           </button>
           <button
             type="button"
@@ -551,11 +570,12 @@ export function BatchApprovalPanel({
           type="button"
           className="cd-btn cd-btn--ghost cd-btn--sm"
           disabled={loadingList}
-          onClick={() => void loadSummaries(0, false)}
+          onClick={() => { onRefresh?.(); void loadSummaries(0, false); }}
         >
           刷新批次
         </button>
       </div>
+      )}
 
       {listError && (
         <div className="cd-notice cd-notice--error" role="alert">
@@ -629,7 +649,7 @@ export function BatchApprovalPanel({
             return <CaptureCard key={batch.batchId} workspace={workspace} id={batch.batchId}
               focused={highlightedBatchId === batch.batchId}
               onNavigate={onNavigate} onMutated={onMutated}
-              onReviewed={state => setFilter(state === "applied" ? "applied" : state === "conflicted" ? "pending" : "all")} />;
+              onReviewed={preview ? undefined : state => setFilter(state === "applied" ? "applied" : state === "conflicted" ? "pending" : "all")} />;
           }
           const items = batch.items ?? [];
           const manualSkips = manualSkipByBatch[batch.batchId] ?? new Set<string>();
@@ -857,6 +877,8 @@ export function BatchApprovalPanel({
             );
           };
 
+          const collapsible = preview && !isComp && isEditable;
+          const showDetails = !collapsible || expanded[batch.batchId];
           const primaryDisabled =
             isBusy ||
             hasStaleRestore ||
@@ -866,14 +888,14 @@ export function BatchApprovalPanel({
             <article
               key={batch.batchId}
               className={`cd-batch-card ${
-                batch.state === "conflicted" || conflictItems.length > 0
+                batch.state === "conflicted" || (isEditable && conflictItems.length > 0)
                   ? "cd-batch-card--conflict"
                   : ""
               } ${highlightedBatchId === batch.batchId ? "is-highlighted" : ""}`}
             >
               {/* Card Header */}
               <div className="cd-batch-card-head">
-                <div style={{ minWidth: 0, flex: 1 }}>
+                <div style={{ minWidth: 0, flex: "1 1 200px" }}>
                   <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                     <h3 style={{ margin: 0, fontSize: 15, fontWeight: 640 }}>
                       {batchTitle(batch)}
@@ -881,6 +903,7 @@ export function BatchApprovalPanel({
                     <span className={`cd-badge ${badge.cls}`}>{badge.label}</span>
                   </div>
                   <div className="cd-tabular" style={{ fontSize: 12.5, color: "var(--cd-text-secondary)", marginTop: 4 }}>
+                    {collapsible && items[0]?.title && <span>{items[0].title} · </span>}
                     {mountItems.length > 0 ? `归档 ${mountItems.length} · ` : ""}
                     {createItems.length > 0 ? `新建 ${createItems.length} · ` : ""}
                     {conflictItems.length > 0 ? `冲突对照 ${conflictItems.length} · ` : ""}
@@ -890,6 +913,16 @@ export function BatchApprovalPanel({
 
                 {/* Single Primary Action per state */}
                 <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0, flexWrap: "wrap" }}>
+                  {collapsible && (
+                    <button
+                      type="button"
+                      className="cd-btn cd-btn--ghost cd-btn--sm"
+                      aria-expanded={Boolean(showDetails)}
+                      onClick={() => setExpanded(prev => ({ ...prev, [batch.batchId]: !showDetails }))}
+                    >
+                      {showDetails ? "收起详情" : conflictItems.length ? "展开冲突" : "查看详情"}
+                    </button>
+                  )}
                   {(batch.state === "pending" || (isComp && batch.state === "draft")) && (
                     <>
                       {!isComp && unresolvedConflicts.length > 0 && (
@@ -907,7 +940,7 @@ export function BatchApprovalPanel({
                           目标已再次变更，禁止继续确认 <button type="button" onClick={() => void fetchBatchDetail(batch.batchId)}>刷新最新值</button>
                         </span>
                       )}
-                      {batch.state === "pending" && !isComp && (
+                      {showDetails && batch.state === "pending" && !isComp && (
                         <button
                           type="button"
                           className="cd-btn cd-btn--ghost cd-btn--sm"
@@ -947,7 +980,7 @@ export function BatchApprovalPanel({
                         type="button"
                         className="cd-btn cd-btn--ghost cd-btn--sm"
                         onClick={() =>
-                          onNavigate("inbox", {
+                          onNavigate("workspace", {
                             params: {
                               tab: "timeline",
                               subjectType: "proposal_batch",
@@ -968,6 +1001,7 @@ export function BatchApprovalPanel({
                 </div>
               </div>
 
+              {showDetails && <>
               {/* Conflicted terminal state notice */}
               {batch.state === "conflicted" && (
                 <div className="cd-notice cd-notice--error" role="alert">
@@ -1018,9 +1052,11 @@ export function BatchApprovalPanel({
                   <div className="cd-batch-group-title">
                     新旧内容冲突 · {conflictItems.length} 项
                   </div>
-                  <div className="cd-notice cd-notice--warn" role="status">
-                    检测到与已有已批准记录冲突，默认不覆盖旧值，请对照双侧原文引文后选择处置方式
-                  </div>
+                  {unresolvedConflicts.length > 0 && (
+                    <div className="cd-notice cd-notice--warn" role="status">
+                      新资料与已有记录冲突，默认保留旧值。请对照原文后选择处置方式。
+                    </div>
+                  )}
                   {conflictItems.map((it) => {
                     const before = it.before!;
                     const latest = batch.latest?.[it.id];
@@ -1037,7 +1073,7 @@ export function BatchApprovalPanel({
                     return (
                       <div key={it.id} className={`cd-batch-item ${isCascaded ? "is-cascaded" : ""}`}>
                         <div className="cd-batch-item-head">
-                          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                          <div className="cd-conflict-heading">
                             {isEditable && (
                               <input
                                 type="checkbox"
@@ -1086,7 +1122,7 @@ export function BatchApprovalPanel({
                           </div>
                         </div>
 
-                        {latest && latest.rev !== before.rev && (
+                        {(isEditable || batch.state === "conflicted") && latest && latest.rev !== before.rev && (
                           <div className="cd-notice cd-notice--error" role="status">
                             并发最新值（v{latest.rev}）：{latest.body || latest.title}
                           </div>
@@ -1132,7 +1168,7 @@ export function BatchApprovalPanel({
                   </div>
                   {restoreEntries.some(([, r]) => r.modified) && batch.state !== "applied" && (
                     <div className="capture-warning" role="status">
-                      后续修改可能随恢复一并删除。请逐项核对，关闭草案将保留现值。
+                      确认补偿撤销可能删除后续修改。请逐项核对，确认前保留当前值。
                     </div>
                   )}
                   {restoreEntries.map(([itemId, r]) => (
@@ -1223,6 +1259,7 @@ export function BatchApprovalPanel({
                   </div>
                 )}
               </div>
+              </>}
             </article>
           );
         })

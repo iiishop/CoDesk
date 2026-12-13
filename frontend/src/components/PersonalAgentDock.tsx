@@ -2469,7 +2469,7 @@ export function PersonalAgentDock({
                         className="cd-btn cd-btn--primary cd-btn--sm"
                         onClick={() => {
                           setChatSheetOpen(false);
-                          onNavigate("inbox", {
+                          onNavigate("workspace", {
                             params: { tab: "batches", batch: batch.batchId },
                           });
                         }}
@@ -2577,7 +2577,7 @@ export function PersonalAgentDock({
                         className="cd-btn cd-btn--primary cd-btn--sm"
                         onClick={() => {
                           setChatSheetOpen(false);
-                          onNavigate("inbox", {
+                          onNavigate("workspace", {
                             params: { tab: "batches", batch: msg.reconciledBatches![0].batchId },
                           });
                         }}

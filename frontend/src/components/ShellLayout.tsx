@@ -25,7 +25,6 @@ import {
   BrandGlyph,
   CanvasIcon,
   DocumentIcon,
-  InboxIcon,
   OrganizationIcon,
   SidebarToggleIcon,
   SystemIcon,
@@ -43,7 +42,7 @@ interface ShellLayoutProps {
   status: Status;
   viewModel: RuntimeViewModel;
   modelStatus: ModelStatus | null;
-  inboxUnread?: number;
+  workbenchCount?: number;
   connectorConfiguredCount?: number;
   connectorHasWarning?: boolean;
   bottomDock?: ReactNode;
@@ -54,8 +53,6 @@ function renderRouteIcon(id: AppRoute) {
   switch (id) {
     case "workspace":
       return <WorkspaceIcon />;
-    case "inbox":
-      return <InboxIcon />;
     case "workitems":
       return <WorkItemsIcon />;
     case "organization":
@@ -164,7 +161,7 @@ export function ShellLayout({
   status,
   viewModel,
   modelStatus,
-  inboxUnread = 0,
+  workbenchCount = 0,
   connectorConfiguredCount = 0,
   connectorHasWarning = false,
   bottomDock,
@@ -329,12 +326,12 @@ export function ShellLayout({
                   {renderRouteIcon(item.id)}
                 </span>
                 <span className="cd-nav-label">{item.label}</span>
-                {item.id === "inbox" && inboxUnread > 0 && (
+                {item.id === "workspace" && workbenchCount > 0 && (
                   <span
                     className="cd-nav-badge cd-tabular"
-                    aria-label={`${inboxUnread} 条未读提醒`}
+                    aria-label={`${workbenchCount} 项待处理`}
                   >
-                    {inboxUnread > 99 ? "99+" : inboxUnread}
+                    {workbenchCount > 99 ? "99+" : workbenchCount}
                   </span>
                 )}
                 {item.id === "system" && systemDotTone && (

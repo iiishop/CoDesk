@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Item as WorkItem } from "../../bindings/github.com/iiishop/CoDesk/internal/workitem/models";
 import type {
   EntityDraft,
@@ -369,6 +369,18 @@ export function OrganizationView({
     const stage = document.querySelector(".cd-org-stage");
     if (stage) stage.scrollTop = 0;
   }, [selectedId, creatingEntity, tab]);
+  const restoreDrawerFocus = useRef(false);
+  const dismissDrawer = useCallback(() => {
+    restoreDrawerFocus.current = true;
+    setDrawerOpen(false);
+  }, []);
+  useLayoutEffect(() => {
+    if (!drawerOpen && restoreDrawerFocus.current) {
+      restoreDrawerFocus.current = false;
+      drawerButton.current?.focus();
+    }
+  }, [drawerOpen]);
+
   // Escape closes modals / menus / drawer
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -380,10 +392,8 @@ export function OrganizationView({
         if (menuOpen) setMenuOpen(false);
         else if (mergeModalOpen) setMergeModalOpen(false);
         else if (deleteModalOpen) setDeleteModalOpen(false);
-        else if (drawerOpen) {
-          setDrawerOpen(false);
-          requestAnimationFrame(() => drawerButton.current?.focus());
-        } else if (mode) leave(cancel);
+        else if (drawerOpen) dismissDrawer();
+        else if (mode) leave(cancel);
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -393,6 +403,7 @@ export function OrganizationView({
     mergeModalOpen,
     deleteModalOpen,
     drawerOpen,
+    dismissDrawer,
     pending,
     setPending,
     mode,
@@ -631,6 +642,7 @@ export function OrganizationView({
           drawerButton,
           drawerOpen,
           setDrawerOpen,
+          dismissDrawer,
           create,
           workspace,
           loadingList,
@@ -961,7 +973,7 @@ export function OrganizationView({
                     onLocateEvidence={handleLocateEvidence}
                     onNavigate={onNavigate}
                     onOpenTimeline={(commitmentId) =>
-                      onNavigate("inbox", {
+                      onNavigate("workspace", {
                         params: {
                           tab: "timeline",
                           subjectType: "commitment",
@@ -1089,7 +1101,7 @@ export function OrganizationView({
               }}
               onExtractProposals={onTriggerExtract}
               onOpenTimeline={(exchangeId) =>
-                onNavigate("inbox", {
+                onNavigate("workspace", {
                   params: {
                     tab: "timeline",
                     subjectType: "exchange",

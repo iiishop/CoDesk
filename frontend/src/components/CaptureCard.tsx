@@ -142,13 +142,12 @@ function Detail({
   const setOpen = (next: Record<string, boolean>) =>
     update({ groups: { ...session.groups, [pane]: next } });
   useLayoutEffect(() => {
-    if (focused) root.current?.scrollIntoView?.({ block: "nearest" });
     if (dock) {
       const pane = root.current?.closest(".cd-dock-chat-body");
       if (pane && !root.current?.closest(".cd-dock-chat-card")?.nextElementSibling)
         pane.scrollTop = pane.scrollHeight;
     }
-  }, [focused, dock]);
+  }, [dock]);
   const {
     selection,
     locked,
@@ -221,7 +220,7 @@ function Detail({
     else onNavigate("documents");
   }
   function inbox(batchId: string) {
-    onNavigate("inbox", { params: { tab: "batches", batch: batchId } });
+    onNavigate("workspace", { params: { tab: "batches", batch: batchId } });
   }
   const source = original.source!;
   const viewSource = <button onClick={() => setModal("source")}>查看原话</button>;
@@ -406,7 +405,7 @@ function Detail({
   return (
     <article
       ref={root}
-      className={"capture " + (dock ? "capture-dock" : "cd-batch-card")}
+      className={"capture " + (dock ? "capture-dock" : focused ? "cd-batch-card is-highlighted" : "cd-batch-card")}
       aria-label="对话沉淀"
       aria-busy={busy}
     >
@@ -417,7 +416,7 @@ function Detail({
             {dock ? (
               <button onClick={() => inbox(id)}>
                 <InboxIcon size={14} />
-                在收件箱查看
+                在工作台查看
               </button>
             ) : (
               viewSource

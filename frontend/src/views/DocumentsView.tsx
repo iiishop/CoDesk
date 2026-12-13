@@ -872,8 +872,8 @@ export function DocumentsView({
           title: "已生成跨文档整理批次提案",
           detail:
             uncoveredChunks > 0
-              ? `已覆盖 ${coveredChunks}/${totalChunks} 片段（另有 ${uncoveredChunks} 个单片超限未覆盖），请前往收件箱核对。`
-              : "请前往收件箱核对并确认后生效。",
+              ? `已覆盖 ${coveredChunks}/${totalChunks} 片段（另有 ${uncoveredChunks} 个单片超限未覆盖），请前往工作台核对。`
+              : "请前往工作台核对并确认后生效。",
           tone: "ok",
         });
         onMutated();
@@ -1560,7 +1560,7 @@ export function DocumentsView({
                     type="button"
                     className="cd-btn cd-btn--primary cd-btn--sm"
                     onClick={() =>
-                      onNavigate("inbox", {
+                      onNavigate("workspace", {
                         params: { tab: "batches", batch: synthBatchId },
                       })
                     }
@@ -1764,7 +1764,7 @@ export function DocumentsView({
               <div className="cd-empty-state">
                 <h2 className="cd-empty-title">还没有结构化知识记录</h2>
                 <p className="cd-empty-desc">
-                  批量导入资料后，经 Agent 跨文档整理并在收件箱确认，批准的知识类型与记录会显示在这里。
+                  批量导入资料后，经 Agent 跨文档整理并在工作台确认，批准的知识类型与记录会显示在这里。
                 </p>
                 <div className="cd-actions">
                   <button
@@ -1809,11 +1809,11 @@ export function DocumentsView({
                     type="button"
                     className="cd-btn cd-btn--ghost cd-btn--sm"
                     onClick={() =>
-                      onNavigate("inbox", {
+                      onNavigate("workspace", {
                         params: {
                           tab: "timeline",
-                          subjectType: "knowledge_record",
-                          subjectId: selectedRecord.id,
+                          targetType: "knowledge_record",
+                          targetId: selectedRecord.id,
                         },
                       })
                     }

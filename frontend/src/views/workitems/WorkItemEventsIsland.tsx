@@ -195,7 +195,7 @@ export function WorkItemEventsIsland({
   };
 
   const openWorkItemTimeline = () => {
-    onNavigate("inbox", {
+    onNavigate("workspace", {
       params: {
         tab: "timeline",
         workItemId,
@@ -318,7 +318,7 @@ export function WorkItemEventsIsland({
                             type="button"
                             className="cd-btn cd-btn--ghost cd-btn--sm"
                             onClick={() =>
-                              onNavigate("inbox", {
+                              onNavigate("workspace", {
                                 params: {
                                   tab: "timeline",
                                   event: ev.id,

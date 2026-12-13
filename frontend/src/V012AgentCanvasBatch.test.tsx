@@ -395,6 +395,7 @@ describe("CoDesk v0.1.2 Stage 2: Global Agent, Free Canvas, Crop Fix & Batch Rev
     });
     expect(await screen.findByText(/整批未生效/)).toBeInTheDocument();
     expect(screen.getByText(/并发最新值（v3）/)).toBeInTheDocument();
+    expect(screen.queryByText(/选择处置方式/)).toBeNull();
     expect(toast1).not.toHaveBeenCalledWith(
       expect.objectContaining({ title: "批次变更已生效" }),
     );
@@ -431,6 +432,7 @@ describe("CoDesk v0.1.2 Stage 2: Global Agent, Free Canvas, Crop Fix & Batch Rev
     expect((await screen.findAllByText("当前现值")).length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText("拟恢复值").length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText("相对原批次已手动修改")).toBeInTheDocument();
+    expect(screen.getByText(/确认前保留当前值/)).toBeVisible();
     unmount2();
   });
 

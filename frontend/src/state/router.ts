@@ -2,7 +2,6 @@ import { useCallback, useEffect, useState, useRef } from "react";
 
 export type AppRoute =
   | "workspace"
-  | "inbox"
   | "workitems"
   | "organization"
   | "documents"
@@ -26,7 +25,6 @@ export interface RouteMeta {
 
 export const APP_ROUTES: readonly RouteMeta[] = [
   { id: "workspace", label: "工作台", hash: "#/workspace" },
-  { id: "inbox", label: "收件箱", hash: "#/inbox" },
   { id: "workitems", label: "工作事项", hash: "#/workitems" },
   { id: "organization", label: "档案库", hash: "#/organization" },
   { id: "documents", label: "文档", hash: "#/documents" },
@@ -56,12 +54,33 @@ export function parseHashLocation(hash: string): ParsedHashLocation {
     ? (routeKey as AppRoute)
     : "workspace";
   const params = new URLSearchParams(queryPart);
+  if (routeKey === "inbox" && !params.get("tab")) {
+    params.set("tab", params.has("batch") ? "batches"
+      : params.has("event") || params.has("targetId") ? "timeline" : "inbox");
+  }
+  // Knowledge records are targets of batch events in the Go journal.
+  if (routeKey === "inbox" && params.get("subjectType") === "knowledge_record"
+    && params.get("subjectId") && !params.has("targetId")) {
+    params.set("targetType", "knowledge_record");
+    params.set("targetId", params.get("subjectId")!);
+    params.delete("subjectType");
+    params.delete("subjectId");
+  }
   const normalizedAnchor =
     anchor === "system-multica" ? "system-connectors" : anchor;
   const sectionId = normalizedAnchor
     ? (normalizedAnchor as SystemSectionId)
     : undefined;
   return { route, params, sectionId };
+}
+
+// Replace the current entry so Back never lands on a redirect.
+function canonicalizeInbox(hash: string, location: ParsedHashLocation) {
+  if (!/^#\/?inbox(?:[?#]|$)/.test(hash)) return hash;
+  const anchor = location.sectionId ? "#" + location.sectionId : "";
+  const canonical = "#/workspace?" + location.params.toString() + anchor;
+  window.history.replaceState(window.history.state, "", canonical);
+  return canonical;
 }
 
 export function parseRouteFromHash(hash: string): AppRoute {
@@ -107,6 +126,7 @@ export function useHashRoute(): {
   );
 
   useEffect(() => {
+    accepted.current = canonicalizeInbox(accepted.current, parseHashLocation(accepted.current));
     const onHashChange = () => {
       const hash = window.location.hash;
       // navigate() already applied this location synchronously.
@@ -122,8 +142,8 @@ export function useHashRoute(): {
         });
         return;
       }
-      accepted.current = hash;
       const parsed = parseHashLocation(hash);
+      accepted.current = canonicalizeInbox(hash, parsed);
       setLoc(parsed);
       if (parsed.sectionId) {
         window.requestAnimationFrame(() => {

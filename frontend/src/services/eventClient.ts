@@ -232,6 +232,14 @@ export function isSummaryItem(item: Item): boolean {
 
 export function labelEventOutcome(outcome: string): string {
   switch (outcome) {
+    case "applied":
+      return "已生效";
+    case "reverted":
+      return "已撤销";
+    case "rejected":
+      return "已驳回";
+    case "compensated":
+      return "已补偿";
     case "triggered":
       return "已触发";
     case "merged":
@@ -276,6 +284,8 @@ export function eventOutcomeDotTone(outcome: string): "ok" | "collab" | "neutral
 export function labelSourceCategory(providerId: string, sourceType: string): string {
   if (providerId === "local" || providerId === "") {
     switch (sourceType) {
+      case "proposal_batch":
+        return "批次审批";
       case "commitment":
         return "承诺提醒";
       case "exchange":
@@ -573,6 +583,8 @@ export function formatUtcIso(unixSec: number): string {
 
 export function labelSubjectAction(subjectType: string): string | null {
   switch (subjectType) {
+    case "proposal_batch":
+      return "查看审批批次";
     case "commitment":
       return "打开这条承诺";
     case "exchange":
@@ -586,6 +598,12 @@ export function labelSubjectAction(subjectType: string): string | null {
 
 export function labelSubjectShort(subjectType: string): string {
   switch (subjectType) {
+    case "knowledge_record":
+      return "知识记录";
+    case "knowledge_type":
+      return "知识类型";
+    case "proposal_batch":
+      return "提案批次";
     case "commitment":
       return "承诺";
     case "exchange":
@@ -612,6 +630,16 @@ export async function openVerifiedSubject(
   onError?: (message: string) => void,
 ): Promise<boolean> {
   if (!subjectId) return false;
+  if (subjectType === "proposal_batch") {
+    try {
+      await workspace.showBatch(subjectId);
+      onNavigate("workspace", { params: { tab: "batches", batch: subjectId } });
+      return true;
+    } catch (err) {
+      onError?.("无法打开审批批次：" + errorMessage(err));
+      return false;
+    }
+  }
   if (subjectType === "commitment") {
     try {
       const comm = await workspace.getCommitment(subjectId);

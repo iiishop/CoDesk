@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { NavigationGuard } from "../../state/router";
 import type { Mode, EditSession } from "./ProfileEditor";
 
@@ -31,20 +31,23 @@ export function useProfileEdit(guard?: NavigationGuard) {
       guard.current = null;
     };
   }, [mode, guard, leave]);
+  const restoreFocus = useRef<Mode | undefined>(undefined);
   const cancel = useCallback(() => {
+    restoreFocus.current = mode;
     close();
-    requestAnimationFrame(() =>
-      document
-        .querySelector<HTMLElement>(
-          mode === "new"
-            ? window.innerWidth <= 1080
-              ? ".cd-mobile-rail-bar button"
-              : ".cd-org-rail .pf-new"
-            : '[data-edit="' + mode + '"]',
-        )
-        ?.focus(),
-    );
   }, [mode, close]);
+  useLayoutEffect(() => {
+    const previous = restoreFocus.current;
+    restoreFocus.current = undefined;
+    if (!previous || mode) return;
+    const selector =
+      previous === "new"
+        ? window.innerWidth <= 1080
+          ? ".cd-mobile-rail-bar button"
+          : ".cd-org-rail .pf-new"
+        : '[data-edit="' + previous + '"]';
+    document.querySelector<HTMLElement>(selector)?.focus();
+  }, [mode]);
   const dialog = pending && (
     <div
       className="cd-modal-backdrop"

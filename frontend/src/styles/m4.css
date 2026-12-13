@@ -49,8 +49,8 @@
 
 .cd-sidebar--collapsed .cd-nav-badge {
   position: absolute;
-  top: 2px;
-  right: 2px;
+  top: -6px;
+  right: -5px;
   margin-left: 0;
   min-width: 16px;
   height: 16px;
@@ -1051,6 +1051,8 @@
 }
 
 .cd-batch-item {
+  container-type: inline-size;
+  overflow-wrap: anywhere;
   padding: 12px 14px;
   border-radius: 14px;
   background: var(--cd-surface-tint);
@@ -1079,15 +1081,36 @@
   padding-top: 4px;
 }
 
+.cd-conflict-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.cd-conflict-heading > :is(input, .cd-badge) {
+  flex: none;
+}
+
+.cd-batch-item-head > .cd-badge {
+  max-width: 100%;
+  white-space: normal;
+}
+
+.cd-conflict-heading > strong,
+.cd-batch-item .cd-evidence-quote > * {
+  min-width: 0;
+}
+
 .cd-conflict-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
 }
 
-@media (max-width: 720px) {
+@container (width < 560px) {
   .cd-conflict-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -1146,4 +1169,30 @@
     animation: none !important;
     box-shadow: 0 0 0 2px var(--cd-accent);
   }
+}
+
+/* Keep the workbench scroll viewport above the floating composer. */
+.cd-scroll--with-dock:has(.cd-workbench) {
+  margin-bottom: var(--cd-dock-space, 96px);
+  padding-bottom: 12px;
+  scroll-padding-block-end: 12px;
+}
+
+.cd-workbench :is(.cd-workbench-reminder, .cd-batch-card-head) {
+  overflow-wrap: anywhere;
+}
+
+.cd-workbench .cd-batch-card-head > div {
+  max-width: 100%;
+}
+
+.cd-workbench .cd-workbench-reminder {
+  border-top: 1px solid var(--cd-border-soft);
+  padding-top: 12px;
+  font-size: 14px;
+}
+
+/* Keep deep-link scrolling inside main, including for tall trace panels. */
+.cd-main-column:has(.cd-workbench) {
+  overflow: clip;
 }

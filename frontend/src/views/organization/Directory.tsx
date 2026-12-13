@@ -40,6 +40,7 @@ interface Props {
   category: Category;
   drawerButton: RefObject<HTMLButtonElement | null>;
   drawerOpen: boolean;
+  dismissDrawer: () => void;
   setDrawerOpen: (v: boolean) => void;
   create: (kind: string, org?: Entity) => void;
   workspace: WorkspaceClient;
@@ -55,6 +56,7 @@ export function Directory({
   category,
   drawerButton,
   drawerOpen,
+  dismissDrawer,
   setDrawerOpen,
   create,
   workspace,
@@ -159,10 +161,6 @@ export function Directory({
     filters.departmentId ||
     filters.tag
   );
-  function dismiss() {
-    setDrawerOpen(false);
-    requestAnimationFrame(() => drawerButton.current?.focus());
-  }
   function row(e: Entity, tree = false) {
     const count = agreedCountByEntity.get(e.ref.id);
     const match =
@@ -297,7 +295,7 @@ export function Directory({
           新建{title}
         </button>
       </div>
-      {drawerOpen && <div className="pf-veil" onClick={dismiss} />}
+      {drawerOpen && <div className="pf-veil" onClick={dismissDrawer} />}
       <aside
         ref={rail}
         aria-label="实体目录"
@@ -315,7 +313,7 @@ export function Directory({
               </button>
             )}
             {drawerOpen && (
-              <button className="pf-action" onClick={dismiss}>
+              <button className="pf-action" onClick={dismissDrawer}>
                 关闭
               </button>
             )}

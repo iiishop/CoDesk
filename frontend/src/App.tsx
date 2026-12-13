@@ -34,7 +34,7 @@ import { useHashRoute } from "./state/router";
 import { useDesktopStatus } from "./state/useDesktopStatus";
 import { CanvasView } from "./views/CanvasView";
 import { DocumentsView } from "./views/DocumentsView";
-import { InboxView } from "./views/InboxView";
+import { listPendingBatches } from "./services/pendingBatches";
 import { OrganizationView } from "./views/OrganizationView";
 import type { ExchangeAnchorHighlight } from "./views/organization/ExchangesPanel";
 import { SystemView } from "./views/SystemView";
@@ -68,7 +68,7 @@ export function App({
   const [allEntities, setAllEntities] = useState<Entity[]>([]);
   const [refreshTick, setRefreshTick] = useState(0);
   const [eventsTick, setEventsTick] = useState(0);
-  const [inboxUnread, setInboxUnread] = useState(0);
+  const [workbenchCount, setWorkbenchCount] = useState(0);
   const [connectorConfiguredCount, setConnectorConfiguredCount] = useState(0);
   const [connectorHasWarning, setConnectorHasWarning] = useState(false);
   const [agentTrigger, setAgentTrigger] = useState<AgentTriggerRequest | null>(
@@ -103,20 +103,17 @@ export function App({
     setEventsTick((n) => n + 1);
   }, []);
 
-  // Load inbox unread count & subscribe to codesk:events / codesk:inbox
+  // The workbench publishes its own count. Elsewhere load just the badge data.
   useEffect(() => {
-    if (!controller.status) return;
+    if (route === "workspace") return;
     let active = true;
-    eventClient
-      .inbox()
-      .then((box) => {
-        if (active) setInboxUnread(box.unread ?? 0);
+    Promise.all([eventClient.inbox(), listPendingBatches(workspaceClient)])
+      .then(([box, pending]) => {
+        if (active) setWorkbenchCount((box.unread ?? 0) + pending.length);
       })
       .catch(() => undefined);
-    return () => {
-      active = false;
-    };
-  }, [controller.status, eventClient, eventsTick, refreshTick]);
+    return () => { active = false; };
+  }, [route, workspaceClient, eventClient, eventsTick, refreshTick]);
 
   useEffect(() => {
     return eventClient.subscribe({
@@ -126,7 +123,7 @@ export function App({
       onInbox: (deliveryId) => {
         const trimmed = deliveryId.trim();
         if (!trimmed) {
-          navigate("inbox", { params: { tab: "inbox" } });
+          navigate("workspace", { params: { tab: "inbox" } });
           return;
         }
         eventClient
@@ -136,22 +133,14 @@ export function App({
             targetId: trimmed,
           })
           .then((events) => {
-            if (events.length > 0) {
-              navigate("inbox", {
-                params: { tab: "timeline", event: events[0].id },
-              });
-            } else {
-              navigate("inbox", {
-                params: {
-                  tab: "timeline",
-                  targetType: "delivery",
-                  targetId: trimmed,
-                },
-              });
-            }
+            navigate("workspace", {
+              params: { tab: "timeline", event: events[0]?.id, targetType: "delivery", targetId: trimmed },
+            });
           })
           .catch(() => {
-            navigate("inbox", { params: { tab: "inbox" } });
+            navigate("workspace", {
+              params: { tab: "timeline", targetType: "delivery", targetId: trimmed },
+            });
           });
       },
       onError: (err) => {
@@ -230,7 +219,6 @@ export function App({
     }
     if (
       route === "workspace" ||
-      route === "inbox" ||
       route === "canvas" ||
       route === "system"
     ) {
@@ -374,7 +362,7 @@ export function App({
         status={controller.status}
         viewModel={controller.viewModel}
         modelStatus={modelStatus}
-        inboxUnread={inboxUnread}
+        workbenchCount={workbenchCount}
         connectorConfiguredCount={connectorConfiguredCount}
         connectorHasWarning={connectorHasWarning}
         bottomDock={
@@ -396,6 +384,8 @@ export function App({
       >
         {route === "workspace" ? (
           <WorkspaceView
+            params={params}
+            onCountChange={setWorkbenchCount}
             status={controller.status}
             viewModel={controller.viewModel}
             modelStatus={modelStatus}
@@ -405,16 +395,6 @@ export function App({
             eventsTick={eventsTick}
             onEventsMutated={triggerEventsRefresh}
             onNavigate={navigate}
-            onToast={pushToast}
-          />
-        ) : route === "inbox" ? (
-          <InboxView
-            eventClient={eventClient}
-            workspace={workspaceClient}
-            params={params}
-            eventsTick={eventsTick + refreshTick}
-            onNavigate={navigate}
-            onEventsMutated={triggerEventsRefresh}
             onToast={pushToast}
           />
         ) : route === "workitems" ? (
