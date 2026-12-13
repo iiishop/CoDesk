@@ -180,3 +180,23 @@ it.each(["pending", "applied"])("distinguishes concurrent edits from approved re
   expect(screen.queryByText(/选择处置方式/)).toBeNull();
   expect(screen.queryByText(/并发最新值/)).toBeNull();
 });
+
+it("resets the read filter when reopening unread reminders from today", async () => {
+  const { click } = setup();
+  await click("未读提醒 · 1");
+  await click("已读 (0)", "tab");
+  await screen.findByText("没有已读提醒");
+  await click("今日概览", "tab");
+  await click("未读提醒 · 1");
+  expect(await screen.findByRole("tab", { name: "未读 (1)" })).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByText("提醒林晨确认项目计划")).toBeVisible();
+});
+
+it("still locates an already read reminder from a legacy item link", async () => {
+  const { click } = setup();
+  await click("标为已读");
+  await screen.findByRole("button", { name: "未读提醒 · 0" });
+  window.location.hash = "#inbox?tab=inbox&item=notice";
+  const title = await screen.findByText("提醒林晨确认项目计划");
+  expect(title.closest("article")).toHaveClass("is-read", "is-flashing");
+});

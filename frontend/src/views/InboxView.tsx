@@ -713,7 +713,10 @@ export function InboxView({
                 <button className="cd-btn cd-btn--ghost cd-btn--sm" onClick={() => updateRouteParams({ tab: "batches" })}>
                   待审批 · {pendingBatchCount}
                 </button>
-                <button className="cd-btn cd-btn--ghost cd-btn--sm" onClick={() => updateRouteParams({ tab: "inbox" })}>
+                <button className="cd-btn cd-btn--ghost cd-btn--sm" onClick={() => {
+                  setReadFilter("unread");
+                  updateRouteParams({ tab: "inbox" });
+                }}>
                   未读提醒 · {unreadCount}
                 </button>
               </div>

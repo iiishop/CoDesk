@@ -1034,3 +1034,34 @@ it("submits merged alias edits and an explicit empty array without resending the
   expect(await client.search("LinQA")).toEqual([]);
   expect(await client.search("NewQA")).toEqual([]);
 });
+
+it.each(["Escape", "关闭"])("keeps new profile focus across the next frame after %s", async (action) => {
+  const width = window.innerWidth;
+  try {
+    window.innerWidth = 390;
+    const { user } = openApp(await setup());
+    await screen.findByRole("heading", { name: "林知夏" });
+    await user.click(button("人物目录"));
+    const frames: FrameRequestCallback[] = [];
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation(cb => frames.push(cb));
+    if (action === "Escape") await user.keyboard("{Escape}");
+    else await user.click(button(action));
+    await user.click(button("新建人物"));
+    expect(field("名称")).toHaveFocus();
+    for (const frame of frames.splice(0)) frame(performance.now());
+    expect(field("名称")).toHaveFocus();
+  } finally {
+    window.innerWidth = width;
+  }
+});
+
+it("restores edit focus as soon as the saved profile renders before the next frame", async () => {
+  const { user } = openApp(await setup());
+  await screen.findByRole("heading", { name: "林知夏" });
+  await user.click(button("编辑简介和标签"));
+  fill("简介 / 备注", "更新简介");
+  vi.spyOn(window, "requestAnimationFrame").mockReturnValue(1);
+  await user.click(button("保存"));
+  await screen.findByText("更新简介");
+  expect(button("编辑简介和标签")).toHaveFocus();
+});
