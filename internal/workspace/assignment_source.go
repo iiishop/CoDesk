@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 	_ "time/tzdata"
+	"unicode/utf8"
 
 	"github.com/iiishop/CoDesk/internal/access"
 )
@@ -72,36 +73,66 @@ func assignmentIntent(text string) string {
 	return "discussion"
 }
 
-var dayToken = regexp.MustCompile(`\d{4}-\d{2}-\d{2}|今天|明天|后天|(?:下下|下|本|这)?(?:周|星期)[一二三四五六日天]`)
+const uncertainDate = `(?:待定|待确认|另定|再定|未定|不确定|没定|暂定|尚未确定|再确认)`
+const dateConnector = `(?:或者?|还是|抑或|[、/／~～至])`
 
-func assignmentDay(at time.Time, raw, quote string) string {
-	tokens := dayToken.FindAllString(raw, -1)
-	if len(tokens) != 1 || !strings.Contains(quote, tokens[0]) {
+var (
+	dayToken      = regexp.MustCompile(`\d{4}-\d{2}-\d{2}|今天|明天|大*后天|(?:下+|上+|本|这)?(?:周|星期)[一二三四五六日天]`)
+	dateChoice    = regexp.MustCompile(dateConnector + `|二选一|任选`)
+	shortChoice   = regexp.MustCompile(`^\s*` + dateConnector + `\s*[一二三四五六日天]`)
+	dateUncertain = regexp.MustCompile(uncertainDate)
+	dateFollowup  = regexp.MustCompile(`^[，,。；;]\s*(?:具体|准确)?(?:日期|时间|哪天|期限)?(?:还|仍)?` + uncertainDate)
+)
+
+// Locate the quoted hint in the immutable message. A cropped quote can
+// omit both a relative prefix and the other half of an alternative.
+func assignmentDay(at time.Time, raw, quote, body string) string {
+	hints := dayToken.FindAllString(raw, 2)
+	if len(hints) != 1 || !strings.Contains(quote, hints[0]) {
 		return ""
 	}
-	token := tokens[0]
-	// Use the complete expression from the quote even if Pi omitted 下一周's prefix.
-	var matched string
-	for _, candidate := range dayToken.FindAllString(quote, -1) {
-		if strings.HasSuffix(candidate, token) {
-			if matched != "" && matched != candidate {
-				return ""
-			}
-			matched = candidate
+	var token string
+	start := strings.Index(body, quote)
+	if start < 0 {
+		return ""
+	}
+	for _, pos := range dayToken.FindAllStringIndex(body, -1) {
+		lo, hi := pos[0], pos[1]
+		candidate := body[lo:hi]
+		if !strings.HasSuffix(candidate, hints[0]) {
+			continue
 		}
+		for hi > start+len(quote) {
+			next := start + len(quote)
+			offset := strings.Index(body[next:], quote)
+			if offset < 0 {
+				start = len(body)
+				break
+			}
+			start = next + offset
+		}
+		if hi-len(hints[0]) < start {
+			continue
+		}
+		if (token != "" && token != candidate) || ambiguousDay(body, lo, hi) {
+			return ""
+		}
+		token = candidate
 	}
-	if matched == "" {
+	if token == "" {
 		return ""
 	}
-	token = matched
 	if strings.Contains(token, "-") {
 		if _, e := time.Parse(time.DateOnly, token); e != nil {
 			return ""
 		}
 		return token
 	}
-	delta, ok := map[string]int{"今天": 0, "明天": 1, "后天": 2}[token]
+	delta, ok := map[string]int{"今天": 0, "明天": 1, "后天": 2, "大后天": 3}[token]
 	if !ok {
+		if strings.HasSuffix(token, "后天") || strings.HasPrefix(token, "上") || strings.HasPrefix(token, "下下下") {
+			return ""
+		}
 		r := []rune(token)
 		target := map[rune]int{'一': 0, '二': 1, '三': 2, '四': 3, '五': 4, '六': 5, '日': 6, '天': 6}[r[len(r)-1]]
 		delta = target - (int(at.Weekday())+6)%7
@@ -115,6 +146,25 @@ func assignmentDay(at time.Time, raw, quote string) string {
 		}
 	}
 	return at.AddDate(0, 0, delta).Format(time.DateOnly)
+}
+
+func ambiguousDay(body string, lo, hi int) bool {
+	const boundary = "，,。；;！？!?\n"
+	before := body[:lo]
+	if i := strings.LastIndexAny(before, boundary); i >= 0 {
+		_, size := utf8.DecodeRuneInString(before[i:])
+		before = before[i+size:]
+	}
+	after := body[hi:]
+	if i := strings.IndexAny(after, boundary); i >= 0 {
+		if dateFollowup.MatchString(after[i:]) {
+			return true
+		}
+		after = after[:i]
+	}
+	clause := before + body[lo:hi] + after
+	return dateUncertain.MatchString(clause) || shortChoice.MatchString(after) ||
+		(dateChoice.MatchString(clause) && len(dayToken.FindAllString(clause, 2)) > 1)
 }
 
 const sourceQuery = `SELECT a.message,a.task,m.body,m.recorded_at,a.zone,a.intent FROM assignment_source a JOIN conversation_message m ON m.id=a.source `

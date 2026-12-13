@@ -316,11 +316,11 @@ func TestAssignmentDatesIntent(t *testing.T) {
 	}
 	at := time.Date(2026, 12, 20, 22, 30, 0, 0, time.UTC)
 	for text, day := range map[string]string{"周三": "2026-12-23", "下周一": "2026-12-21", "明天": "2026-12-21", "周末": "", "": "", "周三或周五": "", "2026-02-30": "", "2027-01-01": "2027-01-01"} {
-		if got := assignmentDay(at, text, text); got != day {
+		if got := assignmentDay(at, text, text, text); got != day {
 			t.Errorf("%s: %s", text, got)
 		}
 	}
-	if got := assignmentDay(at, "周三", "下周三之前"); got != "2026-12-23" {
+	if got := assignmentDay(at, "周三", "下周三之前", "下周三之前"); got != "2026-12-23" {
 		t.Error(got)
 	}
 	s := testWorkspace(t)
@@ -552,4 +552,79 @@ func TestAssignmentUnrelatedRowsAndReferences(t *testing.T) {
 		t.Fatal("ignored live dependent", undo)
 	}
 	countWork(t, s.db, 2)
+}
+
+func TestAssignmentDateEvidence(t *testing.T) {
+	for _, tc := range []struct{ body, quote, raw, want string }{
+		{"周三交方案", "周三交方案", "周三", "2026-12-16"},
+		{"下周三交方案", "周三交方案", "周三", "2026-12-23"},
+		{"周三或周五交方案，具体日期待定", "周三或周五交方案，具体日期待定", "周三", ""},
+		{"周三或周五交方案", "周五交方案", "周五", ""},
+		{"周三或五交方案", "周三", "周三", ""},
+		{"周三给资料及周五交方案", "周三给资料及周五交方案", "周五", "2026-12-18"},
+		{"周三给资料或清单，周五交方案", "周三", "周三", "2026-12-16"},
+		{"周三交方案，具体日期待定", "周三", "周三", ""},
+		{"周三、周五二选一交方案", "周三", "周三", ""},
+		{"大后天交方案", "大后天交方案", "大后天", "2026-12-17"},
+		{"大后天交方案", "后天交方案", "后天", "2026-12-17"},
+		{"周三给资料，周五交方案", "周三给资料，周五交方案", "周三", "2026-12-16"},
+		{"周三给资料，周五交方案", "周三给资料，周五交方案", "周五", "2026-12-18"},
+		{"周三给资料，周五或周六交方案", "周三", "周三", "2026-12-16"},
+	} {
+		t.Run(tc.body+tc.raw, func(t *testing.T) {
+			s := testWorkspace(t)
+			b := localAssignment(t, s, "dates", "请王工"+tc.body, []AssignmentRow{{ID: "a", Kind: "work", Title: "交方案", Quote: tc.quote, Due: tc.raw, Waits: []AssignmentWait{{Person: AssignmentRole{Name: "王工"}, Body: "方案", Quote: "王工" + tc.body, Expected: tc.raw}}}})
+			countWork(t, s.db, 0)
+			check := func(stage string, r AssignmentRow) {
+				if r.Due != tc.want || r.Waits[0].Expected != tc.want {
+					t.Errorf("%s due=%q expected=%q want=%q", stage, r.Due, r.Waits[0].Expected, tc.want)
+				}
+			}
+			check("draft", *b.Items[0].Assignment)
+			_, e := s.ReviewBatch(reviewAssignment(b, "apply"))
+			must(t, e)
+			d, e := s.AssignmentDetails()
+			must(t, e)
+			check("saved", d[0].Row)
+		})
+	}
+}
+
+func TestAssignmentWaitingIdentityEvidence(t *testing.T) {
+	s := testWorkspace(t)
+	_, e := s.db.Exec("INSERT INTO entity(id,revision,kind,name) VALUES('p',1,'person','张工')")
+	must(t, e)
+	a, e := NewAgent(s, t.TempDir(), nil)
+	must(t, e)
+	h, e := a.GetChatHistory()
+	must(t, e)
+	const msg = "请王工提供资料"
+	must(t, a.AppendChatMessage(h.SessionID, ChatMessage{ID: "m", Task: "wait", Sender: "user", Text: msg}))
+	ref, e := a.RecordAssignment(h.SessionID, "m", "2026-12-13T16:01:00Z", "Asia/Shanghai")
+	must(t, e)
+	propose := func(name string) (Batch, error) {
+		return s.stageAssignment(ref.ID, []AssignmentRow{{ID: "a", Kind: "work", Title: "资料", Quote: msg, Waits: []AssignmentWait{{Person: AssignmentRole{Name: name}, Body: "资料", Quote: msg}}}})
+	}
+	if _, e = propose("张工"); e != ErrConflict {
+		t.Fatalf("unsupported wait accepted: %v", e)
+	}
+	countWork(t, s.db, 0)
+	pending, e := s.BatchesByTask("wait")
+	must(t, e)
+	if len(pending) != 0 {
+		t.Fatal("orphan draft")
+	}
+	b, e := propose("王工")
+	must(t, e)
+	q := editAssignment(b)
+	q.Rows[0].Waits[0].Person = AssignmentRole{Name: "张工", Entity: &Ref{"entity", "p", 1}}
+	b, e = s.EditAssignment(q)
+	must(t, e)
+	_, e = s.ReviewBatch(reviewAssignment(b, "apply"))
+	must(t, e)
+	d, e := s.AssignmentDetails()
+	must(t, e)
+	if w := d[0].Row.Waits[0]; w.Person.Entity == nil || w.Person.Entity.ID != "p" || d[0].Source.Body != msg {
+		t.Fatal("manual selection or source lost", w)
+	}
 }

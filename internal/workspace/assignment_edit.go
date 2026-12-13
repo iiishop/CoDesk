@@ -90,7 +90,7 @@ func prepareAssignment(tx *sql.Tx, b Batch, rows []AssignmentRow) ([]BatchItem, 
 		}
 		if first {
 			r.Selected = src.Intent == "assignment"
-			r.Due = assignmentDay(at, r.Due, r.Quote)
+			r.Due = assignmentDay(at, r.Due, r.Quote, src.Body)
 			r.Distinct = false
 		}
 		if !validDay(r.Due) || len(r.Roles) > 64 || len(r.Waits) > 64 {
@@ -98,10 +98,7 @@ func prepareAssignment(tx *sql.Tx, b Batch, rows []AssignmentRow) ([]BatchItem, 
 		}
 		for j := range r.Roles {
 			role := &r.Roles[j]
-			if first && !strings.Contains(src.Body, role.Name) && role.Name != "我" {
-				return nil, ErrConflict
-			}
-			if e = resolveRole(tx, role, src.At, first); e != nil {
+			if e = resolveRole(tx, role, *src, first); e != nil {
 				return nil, e
 			}
 		}
@@ -111,11 +108,11 @@ func prepareAssignment(tx *sql.Tx, b Batch, rows []AssignmentRow) ([]BatchItem, 
 				return nil, ErrConflict
 			}
 			w.Person.Role = "waiting"
-			if e = resolveRole(tx, &w.Person, src.At, first); e != nil {
+			if e = resolveRole(tx, &w.Person, *src, first); e != nil {
 				return nil, e
 			}
 			if first {
-				w.Expected = assignmentDay(at, w.Expected, w.Quote)
+				w.Expected = assignmentDay(at, w.Expected, w.Quote, src.Body)
 				w.Status = "waiting"
 				w.Link = false
 			}
@@ -211,7 +208,7 @@ func assignmentGraph(rows []AssignmentRow) error {
 	return nil
 }
 
-func resolveRole(tx *sql.Tx, r *AssignmentRole, stamp string, first bool) error {
+func resolveRole(tx *sql.Tx, r *AssignmentRole, src AssignmentSource, first bool) error {
 	switch r.Role {
 	case "owner", "assignor", "collaborator", "waiting", "reporter", "acceptor":
 	default:
@@ -221,6 +218,9 @@ func resolveRole(tx *sql.Tx, r *AssignmentRole, stamp string, first bool) error 
 		return ErrConflict
 	}
 	if first {
+		if r.Name != "我" && !strings.Contains(src.Body, r.Name) {
+			return ErrConflict
+		}
 		r.Entity = nil
 	}
 	r.Candidates = nil
@@ -232,7 +232,7 @@ func resolveRole(tx *sql.Tx, r *AssignmentRole, stamp string, first bool) error 
 	}
 	rows, e := tx.Query(`SELECT id,revision FROM entity e WHERE deleted=0 AND redirect_to IS NULL AND kind<>'topic'
  AND (name=?1 OR EXISTS(SELECT 1 FROM entity_affiliation WHERE entity_id=e.id AND title=?1 AND valid_from<>'' AND valid_from<=?2 AND (valid_to>?2 OR valid_to='' AND is_current))
- OR EXISTS(SELECT 1 FROM entity_alias WHERE entity_id=e.id AND alias=?1 AND valid_from<=?2 AND (valid_to='' OR valid_to>?2))) ORDER BY id`, r.Name, stamp)
+ OR EXISTS(SELECT 1 FROM entity_alias WHERE entity_id=e.id AND alias=?1 AND valid_from<=?2 AND (valid_to='' OR valid_to>?2))) ORDER BY id`, r.Name, src.At)
 	if e != nil {
 		return e
 	}
