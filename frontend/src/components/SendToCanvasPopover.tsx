@@ -30,6 +30,30 @@ export interface SendToCanvasPopoverProps {
   onToast?: (toast: Omit<ToastMessage, "id">) => void;
 }
 
+// The document toolbar can wrap while the picker is open. Measure from
+// the trigger so the picker's entrance transform never affects its height.
+function fitDocumentPicker(panel: HTMLDivElement | null) {
+  const island = panel?.closest<HTMLElement>(".cd-doc-editor-island");
+  const toolbar = panel?.closest(".cd-doc-topbar");
+  const trigger = panel?.previousElementSibling;
+  if (!panel || !island || !toolbar || !trigger) return;
+
+  const measure = () => {
+    const bottom = island.getBoundingClientRect().bottom - island.clientTop;
+    const space = bottom - trigger.getBoundingClientRect().bottom;
+    panel.style.setProperty("--cd-picker-space", `${space}px`);
+  };
+  measure();
+  if (typeof ResizeObserver === "undefined") {
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }
+  const observer = new ResizeObserver(measure);
+  observer.observe(island);
+  observer.observe(toolbar);
+  return () => observer.disconnect();
+}
+
 export function SendToCanvasPopover({
   canvasClient,
   getPayload,
@@ -254,6 +278,7 @@ export function SendToCanvasPopover({
 
       {open && (
         <div
+          ref={fitDocumentPicker}
           className="cd-send-canvas-popover"
           role="dialog"
           aria-label="选择目标画布"

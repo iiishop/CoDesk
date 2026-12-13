@@ -408,6 +408,7 @@ describe("CoDesk M1 Core Loop", () => {
     const openBtn = await screen.findByRole("button", { name: "打开文档" });
     await user.click(openBtn);
 
+    await user.click(await screen.findByRole("button", { name: "源码" }));
     const cmEditor = await screen.findByTestId("codemirror-editor");
     expect(cmEditor).toBeInTheDocument();
     expect(cmEditor.querySelector(".cd-cm-h1")).not.toBeNull();

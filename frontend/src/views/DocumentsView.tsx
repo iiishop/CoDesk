@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Item as WorkItem } from "../../bindings/github.com/iiishop/CoDesk/internal/workitem/models";
 import type {
   BatchItem,
@@ -22,6 +22,10 @@ import {
   UploadIcon,
   WorkItemsIcon,
 } from "../components/Icons";
+import { sourceRange } from "../editor/anchor";
+import { documentSave } from "../editor/documentSave";
+import { MarkdownEditor } from "../editor/MarkdownEditor";
+import { archiveImage } from "../editor/archive";
 import { MarkdownCodeMirror } from "../components/MarkdownCodeMirror";
 import { SendToCanvasPopover } from "../components/SendToCanvasPopover";
 import { bytesToBase64, wailsCanvasClient, type CanvasClient } from "../services/canvasClient";
@@ -40,10 +44,12 @@ import {
 import type {
   AppRoute,
   NavigateOptions,
+  NavigationGuard,
   SystemSectionId,
 } from "../state/router";
 
 interface DocumentsViewProps {
+  guard?: NavigationGuard;
   workspace: WorkspaceClient;
   canvasClient?: CanvasClient;
   params: URLSearchParams;
@@ -82,6 +88,7 @@ function highlightQuerySnippet(snippet: string, query: string) {
 }
 
 export function DocumentsView({
+  guard,
   workspace,
   canvasClient = wailsCanvasClient,
   params,
@@ -203,7 +210,46 @@ export function DocumentsView({
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
-  const autoSaveTimerRef = useRef<number | undefined>(undefined);
+  const composing = useRef(false);
+  const session = useRef<ReturnType<typeof documentSave> | null>(null);
+  const [mode, setMode] = useState<"rich" | "source">("rich");
+  const images = useMemo(() => ({
+    archive: archiveImage(workspace),
+    read: (path: string) => workspace.readDocumentImage(path),
+  }), [workspace]);
+
+  const handleSaveNow = useCallback(async () => {
+    const active = session.current;
+    if (composing.current || !active || !(await active.flush())) return null;
+    if (composing.current || session.current !== active || active.dirty) return null;
+    return active.saved;
+  }, []);
+
+  // The same guard covers sidebar clicks, hash links, and browser Back.
+  useLayoutEffect(() => {
+    if (!guard) return;
+    let request = 0;
+    guard.current = (proceed) => {
+      const token = ++request;
+      if (composing.current) return;
+      if (!session.current?.dirty) return proceed();
+      void handleSaveNow().then(saved => {
+        if (saved && request === token && !session.current?.dirty) proceed();
+      });
+    };
+    return () => {
+      request++;
+      guard.current = null;
+    };
+  }, [guard, handleSaveNow]);
+
+  useLayoutEffect(() => () => {
+    const active = session.current;
+    session.current = null;
+    // Non-router teardown (e.g. shell shutdown) still submits the last draft.
+    if (active?.dirty) void active.flush().finally(() => active.dispose());
+    else active?.dispose();
+  }, []);
   const createdNewRef = useRef(false);
   const importPromptedRef = useRef(false);
 
@@ -216,7 +262,7 @@ export function DocumentsView({
       } else if (e.key === "Escape") {
         if (menuOpen) setMenuOpen(false);
         else if (deleteModalOpen) setDeleteModalOpen(false);
-        else if (previewDoc) setPreviewDoc(null);
+        else if (previewDoc) { setHighlight(undefined); setPreviewDoc(null); }
         else if (drawerOpen) setDrawerOpen(false);
       }
     };
@@ -227,11 +273,48 @@ export function DocumentsView({
   // Sync URL params (only when URL params change)
   const docParam = params.get("doc");
   useEffect(() => {
-    if (docParam) {
+    if (!docParam) return;
+    let active = true;
+    const select = () => {
+      if (!active) return;
       setRailTab("docs");
       setSelectedId(docParam);
-    }
-  }, [docParam]);
+    };
+    // Also protect direct params changes when embedded without the shell router.
+    if (session.current?.dirty && session.current.saved.ref.id !== docParam) {
+      void handleSaveNow().then(saved => { if (saved) select(); });
+    } else select();
+    return () => { active = false; };
+  }, [params, docParam, handleSaveNow]);
+
+  // A source offset can fall inside Markdown syntax or a repeated paragraph.
+  // Select in CM against the cited revision rather than guessing a DOM offset.
+  const [highlight, setHighlight] = useState<ReturnType<typeof sourceRange>>();
+  const loadedId = currentDoc?.ref.id;
+  useEffect(() => {
+    setHighlight(undefined);
+    if (!loadedId || loadedId !== docParam || !params.has("endByte")) return;
+    let active = true;
+    const saved = session.current?.saved;
+    if (!saved) return;
+    const revision = Number(params.get("revision")) || saved.ref.revision;
+    const historical = revision !== saved.ref.revision;
+    const load = historical ? workspace.getDocument(loadedId, revision) : Promise.resolve(saved);
+    load.then(doc => {
+      if (!active || session.current?.dirty) return;
+      const range = sourceRange(doc.markdown, Number(params.get("startByte")), Number(params.get("endByte")));
+      setPreviewDoc(historical ? doc : null);
+      if (!historical) setMode("source");
+      setHighlight(range);
+    }).catch(() => {
+      if (active) onToast?.({ title: "无法定位原文版本", tone: "warn" });
+    });
+    return () => { active = false; };
+  }, [params, docParam, loadedId, workspace, onToast]);
+
+  useEffect(() => {
+    if (insertTrigger) setInsertTrigger(0);
+  }, [insertTrigger]);
 
   const recordParam = params.get("record");
   const typeParam = params.get("type");
@@ -245,19 +328,14 @@ export function DocumentsView({
   }, [recordParam, typeParam]);
 
   const handleCreateDoc = useCallback(async () => {
+    if (session.current?.dirty && !(await handleSaveNow())) return;
     try {
       const created = await workspace.saveDocument({
         ref: emptyRef(),
         title: "未命名文档",
         markdown: "# 未命名文档\n\n",
       });
-      setSelectedId(created.ref.id);
-      setCurrentDoc(created);
-      setTitleDraft(created.title);
-      setMarkdownDraft(created.markdown);
-      setPreviewDoc(null);
-      setSaveState("saved");
-      onContextChange(created.ref);
+      onNavigate("documents", { params: { doc: created.ref.id } });
       onMutated();
     } catch (err) {
       onToast?.({
@@ -266,7 +344,7 @@ export function DocumentsView({
         tone: "error",
       });
     }
-  }, [workspace, onContextChange, onMutated, onToast]);
+  }, [workspace, onNavigate, onMutated, onToast, handleSaveNow]);
 
   // Auto-create when ?new=1
   useEffect(() => {
@@ -333,40 +411,51 @@ export function DocumentsView({
     params,
   ]);
 
-  // A capture on the same page must not replace an unsaved document draft.
-  const editingDocument = useRef("");
-  useEffect(() => {
-    editingDocument.current = saveState === "saved" ? "" : currentDoc?.ref.id ?? "";
-  }, [saveState, currentDoc]);
+  // Never replace a live draft with a stale list/capture refresh.
+  useLayoutEffect(() => {
+    session.current?.dispose();
+    session.current = null;
+    setCurrentDoc(null);
+    setPreviewDoc(null);
+    setHistoryList([]);
+    setInsertTrigger(0);
+    setSaveState("saved");
+    setMode("rich");
+    composing.current = false;
+  }, [selectedId, workspace]);
 
-  // Load selected document
   useEffect(() => {
     if (!selectedId) {
-      setCurrentDoc(null);
-      setTitleDraft("");
-      setMarkdownDraft("");
       onContextChange(emptyRef());
       return;
     }
+    if (composing.current || session.current?.dirty) return;
     let active = true;
-    workspace
-      .getDocument(selectedId, 0)
-      .then((doc) => {
-        if (!active || editingDocument.current === selectedId) return;
-        setCurrentDoc(doc);
-        setTitleDraft(doc.title);
-        setMarkdownDraft(doc.markdown);
-        setPreviewDoc(null);
-        setSaveState("saved");
-        onContextChange(doc.ref);
-      })
-      .catch(() => {
-        if (active) setCurrentDoc(null);
+    workspace.getDocument(selectedId, 0).then(doc => {
+      const previous = session.current;
+      if (!active || composing.current || previous?.dirty || (previous && previous.saved.ref.revision >= doc.ref.revision)) return;
+      previous?.dispose();
+      const next = documentSave(workspace, doc, (state, receipt, error) => {
+        if (session.current !== next) return;
+        setSaveState(state);
+        if (receipt) {
+          setCurrentDoc(receipt);
+          onContextChange(receipt.ref);
+          if (state === "saved" && !composing.current) setTitleDraft(receipt.title);
+          onMutated();
+        }
+        if (error) onToast?.({ title: "保存文档失败", detail: errorMessage(error), tone: "error" });
       });
-    return () => {
-      active = false;
-    };
-  }, [workspace, selectedId, refreshTick, onContextChange]);
+      session.current = next;
+      setCurrentDoc(doc);
+      setTitleDraft(doc.title);
+      setMarkdownDraft(doc.markdown);
+      onContextChange(doc.ref);
+    }).catch(err => {
+      if (active) onToast?.({ title: "打开文档失败", detail: errorMessage(err), tone: "error" });
+    });
+    return () => { active = false; };
+  }, [workspace, selectedId, refreshTick, onContextChange, onMutated, onToast]);
 
   // Resolve any codesk://entity/<id> references inside current markdown (handles renames & redirects!)
   useEffect(() => {
@@ -469,87 +558,18 @@ export function DocumentsView({
     };
   }, [workspace, historyOpen, currentDoc]);
 
-  const handleSaveNow = useCallback(async () => {
-    if (!currentDoc || previewDoc) return;
-    if (autoSaveTimerRef.current !== undefined) {
-      window.clearTimeout(autoSaveTimerRef.current);
-      autoSaveTimerRef.current = undefined;
-    }
-    setSaveState("saving");
-    try {
-      const saved = await workspace.saveDocument({
-        ref: currentDoc.ref,
-        title: titleDraft.trim() || "未命名文档",
-        markdown: markdownDraft,
-      });
-      setCurrentDoc(saved);
-      setSaveState("saved");
-      onContextChange(saved.ref);
-      onMutated();
-    } catch (err) {
-      setSaveState("dirty");
-      onToast?.({
-        title: "保存文档失败",
-        detail: errorMessage(err),
-        tone: "error",
-      });
-    }
-  }, [
-    currentDoc,
-    previewDoc,
-    workspace,
-    titleDraft,
-    markdownDraft,
-    onContextChange,
-    onMutated,
-    onToast,
-  ]);
-
-  // Auto-save 1200ms after edits
-  const scheduleAutoSave = useCallback(() => {
-    setSaveState("dirty");
-    if (autoSaveTimerRef.current !== undefined) {
-      window.clearTimeout(autoSaveTimerRef.current);
-    }
-    autoSaveTimerRef.current = window.setTimeout(() => {
-      void handleSaveNow();
-    }, 1200);
-  }, [handleSaveNow]);
-
-  useEffect(() => {
-    return () => {
-      if (autoSaveTimerRef.current !== undefined) {
-        window.clearTimeout(autoSaveTimerRef.current);
-      }
-    };
-  }, []);
-
   const handleRestoreRevision = async (revDoc: Document) => {
-    if (!currentDoc) return;
-    try {
-      const restored = await workspace.saveDocument({
-        ref: currentDoc.ref,
-        title: revDoc.title,
-        markdown: revDoc.markdown,
-      });
-      setCurrentDoc(restored);
-      setTitleDraft(restored.title);
-      setMarkdownDraft(restored.markdown);
-      setPreviewDoc(null);
-      setSaveState("saved");
-      onContextChange(restored.ref);
-      onToast?.({
-        title: `已恢复为 v${revDoc.ref.revision} 的内容（写入新版本 v${restored.ref.revision}）`,
-        tone: "ok",
-      });
-      onMutated();
-    } catch (err) {
-      onToast?.({
-        title: "恢复历史版本失败",
-        detail: errorMessage(err),
-        tone: "error",
-      });
-    }
+    if (!(await handleSaveNow())) return;
+    setHighlight(undefined);
+    session.current?.edit({ title: revDoc.title, markdown: revDoc.markdown });
+    setTitleDraft(revDoc.title);
+    setMarkdownDraft(revDoc.markdown);
+    setPreviewDoc(null);
+    const restored = await handleSaveNow();
+    if (restored) onToast?.({
+      title: `已恢复为 v${revDoc.ref.revision} 的内容（当前版本 v${restored.ref.revision}）`,
+      tone: "ok",
+    });
   };
 
   const handleImportFiles = async (fileList: FileList | File[]) => {
@@ -611,7 +631,7 @@ export function DocumentsView({
       setArchiveItems(updated);
       const firstReady = updated.find((u) => u.docId);
       if (firstReady?.docId) {
-        setSelectedId(firstReady.docId);
+        onNavigate("documents", { params: { doc: firstReady.docId } });
         setRailTab("docs");
       }
       onMutated();
@@ -1025,6 +1045,7 @@ export function DocumentsView({
     if (!currentDoc) return;
     setMenuOpen(false);
     try {
+      if (!previewDoc && !(await handleSaveNow())) return;
       const file = await workspace.exportMarkdown(
         currentDoc.ref.id,
         previewDoc ? previewDoc.ref.revision : 0,
@@ -1052,7 +1073,9 @@ export function DocumentsView({
     if (!currentDoc) return;
     setDeleting(true);
     try {
-      await workspace.deleteObject(currentDoc.ref);
+      const saved = await handleSaveNow();
+      if (!saved) return;
+      await workspace.deleteObject(saved.ref);
       setDeleteModalOpen(false);
       setSelectedId("");
       setCurrentDoc(null);
@@ -1488,7 +1511,7 @@ export function DocumentsView({
                       });
                     }}
                     onClick={() => {
-                      setSelectedId(doc.ref.id);
+                      onNavigate("documents", { params: { doc: doc.ref.id } });
                       setDrawerOpen(false);
                     }}
                   >
@@ -1850,7 +1873,10 @@ export function DocumentsView({
                                     const src = await workspace.source(val.chunkId).catch(() => null);
                                     if (src) {
                                       setRailTab("docs");
-                                      setSelectedId(src.doc);
+                                      onNavigate("documents", { params: {
+                                        doc: src.doc, revision: String(src.rev),
+                                        startByte: String(src.start), endByte: String(src.end),
+                                      } });
                                     }
                                   }}
                                 >
@@ -1933,9 +1959,14 @@ export function DocumentsView({
                   className="cd-doc-title-input"
                   value={previewDoc ? previewDoc.title : titleDraft}
                   readOnly={Boolean(previewDoc)}
+                  onCompositionStart={() => { composing.current = true; }}
+                  onCompositionEnd={(e) => {
+                    composing.current = false;
+                    session.current?.edit({ title: e.currentTarget.value });
+                  }}
                   onChange={(e) => {
                     setTitleDraft(e.target.value);
-                    scheduleAutoSave();
+                    if (!composing.current) session.current?.edit({ title: e.target.value });
                   }}
                 />
                 <span
@@ -1973,15 +2004,9 @@ export function DocumentsView({
                     if (previewDoc) {
                       return { kind: "document", document: previewDoc };
                     }
-                    if (saveState === "dirty") {
-                      await handleSaveNow();
-                      const fresh = await workspace.getDocument(
-                        currentDoc.ref.id,
-                        0,
-                      );
-                      return { kind: "document", document: fresh };
-                    }
-                    return { kind: "document", document: currentDoc };
+                    const fresh = await handleSaveNow();
+                    if (!fresh) throw new Error("请先保存文档");
+                    return { kind: "document", document: fresh };
                   }}
                   onNavigate={onNavigate}
                   onToast={onToast}
@@ -1996,13 +2021,9 @@ export function DocumentsView({
                       : "当前离线或未配置模型 API，点击将打开离线引导"
                   }
                   onClick={() => {
-                    if (saveState === "dirty") {
-                      void handleSaveNow().then(() =>
-                        onTriggerExtract(currentDoc),
-                      );
-                    } else {
-                      onTriggerExtract(currentDoc);
-                    }
+                    void handleSaveNow().then(saved => {
+                      if (saved) onTriggerExtract(saved);
+                    });
                   }}
                 >
                   <SparklesIcon size={14} />
@@ -2034,8 +2055,11 @@ export function DocumentsView({
                         type="button"
                         role="menuitem"
                         className="cd-menu-item"
+                        disabled={Boolean(previewDoc)}
                         onClick={() => {
                           setMenuOpen(false);
+                          if (composing.current) return;
+                          setMode("source");
                           setInsertTrigger((n) => n + 1);
                         }}
                       >
@@ -2098,7 +2122,7 @@ export function DocumentsView({
                   <button
                     type="button"
                     className="cd-btn cd-btn--ghost cd-btn--sm"
-                    onClick={() => setPreviewDoc(null)}
+                    onClick={() => { setHighlight(undefined); setPreviewDoc(null); }}
                   >
                     返回当前编辑
                   </button>
@@ -2106,25 +2130,42 @@ export function DocumentsView({
               </div>
             )}
 
-            <div className="cd-doc-cm-scroll">
-              <div className="cd-doc-cm-inner">
-                <MarkdownCodeMirror
-                  value={previewDoc ? previewDoc.markdown : markdownDraft}
-                  readOnly={Boolean(previewDoc)}
-                  entities={entities}
-                  resolvedNames={resolvedNames}
-                  insertTrigger={insertTrigger}
-                  onChange={(next) => {
-                    if (previewDoc) return;
-                    setMarkdownDraft(next);
-                    scheduleAutoSave();
-                  }}
-                  onSaveShortcut={() => void handleSaveNow()}
-                  onClickEntityRef={(id) => void handleEntityChipClick(id)}
-                  onInsertEntityRef={handleInsertEntityLink}
-                />
+            {previewDoc ? (
+              <div className="cd-doc-cm-scroll">
+                <div className="cd-doc-cm-inner">
+                  <MarkdownCodeMirror
+                    highlight={highlight}
+                    value={previewDoc.markdown}
+                    readOnly
+                    entities={entities}
+                    resolvedNames={resolvedNames}
+                    onChange={() => undefined}
+                    onClickEntityRef={handleEntityChipClick}
+                  />
+                </div>
               </div>
-            </div>
+            ) : (
+              <MarkdownEditor
+                key={currentDoc.ref.id}
+                highlight={highlight}
+                mode={mode}
+                onModeChange={setMode}
+                onComposing={(value) => { composing.current = value; }}
+                value={markdownDraft}
+                images={images}
+                entities={entities}
+                resolvedNames={resolvedNames}
+                insertTrigger={insertTrigger}
+                onChange={(markdown) => {
+                  setHighlight(undefined);
+                  setMarkdownDraft(markdown);
+                  session.current?.edit({ markdown });
+                }}
+                onSaveShortcut={() => void handleSaveNow()}
+                onClickEntityRef={handleEntityChipClick}
+                onInsertEntityRef={handleInsertEntityLink}
+              />
+            )}
           </>
         )}
       </section>
@@ -2193,7 +2234,7 @@ export function DocumentsView({
                     key={rev.ref.revision}
                     type="button"
                     className={`cd-doc-row ${isActive ? "is-selected" : ""}`}
-                    onClick={() => setPreviewDoc(isCurrent ? null : rev)}
+                    onClick={() => { setHighlight(undefined); setPreviewDoc(isCurrent ? null : rev); }}
                   >
                     <span className="cd-ws-row-main">
                       <span className="cd-ws-row-title cd-tabular">

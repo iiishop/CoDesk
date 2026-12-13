@@ -1627,6 +1627,7 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
         objects: matchedObjs.slice(0, 10),
       };
     }),
+    readDocumentImage: vi.fn(async () => { throw new Error("object_not_found"); }),
     archive: vi.fn(async (file: ImportFile): Promise<Receipt> => {
       const [outcome] = await client.archiveBatch([file]);
       if (outcome.error || !outcome.result) {
