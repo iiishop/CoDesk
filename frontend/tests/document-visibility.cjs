@@ -244,11 +244,11 @@ withDockPage(
               const button = create.getBoundingClientRect();
               const last = list.lastElementChild;
               const row = last.getBoundingClientRect();
-              const hit = (node, rect) =>
+              const hit = (node, rect, fraction) =>
                 node.contains(
                   document.elementFromPoint(
                     rect.left + rect.width / 2,
-                    rect.top + rect.height * 0.9,
+                    rect.top + rect.height * fraction,
                   ),
                 );
               return {
@@ -265,13 +265,14 @@ withDockPage(
                   button.bottom <= bottom &&
                   button.left >= box.left + island.clientLeft &&
                   button.right <= box.right - island.clientLeft,
-                lowerHit: hit(create, button),
+                centerHit: hit(create, button, 0.5),
+                lowerHit: hit(create, button, 0.9),
                 listHeight: viewport.height,
                 scroll: list.scrollTop,
                 lastVisible:
                   row.top >= viewport.top &&
                   row.bottom <= viewport.bottom + 1 &&
-                  hit(last, row),
+                  hit(last, row, 0.9),
               };
             });
           const before = await measure();
@@ -288,7 +289,12 @@ withDockPage(
           await shot(name);
           if (
             [before, after].some(
-              (m) => m.margin < 12 || m.gap !== 8 || !m.inside || !m.lowerHit,
+              (m) =>
+                m.margin < 12 ||
+                m.gap !== 8 ||
+                !m.inside ||
+                !m.centerHit ||
+                !m.lowerHit,
             ) ||
             before.tabs !== after.tabs ||
             before.button[0] !== after.button[0] ||
@@ -296,8 +302,18 @@ withDockPage(
             after.scroll <= before.scroll
           )
             failures.push(name);
-          await page.keyboard.press("Escape");
+          const target = await rows
+            .last()
+            .locator(".cd-canvas-board-name")
+            .innerText();
+          await rows.last().click();
           await picker.waitFor({ state: "hidden" });
+          const toast = page.getByText(`已放入画布「${target}」`, {
+            exact: true,
+          });
+          await toast.waitFor();
+          await click("关闭通知");
+          await toast.waitFor({ state: "hidden" });
           await click(mode === "rich" ? "源码" : "排版编辑");
         }
       }
