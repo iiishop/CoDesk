@@ -2130,9 +2130,9 @@ export function DocumentsView({
               </div>
             )}
 
-            <div className="cd-doc-cm-scroll">
-              <div className="cd-doc-cm-inner">
-                {previewDoc ? (
+            {previewDoc ? (
+              <div className="cd-doc-cm-scroll">
+                <div className="cd-doc-cm-inner">
                   <MarkdownCodeMirror
                     highlight={highlight}
                     value={previewDoc.markdown}
@@ -2142,30 +2142,30 @@ export function DocumentsView({
                     onChange={() => undefined}
                     onClickEntityRef={handleEntityChipClick}
                   />
-                ) : (
-                  <MarkdownEditor
-                    key={currentDoc.ref.id}
-                    highlight={highlight}
-                    mode={mode}
-                    onModeChange={setMode}
-                    onComposing={(value) => { composing.current = value; }}
-                    value={markdownDraft}
-                    images={images}
-                    entities={entities}
-                    resolvedNames={resolvedNames}
-                    insertTrigger={insertTrigger}
-                    onChange={(markdown) => {
-                      setHighlight(undefined);
-                      setMarkdownDraft(markdown);
-                      session.current?.edit({ markdown });
-                    }}
-                    onSaveShortcut={() => void handleSaveNow()}
-                    onClickEntityRef={handleEntityChipClick}
-                    onInsertEntityRef={handleInsertEntityLink}
-                  />
-                )}
+                </div>
               </div>
-            </div>
+            ) : (
+              <MarkdownEditor
+                key={currentDoc.ref.id}
+                highlight={highlight}
+                mode={mode}
+                onModeChange={setMode}
+                onComposing={(value) => { composing.current = value; }}
+                value={markdownDraft}
+                images={images}
+                entities={entities}
+                resolvedNames={resolvedNames}
+                insertTrigger={insertTrigger}
+                onChange={(markdown) => {
+                  setHighlight(undefined);
+                  setMarkdownDraft(markdown);
+                  session.current?.edit({ markdown });
+                }}
+                onSaveShortcut={() => void handleSaveNow()}
+                onClickEntityRef={handleEntityChipClick}
+                onInsertEntityRef={handleInsertEntityLink}
+              />
+            )}
           </>
         )}
       </section>

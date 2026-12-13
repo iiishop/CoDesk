@@ -1,4 +1,8 @@
 .cd-md {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
   min-width: 0;
   font: 15px/1.72 var(--cd-font-sans, sans-serif);
   color: var(--cd-text, #292d37);
@@ -7,12 +11,17 @@
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  margin-bottom: 12px;
-  position: sticky;
-  top: 0;
-  z-index: 2;
-  background: var(--cd-surface-solid);
-  padding-block: 8px;
+  flex: none;
+  width: 100%;
+  max-width: 740px;
+  margin: 24px auto 12px;
+  padding: 8px 32px;
+}
+.cd-md .cd-doc-cm-scroll {
+  scroll-padding-block: 8px;
+}
+.cd-md .cd-doc-cm-inner {
+  padding-top: 0;
 }
 .cd-md-tools button {
   padding: 5px 10px;
@@ -82,7 +91,7 @@
 .cd-doc-editor-island {
   container-type: inline-size;
 }
-.cd-doc-cm-scroll {
+.cd-doc-cm-scroll:has(.cd-source-highlight) {
   scroll-behavior: smooth;
 }
 .cd-md .ProseMirror :is(h1, h2, h3) {
@@ -116,12 +125,37 @@
   .cd-doc-cm-inner {
     padding: 8px 16px 80px;
   }
+  .cd-md-tools {
+    margin-top: 8px;
+    padding-inline: 16px;
+  }
+  /* The wrapped actions start at the paper's left inset. Anchor the wider
+     canvas picker there and keep More against the opposite inset. */
   .cd-doc-topbar > .cd-actions {
-    flex-wrap: wrap;
+    width: 100%;
+    position: relative;
+  }
+  .cd-doc-topbar .cd-send-canvas-wrap {
+    position: static;
+    align-self: stretch;
+  }
+  .cd-doc-topbar .cd-send-canvas-popover {
+    inset-inline: 0 auto;
+    max-width: 100%;
+    transform-origin: top left;
+  }
+  .cd-doc-topbar .cd-popover-wrap {
+    margin-inline-start: auto;
+  }
+}
+@container (max-width: 380px) {
+  .cd-doc-topbar .cd-btn--sm.cd-btn--has-icon {
+    padding-inline: 6px;
+    gap: 4px;
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .cd-doc-cm-scroll {
+  .cd-doc-cm-scroll:has(.cd-source-highlight) {
     scroll-behavior: auto;
   }
 }

@@ -255,23 +255,25 @@ export function MarkdownEditor(props: Props) {
       </div>
       {error && <div role="alert">{error}</div>}
       {rich && loading && <div role="status">正在打开文档…</div>}
-      <div key={generation + props.mode} ref={root}>
-        {!rich && (
-          <MarkdownCodeMirror
-            {...props}
-            value={(locked ? startText.current : props.value).replaceAll(
-              "\r\n",
-              "\n",
-            )}
-            onChange={(value) =>
-              publish(
-                text.current.includes("\r\n")
-                  ? value.replaceAll("\n", "\r\n")
-                  : value,
-              )
-            }
-          />
-        )}
+      <div className="cd-doc-cm-scroll" key={generation + props.mode}>
+        <div className="cd-doc-cm-inner" ref={root}>
+          {!rich && (
+            <MarkdownCodeMirror
+              {...props}
+              value={(locked ? startText.current : props.value).replaceAll(
+                "\r\n",
+                "\n",
+              )}
+              onChange={(value) =>
+                publish(
+                  text.current.includes("\r\n")
+                    ? value.replaceAll("\n", "\r\n")
+                    : value,
+                )
+              }
+            />
+          )}
+        </div>
       </div>
     </section>
   );

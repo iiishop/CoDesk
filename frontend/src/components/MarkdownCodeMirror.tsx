@@ -242,7 +242,18 @@ export function MarkdownCodeMirror({
   useEffect(() => {
     if (!hostRef.current) return;
 
-    const saveKeymap = keymap.of([
+    const editorKeys = keymap.of([
+      // Native Ctrl+End only sees the rendered portion of a virtualized document.
+      {
+        key: "Mod-End",
+        run(view) {
+          view.dispatch({
+            selection: { anchor: view.state.doc.length },
+            scrollIntoView: true,
+          });
+          return true;
+        },
+      },
       {
         key: "Mod-s",
         run: () => {
@@ -260,7 +271,7 @@ export function MarkdownCodeMirror({
         EditorView.lineWrapping,
         codeskEditorTheme,
         cmPlaceholder("开始撰写本地文档，输入 @ 可插入稳定人物或组织引用…"),
-        saveKeymap,
+        editorKeys,
         readOnlyCompartment.current.of([EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly)]),
         anchorCompartment.current.of([]),
         decoCompartment.current.of(makeDecoPlugin),
