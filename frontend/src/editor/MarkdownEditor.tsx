@@ -90,12 +90,15 @@ export function MarkdownEditor(props: Props) {
     return () => {
       cancelled = true;
       active.current = null;
-      lifecycle = lifecycle
-        .then(async () => {
+      lifecycle = lifecycle.then(async () => {
+        try {
           await instance?.destroy();
+        } catch (error) {
+          console.error("排版编辑器销毁失败", error);
+        } finally {
           host.replaceChildren();
-        })
-        .catch(() => host.replaceChildren());
+        }
+      });
     };
   }, [rich, generation]);
 

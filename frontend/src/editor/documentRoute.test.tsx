@@ -11,12 +11,12 @@ import { createStrictMockDesktopClient } from "../test/mockDesktopClient";
 import { createMockWorkspaceClient } from "../test/mockWorkspaceClient";
 import { createMockEventClient } from "../test/mockEventClient";
 
-async function setup() {
+async function setup(markdown = "- [ ] 确认") {
   window.history.replaceState(null, "", "#/documents?doc=a");
   const documents = ["a", "b"].map((id) => ({
     ref: { kind: "document", id, revision: 1 },
     title: id,
-    markdown: "- [ ] 确认",
+    markdown,
     recordedAt: new Date().toISOString(),
   }));
   const { client } = createMockWorkspaceClient({ documents });
@@ -153,3 +153,36 @@ it("does not save or navigate away with a partial title composition", async () =
     expect.objectContaining({ title: "中" }),
   );
 });
+
+it.each([
+  ["plain", "a\\|b"],
+  ["code", "a\\|b"],
+  ["code", "中文  `a\\|b\\\\|c`"],
+])(
+  "keeps a literal backslash before a table pipe in %s (%s) through switching and saved reopen",
+  async (kind, value) => {
+    const fence = kind === "code" ? "`" : "";
+    const { client, container } = await setup(
+      "|a|b|\n|---|---|\n|中文  示例|" + fence + "a\\|b" + fence + "|\n",
+    );
+    const selector = kind === "code" ? "td code" : "td:last-child p";
+    const cell = () => container.querySelector(selector);
+    await waitFor(() => expect(cell()?.textContent).toBe("a|b"));
+    await act(async () => {
+      cell()!.firstChild!.textContent = value;
+    });
+    await waitFor(() => expect(client.saveDocument).toHaveBeenCalledTimes(1), {
+      timeout: 2500,
+    });
+    expect((await client.getDocument("a", 0)).ref.revision).toBe(2);
+    fireEvent.click(screen.getByText("源码"));
+    fireEvent.click(screen.getByText("排版编辑"));
+    await waitFor(() => expect(cell()?.textContent).toBe(value));
+    jump("#/documents?doc=b");
+    await screen.findByDisplayValue("b");
+    jump("#/documents?doc=a");
+    await screen.findByDisplayValue("a");
+    await waitFor(() => expect(cell()?.textContent).toBe(value));
+    expect(client.saveDocument).toHaveBeenCalledTimes(1);
+  },
+);

@@ -18,10 +18,36 @@ import {
   selectedRect,
 } from "@milkdown/kit/prose/tables";
 import type { EditorView, NodeViewConstructor } from "@milkdown/kit/prose/view";
-import { callCommand } from "@milkdown/kit/utils";
+import { gfmTableToMarkdown } from "mdast-util-gfm-table";
+import { visit } from "unist-util-visit";
+import { $remark, callCommand } from "@milkdown/kit/utils";
 import "@milkdown/kit/prose/view/style/prosemirror.css";
 import { codeView } from "./diagram";
 import { imageView, type DocumentImages } from "./images";
+
+// GFM consumes a backslash to escape a table pipe. Separate the literal
+// backslashes and the pipe into adjacent code spans with an empty comment
+// so their backtick fences cannot merge. No HTML is rendered.
+const separator = "<!---->";
+const writeCode = gfmTableToMarkdown().handlers!.inlineCode!;
+const tableCode = $remark("tableCode", () => () => (tree) => {
+  visit(tree, "tableCell", (cell) => {
+    visit(cell, "html", (gap, i, parent) => {
+      if (gap.value !== separator || i === undefined || !parent) return;
+      const left = parent.children[i - 1];
+      const right = parent.children[i + 1];
+      if (
+        left?.type === "inlineCode" &&
+        left.value.endsWith("\\") &&
+        right?.type === "inlineCode" &&
+        right.value.startsWith("|")
+      ) {
+        parent.children.splice(i, 1);
+        return i;
+      }
+    });
+  });
+});
 
 const listView: NodeViewConstructor = (node, view, getPos) => {
   const dom = document.createElement("li");
@@ -68,6 +94,7 @@ export function richEditor(
     defaultValue: value,
     preserveSource: true,
   });
+  crepe.editor.use(tableCode);
   let ready = false;
   let source = value;
   const view = () => crepe.editor.action((ctx) => ctx.get(editorViewCtx));
@@ -85,6 +112,22 @@ export function richEditor(
     }));
     ctx.update(remarkStringifyOptionsCtx, (options) => ({
       ...options,
+      handlers: {
+        ...options.handlers,
+        inlineCode(
+          node: { type: "inlineCode"; value: string },
+          parent,
+          state,
+          info,
+        ) {
+          if (!state.stack.includes("tableCell") || !node.value.includes("\\|"))
+            return writeCode(node, parent, state, info);
+          return node.value
+            .split(/(?<=\\)(?=\|)/)
+            .map((value) => writeCode({ ...node, value }, parent, state, info))
+            .join(separator);
+        },
+      },
       bullet: "-" as const,
     }));
     // File events are handled before either editor. Never fall back to blob URLs.
@@ -98,6 +141,20 @@ export function richEditor(
         image: imageView(read),
         code_block: codeView,
         list_item: listView,
+      },
+      // Replacing a whole code span can put both endpoints outside its
+      // non-inclusive mark. Keep the replacement literal before input rules
+      // try to interpret backticks against the old document.
+      handleTextInput(view, from, to, text, defaultTransaction) {
+        if (from === to || !isInTable(view.state)) return false;
+        const node = view.state.doc.resolve(from).nodeAfter;
+        if (!node?.isText || to - from > node.nodeSize) return false;
+        const code = node.marks.find((mark) => mark.type.name === "inlineCode");
+        if (!code) return false;
+        view.dispatch(
+          defaultTransaction().addMark(from, from + text.length, code),
+        );
+        return true;
       },
       dispatchTransaction(this: EditorView, tr) {
         const before = this.state;

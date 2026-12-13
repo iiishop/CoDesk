@@ -1,3 +1,4 @@
+import { Editor, EditorStatus, editorViewCtx } from "@milkdown/kit/core";
 import {
   act,
   fireEvent,
@@ -225,4 +226,25 @@ it("routes only validated local entities without exposing a custom href", async 
   fireEvent.click(screen.getByText("其他"));
   expect(open).toHaveBeenCalledExactlyOnceWith("current");
   expect(changes).not.toHaveBeenCalled();
+});
+
+it("reports rejected plugin cleanup and destroys the old view before remount", async () => {
+  const failure = new Error("plugin cleanup");
+  const editor = Editor.make().use(() => async () => () => {
+    throw failure;
+  });
+  vi.spyOn(Editor, "make").mockReturnValueOnce(editor);
+  const report = vi.spyOn(console, "error").mockImplementation(() => {});
+  const { container } = render(<Fixture />);
+  await screen.findByRole("checkbox");
+  const view = editor.action((ctx) => ctx.get(editorViewCtx));
+  const host = container.querySelector(".cd-doc-cm-inner")!;
+  fireEvent.click(screen.getByText("源码"));
+  fireEvent.click(screen.getByText("排版编辑"));
+  await screen.findByRole("checkbox");
+  expect(editor.status).toBe(EditorStatus.Destroyed);
+  expect(view.isDestroyed).toBe(true);
+  expect(host.childNodes).toHaveLength(0);
+  expect(container.querySelectorAll(".ProseMirror")).toHaveLength(1);
+  expect(report).toHaveBeenCalledWith(expect.any(String), failure);
 });
