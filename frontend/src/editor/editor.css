@@ -53,6 +53,7 @@
   margin-block: 0 14px;
 }
 .cd-md .ProseMirror table {
+  white-space: inherit;
   border-collapse: collapse;
   min-width: 60%;
 }

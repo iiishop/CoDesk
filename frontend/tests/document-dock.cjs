@@ -2,6 +2,34 @@
 const assert = require("node:assert/strict");
 const path = require("node:path");
 const { withDockPage } = require("./canvas-dock.cjs");
+async function checkCellSpacing(page, cell, expected) {
+  assert.equal(await cell.textContent(), expected);
+  const widths = await cell.evaluate((el) => {
+    const text = (el.querySelector("code") || el.querySelector("p")).firstChild;
+    const range = new Range();
+    return Array.from(text.data, (char, i) => {
+      range.setStart(text, i);
+      range.setEnd(text, i + 1);
+      return char === " " ? range.getBoundingClientRect().width : null;
+    }).filter((width) => width !== null);
+  });
+  assert.equal(widths.length, expected.split(" ").length - 1);
+  assert.ok(
+    widths.every((width) => width > 0),
+    JSON.stringify(widths),
+  );
+  await cell.click();
+  await page.keyboard.press("Home");
+  for (let i = 0; i <= expected.length; i++) {
+    if (i) await page.keyboard.press("ArrowRight");
+    const offset = await cell.evaluate((el) => {
+      const selection = getSelection();
+      return el.contains(selection.focusNode) ? selection.focusOffset : null;
+    });
+    assert.equal(offset, i, expected);
+  }
+}
+
 const external = [],
   errors = [];
 withDockPage(
@@ -32,11 +60,23 @@ withDockPage(
       await ready();
       assert.equal(await title.inputValue(), "研发周报");
       assert.equal(await page.locator("td").count(), 2);
-      // A real closing keystroke should still apply the inline code rule.
       const cell = page.locator("td").first();
-      await cell.click();
-      await page.keyboard.press("Home");
-      await page.keyboard.press("Shift+End");
+      const reopenReport = async () => {
+        await page.evaluate(() => (location.hash = "#/documents?doc=review"));
+        await page.waitForFunction(
+          () =>
+            document.querySelector(".cd-doc-title-input")?.value === "评审纪要",
+        );
+        await page.goBack();
+        await ready();
+      };
+      const selectFirstCell = async () => {
+        await cell.click();
+        await page.keyboard.press("Home");
+        await page.keyboard.press("Shift+End");
+      };
+      // A real closing keystroke should still apply the inline code rule.
+      await selectFirstCell();
       await page.keyboard.type("甲 `乙`");
       assert.equal(await cell.textContent(), "甲 乙");
       assert.equal(await cell.locator("code").textContent(), "乙");
@@ -46,15 +86,61 @@ withDockPage(
       );
       assert.equal(saved.ref.revision, 2);
       assert.ok(saved.markdown.includes("甲 `乙`"));
-      await page.evaluate(() => (location.hash = "#/documents?doc=review"));
-      await page.waitForFunction(
-        () =>
-          document.querySelector(".cd-doc-title-input")?.value === "评审纪要",
-      );
-      await page.goBack();
-      await ready();
+      await reopenReport();
       assert.equal(await cell.textContent(), "甲 乙");
       assert.equal(await cell.locator("code").textContent(), "乙");
+      await page.reload();
+      await ready();
+      await page.setViewportSize({ width: 820, height: 760 });
+      await page
+        .context()
+        .grantPermissions(["clipboard-read", "clipboard-write"], {
+          origin: "http://localhost",
+        });
+      const codeCell = page.locator("td").nth(1);
+      const paste = async (value) => {
+        await page.evaluate(
+          (text) => navigator.clipboard.writeText(text),
+          value,
+        );
+        assert.equal(
+          await page.evaluate(() => navigator.clipboard.readText()),
+          value,
+        );
+        await page.keyboard.press("Control+v");
+      };
+      await selectFirstCell();
+      await paste("  中文  ");
+      await codeCell.click();
+      await page.keyboard.press("Home");
+      await page.keyboard.press("ArrowRight");
+      await paste("甲  乙");
+      await checkCellSpacing(page, cell, "  中文  ");
+      await checkCellSpacing(page, codeCell, "a甲  乙|b");
+      await page.getByText("已保存 · v2", { exact: true }).waitFor();
+      await click("源码");
+      await click("排版编辑");
+      await ready();
+      await reopenReport();
+      await checkCellSpacing(page, cell, "  中文  ");
+      await checkCellSpacing(page, codeCell, "a甲  乙|b");
+      await selectFirstCell();
+      await page.keyboard.insertText("甲  乙");
+      await checkCellSpacing(page, cell, "甲  乙");
+      await page.getByText("已保存 · v3", { exact: true }).waitFor();
+      const replaced = await page.evaluate(() =>
+        window.workspace.getDocument("report", 0),
+      );
+      assert.ok(replaced.markdown.includes("甲  乙"));
+      await reopenReport();
+      await checkCellSpacing(page, cell, "甲  乙");
+      await checkCellSpacing(page, codeCell, "a甲  乙|b");
+      assert.ok(
+        await page
+          .locator(".ProseMirror")
+          .evaluate((el) => el.scrollWidth <= el.clientWidth),
+      );
+      await page.setViewportSize({ width: 1440, height: 960 });
       await page.reload();
       await ready();
       await page.getByLabel("完成任务").check();
