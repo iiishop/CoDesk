@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type {
   ChatRequest,
   ModelStatus,
 } from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
 import { catalog, type Catalog } from "../access/catalog";
-import { Choices } from "../access/Choices";
+import { cycleTab } from "./cycleTab";
+import { Choices, filterOptions } from "../access/Choices";
 import {
   createOperationId,
   errorMessage,
@@ -21,6 +22,7 @@ type Props = {
   retryRoot?: string;
   warning?: string;
   chosen: ReferenceChoice[];
+  removeReference: (choice: ReferenceChoice) => void;
   expire: (stale: ReferenceChoice[]) => void;
   cancel: () => void;
   save?: () => void;
@@ -57,10 +59,20 @@ export function ChatConsent({
   warning,
   chosen,
   expire,
+  removeReference,
   cancel,
   save,
   send,
 }: Props) {
+  const title = useRef<HTMLElement>(null);
+  const [query, setQuery] = useState("");
+  const [expanded, setExpanded] = useState(() =>
+    chosen.some((c) => c.ref.kind === "document"),
+  );
+  const [review, setReview] = useState(false);
+  useLayoutEffect(() => {
+    title.current?.focus({ preventScroll: true });
+  }, []);
   const [task] = useState(() =>
     retryRoot
       ? retryRoot + "_" + createOperationId("retry")
@@ -101,11 +113,13 @@ export function ChatConsent({
     const options = items.filter((i) => !required.includes(i));
     const selected = keys.map((k) => options.find((i) => i.key === k));
     const sources = [...required, ...selected].filter((i) => i !== undefined);
+    const missing = chosen.find(
+      (c) => c.ref.kind === "document" && !sources.some((i) => matches(c, i)),
+    );
     let issue = "";
     if (sources.length !== fixed.length + keys.length)
       issue = "来源不可用，请移除后重新选择。";
-    else if (chosen.some((c) => !sources.some((i) => matches(c, i))))
-      issue = "请为每份引用的文档选择具体段落。";
+    else if (missing) issue = "请先选择《" + missing.title + "》的段落";
     else if (sources.length > 32) issue = "每轮最多选择 32 项来源。";
     return { options, sources, issue };
   }, [chosen, data, keys]);
@@ -158,20 +172,30 @@ export function ChatConsent({
     setReady(undefined);
     setKeys(next);
   }
+  const visibleKeys = new Set(
+    filterOptions(selection?.options ?? [], query).map((i) => i.key),
+  );
+  const hidden = keys.filter((k) => !visibleKeys.has(k)).length;
+  const count = selection?.sources.length ?? 0;
   function reload() {
+    title.current?.focus({ preventScroll: true });
+    setReview(false);
     choose(keys);
     setData(undefined);
     refresh((n) => n + 1);
   }
   return (
     <div
-      className="cd-dock-sheet"
+      className="cd-dock-sheet cd-chat-consent"
+      onKeyDown={(event) => cycleTab(event.currentTarget, event.nativeEvent)}
       role="dialog"
       aria-label="确认远端模型与检索范围授权"
     >
       <div className="cd-dock-sheet-head">
         <div className="cd-island-header">
-          <strong>确认向远端模型发送本次提问</strong>
+          <strong tabIndex={-1} ref={title}>
+            确认向远端模型发送本次提问
+          </strong>
           <button
             className="cd-icon-btn"
             aria-label="取消授权"
@@ -182,39 +206,92 @@ export function ChatConsent({
         </div>
       </div>
       <div
+        key={review ? "review" : "question"}
         className="cd-dock-sheet-body"
         style={{ overflowWrap: "anywhere", fontSize: 13 }}
       >
-        {warning && <div role="alert">{warning}</div>}
-        <div>本次提问：{question}</div>
-        <div>
-          目标模型：{model.model}（{model.provider}） · {model.baseUrl}
-        </div>
-        <div>
-          授权范围：
-          {selection?.sources.length
-            ? selection.sources.map((i) => i.label).join("、")
-            : "仅本次提问"}
-        </div>
-        {!!selection?.options.length && (
-          <details
-            className="access"
-            open={chosen.some((c) => c.ref.kind === "document") || undefined}
-          >
-            <summary>选择参考资料（仅限模型获准处理的内容）</summary>
-            <Choices
-              title="来源"
-              options={selection.options}
-              values={keys}
-              onChange={choose}
-            />
-          </details>
-        )}
         {(selection?.issue || error) && (
           <div role="alert">{selection?.issue || error}</div>
         )}
+        {warning && <div role="alert">{warning}</div>}
+        {review ? (
+          <div className="access cd-consent-review">
+            {selection?.sources.map((item) => (
+              <div key={item.key} className="access-row">
+                <span>
+                  {item.label}
+                  <small>{item.detail}</small>
+                </span>
+                <button
+                  aria-label={"移除 " + item.label}
+                  onClick={() => {
+                    const fixed = chosen.find(
+                      (c) => c.ref.kind !== "document" && matches(c, item),
+                    );
+                    if (fixed) return removeReference(fixed);
+                    choose(keys.filter((k) => k !== item.key));
+                    if (count === 1) setReview(false);
+                    title.current?.focus({ preventScroll: true });
+                  }}
+                >
+                  移除
+                </button>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <>
+            <div>本次提问：{question}</div>
+            <div>
+              目标模型：{model.model}（{model.provider}） · {model.baseUrl}
+            </div>
+            {selection && !selection.issue && (
+              <div>
+                授权范围：
+                {count
+                  ? selection.sources.map((i) => i.label).join("、")
+                  : "仅本次提问"}
+              </div>
+            )}
+            {!!selection?.options.length && (
+              <details
+                className="access"
+                open={expanded}
+                onToggle={(e) => setExpanded(e.currentTarget.open)}
+              >
+                <summary>选择参考资料（仅限模型获准处理的内容）</summary>
+                <Choices
+                  title="来源"
+                  filter={{ query, setQuery }}
+                  options={selection.options}
+                  values={keys}
+                  onChange={choose}
+                />
+              </details>
+            )}
+          </>
+        )}
       </div>
       <div className="cd-dock-sheet-foot">
+        {selection && (
+          <div className="cd-consent-count">
+            <span aria-live="polite">
+              已选 {count} 项
+              {!review && hidden ? "，筛选隐藏 " + hidden + " 项" : ""}
+            </span>
+            {count > 0 && (
+              <button
+                className="cd-btn cd-btn--ghost cd-btn--sm"
+                onClick={() => {
+                  setReview(!review);
+                  title.current?.focus({ preventScroll: true });
+                }}
+              >
+                {review ? "返回提问" : "核对已选"}
+              </button>
+            )}
+          </div>
+        )}
         <div
           className="cd-actions"
           style={{ justifyContent: "flex-end", flexWrap: "wrap" }}

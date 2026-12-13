@@ -2247,3 +2247,29 @@
 @media (prefers-reduced-motion: reduce) {
   .cd-doc-rail { transition: none; }
 }
+
+.cd-chat-consent .cd-dock-sheet-body > * {
+  flex-shrink: 0;
+}
+.cd-consent-count {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 13px;
+  margin-bottom: 6px;
+}
+.cd-chat-consent .cd-dock-sheet-foot {
+  padding: 8px 12px;
+}
+@media (max-height: 540px) {
+  .cd-dock-sheet.cd-chat-consent {
+    max-height: calc(100dvh - 124px - var(--cd-reference-space, 0px));
+  }
+  .cd-chat-consent .cd-dock-sheet-head {
+    padding-block: 6px;
+  }
+}
+.cd-consent-review .access-row {
+  content-visibility: visible;
+}

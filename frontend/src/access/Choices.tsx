@@ -14,6 +14,7 @@ type Props = {
   values: string[];
   onChange: (next: string[]) => void;
   unchecked?: string;
+  filter?: { query: string; setQuery: (value: string) => void };
 };
 
 export function Choices({
@@ -22,18 +23,12 @@ export function Choices({
   values,
   onChange,
   unchecked,
+  filter,
 }: Props) {
-  const [query, setQuery] = useState("");
+  const [local, setLocal] = useState("");
+  const { query, setQuery } = filter ?? { query: local, setQuery: setLocal };
   const searchable = options.length > 8;
-  const shown =
-    searchable && query.trim()
-      ? options.filter(({ label, detail, members }) =>
-          [label, detail, ...(members?.map((m) => m.label) ?? [])].some(
-            (value) =>
-              value?.toLowerCase().includes(query.trim().toLowerCase()),
-          ),
-        )
-      : options;
+  const shown = filterOptions(options, query);
   return (
     <fieldset>
       <legend>{title}</legend>
@@ -85,4 +80,14 @@ export function Choices({
       </div>
     </fieldset>
   );
+}
+
+export function filterOptions(options: Option[], query: string) {
+  return options.length > 8 && query.trim()
+    ? options.filter(({ label, detail, members }) =>
+        [label, detail, ...(members?.map((m) => m.label) ?? [])].some((value) =>
+          value?.toLowerCase().includes(query.trim().toLowerCase()),
+        ),
+      )
+    : options;
 }

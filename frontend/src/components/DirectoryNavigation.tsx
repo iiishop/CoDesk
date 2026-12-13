@@ -31,7 +31,8 @@ export function DirectoryNavigation({
   crumb,
   collapsed,
 }: Props) {
-  const [open, setOpen] = useState(!!category && !crumb && !collapsed);
+  const [expanded, setExpanded] = useState(!!category);
+  const [popupOpen, setPopupOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const root = useRef<HTMLDivElement>(null);
   const [mobile, setMobile] = useState(() => window.innerWidth < 640);
@@ -41,22 +42,24 @@ export function DirectoryNavigation({
     return () => window.removeEventListener("resize", resize);
   }, []);
   const popup = crumb || collapsed || mobile;
+  const open = popup ? popupOpen : expanded;
   useEffect(() => {
-    setOpen(!!category && !popup);
+    setPopupOpen(false);
+    setExpanded(!!category);
   }, [category, popup]);
   useEffect(() => {
-    if (!open || !popup) return;
+    if (!popupOpen || !popup) return;
     (
       root.current?.querySelector<HTMLElement>('[aria-current="page"]') ??
       root.current?.querySelector<HTMLElement>(".pf-options button")
     )?.focus();
     function dismiss(e: PointerEvent) {
-      if (!root.current?.contains(e.target as Node)) setOpen(false);
+      if (!root.current?.contains(e.target as Node)) setPopupOpen(false);
     }
     function escape(e: KeyboardEvent) {
       if (e.key === "Escape") {
         e.stopImmediatePropagation();
-        setOpen(false);
+        setPopupOpen(false);
         trigger.current?.focus();
       }
     }
@@ -66,7 +69,7 @@ export function DirectoryNavigation({
       document.removeEventListener("pointerdown", dismiss);
       document.removeEventListener("keydown", escape, true);
     };
-  }, [open, popup]);
+  }, [popupOpen, popup]);
   const label = labelEntityKind(category ?? "person");
   const id = crumb ? "pf-crumb-options" : "pf-nav-options";
   return (
@@ -78,7 +81,9 @@ export function DirectoryNavigation({
         aria-label={crumb ? "切换分类，当前" + label : "档案库"}
         aria-expanded={open}
         aria-controls={id}
-        onClick={() => setOpen(!open)}
+        onClick={() =>
+          popup ? setPopupOpen(!popupOpen) : setExpanded(!expanded)
+        }
       >
         {crumb ? (
           <>
@@ -111,7 +116,7 @@ export function DirectoryNavigation({
                 key={k}
                 aria-current={category === k ? "page" : undefined}
                 onClick={() => {
-                  if (popup) setOpen(false);
+                  if (popup) setPopupOpen(false);
                   choose(k);
                 }}
               >

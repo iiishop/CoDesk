@@ -1,3 +1,4 @@
+import { cycleTab } from "./cycleTab";
 import {
   useCallback,
   useState,
@@ -75,18 +76,7 @@ export function useRailDrawer(
       el.inert = true;
     });
     panel.querySelector<HTMLInputElement>("input[type=search]")?.focus();
-    function trap(e: KeyboardEvent) {
-      if (e.key !== "Tab" || !panel?.contains(document.activeElement)) return;
-      const stops = Array.from(
-        panel.querySelectorAll<HTMLElement>(
-          "button:enabled, input:enabled, select:enabled, a[href], [tabindex]",
-        ),
-      ).filter((el) => el.tabIndex >= 0 && el.getClientRects().length);
-      if (document.activeElement === (e.shiftKey ? stops[0] : stops.at(-1))) {
-        e.preventDefault();
-        (e.shiftKey ? stops.at(-1) : stops[0])?.focus();
-      }
-    }
+    const trap = (event: KeyboardEvent) => cycleTab(panel, event);
     panel.addEventListener("keydown", trap);
     return () => {
       panel.removeEventListener("keydown", trap);
