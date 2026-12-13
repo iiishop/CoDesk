@@ -1,3 +1,4 @@
+import { AccessEntry } from "../access/AccessEntry";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Item as WorkItem } from "../../bindings/github.com/iiishop/CoDesk/internal/workitem/models";
 import type {
@@ -2042,6 +2043,7 @@ export function DocumentsView({
                   </button>
                   {menuOpen && (
                     <div className="cd-popover-menu" role="menu">
+                      <AccessEntry api={workspace.disclosure} focusId={selectedId} />
                       <button
                         type="button"
                         role="menuitem"

@@ -106,7 +106,7 @@ func fetchVectors(ctx context.Context, req EmbedRequest, key string, input []str
 }
 
 // Embed authorizes one bounded batch only. Never infer consent from a chat credential.
-func (a *Agent) Embed(req EmbedRequest) (out Retrieval, err error) {
+func (a *Agent) legacyEmbed(req EmbedRequest) (out Retrieval, err error) {
 	if len(req.Chunks) > 32 || len(req.Chunks) == 32 && req.Query != "" || len(req.Query) > 600 || len(req.Chunks) == 0 && req.Query == "" {
 		return out, errors.New("invalid embedding scope")
 	}

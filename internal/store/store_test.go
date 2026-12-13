@@ -54,7 +54,7 @@ func TestVersionOneMigrationPreservesSettings(t *testing.T) {
 		t.Fatalf("settings changed: %q %v", value, err)
 	}
 	var version, foreignKeys int
-	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 11 {
+	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 12 {
 		t.Fatalf("schema version = %d %v", version, err)
 	}
 	if err = db.QueryRow("PRAGMA foreign_keys").Scan(&foreignKeys); err != nil || foreignKeys != 1 {
@@ -183,7 +183,7 @@ func TestWorkspaceUpgradeToV9(t *testing.T) {
 					t.Fatal(err)
 				}
 				var version int
-				if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 11 {
+				if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 12 {
 					t.Fatalf("version %d: %v", version, err)
 				}
 				var pending, organized, events, items int
@@ -261,6 +261,70 @@ func TestProfileMigrationFromNine(t *testing.T) {
 		}
 		if err = db.QueryRow("SELECT head_rev FROM object_ref WHERE kind='entity' AND id='p'").Scan(&n); err != nil || n != 3+i {
 			t.Fatal(n, err)
+		}
+		if err = db.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestAccessUpgradeRecovery(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), Filename)
+	legacy, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := legacy.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range migrations[:11] {
+		if err = m(ctx, tx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err = tx.Exec(`PRAGMA user_version=11;
+ INSERT INTO document VALUES('doc',1,0);
+ INSERT INTO document_revision VALUES('doc',1,'old','original','now');
+ INSERT INTO evidence VALUES('e','document','doc',1,0,8,'now');
+ CREATE TABLE access_epoch(conflict INTEGER);`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err = legacy.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if db, err := Open(ctx, path); err == nil {
+		db.Close()
+		t.Fatal("upgrade ignored schema collision")
+	}
+	legacy, err = sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ok bool
+	if err = legacy.QueryRow(`SELECT user_version=11 AND NOT EXISTS(SELECT 1 FROM sqlite_master WHERE name='access_policy') FROM pragma_user_version`).Scan(&ok); err != nil || !ok {
+		t.Fatal("partial migration", err)
+	}
+	if _, err = legacy.Exec("DROP TABLE access_epoch"); err != nil {
+		t.Fatal(err)
+	}
+	if err = legacy.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		db, err := Open(ctx, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = db.QueryRow(`SELECT count(*)=1 AND (SELECT count(*) FROM access_policy WHERE policy='{}')=1
+ FROM document_revision d JOIN evidence e ON e.source_id=d.document_id AND e.source_revision=d.revision
+ WHERE markdown='original' AND e.id='e' AND end_byte=8`).Scan(&ok); err != nil || !ok {
+			t.Fatal("lost original, reference or private default", err)
 		}
 		if err = db.Close(); err != nil {
 			t.Fatal(err)

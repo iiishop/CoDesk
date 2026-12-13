@@ -32,14 +32,14 @@ func TestEmbedding(t *testing.T) {
 	}))
 	defer api.Close()
 	q := EmbedRequest{Confirmed: true, BaseURL: api.URL, Model: "embed", Version: "1", Budget: 500, Query: "风险", Chunks: []string{hits[0].ID}}
-	out, e := a.Embed(q)
+	out, e := a.legacyEmbed(q)
 	must(t, e)
 	if out.Mode != "keyword" || len(out.Hits) != 1 {
 		t.Fatal(out)
 	}
 	_, e = a.SetModelConfig(ModelSettings{Provider: "openai-compatible", Model: "chat", BaseURL: api.URL, APIKey: "fixture"})
 	must(t, e)
-	out, e = a.Embed(q)
+	out, e = a.legacyEmbed(q)
 	must(t, e)
 	if out.Mode != "hybrid" || out.Space == "" || len(out.Hits) != 1 || out.Hits[0].Score != 2.0/61 {
 		t.Fatal(out)
@@ -101,7 +101,7 @@ func TestRevokedEmbeddingRetry(t *testing.T) {
 	defer api.Close()
 	_, e = a.SetModelConfig(ModelSettings{Provider: "openai-compatible", BaseURL: api.URL, Model: "chat", APIKey: "fixture"})
 	must(t, e)
-	_, e = a.Embed(EmbedRequest{Confirmed: true, BaseURL: api.URL, Model: "embed", Version: "1", Budget: 500, Query: "风险"})
+	_, e = a.legacyEmbed(EmbedRequest{Confirmed: true, BaseURL: api.URL, Model: "embed", Version: "1", Budget: 500, Query: "风险"})
 	if calls.Load() != 1 || !errors.Is(e, ErrConflict) {
 		t.Fatal("request after revocation", calls.Load(), e)
 	}
@@ -160,7 +160,7 @@ func TestEmbeddingBudgetAndAvailability(t *testing.T) {
 			must(t, e)
 			_, e = a.SetModelConfig(ModelSettings{Provider: "openai-compatible", BaseURL: api.URL, Model: "chat", APIKey: "fixture"})
 			must(t, e)
-			out, e := a.Embed(EmbedRequest{Confirmed: true, BaseURL: api.URL, Model: "embed", Version: "1", Budget: tc.budget, Chunks: ids})
+			out, e := a.legacyEmbed(EmbedRequest{Confirmed: true, BaseURL: api.URL, Model: "embed", Version: "1", Budget: tc.budget, Chunks: ids})
 			must(t, e)
 			if out.Mode != tc.mode || calls.Load() != tc.calls || out.Space != "" {
 				t.Fatalf("mode=%s calls=%d space=%s", out.Mode, calls.Load(), out.Space)

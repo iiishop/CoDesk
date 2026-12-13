@@ -9,6 +9,10 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 // @ts-ignore: Unused imports
 import * as $models from "./models.js";
 
+export function AccessCatalog(): $CancellablePromise<$models.DisclosureCatalog> {
+    return $Call.ByID(2500122787);
+}
+
 export function AppendChatMessage(sessionID: string, m: $models.ChatMessage): $CancellablePromise<void> {
     return $Call.ByID(2715937991, sessionID, m);
 }
@@ -17,12 +21,21 @@ export function CancelChat(task: string): $CancellablePromise<boolean> {
     return $Call.ByID(3611980750, task);
 }
 
+/**
+ * The old aggregate requests cannot attest complete fragment lineage.
+ * Keep the desktop signatures for existing clients. No fallbacks to
+ * unfiltered prompts, cached vectors or stored chat history.
+ */
 export function Chat(q: $models.ChatRequest): $CancellablePromise<$models.ChatAnswer> {
     return $Call.ByID(2635261924, q);
 }
 
 export function ClearChatHistory(sessionID: string): $CancellablePromise<string> {
     return $Call.ByID(3907095975, sessionID);
+}
+
+export function ConfirmAccess(token: string): $CancellablePromise<void> {
+    return $Call.ByID(3559250612, token);
 }
 
 export function Decide(d: $models.ProposalDecision): $CancellablePromise<$models.Proposal> {
@@ -33,15 +46,20 @@ export function DescribeImage(q: $models.ImageConsent): $CancellablePromise<$mod
     return $Call.ByID(3618103760, q);
 }
 
-/**
- * Embed authorizes one bounded batch only. Never infer consent from a chat credential.
- */
 export function Embed(req: $models.EmbedRequest): $CancellablePromise<$models.Retrieval> {
     return $Call.ByID(1043052455, req);
 }
 
+export function ExportReport(token: string): $CancellablePromise<string> {
+    return $Call.ByID(2083687490, token);
+}
+
 export function Generate(generation: number, kind: string): $CancellablePromise<$models.AgentRun> {
     return $Call.ByID(2349712045, generation, kind);
+}
+
+export function GenerateReport(req: $models.ReportRequest): $CancellablePromise<$models.AudienceReport> {
+    return $Call.ByID(635821923, req);
 }
 
 export function GetChatHistory(): $CancellablePromise<$models.ChatHistory> {
@@ -60,8 +78,28 @@ export function ListActiveProposals(): $CancellablePromise<$models.Proposal[] | 
     return $Call.ByID(1810668943);
 }
 
+export function PreviewAccess(d: $models.AccessDraft): $CancellablePromise<$models.AccessPreview> {
+    return $Call.ByID(2425579344, d);
+}
+
 export function SetModelConfig(input: $models.ModelSettings): $CancellablePromise<$models.ModelStatus> {
     return $Call.ByID(3113419605, input);
+}
+
+/**
+ * Suggestions never receive an Owner or write to storage. Keep the raw
+ * instruction on device, including ambiguous or excluded names.
+ */
+export function SuggestScope(description: string): $CancellablePromise<$models.ScopeSuggestion> {
+    return $Call.ByID(4265201556, description);
+}
+
+/**
+ * Only previously authorized material is sent. Raw instructions, the
+ * roster and candidate names never become implicit model context.
+ */
+export function SuggestScopeFrom(req: $models.ReportRequest): $CancellablePromise<$models.ScopeSuggestion> {
+    return $Call.ByID(576327996, req);
 }
 
 export function SyncContext(page: $models.PageContext): $CancellablePromise<$models.ContextSnapshot> {
@@ -77,4 +115,8 @@ export function TaskInstructions(task: string): $CancellablePromise<string> {
 
 export function TestModelConfig(input: $models.ModelSettings): $CancellablePromise<void> {
     return $Call.ByID(3259503573, input);
+}
+
+export function ViewReport(token: string): $CancellablePromise<$models.AudienceReport> {
+    return $Call.ByID(1831378189, token);
 }

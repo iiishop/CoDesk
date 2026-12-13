@@ -68,19 +68,19 @@ func TestAgentTurn(t *testing.T) {
 	q := selected(t, s)
 	v, err := s.Prepare(q)
 	must(t, err)
-	if _, err = s.Ask(textRequest(v, nil, true)); err == nil {
+	if _, err = s.legacyAsk(textRequest(v, nil, true)); err == nil {
 		t.Fatal("ambiguous")
 	}
-	if _, err = s.Ask(textRequest(v, []string{"row"}, false)); err == nil {
+	if _, err = s.legacyAsk(textRequest(v, []string{"row"}, false)); err == nil {
 		t.Fatal("implicit")
 	}
 	s.Discard(v.Ticket)
-	if _, err = s.Ask(textRequest(v, []string{"row"}, true)); err == nil {
+	if _, err = s.legacyAsk(textRequest(v, []string{"row"}, true)); err == nil {
 		t.Fatal("cancelled")
 	}
 	v, err = s.Prepare(q)
 	must(t, err)
-	result, err := s.Ask(textRequest(v, []string{"row"}, true))
+	result, err := s.legacyAsk(textRequest(v, []string{"row"}, true))
 	must(t, err)
 	if calls.Load() != 1 || len(result.Elements) != 1 || result.Elements[0].Edge == nil || board(t, s).Canvas.Revision != 2 {
 		t.Fatal(result)
@@ -90,7 +90,7 @@ func TestAgentTurn(t *testing.T) {
 	widgetQ.RequestID = "widget"
 	preview, err := s.Prepare(widgetQ)
 	must(t, err)
-	generated, err := s.Ask(textRequest(preview, []string{"row"}, true))
+	generated, err := s.legacyAsk(textRequest(preview, []string{"row"}, true))
 	must(t, err)
 	if generated.Tree != sample || board(t, s).Canvas.Revision != 2 {
 		t.Fatal("widget auto placed")
@@ -129,7 +129,7 @@ func TestAgentTurn(t *testing.T) {
 	must(t, err)
 	_, err = agent.SetModelConfig(workspace.ModelSettings{Provider: "openai-compatible", BaseURL: api.URL, Model: "fixture", APIKey: "another-key"})
 	must(t, err)
-	if _, err = s.Ask(textRequest(preview, []string{"row"}, true)); err == nil || calls.Load() != 2 {
+	if _, err = s.legacyAsk(textRequest(preview, []string{"row"}, true)); err == nil || calls.Load() != 2 {
 		t.Fatal("stale credential accepted")
 	}
 	Attach(s, root, func() *pi.Bridge { return nil })
@@ -248,7 +248,7 @@ func TestFreeAndVisionTurns(t *testing.T) {
 			}
 			req.Mode = "image"
 		}
-		a, e := s.Ask(req)
+		a, e := s.legacyAsk(req)
 		must(t, e)
 		if n == 4 {
 			if a.Tree != sample {

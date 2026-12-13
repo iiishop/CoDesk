@@ -78,7 +78,7 @@ func run(s *workspace.Service, db *store.DB, q Request) (any, error) {
 	}
 	if len(a) == 2 && len(q.Body) > 0 {
 		switch action := strings.Join(a, " "); action {
-		case "proposal begin", "proposal stage", "proposal submit", "draft save":
+		case "proposal begin", "draft save":
 			var stage workspace.StageRequest
 			d := json.NewDecoder(bytes.NewReader(q.Body))
 			d.DisallowUnknownFields()
@@ -91,35 +91,12 @@ func run(s *workspace.Service, db *store.DB, q Request) (any, error) {
 	if len(q.Body) != 0 {
 		return nil, denied
 	}
-	if len(a) == 2 {
-		switch a[0] {
-		case "search":
-			return s.Search(a[1])
-		case "recall":
-			return s.Recall(a[1])
-		case "folder":
-			if a[1] == "list" {
-				var raw string
-				e := db.QueryRow(`SELECT json_group_array(json_object('kind',kind,'id',id,'parent',parent,'name',name,'rev',rev,'doc',doc)) FROM (
- SELECT 'folder' kind,id,parent,name,rev,NULL doc FROM folder UNION ALL SELECT 'entry',e.id,e.folder,e.alias,e.rev,e.doc FROM entry e JOIN document d ON d.id=e.doc WHERE d.deleted=0 ORDER BY kind,id LIMIT 1000)`).Scan(&raw)
-				return json.RawMessage(raw), e
-			}
-		}
-	}
-	if len(a) == 4 && a[0] == "source" && a[1] == "read" && a[2] == "--chunk" {
-		return s.Source(a[3])
-	}
-	if len(a) == 3 {
-		switch a[0] + " " + a[1] {
-		case "entity get":
-			return s.ResolveEntity(a[2])
-		case "type suggest":
-			return s.SuggestType(a[2])
-		case "record history":
-			return s.RecordHistory(a[2])
-		case "proposal show":
-			return s.ShowBatch(a[2])
-		}
+	// The CLI has no confirmed audience or processing identity. Expose
+	// only the fixed workspace root, never user folder names or aliases.
+	if len(a) == 2 && a[0] == "folder" && a[1] == "list" {
+		var raw string
+		e := db.QueryRow(`SELECT json_group_array(json_object('kind','folder','id',id,'parent',parent,'name',name,'rev',rev,'doc',NULL)) FROM folder WHERE id='root' AND parent IS NULL AND name='/'`).Scan(&raw)
+		return json.RawMessage(raw), e
 	}
 	return nil, denied
 }

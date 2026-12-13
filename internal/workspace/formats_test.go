@@ -105,6 +105,23 @@ func TestImageApproval(t *testing.T) {
 		t.Fatal("unconfirmed")
 	}
 	q.Confirmed = true
+	if _, e = a.DescribeImage(q); e == nil || calls.Load() != 0 {
+		t.Fatal("no processing grant")
+	}
+	grant := func() {
+		c, err := a.AccessCatalog()
+		must(t, err)
+		c.Draft.Bindings = nil
+		for _, i := range c.Items {
+			if i.Ref.ID == q.Ref.ID && (i.Ref.Kind == "document") {
+				c.Draft.Bindings = append(c.Draft.Bindings, AccessBinding{Ref: i.Ref, AI: "models", Models: []string{c.Channel}})
+			}
+		}
+		v, err := a.PreviewAccess(c.Draft)
+		must(t, err)
+		must(t, a.ConfirmAccess(v.Token))
+	}
+	grant()
 	// Reproduce a legacy, header-only PNG accepted by the previous parser.
 	root, e := s.objectRoot()
 	must(t, e)
@@ -115,12 +132,14 @@ func TestImageApproval(t *testing.T) {
 	_, e = s.db.Exec("UPDATE revision SET parser_rev='.png:1',hash=? WHERE doc=?", truncated, r.Ref.ID)
 	must(t, e)
 	q.Hash = truncated
+	grant()
 	if _, e = a.DescribeImage(q); e == nil || calls.Load() != 0 {
 		t.Fatal("sent malformed image")
 	}
 	_, e = s.db.Exec("UPDATE revision SET hash=? WHERE doc=?", r.Hash, r.Ref.ID)
 	must(t, e)
 	q.Hash = r.Hash
+	grant()
 	// A normal pending PNG has no text. Seed a legacy placeholder as
 	// the last gap, with a cached vector for the actual vision result.
 	must(t, s.transaction(func(tx *sql.Tx) error {

@@ -193,18 +193,18 @@ func TestChatSynthesisReview(t *testing.T) {
 	_, e = a.SetModelConfig(ModelSettings{Provider: "openai-compatible", Model: "fixture", BaseURL: api.URL, APIKey: "fixture-key"})
 	must(t, e)
 	q := ChatRequest{Task: "talk", Question: "free-chat", Model: "fixture", BaseURL: api.URL, Scope: "workspace"}
-	if _, e = a.Chat(q); e == nil || calls.Load() != 0 {
+	if _, e = a.legacyChat(q); e == nil || calls.Load() != 0 {
 		t.Fatal("unconfirmed disclosure")
 	}
 	q.Confirmed = true
-	ans, e := a.Chat(q)
+	ans, e := a.legacyChat(q)
 	must(t, e)
 	if !strings.Contains(ans.Text, chunks[0].ID) || len(ans.Evidence.Citations) != 2 || ans.Batch != nil {
 		t.Fatal(ans)
 	}
 	q.Question = "cancel-me"
 	done := make(chan error, 1)
-	go func() { _, e := a.Chat(q); done <- e }()
+	go func() { _, e := a.legacyChat(q); done <- e }()
 	select {
 	case <-waiting:
 	case e := <-done:
@@ -225,7 +225,7 @@ func TestChatSynthesisReview(t *testing.T) {
 	}
 	q.Chunks = []string{chunks[0].ID, chunks[1].ID}
 	q.Question = "forbidden"
-	if _, e = a.Chat(q); e == nil {
+	if _, e = a.legacyChat(q); e == nil {
 		t.Fatal("unscoped read")
 	}
 	pending, e := s.ListBatches("", 0)
@@ -233,7 +233,7 @@ func TestChatSynthesisReview(t *testing.T) {
 	if len(pending) != 0 {
 		t.Fatal(pending)
 	}
-	embed, e := a.Embed(EmbedRequest{Confirmed: true, BaseURL: api.URL, Model: "embed", Version: "1", Budget: 2000, Chunks: q.Chunks})
+	embed, e := a.legacyEmbed(EmbedRequest{Confirmed: true, BaseURL: api.URL, Model: "embed", Version: "1", Budget: 2000, Chunks: q.Chunks})
 	must(t, e)
 	if embed.Mode != "hybrid" {
 		t.Fatal(embed)
@@ -241,7 +241,7 @@ func TestChatSynthesisReview(t *testing.T) {
 	q.Question = "对比两份资料"
 	for _, manual := range []bool{false, true} {
 		q.Task = fmt.Sprint("joint", manual)
-		ans, e = a.Chat(q)
+		ans, e = a.legacyChat(q)
 		must(t, e)
 		if ans.Batch == nil || ans.Batch.State != "pending" || len(ans.Batch.Items) != 5 {
 			t.Fatal(ans)
@@ -300,7 +300,7 @@ func TestChatSynthesisReview(t *testing.T) {
 			update := q
 			update.Question = "compare-existing"
 			update.Task = "update"
-			result, e := a.Chat(update)
+			result, e := a.legacyChat(update)
 			must(t, e)
 			if result.Batch == nil {
 				t.Fatal("missing proposal")
@@ -350,7 +350,7 @@ func TestChatSynthesisReview(t *testing.T) {
 	for j, text := range []string{interview, interview + "。下一轮该怎么准备？"} {
 		capture.Task = fmt.Sprint("interview", j)
 		capture.Question = text
-		result, e := a.Chat(capture)
+		result, e := a.legacyChat(capture)
 		must(t, e)
 		if result.Batch == nil || result.Batch.State != "pending" {
 			t.Fatal(result)
@@ -423,7 +423,7 @@ func TestChatEvidenceBudgetBeforeDispatch(t *testing.T) {
 				chunks = ids[:1]
 			}
 			q := ChatRequest{Task: fmt.Sprint("budget-", size), Question: "compare", Scope: "workspace", Confirmed: true, BaseURL: api.URL, Model: "chat", Chunks: chunks}
-			_, e := a.Chat(q)
+			_, e := a.legacyChat(q)
 			if e == nil || !strings.HasPrefix(e.Error(), "evidence_budget_exceeded:") || requests.Load() != 0 || lookups.Load() != 0 {
 				t.Fatalf("err=%v model=%d bridge=%d", e, requests.Load(), lookups.Load())
 			}
@@ -492,7 +492,7 @@ func TestChatManualReferences(t *testing.T) {
 		must(t, err)
 		req := q
 		must(t, json.Unmarshal(raw, &req))
-		ans, err := agent.Chat(req)
+		ans, err := agent.legacyChat(req)
 		must(t, err)
 		if len(requests) != 1 {
 			t.Fatal("expected exactly one request")
@@ -525,7 +525,7 @@ func TestChatManualReferences(t *testing.T) {
 		req := q
 		req.References = []Ref{person.Ref}
 		change(&req)
-		if _, err = agent.Chat(req); err == nil || len(requests) != 0 {
+		if _, err = agent.legacyChat(req); err == nil || len(requests) != 0 {
 			t.Fatal("authorization or isolation bypass", err)
 		}
 	}
@@ -533,7 +533,7 @@ func TestChatManualReferences(t *testing.T) {
 	_, err = agent.SyncContext(PageContext{SchemaVersion: 1, Ref: person.Ref})
 	must(t, err)
 	send([]Ref{org.Ref}, org.Ref)
-	_, err = agent.Generate(agent.GetContext().Generation, "meeting_brief")
+	_, err = agent.legacyGenerate(agent.GetContext().Generation, "meeting_brief")
 	must(t, err)
 	if len(requests) != 1 {
 		t.Fatal("missing explicit brief")
@@ -547,7 +547,7 @@ func TestChatManualReferences(t *testing.T) {
 		t.Helper()
 		req := q
 		req.References = refs
-		_, err := agent.Chat(req)
+		_, err := agent.legacyChat(req)
 		if err == nil || !strings.HasPrefix(err.Error(), "invalid_reference:") || len(requests) != 0 {
 			t.Fatal("invalid reference dispatched", err)
 		}

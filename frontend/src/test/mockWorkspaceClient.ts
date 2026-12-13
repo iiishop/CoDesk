@@ -555,7 +555,18 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
   }
 
   const relations = relationFixture(entities, resolveId);
+  async function restricted(): Promise<never> { throw new Error("restricted"); }
   const client: WorkspaceClient = {
+    disclosure: {
+      AccessCatalog: restricted,
+      PreviewAccess: restricted,
+      ConfirmAccess: restricted,
+      SuggestScope: restricted,
+      SuggestScopeFrom: restricted,
+      GenerateReport: restricted,
+      ViewReport: restricted,
+      ExportReport: restricted,
+    },
     ...relations.api,
     listEntities: vi.fn(async (kind: string) =>
       entities.filter((e) => !kind || e.kind === kind),

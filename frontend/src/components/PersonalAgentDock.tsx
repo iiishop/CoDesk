@@ -1,3 +1,4 @@
+import { AccessEntry } from "../access/AccessEntry";
 import { ChatCapture } from "./ChatCapture";
 import {
   useCallback,
@@ -2757,38 +2758,34 @@ export function PersonalAgentDock({
         </div>
       )}
 
-      {/* Unselected Canvas Quick Widget Chip (unified dock path for live widget generation) */}
-      {mode === "agent" &&
-        !inputText &&
-        !chatSheetOpen &&
-        proposals.length === 0 &&
-        hasCanvasContext &&
-        !hasCanvasSelection &&
-        isAgentReady && (
-          <div className="cd-dock-quick-row">
-            <button
-              type="button"
-              className="cd-dock-quick-chip"
-              onClick={() => void runCanvasPrompt("根据工作空间资料生成实时联动控件", "widget")}
-            >
-              生成联动控件
-            </button>
-          </div>
-        )}
-
-      {/* Demoted Single-Page Quick Prompt Chip (above dock bar, never compresses input) */}
-      {mode === "agent" && !inputText && !chatSheetOpen && proposals.length === 0 && quickChip && (
-        <div className="cd-dock-quick-row">
-          <button
-            type="button"
-            className="cd-dock-quick-chip"
-            onClick={() => void runAgentGeneration(quickChip.kind)}
-          >
-            {quickChip.label}
-          </button>
+      {mode === "agent" && !canvasAction && !effectiveThinking && !pendingConsentQuestion && (
+        <div className="cd-dock-quick-row access-launch">
+          {!inputText && !chatSheetOpen && proposals.length === 0 && (
+            <>
+              {hasCanvasContext && !hasCanvasSelection && isAgentReady && (
+                <button
+                  type="button"
+                  className="cd-dock-quick-chip"
+                  onClick={() => void runCanvasPrompt("根据工作空间资料生成实时联动控件", "widget")}
+                >
+                  生成联动控件
+                </button>
+              )}
+              {quickChip && (
+                <button
+                  type="button"
+                  className="cd-dock-quick-chip"
+                  onClick={() => void runAgentGeneration(quickChip.kind)}
+                >
+                  {quickChip.label}
+                </button>
+              )}
+            </>
+          )}
+          <AccessEntry api={workspace.disclosure} />
+          <AccessEntry api={workspace.disclosure} report />
         </div>
       )}
-
       {references.chips}
       <div className="cd-composer">
       {references.popup}

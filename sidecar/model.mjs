@@ -7,16 +7,24 @@ export class ModelHTTPError extends Error {
 }
 
 // Use the Pi SDK's model adapter for a bounded, tool-free turn.
-export async function runModel(ModelRuntime, config, prompt, test, image) {
+export async function runModel(ModelRuntime, config, prompt, test, image, authorize) {
   if (!config || typeof config.apiKey !== "string" || typeof config.model !== "string") {
     throw new Error("invalid model configuration");
   }
   const expected = new URL(config.baseUrl.replace(/\/+$/, "") + "/chat/completions");
   const signal = AbortSignal.timeout(test ? 12000 : 35000);
-  let status;
+  let status, attempted = false, revoked = false;
   const restrictedFetch = async (input, init) => {
     const actual = new URL(input instanceof Request ? input.url : input);
     if (actual.href !== expected.href) throw new Error("unexpected model request destination");
+    if (!test) {
+      if (attempted) throw new Error("automatic retry disabled");
+      attempted = true;
+      if (!authorize || !await authorize()) {
+        revoked = true;
+        throw new Error("stale revision");
+      }
+    }
     const response = await fetch(input, { ...init, redirect: "error", signal });
     status = response.status;
     return response;
@@ -45,6 +53,7 @@ export async function runModel(ModelRuntime, config, prompt, test, image) {
     apiKey: config.apiKey, signal, fetch: restrictedFetch,
     maxTokens: test ? 512 : 4096, cacheRetention: "none",
   });
+  if (revoked) throw Object.assign(new Error("stale revision"), { code: -32001 });
   if (status >= 400 && status <= 599) throw new ModelHTTPError(status);
   if (message.stopReason !== "stop" && !(test && message.stopReason === "length")) {
     if (signal.aborted) throw new Error("model request timed out");

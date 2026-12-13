@@ -73,7 +73,7 @@ func TestDisclosureAndBatch(t *testing.T) {
 	official := workspace.ModelSettings{Provider: "openai", Model: "gpt-4o", APIKey: "never-send"}
 	_, err = agent.SetModelConfig(official)
 	must(t, err)
-	if _, err = s.Ask(text); err == nil {
+	if _, err = s.legacyAsk(text); err == nil {
 		t.Fatal("stale text ticket upgraded")
 	}
 	visual, err := s.Prepare(q)
@@ -112,7 +112,7 @@ func TestDisclosureAndBatch(t *testing.T) {
 	}
 	_, err = agent.SetModelConfig(cfg)
 	must(t, err)
-	if _, err = s.Ask(imageRequest); err == nil || calls.Load() != 0 {
+	if _, err = s.legacyAsk(imageRequest); err == nil || calls.Load() != 0 {
 		t.Fatal("configuration drift")
 	}
 	v, err = s.Prepare(q)
@@ -123,7 +123,7 @@ func TestDisclosureAndBatch(t *testing.T) {
 	ask := func(v Preview) Answer {
 		r := textRequest(v, nil, true)
 		r.Supplement = "补充说明"
-		answer, err := s.Ask(r)
+		answer, err := s.legacyAsk(r)
 		must(t, err)
 		if len(answer.Elements) != 2 {
 			t.Fatal("expected two proposals")

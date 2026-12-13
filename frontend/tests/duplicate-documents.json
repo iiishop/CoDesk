@@ -1,0 +1,204 @@
+{
+  "catalog": {
+    "draft": {
+      "scopes": null,
+      "bindings": null,
+      "projects": null
+    },
+    "items": [
+      {
+        "ref": {
+          "kind": "document",
+          "id": "D3PITGXTTD2XVADX5V464F7YUD",
+          "revision": 1
+        },
+        "label": "纪要",
+        "selectable": false
+      },
+      {
+        "ref": {
+          "kind": "paragraph",
+          "id": "D3PITGXTTD2XVADX5V464F7YUD",
+          "revision": 1,
+          "part": "1"
+        },
+        "label": "纪要 · 段落 1",
+        "selectable": true
+      },
+      {
+        "ref": {
+          "kind": "paragraph",
+          "id": "D3PITGXTTD2XVADX5V464F7YUD",
+          "revision": 1,
+          "part": "2"
+        },
+        "label": "纪要 · 段落 2",
+        "selectable": true
+      },
+      {
+        "ref": {
+          "kind": "document",
+          "id": "M74N4M4EWGTO6LRLIVAMJDMEOR",
+          "revision": 1
+        },
+        "label": "纪要",
+        "selectable": false
+      },
+      {
+        "ref": {
+          "kind": "paragraph",
+          "id": "M74N4M4EWGTO6LRLIVAMJDMEOR",
+          "revision": 1,
+          "part": "1"
+        },
+        "label": "纪要 · 段落 1",
+        "selectable": true
+      },
+      {
+        "ref": {
+          "kind": "paragraph",
+          "id": "M74N4M4EWGTO6LRLIVAMJDMEOR",
+          "revision": 1,
+          "part": "2"
+        },
+        "label": "纪要 · 段落 2",
+        "selectable": true
+      },
+      {
+        "ref": {
+          "kind": "entity",
+          "id": "a",
+          "revision": 1
+        },
+        "label": "甲",
+        "selectable": false
+      },
+      {
+        "ref": {
+          "kind": "entity",
+          "id": "proj",
+          "revision": 1
+        },
+        "label": "试点",
+        "selectable": false
+      },
+      {
+        "ref": {
+          "kind": "field",
+          "id": "a",
+          "revision": 1,
+          "part": "name"
+        },
+        "label": "甲 · 名称",
+        "selectable": true
+      },
+      {
+        "ref": {
+          "kind": "field",
+          "id": "proj",
+          "revision": 1,
+          "part": "name"
+        },
+        "label": "试点 · 名称",
+        "selectable": true
+      }
+    ],
+    "identities": [
+      {
+        "memberIds": [
+          "a"
+        ],
+        "selector": {
+          "kind": "person",
+          "id": "a"
+        },
+        "label": "甲"
+      },
+      {
+        "selector": {
+          "kind": "project",
+          "id": "proj"
+        },
+        "label": "试点"
+      }
+    ],
+    "channel": "",
+    "model": ""
+  },
+  "previews": [
+    [
+      {
+        "ref": {
+          "kind": "document",
+          "id": "D3PITGXTTD2XVADX5V464F7YUD",
+          "revision": 1
+        },
+        "before": null,
+        "after": [
+          "a"
+        ]
+      },
+      {
+        "ref": {
+          "kind": "paragraph",
+          "id": "D3PITGXTTD2XVADX5V464F7YUD",
+          "revision": 1,
+          "part": "1"
+        },
+        "before": null,
+        "after": [
+          "a"
+        ]
+      },
+      {
+        "ref": {
+          "kind": "paragraph",
+          "id": "D3PITGXTTD2XVADX5V464F7YUD",
+          "revision": 1,
+          "part": "2"
+        },
+        "before": null,
+        "after": [
+          "a"
+        ]
+      }
+    ],
+    [
+      {
+        "ref": {
+          "kind": "document",
+          "id": "M74N4M4EWGTO6LRLIVAMJDMEOR",
+          "revision": 1
+        },
+        "before": null,
+        "after": [
+          "a"
+        ]
+      },
+      {
+        "ref": {
+          "kind": "paragraph",
+          "id": "M74N4M4EWGTO6LRLIVAMJDMEOR",
+          "revision": 1,
+          "part": "1"
+        },
+        "before": null,
+        "after": [
+          "a"
+        ]
+      },
+      {
+        "ref": {
+          "kind": "paragraph",
+          "id": "M74N4M4EWGTO6LRLIVAMJDMEOR",
+          "revision": 1,
+          "part": "2"
+        },
+        "before": null,
+        "after": [
+          "a"
+        ]
+      }
+    ]
+  ]
+}

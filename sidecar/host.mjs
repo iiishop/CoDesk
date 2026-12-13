@@ -62,9 +62,9 @@ async function handle(method, params) {
             !await vision(model)) throw new Error("invalid image");
       }
     } else if (image !== undefined) throw new Error("invalid attachment");
-    if (!await authority(ref)) throw Object.assign(new Error("stale revision"), { code: -32001 });
-    const text = await runModel(ModelRuntime, model, prompt, false, image);
-    if (!await authority(ref)) throw Object.assign(new Error("stale revision"), { code: -32001 });
+    // Recheck after provider setup, immediately at the HTTP boundary.
+    const text = await runModel(ModelRuntime, model, prompt, false, image, () => authority(ref, "model.check"));
+    if (!await authority(ref, "model.check")) throw Object.assign(new Error("stale revision"), { code: -32001 });
     return text;
   }
   if (!["session.open", "session.abort"].includes(method)) {

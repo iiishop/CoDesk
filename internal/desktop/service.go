@@ -114,7 +114,7 @@ func New(ctx context.Context, root, sidecar, version string, quit func(), ready 
 	}
 	s.engine = events.New(s.db)
 	if s.db != nil {
-		s.connectors = connector.New(ctx, s.db, s.engine, multica.New(ctx))
+		s.connectors = connector.New(ctx, s.db, s.engine, observationOnly{multica.New(ctx)})
 	}
 	boards, canvasErr := canvas.New(ctx, s.db, root)
 	if canvasErr != nil {
@@ -550,4 +550,14 @@ func (s *Service) SyncExternalExecution(providerID string, workItemID string) (c
 		return connector.Execution{}, err
 	}
 	return p.Sync(workItemID)
+}
+
+// Reconciliation of earlier submissions remains available. New external
+// writes need an attested audience and processor before registration.
+type observationOnly struct{ connector.Adapter }
+
+func (o observationOnly) Metadata() connector.Metadata {
+	m := o.Adapter.Metadata()
+	m.Capabilities = []string{connector.SyncItems, connector.EmitEvents}
+	return m
 }

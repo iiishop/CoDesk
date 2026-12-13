@@ -25,6 +25,9 @@ export function Apply(c: $models.Command): $CancellablePromise<number> {
     return $Call.ByID(3788860333, c);
 }
 
+/**
+ * Crops and drawing selections can span unregistered resources.
+ */
 export function Ask(r: $models.AskRequest): $CancellablePromise<$models.Answer> {
     return $Call.ByID(1380826260, r);
 }

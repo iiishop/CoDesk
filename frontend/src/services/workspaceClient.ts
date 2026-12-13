@@ -64,6 +64,12 @@ import type {
 } from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
 
 export interface WorkspaceClient {
+  disclosure: {
+    [K in "AccessCatalog" | "PreviewAccess" | "ConfirmAccess" | "SuggestScope"
+      | "SuggestScopeFrom" | "GenerateReport" | "ViewReport" | "ExportReport"]:
+      (...args: Parameters<(typeof AgentApi)[K]>) =>
+        Promise<Awaited<ReturnType<(typeof AgentApi)[K]>>>;
+  };
   // Entities & aliases
   listEntities(kind: string): Promise<Entity[]>;
   resolveEntity(id: string): Promise<Entity>;
@@ -200,6 +206,14 @@ export interface ClassifiedAgentError {
 export function classifyAgentError(err: unknown): ClassifiedAgentError {
   const raw = errorMessage(err).trim();
   const lower = raw.toLowerCase();
+  if (lower.includes("restricted")) {
+    return {
+      message: "暂时无法核对权限。请在知悉范围中核对授权。",
+      showSettings: false,
+      needsReconcile: false,
+      isCancelled: false,
+    };
+  }
   if (lower.includes("invalid_reference:")) return { message: "引用已失效。请移除后重新选择。", showSettings: false, needsReconcile: false, isCancelled: false };
 
   if (/cancel|abort/i.test(raw)) {
@@ -565,6 +579,7 @@ export function createOperationId(prefix = "op"): string {
 }
 
 export const wailsWorkspaceClient: WorkspaceClient = {
+  disclosure: AgentApi,
   listEntities: async (kind) => (await ServiceApi.ListEntities(kind)) ?? [],
   resolveEntity: (id) => ServiceApi.ResolveEntity(id),
   saveEntity: (draft) => ServiceApi.SaveEntity(draft),
