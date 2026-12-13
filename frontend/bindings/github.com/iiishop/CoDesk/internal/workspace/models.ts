@@ -76,7 +76,21 @@ export interface Alias {
     "validTo": string;
 }
 
+export interface AssignmentChange {
+    "kind": string;
+    "target": Ref | null;
+    "before": string;
+    "value": string;
+    "waitIndex": number;
+    "expected": string;
+    "recipient"?: string;
+    "dependencies"?: Ref[] | null;
+}
+
 export interface AssignmentDetail {
+    "history"?: AssignmentEvent[] | null;
+    "flags"?: string[] | null;
+    "status"?: string;
     "batchId": string;
     "source": AssignmentSource;
     "work": Ref;
@@ -90,6 +104,15 @@ export interface AssignmentEdit {
     "rev": number;
     "digest": string;
     "rows": AssignmentRow[] | null;
+}
+
+export interface AssignmentEvent {
+    "batchId": string;
+    "source": AssignmentSource;
+    "change": AssignmentChange;
+    "revision": number;
+    "at": string;
+    "reverted": boolean;
 }
 
 export interface AssignmentMatch {
@@ -109,6 +132,7 @@ export interface AssignmentRole {
 }
 
 export interface AssignmentRow {
+    "change"?: AssignmentChange | null;
     "id": string;
     "kind": string;
     "title": string;

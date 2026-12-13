@@ -20,7 +20,7 @@ import (
 func TestAssignmentContract(t *testing.T) {
 	for typ, names := range map[reflect.Type][]string{
 		reflect.TypeOf((*Agent)(nil)):   {"RecordAssignment", "SuggestAssignment"},
-		reflect.TypeOf((*Service)(nil)): {"EditAssignment", "AssignmentDetails", "CheckAssignment"},
+		reflect.TypeOf((*Service)(nil)): {"EditAssignment", "AssignmentDetails", "CheckAssignment", "ProposeChange", "RecheckAssignment", "QueryAssignments"},
 	} {
 		for _, name := range names {
 			if _, ok := typ.MethodByName(name); !ok {

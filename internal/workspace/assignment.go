@@ -32,6 +32,7 @@ type AssignmentMatch struct {
 	Reason      string `json:"reason"`
 }
 type AssignmentRow struct {
+	Change      *AssignmentChange `json:"change,omitempty"`
 	ID          string            `json:"id"`
 	Kind        string            `json:"kind"`
 	Title       string            `json:"title"`
@@ -54,9 +55,31 @@ type AssignmentEdit struct {
 	Rows        []AssignmentRow `json:"rows"`
 }
 type AssignmentDetail struct {
-	BatchID string           `json:"batchId"`
-	Source  AssignmentSource `json:"source"`
-	Work    Ref              `json:"work"`
-	Row     AssignmentRow    `json:"row"`
-	Checked bool             `json:"checked"`
+	History []AssignmentEvent `json:"history,omitempty"`
+	Flags   []string          `json:"flags,omitempty"`
+	Status  string            `json:"status,omitempty"`
+	BatchID string            `json:"batchId"`
+	Source  AssignmentSource  `json:"source"`
+	Work    Ref               `json:"work"`
+	Row     AssignmentRow     `json:"row"`
+	Checked bool              `json:"checked"`
+}
+
+type AssignmentChange struct {
+	Kind         string `json:"kind"`
+	Target       *Ref   `json:"target"`
+	Before       string `json:"before"`
+	Value        string `json:"value"`
+	WaitIndex    int    `json:"waitIndex"`
+	Expected     string `json:"expected"`
+	Recipient    string `json:"recipient,omitempty"`
+	Dependencies []Ref  `json:"dependencies,omitempty"`
+}
+type AssignmentEvent struct {
+	BatchID  string           `json:"batchId"`
+	Source   AssignmentSource `json:"source"`
+	Change   AssignmentChange `json:"change"`
+	Revision int64            `json:"revision"`
+	At       string           `json:"at"`
+	Reverted bool             `json:"reverted"`
 }
