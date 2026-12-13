@@ -1,10 +1,15 @@
-.access-launch {
+.cd-dock-quick-row.access-launch {
   display: flex;
-  gap: 8px;
-  align-self: flex-end;
+  flex-wrap: wrap;
 }
-.access-launch button {
-  min-height: 36px;
+.access-launch [aria-haspopup="dialog"]:first-of-type,
+.access-launch button:not([aria-haspopup]) + [aria-haspopup="dialog"] {
+  margin-inline-start: auto;
+}
+@media (max-width: 639px) {
+  .access-launch button:not([aria-haspopup]) {
+    display: none;
+  }
 }
 dialog.access {
   box-sizing: border-box;
@@ -265,7 +270,7 @@ dialog.access {
     width: calc(100vw - 16px);
   }
   .access-launch button {
-    min-height: 44px;
+    min-height: 26px;
   }
 }
 .access-instruction {
