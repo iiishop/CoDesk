@@ -628,3 +628,57 @@ func TestAssignmentWaitingIdentityEvidence(t *testing.T) {
 		t.Fatal("manual selection or source lost", w)
 	}
 }
+
+func TestAssignmentAdjacentDeadlines(t *testing.T) {
+	const wed, fri = "2026-12-16", "2026-12-18"
+	for _, tc := range []struct {
+		body, dueQuote, waitQuote, due, expected string
+	}{
+		{"请王工周三给我资料，我周五交方案", "我周五交方案", "王工周三给我资料", fri, wed},
+		{"请王工周三给我资料、我周五交方案", "我周五交方案", "王工周三给我资料", fri, wed},
+		{"请王工周三给我资料，我周五交方案，或者周六交方案，二选一", "我周五交方案", "王工周三给我资料", "", wed},
+		{"请王工周三给我资料，我周五或周六交方案", "我周五或周六交方案", "王工周三给我资料", "", wed},
+		{"请王工周三或周四给我资料，我周五交方案", "我周五交方案", "王工周三", fri, ""},
+		{"请王工周三给我资料，或者周四给我资料，我周五交方案", "我周五交方案", "周三", fri, ""},
+		{"我周五交方案，或者周六交方案，请王工周三给我资料", "周五", "周三", "", wed},
+		{"请王工周三给我资料、我周五或周六交方案", "周五", "周三", "", wed},
+		{"请王工周三或周四给我资料、我周五或周六交方案", "周五", "周三", "", ""},
+		{"请王工周三给我资料，我暂定周五交方案", "周五", "周三", "", wed},
+		{"请王工周三给我资料，具体日期待定，我周五交方案", "周五", "周三", fri, ""},
+		{"请王工周三给我资料，我周五交方案，周六交方案，二选一", "周五", "周三", "", wed},
+	} {
+		t.Run(tc.body, func(t *testing.T) {
+			s := testWorkspace(t)
+			b := localAssignment(t, s, "dates", tc.body, []AssignmentRow{{
+				ID: "a", Kind: "work", Title: "交方案", Quote: tc.dueQuote, Due: "周五",
+				Waits: []AssignmentWait{{Person: AssignmentRole{Name: "王工"}, Body: "资料", Quote: tc.waitQuote, Expected: "周三"}},
+			}})
+			verify := func(stage string, r AssignmentRow) {
+				t.Helper()
+				if r.Due != tc.due {
+					t.Errorf("%s due=%q want %q", stage, r.Due, tc.due)
+				}
+				if len(r.Waits) != 1 || r.Waits[0].Expected != tc.expected {
+					t.Errorf("%s waits=%v want %q", stage, r.Waits, tc.expected)
+				}
+			}
+			verify("draft", *b.Items[0].Assignment)
+			// A discussion starts unchecked. Explicit selection must preserve both dates.
+			if !b.Items[0].Assignment.Selected {
+				edit := editAssignment(b)
+				edit.Rows[0].Selected = true
+				edited, err := s.EditAssignment(edit)
+				must(t, err)
+				b = edited
+			}
+			_, e := s.ReviewBatch(reviewAssignment(b, "apply"))
+			must(t, e)
+			d, e := s.AssignmentDetails()
+			must(t, e)
+			if len(d) != 1 {
+				t.Fatal("missing assignment", d)
+			}
+			verify("saved", d[0].Row)
+		})
+	}
+}

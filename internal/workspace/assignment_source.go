@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 	_ "time/tzdata"
-	"unicode/utf8"
+	"unicode"
 
 	"github.com/iiishop/CoDesk/internal/access"
 )
@@ -74,15 +74,68 @@ func assignmentIntent(text string) string {
 }
 
 const uncertainDate = `(?:待定|待确认|另定|再定|未定|不确定|没定|暂定|尚未确定|再确认)`
-const dateConnector = `(?:或者?|还是|抑或|[、/／~～至])`
+const choiceWord = `(?:或者?|还是|抑或|二选一|任选)`
 
 var (
-	dayToken      = regexp.MustCompile(`\d{4}-\d{2}-\d{2}|今天|明天|大*后天|(?:下+|上+|本|这)?(?:周|星期)[一二三四五六日天]`)
-	dateChoice    = regexp.MustCompile(dateConnector + `|二选一|任选`)
-	shortChoice   = regexp.MustCompile(`^\s*` + dateConnector + `\s*[一二三四五六日天]`)
-	dateUncertain = regexp.MustCompile(uncertainDate)
-	dateFollowup  = regexp.MustCompile(`^[，,。；;]\s*(?:具体|准确)?(?:日期|时间|哪天|期限)?(?:还|仍)?` + uncertainDate)
+	dayToken       = regexp.MustCompile(`\d{4}-\d{2}-\d{2}|今天|明天|大*后天|(?:下+|上+|本|这)?(?:周|星期)[一二三四五六日天]`)
+	trailingChoice = regexp.MustCompile(choiceWord + `(?:我|他|她)?$`)
+	shortChoice    = regexp.MustCompile(`^\s*(?:` + choiceWord + `|[、/／~～至])\s*[一二三四五六日天]`)
+	pendingBefore  = regexp.MustCompile(uncertainDate + `\s*$`)
+	pendingAfter   = regexp.MustCompile(`^[^\p{P}\s]*?(?:[\p{P}\s]+(?:具体|准确)?(?:日期|时间|哪天|期限)?(?:还|仍)?)?` + uncertainDate + `(?:[\p{P}\s]|$)`)
 )
+
+// An action follows its date up to the next date. Adjacent dates can
+// share one action ("周五或周六交方案") or repeat it ("周五交方案，
+// 或者周六交方案"). A completed different action starts a separate clock.
+type datedAction struct {
+	start, end int
+	action     string
+	uncertain  bool
+}
+
+func datedActions(body string) []datedAction {
+	spans := dayToken.FindAllStringIndex(body, -1)
+	actions := make([]datedAction, len(spans))
+	for i, span := range spans {
+		lo, hi := span[0], span[1]
+		start, end := 0, len(body)
+		if i > 0 {
+			start = spans[i-1][1]
+		}
+		if i+1 < len(spans) {
+			end = spans[i+1][0]
+		}
+		tail := body[hi:end]
+		// An immediately preceding qualifier belongs to the following date.
+		suffix := tail
+		if i+1 < len(spans) {
+			suffix = pendingBefore.ReplaceAllString(tail, "")
+		}
+		action := strings.Map(func(r rune) rune {
+			if unicode.IsSpace(r) || unicode.IsPunct(r) {
+				return -1
+			}
+			return r
+		}, tail)
+		actions[i] = datedAction{
+			start: lo, end: hi, action: action,
+			uncertain: pendingBefore.MatchString(body[start:lo]) || pendingAfter.MatchString(suffix) || shortChoice.MatchString(tail),
+		}
+	}
+	for i := 1; i < len(actions); i++ {
+		left, right := &actions[i-1], &actions[i]
+		phrase := trailingChoice.ReplaceAllString(left.action, "")
+		// With no intervening action both dates modify the same predicate.
+		shared := phrase == "" || phrase == "至" || phrase == "~" || phrase == "～"
+		explicit := phrase != left.action || strings.Contains(right.action, "二选一") || strings.Contains(right.action, "任选")
+		repeated := right.action == "" || strings.HasPrefix(right.action, phrase)
+		if shared || (explicit && repeated) {
+			left.uncertain = true
+			right.uncertain = true
+		}
+	}
+	return actions
+}
 
 // Locate the quoted hint in the immutable message. A cropped quote can
 // omit both a relative prefix and the other half of an alternative.
@@ -96,8 +149,8 @@ func assignmentDay(at time.Time, raw, quote, body string) string {
 	if start < 0 {
 		return ""
 	}
-	for _, pos := range dayToken.FindAllStringIndex(body, -1) {
-		lo, hi := pos[0], pos[1]
+	for _, mention := range datedActions(body) {
+		lo, hi := mention.start, mention.end
 		candidate := body[lo:hi]
 		if !strings.HasSuffix(candidate, hints[0]) {
 			continue
@@ -114,7 +167,7 @@ func assignmentDay(at time.Time, raw, quote, body string) string {
 		if hi-len(hints[0]) < start {
 			continue
 		}
-		if (token != "" && token != candidate) || ambiguousDay(body, lo, hi) {
+		if (token != "" && token != candidate) || mention.uncertain {
 			return ""
 		}
 		token = candidate
@@ -146,25 +199,6 @@ func assignmentDay(at time.Time, raw, quote, body string) string {
 		}
 	}
 	return at.AddDate(0, 0, delta).Format(time.DateOnly)
-}
-
-func ambiguousDay(body string, lo, hi int) bool {
-	const boundary = "，,。；;！？!?\n"
-	before := body[:lo]
-	if i := strings.LastIndexAny(before, boundary); i >= 0 {
-		_, size := utf8.DecodeRuneInString(before[i:])
-		before = before[i+size:]
-	}
-	after := body[hi:]
-	if i := strings.IndexAny(after, boundary); i >= 0 {
-		if dateFollowup.MatchString(after[i:]) {
-			return true
-		}
-		after = after[:i]
-	}
-	clause := before + body[lo:hi] + after
-	return dateUncertain.MatchString(clause) || shortChoice.MatchString(after) ||
-		(dateChoice.MatchString(clause) && len(dayToken.FindAllString(clause, 2)) > 1)
 }
 
 const sourceQuery = `SELECT a.message,a.task,m.body,m.recorded_at,a.zone,a.intent FROM assignment_source a JOIN conversation_message m ON m.id=a.source `
