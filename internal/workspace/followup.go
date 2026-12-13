@@ -205,6 +205,45 @@ func changeMatches(tx *sql.Tx, r AssignmentRow, src AssignmentSource) (out []Ass
 	return matches, rows.Err()
 }
 
+// Initial waits belong to revision one. Later wait and partial events each
+// append one entry, and undo restores the earlier list. Identify a slot by
+// its still-applied creation snapshot, even if a replacement has identical text.
+func verifyManualWait(tx *sql.Tx, prior AssignmentChange, target Ref, current AssignmentWait) error {
+	base := prior.Target
+	if base == nil || base.Kind != target.Kind || base.ID != target.ID || base.Revision >= target.Revision {
+		return ErrConflict
+	}
+	rows, e := tx.Query(`SELECT v.rev, CASE WHEN v.rev=1 THEN v.snapshot ELSE v.snapshot->'$.row' END
+ FROM object_version v JOIN proposal_batch p ON p.id=v.batch
+ LEFT JOIN assignment_event a ON a.work=v.object AND a.revision=v.rev AND a.batch=v.batch
+ WHERE v.kind='work_item' AND v.object=? AND p.state='applied' AND (
+ (v.rev=1 AND json_array_length(v.snapshot,'$.waits')>?) OR
+ (a.reverted=0 AND a.delta->>'$.kind' IN ('wait','partial')
+ AND json_array_length(v.snapshot,'$.row.waits')=?))`, target.ID, prior.WaitIndex, prior.WaitIndex+1)
+	if e != nil {
+		return e
+	}
+	origins, e := collect(rows, func(row *sql.Rows) (AssignmentWait, error) {
+		var rev int64
+		var raw string
+		var original AssignmentRow
+		if err := row.Scan(&rev, &raw); err != nil {
+			return AssignmentWait{}, err
+		}
+		if rev > base.Revision || json.Unmarshal([]byte(raw), &original) != nil || prior.WaitIndex >= len(original.Waits) {
+			return AssignmentWait{}, ErrConflict
+		}
+		return original.Waits[prior.WaitIndex], nil
+	})
+	if e != nil {
+		return e
+	}
+	if len(origins) != 1 || !sameWait(origins[0], current) || origins[0].Link != current.Link {
+		return ErrConflict
+	}
+	return nil
+}
+
 func prepareChange(tx *sql.Tx, b Batch, r *AssignmentRow, prior *AssignmentRow, at time.Time, recheck bool) error {
 	c := r.Change
 	src := b.AssignmentSource
@@ -269,6 +308,12 @@ func prepareChange(tx *sql.Tx, b Batch, r *AssignmentRow, prior *AssignmentRow, 
 			c.WaitIndex = -1
 		}
 	}
+	// Only RecheckAssignment may advance a manual wait proposal to a new
+	// work revision. Editing the wait within the reviewed revision is allowed.
+	rebasingWait := waiting && src.Intent == "manual" && !first && !sameTarget(prior.Change.Target, c.Target)
+	if rebasingWait && (!recheck || c.WaitIndex < 0 || c.WaitIndex != prior.Change.WaitIndex) {
+		return ErrConflict
+	}
 	if c.Target == nil {
 		if r.Selected {
 			return ErrConflict
@@ -331,8 +376,13 @@ func prepareChange(tx *sql.Tx, b Batch, r *AssignmentRow, prior *AssignmentRow, 
 			return ErrConflict
 		}
 		w := d.Row.Waits[c.WaitIndex]
-		if w.Status == "replied" {
+		if w.Status != "waiting" && w.Status != "partial" {
 			return ErrConflict
+		}
+		if rebasingWait {
+			if e = verifyManualWait(tx, *prior.Change, *c.Target, w); e != nil {
+				return e
+			}
 		}
 		c.Before = strings.Join([]string{w.Person.Name, w.Body, w.Expected, w.Status}, " · ")
 		c.Recipient = w.Person.Name

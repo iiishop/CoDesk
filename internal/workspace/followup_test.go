@@ -1,10 +1,12 @@
 package workspace
 
 import (
-	"github.com/iiishop/CoDesk/internal/access"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/iiishop/CoDesk/internal/access"
 )
 
 const partialText = "资料到了，但还缺传感器参数，请王工明天下午补"
@@ -526,6 +528,113 @@ func TestFollowWaitSelection(t *testing.T) {
 					return
 				}
 				t.Fatal("missing target")
+			})
+		}
+	}
+}
+
+func TestFollowManualWaitIdentity(t *testing.T) {
+	for _, kind := range []string{"reply", "partial"} {
+		for _, scenario := range []string{"replace", "samePerson", "identical", "removed", "closed", "unknown", "append", "initial", "partialOrigin"} {
+			t.Run(kind+"/"+scenario, func(t *testing.T) {
+				s := testWorkspace(t)
+				row := AssignmentRow{ID: "a", Kind: "work", Title: "方案", Quote: "方案"}
+				if scenario == "initial" || scenario == "partialOrigin" {
+					row.Waits = []AssignmentWait{{Person: AssignmentRole{Name: "王工"}, Body: "参数", Quote: "王工参数"}}
+				}
+				setup := localAssignment(t, s, "setup", "请交方案，等王工参数", []AssignmentRow{row})
+				ref := applyFollow(t, s, setup).Applied["a"]
+				change := func(op, k, person, body string) Batch {
+					p, e := s.ProposeChange(op, AssignmentChange{Kind: k, Target: &ref, Recipient: person, Value: body}, person+body)
+					must(t, e)
+					b := applyFollow(t, s, p)
+					ref = b.Applied["change"]
+					return b
+				}
+				index := 0
+				var original Batch
+				if scenario == "partialOrigin" {
+					original = change("original", "partial", "", "参数")
+					index = 1
+				} else if scenario != "initial" {
+					original = change("original", "wait", "王工", "参数")
+				}
+				value, evidence := "参数已到", "王工参数已到"
+				if kind == "partial" {
+					value, evidence = "尺寸", "王工参数部分已到，还缺尺寸"
+				}
+				p, e := s.ProposeChange("pending", AssignmentChange{Kind: kind, Target: &ref, WaitIndex: index, Value: value}, evidence)
+				must(t, e)
+				switch scenario {
+				case "initial", "append":
+					change("unrelated", "wait", "李工", "图纸")
+				case "closed":
+					change("close", "reply", "", "参数已到")
+				case "unknown":
+					change("unrelated", "wait", "李工", "图纸")
+					_, e = s.db.Exec("DELETE FROM object_version WHERE kind='work_item' AND object=? AND rev=?", ref.ID, original.Applied["change"].Revision)
+					must(t, e)
+				default:
+					undone, e := s.ReviewBatch(reviewAssignment(original, "revert"))
+					must(t, e)
+					current := facts(t, s, "")[0]
+					if undone.State != "reverted" || len(current.Row.Waits) != index {
+						t.Fatal("undo did not remove original")
+					}
+					ref = current.Work
+					switch scenario {
+					case "replace":
+						change("replacement", "wait", "李工", "图纸")
+					case "samePerson":
+						change("replacement", "wait", "王工", "图纸")
+					case "identical", "partialOrigin":
+						change("replacement", "wait", "王工", "参数")
+					}
+				}
+				before := facts(t, s, "")[0]
+				if _, e = s.ReviewBatch(reviewAssignment(p, "apply")); e != ErrConflict {
+					t.Fatalf("stale apply: %v", e)
+				}
+				refreshed, e := s.RecheckAssignment("refresh", p.ID, p.Rev, p.Digest)
+				if scenario != "initial" && scenario != "append" {
+					if e != ErrConflict {
+						t.Errorf("unsafe refresh: %v", e)
+					}
+					old, err := s.ShowBatch(p.ID)
+					must(t, err)
+					if old.State != "pending" || old.Digest != p.Digest || old.Rev != p.Rev {
+						t.Fatal("lost pending review")
+					}
+					// Even an edit supplying the latest work revision cannot bypass recheck.
+					q := editAssignment(old)
+					q.Rows[0].Change.Target = &before.Work
+					if _, err = s.EditAssignment(q); err != ErrConflict {
+						t.Fatal("stale edit rebound")
+					}
+					rejected, err := s.ReviewBatch(reviewAssignment(old, "reject"))
+					must(t, err)
+					if rejected.State != "rejected" || !reflect.DeepEqual(before, facts(t, s, "")[0]) {
+						t.Fatal("work, waits or history changed")
+					}
+					return
+				}
+				must(t, e)
+				q := editAssignment(refreshed)
+				if q.Rows[0].Selected || !sameTarget(q.Rows[0].Change.Target, &ref) || q.Rows[0].Change.Recipient != "王工" {
+					t.Fatal("incorrect review")
+				}
+				q.Rows[0].Selected = true
+				accepted, e := s.EditAssignment(q)
+				must(t, e)
+				applyFollow(t, s, accepted)
+				d := facts(t, s, "")[0]
+				w := d.Row.Waits
+				if d.Work.Revision != ref.Revision+1 || len(w) < 2 || w[1].Person.Name != "李工" || w[1].Status != "waiting" {
+					t.Fatal(d)
+				}
+				if kind == "reply" && (len(w) != 2 || w[0].Status != "replied") || kind == "partial" && (len(w) != 3 || w[0].Status != "partial" || w[2].Person.Name != "王工" || w[2].Body != "尺寸") {
+					t.Fatal(w)
+				}
 			})
 		}
 	}
