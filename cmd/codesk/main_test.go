@@ -67,6 +67,9 @@ func TestCLIProcess(t *testing.T) {
 		return r
 	}
 	invoke(0, "", "folder", "list")
+	for _, args := range [][]string{{"search", "abc"}, {"recall", "abc"}, {"entity", "get", "x"}, {"source", "read", "--chunk", "x"}, {"record", "history", "x"}, {"proposal", "show", "x"}, {"type", "suggest", "x"}} {
+		invoke(3, "", args...)
+	}
 	const draft = `{"task":"task","operationId":"save","rev":0,"body":"one"}`
 	const stale = `{"task":"task","operationId":"stale","rev":0,"body":"two"}`
 	invoke(0, draft, "draft", "save")

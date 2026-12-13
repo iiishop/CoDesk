@@ -71,7 +71,7 @@ func TestEmbeddingSpaceMigration(t *testing.T) {
 			embed := func(text, model string) string {
 				a.nextEmbed = time.Time{}
 				authorized++
-				out, e := a.Embed(EmbedRequest{BaseURL: api.URL, Model: model, Version: "1", Confirmed: true, Budget: 100, Chunks: []string{chunk(text)}})
+				out, e := a.legacyEmbed(EmbedRequest{BaseURL: api.URL, Model: model, Version: "1", Confirmed: true, Budget: 100, Chunks: []string{chunk(text)}})
 				must(t, e)
 				if out.Mode != "hybrid" || out.Space == "" || calls.Load() != authorized {
 					t.Fatal(out, calls.Load(), authorized)
@@ -110,7 +110,7 @@ func TestEmbeddingSpaceMigration(t *testing.T) {
 			must(t, e)
 			authorized++
 			a.nextEmbed = time.Time{}
-			_, e = a.Embed(EmbedRequest{BaseURL: api.URL, Model: model, Version: "1", Confirmed: true, Budget: 100, Chunks: []string{chunk("风险")}})
+			_, e = a.legacyEmbed(EmbedRequest{BaseURL: api.URL, Model: model, Version: "1", Confirmed: true, Budget: 100, Chunks: []string{chunk("风险")}})
 			if e == nil || !strings.Contains(e.Error(), "forced queue failure") {
 				t.Fatal(e)
 			}

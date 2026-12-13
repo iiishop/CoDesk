@@ -13,14 +13,15 @@ import (
 )
 
 type Agent struct {
-	chats     sync.Map
-	embedding sync.Mutex
-	nextEmbed time.Time
-	s         *Service
-	config    modelconfig.Store
-	bridge    func() *pi.Bridge
-	mu        sync.Mutex // Serializes page version changes and model configuration writes.
-	page      ContextSnapshot
+	disclosure disclosureState
+	chats      sync.Map
+	embedding  sync.Mutex
+	nextEmbed  time.Time
+	s          *Service
+	config     modelconfig.Store
+	bridge     func() *pi.Bridge
+	mu         sync.Mutex // Serializes page version changes and model configuration writes.
+	page       ContextSnapshot
 }
 
 func NewAgent(s *Service, root string, bridge func() *pi.Bridge) (*Agent, error) {
@@ -109,6 +110,7 @@ func (a *Agent) SetModelConfig(input ModelSettings) (ModelStatus, error) {
 	}); err != nil {
 		return ModelStatus{}, err
 	}
+	a.disclosure = disclosureState{}
 	return a.modelStatus(options, hasKey), nil
 }
 
@@ -275,7 +277,7 @@ func asConflict(err error) error {
 	return err
 }
 
-func (a *Agent) Generate(generation int64, kind string) (AgentRun, error) {
+func (a *Agent) legacyGenerate(generation int64, kind string) (AgentRun, error) {
 	run, prompt, model, bridge, err := a.prepare(generation, kind)
 	if err != nil {
 		return AgentRun{}, err

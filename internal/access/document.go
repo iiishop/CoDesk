@@ -41,7 +41,23 @@ func document(ctx context.Context, tx *sql.Tx, r Ref) (Node, error) {
 	if !exists {
 		return Node{}, ErrRestricted
 	}
-	return Node{Parent: &Ref{"document", r.ID, r.Revision, ""}, Load: func() (string, error) {
+	n := Node{Parent: &Ref{"document", r.ID, r.Revision, ""}}
+	var hash string
+	var derived bool
+	err = tx.QueryRowContext(ctx, `SELECT coalesce((SELECT hash FROM revision WHERE doc=?1 AND rev=?2),''),
+ EXISTS(SELECT 1 FROM object_version WHERE kind='document' AND object=?1)
+ OR EXISTS(SELECT 1 FROM agent_proposal WHERE result_kind='document' AND result_id=?1)
+ OR EXISTS(SELECT 1 FROM revision WHERE doc=?1 AND parser_rev LIKE 'vision:%')`, r.ID, r.Revision).Scan(&hash, &derived)
+	if err != nil {
+		return Node{}, err
+	}
+	if derived {
+		return n, nil
+	}
+	if hash != "" {
+		n.Sources = []Ref{{"attachment", r.ID, r.Revision, hash}}
+	}
+	n.Load = func() (string, error) {
 		var body string
 		if err := tx.QueryRowContext(ctx, "SELECT markdown FROM document_revision WHERE document_id=? AND revision=?", r.ID, r.Revision).Scan(&body); err != nil {
 			return "", err
@@ -51,5 +67,6 @@ func document(ctx context.Context, tx *sql.Tx, r Ref) (Node, error) {
 			return "", ErrRestricted
 		}
 		return parts[index-1], nil
-	}}, nil
+	}
+	return n, nil
 }

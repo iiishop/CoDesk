@@ -88,7 +88,7 @@ func TestReviewQueueRollbackCache(t *testing.T) {
 				}
 				_, e = s.db.Exec(fault)
 				must(t, e)
-				_, e = a.Embed(q)
+				_, e = a.legacyEmbed(q)
 				if e == nil || !strings.Contains(e.Error(), expected) {
 					t.Fatal(e)
 				}
@@ -106,7 +106,7 @@ func TestReviewQueueRollbackCache(t *testing.T) {
 				a.nextEmbed = time.Time{}
 			}
 			top := func() string {
-				out, e := a.Embed(q)
+				out, e := a.legacyEmbed(q)
 				must(t, e)
 				if out.Mode != "hybrid" || len(out.Hits) != 2 {
 					t.Fatal(out)

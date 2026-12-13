@@ -194,6 +194,17 @@ func (o *Owner) Write(ctx context.Context, r Ref, mutate func(*sql.Tx, Ref) erro
 // Process is invoked by the host after confirming the audience. Do not hold
 // SQLite while awaiting the model. A late result must survive a fresh check.
 func (o *Owner) Process(ctx context.Context, q Request, refs []Ref, c Channel, run func([]string) (string, error)) (Result, error) {
+	return o.ProcessAt(ctx, "", q, refs, c, func(parts []string, _ func() bool) (string, error) {
+		if run == nil {
+			return "", ErrRestricted
+		}
+		return run(parts)
+	})
+}
+
+// ProcessAt provides the host with the same lineage check for a delayed
+// sidecar dispatch, including any attempt made by the provider transport.
+func (o *Owner) ProcessAt(ctx context.Context, version string, q Request, refs []Ref, c Channel, run func([]string, func() bool) (string, error)) (Result, error) {
 	if run == nil || q.Action != Private && q.Action != Report || o.channels[q.Channel] != c {
 		return Result{}, ErrRestricted
 	}
@@ -201,6 +212,9 @@ func (o *Owner) Process(ctx context.Context, q Request, refs []Ref, c Channel, r
 	r := Result{gate: o.ownerGate, request: q, refs: slices.Clone(refs)}
 	var parts []string
 	err := o.with(ctx, false, func(s *snapshot) error {
+		if version != "" && version != s.version {
+			return ErrRestricted
+		}
 		r.version = s.version
 		var err error
 		parts, err = s.load(q, r.refs)
@@ -215,7 +229,7 @@ func (o *Owner) Process(ctx context.Context, q Request, refs []Ref, c Channel, r
 	if err = o.with(ctx, false, r.recheck); err != nil {
 		return Result{}, err
 	}
-	r.body, err = run(parts)
+	r.body, err = run(parts, func() bool { return o.with(ctx, false, r.recheck) == nil })
 	if err != nil {
 		return Result{}, err
 	}
@@ -288,3 +302,35 @@ func (r Result) recheck(s *snapshot) error {
 
 	return s.ctx.Err()
 }
+
+// Select checks all references before loading any payload. Unknown and
+// retired selections invalidate the request; a known denied item is omitted.
+func (o *Owner) Select(ctx context.Context, version string, q Request, refs []Ref) ([]Ref, error) {
+	var selected []Ref
+	err := o.with(ctx, false, func(s *snapshot) error {
+		if version != s.version {
+			return ErrRestricted
+		}
+		seen := map[Ref]bool{}
+		for _, r := range refs {
+			n, e := s.resolve(r)
+			if e != nil || n.Load == nil || seen[r] {
+				return ErrRestricted
+			}
+			seen[r] = true
+			if s.allowed(q, r) {
+				selected = append(selected, r)
+			}
+		}
+		if len(selected) == 0 {
+			return ErrRestricted
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, ErrRestricted
+	}
+	return selected, nil
+}
+
+func (v Preview) Version() string { return v.version }

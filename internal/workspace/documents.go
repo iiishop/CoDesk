@@ -3,6 +3,7 @@ package workspace
 import (
 	"database/sql"
 	"errors"
+	"github.com/iiishop/CoDesk/internal/access"
 	"path/filepath"
 	"strings"
 	"unicode/utf8"
@@ -129,9 +130,24 @@ func (s *Service) ImportMarkdown(file MarkdownFile) (Document, error) {
 }
 
 func (s *Service) ExportMarkdown(id string, revision int64) (MarkdownFile, error) {
-	doc, err := s.GetDocument(id, revision)
+	// This is the owner's local copy. Audience exports use ExportReport.
+	var doc Document
+	o := access.New(s.db, adapters())
+	err := o.Inspect(s.ctx, func(tx *sql.Tx, _ access.Policy, v string, _ map[access.Selector][]string) error {
+		if revision == 0 {
+			if e := tx.QueryRow("SELECT revision FROM document WHERE id=?", id).Scan(&revision); e != nil {
+				return e
+			}
+		}
+		if e := o.CheckTx(s.ctx, tx, access.Request{Action: access.Read}, access.Ref{Kind: "document", ID: id, Revision: revision}, v); e != nil {
+			return e
+		}
+		var e error
+		doc, e = s.document(tx, id, revision)
+		return e
+	})
 	if err != nil {
-		return MarkdownFile{}, err
+		return MarkdownFile{}, access.ErrRestricted
 	}
 	name := strings.Map(func(r rune) rune {
 		if r < 32 || strings.ContainsRune(`<>:"/\|?*`, r) {
