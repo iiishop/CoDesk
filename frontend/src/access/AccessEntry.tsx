@@ -5,7 +5,7 @@ import { PolicyEditor } from "./PolicyEditor";
 import { Report } from "./Report";
 import "./access.css";
 
-type Props = { api: API; focusId?: string; report?: boolean };
+type Props = { api: API; focusId?: string; report?: boolean; onClose?: () => void };
 export function AccessEntry(props: Props) {
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
@@ -28,6 +28,7 @@ export function AccessEntry(props: Props) {
             close={() => {
               setOpen(false);
               button.current?.focus();
+              props.onClose?.();
             }}
           />,
           document.body,

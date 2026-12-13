@@ -1,4 +1,5 @@
 import { computeBatchSelection, type ConflictChoice } from "./batchSelection";
+import { AssignmentCard } from "../assignment/AssignmentCard";
 import { CaptureCard } from "./CaptureCard";
 import { readBatch } from "./captureSession";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -81,7 +82,7 @@ function stateBadge(state: string, isComp: boolean): { label: string; cls: strin
 }
 
 const restoreLabels: Record<string,string> = {
-  document:"Markdown 文档", exchange:"交流记录", entity:"档案", claim:"关系与事实", commitment:"承诺",
+  work_item:"工作事项", document:"Markdown 文档", exchange:"交流记录", entity:"档案", claim:"关系与事实", commitment:"承诺",
   object_link:"关联", entry:"目录项", knowledge_type:"知识类型", knowledge_record:"知识记录",
 };
 
@@ -645,6 +646,14 @@ export function BatchApprovalPanel({
             );
           }
 
+          if (batch.assignmentSource && !isCompensationBatch(batch)) {
+            return <AssignmentCard key={batch.batchId} batch={batch} workspace={workspace}
+              focused={highlightedBatchId === batch.batchId} onNavigate={onNavigate}
+              onMutated={onMutated} onRead={updated => {
+                syncBatchDetail(updated);
+                if (!preview && updated.state !== batch.state) setFilter(updated.state === "applied" ? "applied" : "all");
+              }} />;
+          }
           if (batch.items?.some(item => item.source)) {
             return <CaptureCard key={batch.batchId} workspace={workspace} id={batch.batchId}
               focused={highlightedBatchId === batch.batchId}
@@ -940,14 +949,14 @@ export function BatchApprovalPanel({
                           目标已再次变更，禁止继续确认 <button type="button" onClick={() => void fetchBatchDetail(batch.batchId)}>刷新最新值</button>
                         </span>
                       )}
-                      {showDetails && batch.state === "pending" && !isComp && (
+                      {showDetails && batch.state === "pending" && (
                         <button
                           type="button"
                           className="cd-btn cd-btn--ghost cd-btn--sm"
                           disabled={isBusy}
                           onClick={() => void handleRejectBatch(batch)}
                         >
-                          放弃批次
+                          {isComp ? "放弃补偿草案" : "放弃批次"}
                         </button>
                       )}
                       <button

@@ -1,3 +1,4 @@
+import { Assignments } from "../assignment/Assignments";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   Config as ConnectorConfig,
@@ -1575,6 +1576,7 @@ export function WorkItemsView({
               )}
             </section>
 
+            <Assignments key={selectedItem.ref.id} item={selectedItem.ref.id} workspace={workspace} refreshTick={refreshTick} onNavigate={onNavigate} onMutated={onMutated} />
             {/* Island 2: Generic External Execution & Sync Slot */}
             <ExternalExecutionSlot
               item={selectedItem}

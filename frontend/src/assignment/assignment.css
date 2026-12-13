@@ -1,0 +1,172 @@
+.assignment {
+  container-type: inline-size;
+  flex-shrink: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--cd-text);
+  font-size: 14px;
+  line-height: 1.6;
+}
+.assignment fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+.assignment h3,
+.assignment dd {
+  margin: 0;
+  font-weight: 650;
+}
+.assignment h3 {
+  font-size: 19px;
+}
+.assignment p,
+.assignment dt,
+.assignment small {
+  font-size: 13px;
+  color: var(--cd-text-secondary);
+  margin: 3px 0;
+}
+.assignment [role="alert"] {
+  color: var(--cd-error-text);
+}
+.assignment .as-source {
+  background: var(--cd-surface-tint);
+  padding: 15px 18px;
+  border-radius: 17px;
+  margin: 12px 0;
+  white-space: pre-wrap;
+}
+.assignment .as-head,
+.assignment .as-inline,
+.assignment .as-actions,
+.assignment .as-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.assignment .as-head,
+.assignment .as-actions {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.assignment .as-actions {
+  border-top: 1px solid var(--cd-border-soft);
+  margin-top: 16px;
+  padding-top: 14px;
+  justify-content: flex-end;
+}
+.assignment .as-actions small {
+  margin-right: auto;
+}
+.assignment .as-columns,
+.assignment .as-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 28px;
+}
+.assignment .as-grid {
+  gap: 6px 16px;
+}
+.assignment .as-row {
+  border-radius: 12px;
+  padding: 5px 6px;
+}
+.assignment .current {
+  background: var(--cd-accent-soft);
+}
+.assignment button {
+  background: transparent;
+  color: var(--cd-accent);
+  border: 0;
+  border-radius: 20px;
+  padding: 6px 10px;
+  cursor: pointer;
+  font: inherit;
+  font-weight: 550;
+  flex: none;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.assignment button:hover {
+  background: var(--cd-accent-soft);
+}
+.assignment button.primary {
+  background: var(--cd-accent);
+  color: white;
+  padding: 7px 16px;
+}
+.assignment button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+.assignment button.as-name {
+  flex: 1;
+  min-width: 0;
+  color: var(--cd-text);
+  border-radius: 8px;
+  text-align: left;
+  padding: 2px;
+}
+.assignment .current .as-name {
+  color: var(--cd-accent);
+}
+.assignment .as-name small {
+  display: block;
+  font-weight: 400;
+  margin: 0;
+}
+.assignment input[type="checkbox"] {
+  width: 17px;
+  height: 17px;
+  flex: none;
+  accent-color: var(--cd-accent);
+}
+dialog.as-dialog {
+  width: min(620px, calc(100vw - 28px));
+  max-height: 85dvh;
+  border: 0;
+  border-radius: 22px;
+  padding: 24px;
+  box-sizing: border-box;
+  margin: auto;
+  background: var(--cd-surface-solid);
+}
+.as-dialog::backdrop {
+  background: rgba(40, 51, 84, 0.24);
+}
+.as-dialog label {
+  display: block;
+  margin-block: 6px;
+}
+.as-dialog select,
+.as-dialog input:not([type="checkbox"]) {
+  display: block;
+  padding: 8px;
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--cd-border-soft);
+  border-radius: 10px;
+  background: var(--cd-surface-tint);
+  color: inherit;
+  font: inherit;
+  box-sizing: border-box;
+}
+@container (max-width:720px) {
+  .assignment .as-columns {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+  }
+}
+@container (max-width:390px) {
+  .assignment .as-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .assignment .as-source {
+    padding: 10px;
+  }
+  .assignment .as-row {
+    gap: 3px;
+  }
+}

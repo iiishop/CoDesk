@@ -1,0 +1,247 @@
+// PW=/path/to/playwright SHOTS=/path/to/screenshots node tests/assignment.cjs
+const assert = require("node:assert/strict");
+const path = require("node:path");
+const { withDockPage } = require("./canvas-dock.cjs");
+const external = [];
+withDockPage(
+  async (page) => {
+    const errors = [];
+    page.on("pageerror", (e) => errors.push(e.message));
+    const click = (name) =>
+      page.getByRole("button", { name, exact: true }).click();
+    async function shot(name) {
+      const el = page.locator(".assignment.cd-batch-card").first();
+      await el.waitFor();
+      await page.evaluate(() => document.fonts.ready);
+      assert.ok(
+        await el.evaluate(
+          (e) =>
+            e.scrollWidth <= e.clientWidth + 1 &&
+            e.getBoundingClientRect().right <= innerWidth + 1,
+        ),
+      );
+      if (process.env.SHOTS)
+        await page.screenshot({
+          path: path.join(process.env.SHOTS, name + ".png"),
+        });
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto("http://localhost/documents#/workspace");
+    await page
+      .getByLabel("Personal Agent 指令输入")
+      .fill(
+        "CTO 让我周五前提交调研方案并向市场部汇报，李工协作，王工答应周三给我资料，技术总监验收。提交前先核对参数。另帮我安排周末和小林的约会，具体时间再定。",
+      );
+    await page.evaluate(() => {
+      const w = window.workspace;
+      const ref = { kind: "conversation_message", id: "source", revision: 1 };
+      const person = (role, name) => ({
+        role,
+        name,
+        candidates: [],
+        entity: null,
+      });
+      const row = (id, title, parent = "", kind = "work") => ({
+        id,
+        title,
+        kind,
+        parent,
+        selected: true,
+        quote: title,
+        blockedBy: [],
+        matches: [],
+        distinct: false,
+        due: "",
+        deliverable: "",
+        roles: [],
+        waits: [],
+      });
+      const main = row("main", "提交调研方案");
+      Object.assign(main, {
+        due: "2026-12-18",
+        deliverable: "调研方案",
+        roles: [
+          person("assignor", "CTO"),
+          person("owner", "我"),
+          {
+            ...person("collaborator", "李工"),
+            candidates: [
+              { kind: "entity", id: "a", revision: 1 },
+              { kind: "entity", id: "b", revision: 1 },
+            ],
+          },
+          person("reporter", "市场部"),
+          person("acceptor", "技术总监"),
+        ],
+        waits: [
+          {
+            person: person("waiting", "王工"),
+            expected: "2026-12-16",
+            body: "调研资料",
+            status: "waiting",
+            promise: { kind: "commitment", id: "p", revision: 1 },
+            link: false,
+            quote: "王工答应周三给我资料",
+          },
+        ],
+      });
+      let batch, source;
+      const append = w.appendChatMessage;
+      w.appendChatMessage = async (session, m) => {
+        await append(session, m);
+        source = {
+          task: m.task,
+          body: m.text,
+          messageId: m.id,
+          intent: "assignment",
+        };
+      };
+      w.recordAssignment = async (s, id, at, zone) => {
+        if (!source || source.messageId !== id) throw Error();
+        Object.assign(source, { at, zone });
+        return ref;
+      };
+      w.disclosure.AccessCatalog = async () => ({
+        model: "合成模型",
+        channel: "test",
+        items: [{ ref, label: "原话", selectable: true }],
+        identities: [],
+        draft: {
+          version: "v1",
+          scopes: [],
+          projects: [],
+          bindings: [
+            { ref, ai: "models", models: ["test"], scopes: [], override: [] },
+          ],
+        },
+      });
+      w.listEntities = async () =>
+        ["研发部", "运营部"].map((organizationName, i) => ({
+          name: "李工",
+          organizationName,
+          ref: { kind: "entity", id: i ? "b" : "a", revision: 1 },
+        }));
+      function update(rows) {
+        batch = {
+          batchId: "batch",
+          task: source.task,
+          assignmentSource: source,
+          state: "pending",
+          rev: (batch?.rev ?? 0) + 1,
+          digest: crypto.randomUUID(),
+          skipped: [],
+          items: rows.map((assignment) => ({
+            assignment,
+            id: assignment.id,
+            title: assignment.title,
+            kind: "assignment",
+            body: "",
+          })),
+        };
+        return structuredClone(batch);
+      }
+      w.suggestAssignment = async (req) => {
+        window.request = req;
+        return update([
+          main,
+          row("prep", "整理调研资料", "main", "child"),
+          {
+            ...row("report", "向市场部汇报", "main", "child"),
+            blockedBy: ["prep"],
+          },
+          row("check", "核对调研参数", "main", "check"),
+          row("date", "安排和小林的约会"),
+        ]);
+      };
+      w.editAssignment = async (q) => {
+        if (
+          q.digest !== batch.digest ||
+          q.rev !== batch.rev ||
+          !q.operationId ||
+          q.rows.length !== 5
+        )
+          throw Error();
+        return update(q.rows);
+      };
+      w.showBatch = async () => structuredClone(batch);
+      w.listBatches = async (state) =>
+        batch && (!state || state === batch.state)
+          ? [
+              {
+                batchId: "batch",
+                rev: batch.rev,
+                state: batch.state,
+                digest: batch.digest,
+                task: batch.task,
+                itemCount: 5,
+              },
+            ]
+          : [];
+      w.batchesByTask = async (task) =>
+        task === batch?.task ? w.listBatches("") : [];
+    });
+    await click("整理交办");
+    await click("确认仅处理这条原话");
+    await page
+      .locator(".cd-dock-chat-body .assignment")
+      .getByRole("button", { name: "待审批与提醒" })
+      .click();
+    await page.locator(".cd-batch-panel").getByText("确认交办事项").waitFor();
+    await shot("wide");
+    await click("调整核对调研参数");
+    await page.getByLabel("上级事项").selectOption("prep");
+    await click("保存到草稿");
+    await click("调整向市场部汇报");
+    await page.locator("dialog").getByLabel("类型").selectOption("work");
+    await click("保存到草稿");
+    await page.getByLabel("采纳安排和小林的约会").uncheck();
+    await page.getByText("已勾选 4 / 5").waitFor();
+    await page.locator(".as-name").first().click();
+    await click("编辑");
+    await page.getByLabel("协作人", { exact: true }).first().selectOption("a");
+    if (process.env.SHOTS)
+      await page.screenshot({ path: path.join(process.env.SHOTS, "edit.png") });
+    await click("保存到草稿");
+    await page.getByText(/待审批 .*v5/).waitFor();
+    await click("回到消息");
+    const dock = page.locator(".cd-dock-chat-body .assignment");
+    await dock.getByText("已勾选 4 / 5").waitFor();
+    assert.equal(
+      await dock.getByLabel("采纳安排和小林的约会").isChecked(),
+      false,
+    );
+    await dock.getByRole("button", { name: "待审批与提醒" }).click();
+    await page.setViewportSize({ width: 760, height: 980 });
+    await shot("narrow");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await shot("compact");
+    await click("核对所选内容");
+    await page.getByText("确认创建 4 项").waitFor();
+    await click("返回修改");
+    const result = await page.evaluate(async () => ({
+      chat: window.chatRequests,
+      request: window.request,
+      rows: (await window.workspace.showBatch("batch")).items.map(
+        (i) => i.assignment,
+      ),
+    }));
+    assert.deepEqual(result.chat, []);
+    assert.deepEqual(result.request, {
+      version: "v1",
+      channel: "test",
+      confirmed: true,
+      refs: [{ id: "source", kind: "conversation_message", revision: 1 }],
+      audience: [],
+    });
+    assert.equal(result.rows[0].roles[2].entity.id, "a");
+    assert.equal(result.rows[3].parent, "prep");
+    assert.equal(result.rows[2].parent, "");
+    assert.deepEqual(result.rows[2].blockedBy, ["prep"]);
+    assert.deepEqual(errors, []);
+    assert.deepEqual(external, []);
+  },
+  { external },
+).catch((e) => {
+  console.error(e);
+  process.exitCode = 1;
+});

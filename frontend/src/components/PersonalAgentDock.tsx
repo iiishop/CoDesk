@@ -108,6 +108,8 @@ interface QueuedCommand {
   generation?: number;
 }
 
+import { ChatAssignment } from "../assignment/ChatAssignment";
+
 interface ChatMessage {
   id: string;
   sender: "user" | "assistant";
@@ -524,6 +526,22 @@ export function PersonalAgentDock({
     const frame = requestAnimationFrame(() => { body.scrollTop = body.scrollHeight; });
     return () => cancelAnimationFrame(frame);
   }, [chatMessages, chatSheetOpen, pendingConsentQuestion, mode, thinking]);
+  useEffect(() => {
+    function locate(event: Event) {
+      const id = (event as CustomEvent<string>).detail;
+      if (pendingConsentQuestion || !chatMessages.some(m => m.id === id && m.task?.startsWith("assignment_"))) return;
+      event.preventDefault();
+      setMode("agent");
+      setChatSheetOpen(true);
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        const row = document.getElementById("assignment-" + id);
+        row?.focus({ preventScroll: true });
+        row?.scrollIntoView({ block: "nearest" });
+      }));
+    }
+    window.addEventListener("codesk:locate-assignment", locate);
+    return () => window.removeEventListener("codesk:locate-assignment", locate);
+  }, [chatMessages, pendingConsentQuestion]);
   const [reconcilingMsgId, setReconcilingMsgId] = useState<string | null>(null);
   const [clearingChat, setClearingChat] = useState(false);
   const [historySyncError, setHistorySyncError] = useState("");
@@ -545,6 +563,7 @@ export function PersonalAgentDock({
     Record<string, { fingerprint: string; operationId: string }>
   >({});
 
+  const [savingAssignment, setSavingAssignment] = useState("");
   const drainPersistQueue = useCallback(async (owner: ChatSession) => {
     if (owner.draining || owner.paused || !owner.id || owner !== sessionRef.current) return;
     owner.draining = true;
@@ -564,6 +583,7 @@ export function PersonalAgentDock({
         }
         if (owner !== sessionRef.current) return;
         if (owner.pending[0] === head) owner.pending.shift();
+        if (head.task?.startsWith("assignment_")) setSavingAssignment("");
       }
       if (!owner.paused && owner === sessionRef.current) setHistorySyncError("");
     } finally {
@@ -585,6 +605,7 @@ export function PersonalAgentDock({
       if (owner !== sessionRef.current) return;
       if (!id) throw new Error("本地会话标识为空");
       const restored = mapPersistedMessages(messages);
+      setSavingAssignment(current => restored.some(m => m.id === current) || owner.id !== id ? "" : current);
       if (owner.id && owner.id !== id) {
         sessionRef.current = createChatSession(id);
         pendingCanvasRef.current = null;
@@ -1260,6 +1281,23 @@ export function PersonalAgentDock({
     },
     [canvasBridge, persistDisplayMessage],
   );
+
+  function prepareAssignment(text: string) {
+    const owner = sessionRef.current;
+    if (!text.trim() || savingAssignment || references.composing.current || chosen.length || clearingChat || historySyncError) return;
+    const message = {
+      id: createOperationId("u"), task: createOperationId("assignment"),
+      sender: "user" as const, text: text.trim(),
+      scopeLabel: [new Date().toISOString(), Intl.DateTimeFormat().resolvedOptions().timeZone].join(" "),
+    };
+    setSavingAssignment(message.id);
+    setChatMessages(prev => [...prev, message]);
+    persistDisplayMessage(owner, message);
+    setChatSheetOpen(true);
+    setPendingConsentQuestion("");
+    setDraft("");
+    references.close();
+  }
 
   const handleSubmitAgent = () => {
     const trimmed = inputText.trim();
@@ -2303,6 +2341,9 @@ export function PersonalAgentDock({
               >
                 取消
               </button>
+              {!chosen.length && <button type="button" className="cd-btn cd-btn--sm"
+                disabled={!!savingAssignment || clearingChat || !!historySyncError}
+                onClick={() => prepareAssignment(pendingConsentQuestion)}>仅保存为交办原话</button>}
               <button
                 type="button"
                 className="cd-btn cd-btn--primary cd-btn--sm"
@@ -2377,6 +2418,14 @@ export function PersonalAgentDock({
               </div>
             )}
             {chatMessages.map((msg) => {
+              if (msg.sender === "user" && msg.task?.startsWith("assignment_")) {
+                return savingAssignment === msg.id
+                  ? <div key={msg.id} role="status">{msg.text} · 等待本地保存</div>
+                  : <div key={msg.id} tabIndex={-1} id={"assignment-" + msg.id} style={{flexShrink:0}}><ChatAssignment workspace={workspace} task={msg.task} messageId={msg.id}
+                    stamp={msg.scopeLabel ?? ""} body={msg.text} session={sessionRef.current.id}
+                    refreshTick={refreshTick} onMutated={onMutated}
+                    onNavigate={(route, options) => { setChatSheetOpen(false); onNavigate(route, options); }} /></div>;
+              }
               if (msg.sender === "user") {
                 return (
                   <div key={msg.id} className="cd-dock-chat-user">
@@ -2782,6 +2831,9 @@ export function PersonalAgentDock({
               )}
             </>
           )}
+          {inputText.trim() && !chosen.length && <button type="button" className="cd-dock-quick-chip assignment-start"
+            disabled={!!savingAssignment || clearingChat || !!historySyncError}
+            onClick={() => prepareAssignment(inputText)}>整理交办</button>}
           <AccessEntry api={workspace.disclosure} />
           <AccessEntry api={workspace.disclosure} report />
         </div>

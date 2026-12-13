@@ -70,6 +70,11 @@ export interface WorkspaceClient {
       (...args: Parameters<(typeof AgentApi)[K]>) =>
         Promise<Awaited<ReturnType<(typeof AgentApi)[K]>>>;
   };
+  recordAssignment(...args: Parameters<typeof AgentApi.RecordAssignment>): Promise<Ref>;
+  suggestAssignment(...args: Parameters<typeof AgentApi.SuggestAssignment>): Promise<Batch>;
+  assignmentDetails(): Promise<import("../../bindings/github.com/iiishop/CoDesk/internal/workspace/models").AssignmentDetail[]>;
+  checkAssignment(...args: Parameters<typeof ServiceApi.CheckAssignment>): Promise<void>;
+  editAssignment(...args: Parameters<typeof ServiceApi.EditAssignment>): Promise<Batch>;
   // Entities & aliases
   listEntities(kind: string): Promise<Entity[]>;
   resolveEntity(id: string): Promise<Entity>;
@@ -580,6 +585,11 @@ export function createOperationId(prefix = "op"): string {
 
 export const wailsWorkspaceClient: WorkspaceClient = {
   disclosure: AgentApi,
+  recordAssignment: AgentApi.RecordAssignment,
+  suggestAssignment: async q => normalizeBatch(await AgentApi.SuggestAssignment(q)),
+  assignmentDetails: async () => (await ServiceApi.AssignmentDetails()) ?? [],
+  checkAssignment: ServiceApi.CheckAssignment,
+  editAssignment: async q => normalizeBatch(await ServiceApi.EditAssignment(q)),
   listEntities: async (kind) => (await ServiceApi.ListEntities(kind)) ?? [],
   resolveEntity: (id) => ServiceApi.ResolveEntity(id),
   saveEntity: (draft) => ServiceApi.SaveEntity(draft),
