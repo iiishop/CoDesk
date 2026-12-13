@@ -197,6 +197,42 @@ func TestStandaloneEventCorrection(t *testing.T) {
 	})
 }
 
+const orgTurn = "张某现在在乙公司，" + secondTurn
+const companyDraft = `{"id":"o","kind":"entity","title":"甲公司","profile":{"kind":"organization"}},`
+const teamDraft = `{"id":"d","kind":"entity","title":"研发办公室","profile":{"kind":"team","organizationId":"@o"}},`
+
+func workplaceEvent(refs []string, drafts string) string {
+	return strings.Replace(actorStage(false, refs, ""), `{"id":"p"`, drafts+`{"id":"p"`, 1)
+}
+
+func TestEventOrganizations(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		refs []string
+	}{
+		{"self", []string{"@p"}},
+		{"none", []string{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runPiCorrection(t, orgTurn, workplaceEvent(tc.refs, companyDraft+teamDraft), 4)
+		})
+	}
+}
+
+type interviewSnapshot struct{ company, person, exchange, date string }
+
+// Compare identities and the first interview's actual relationships, including
+// after a rejected proposal that could otherwise replace rows in place.
+func interviewGraph(t *testing.T, s *Service) interviewSnapshot {
+	t.Helper()
+	var graph interviewSnapshot
+	must(t, s.db.QueryRow(`SELECT o.id,p.id,e.id,e.occurred_at
+ FROM entity_affiliation a JOIN entity o ON o.id=a.organization_id JOIN entity p ON p.id=a.entity_id
+ JOIN exchange_participant ep ON ep.entity_id=p.id JOIN exchange e ON e.id=ep.exchange_id
+ WHERE e.body=? AND e.deleted=0 AND o.deleted=0 AND p.deleted=0 AND o.name='甲公司' AND p.name='张某' AND a.title='CTO'`, firstTurn).Scan(&graph.company, &graph.person, &graph.exchange, &graph.date))
+	return graph
+}
+
 func runPiCorrection(t *testing.T, finalText, standard string, wantItems int) {
 	var suggestion atomic.Pointer[string]
 
@@ -300,6 +336,7 @@ func runPiCorrection(t *testing.T, finalText, standard string, wantItems int) {
 	if status, e := a.ChatStatus("bad"); e != nil || status != "failed" {
 		t.Fatal(status, e)
 	}
+	var original interviewSnapshot
 	for j, text := range []string{firstTurn, finalText} {
 		if j == 1 {
 			// Reject conflicting model output before offering any review, then
@@ -332,6 +369,26 @@ func runPiCorrection(t *testing.T, finalText, standard string, wantItems int) {
 					rejection{"neutral_mixed", commaTurn, actorStage(wantItems != 2, []string{"@p", "@other"}, "")},
 				)
 			}
+			if finalText == orgTurn {
+				original = interviewGraph(t, s)
+				refs := []string{"@p"}
+				if strings.Contains(standard, `"participants":[]`) {
+					refs = []string{}
+				}
+				other := strings.NewReplacer(`"o"`, `"other"`, "甲公司", "乙公司").Replace(companyDraft)
+				folded := strings.Replace(companyDraft, "甲公司", "甲公司的研发办公室", 1)
+				for _, draft := range []struct{ name, items string }{
+					{"folded", folded},
+					{"wrong_parent", companyDraft + other + strings.Replace(teamDraft, "@o", "@other", 1)},
+					{"extra_company", companyDraft + teamDraft + other},
+					{"extra_team", companyDraft + teamDraft + strings.NewReplacer(`"d"`, `"extra"`, "研发办公室", "办公室").Replace(teamDraft)},
+					{"partial_company", strings.Replace(companyDraft, "甲公司", "公司", 1)},
+					{"team_as_company", strings.Replace(companyDraft, "甲公司", "研发办公室", 1)},
+					{"company_as_team", companyDraft + strings.Replace(teamDraft, "研发办公室", "甲公司", 1)},
+				} {
+					cases = append(cases, rejection{draft.name, orgTurn, workplaceEvent(refs, draft.items)})
+				}
+			}
 			for _, tc := range cases {
 				if tc.question != finalText && !(tc.question == fromTomorrow && finalText == secondTurn) {
 					continue
@@ -349,6 +406,9 @@ func runPiCorrection(t *testing.T, finalText, standard string, wantItems int) {
 					must(t, err)
 					assertParticipants(t, s, firstTurn, "张某")
 					assertParticipants(t, s, tc.question, "")
+					if original.company != "" && interviewGraph(t, s) != original {
+						t.Fatal("changed interview graph")
+					}
 					if after := jobRows(t, s); after != before {
 						t.Fatalf("rejected turn changed rows: %v -> %v", before, after)
 					}
@@ -382,6 +442,24 @@ func runPiCorrection(t *testing.T, finalText, standard string, wantItems int) {
 		}
 	}
 	assertParticipants(t, s, firstTurn, "张某")
+	if finalText == orgTurn {
+		names := "本人"
+		if strings.Contains(standard, `"participants":[]`) {
+			names = ""
+		}
+		assertParticipants(t, s, finalText, names)
+		var ok bool
+		must(t, s.db.QueryRow(`SELECT (SELECT count(*) FROM entity WHERE kind='organization')=1
+ AND (SELECT count(*) FROM entity WHERE kind='team')=1
+ AND EXISTS(SELECT 1 FROM entity d JOIN entity o ON o.id=d.organization_id
+ WHERE d.kind='team' AND d.name='研发办公室' AND o.kind='organization' AND o.id=? AND d.deleted=0)
+ AND (SELECT count(*) FROM entity_affiliation)=1
+ AND (SELECT count(*) FROM exchange WHERE body=? AND deleted=0)=1`, original.company, finalText).Scan(&ok))
+		if !ok || interviewGraph(t, s) != original {
+			t.Fatal("wrong organization or changed interview")
+		}
+		return
+	}
 	assertParticipants(t, s, finalText, "本人")
 	if wantItems == 2 {
 		want := ""
@@ -509,6 +587,8 @@ func TestPrivateJobSafety(t *testing.T) {
 		{"folded without separator", strings.Replace(secondTurn, "公司的", "公司", 1), strings.Replace(foldedJob(), "公司的", "公司", 1), errClarify},
 		{"surplus folded company", secondTurn, strings.Replace(secondStage, `{"id":"d"`, `{"id":"other","kind":"entity","title":"甲公司的研发办公室","profile":{"kind":"organization"}},{"id":"d"`, 1), errClarify},
 		{"wrong event actor", fromTomorrow, strings.NewReplacer(`{"id":"e"`, `{"id":"other","kind":"entity","title":"张某","profile":{"kind":"person"}},{"id":"e"`, `"participants":["@p"]`, `"participants":["@other"]`).Replace(secondStage), errClarify},
+		{"ambiguous organization", strings.Replace(secondTurn, "甲公司", "甲公司和乙公司", 1), strings.Replace(secondStage, "甲公司", "甲公司和乙公司", 1), errClarify},
+		{"unreferenced company with employment", orgTurn, strings.Replace(secondStage, `{"id":"e"`, strings.NewReplacer(`"o"`, `"extra"`, "甲公司", "乙公司").Replace(companyDraft)+`{"id":"e"`, 1), errClarify},
 		{"wrong workplace", fromTomorrow, strings.Replace(secondStage, "甲公司", "公司", 1), errClarify},
 		{"folded workplace", fromTomorrow, foldedJob(), errClarify},
 		{"missing team in workplace", fromTomorrow, strings.Replace(secondStage, `"departmentId":"@d",`, "", 1), errClarify},
@@ -691,6 +771,9 @@ func TestInterviewDates(t *testing.T) {
 		{"wrong-day", firstTurn, strings.Replace(firstStage, "2026-12-03", "2026-12-14", 1), errClarify},
 		{"year-given", strings.Replace(firstTurn, "12月", "2025年12月", 1), strings.Replace(firstStage, "2026-12-03", "2025-12-03", 1), nil},
 		{"interviewer", firstTurn, firstStage, nil},
+		{"company suffix", strings.Replace(firstTurn, "甲公司", "大甲公司", 1), firstStage, errClarify},
+		{"company prefix", strings.Replace(firstTurn, "甲公司", "甲公司集团", 1), firstStage, errClarify},
+		{"company prefix unlinked", strings.Replace(firstTurn, "甲公司", "甲公司集团", 1), workplaceEvent([]string{}, companyDraft), errClarify},
 		{"interview-as-hire", firstTurn, strings.Replace(firstStage, "张某", "本人", 1), errClarify},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

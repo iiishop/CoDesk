@@ -16,6 +16,7 @@ const clauseText = `[^，,。；;！？!?\n]`
 
 var jobModifiers = regexp.MustCompile(`^(?:现在|目前|已经|已|将|要|从|自|于|明天|今天|起|开始|正式|[0-9年月日号（）()\s])*$`)
 var selfJob = regexp.MustCompile(`(?:我|本人)(?:现在|目前)?(` + clauseText + `*?)(?:(?:属于|入职|加入)(` + clauseText + `*)|(?:在|到)(` + clauseText + `+?)(?:开始)?(?:任职|上班|工作)|担任|开始上班)`)
+var multipleUnits = regexp.MustCompile(`(?:公司|集团|企业|银行|大学|医院|部|组|中心|团队|室)(?:和|与|及|以及)`)
 var companyUnit = regexp.MustCompile(`^(.+?(?:公司|集团|企业|银行|大学|医院))(?:的(.+)|(.+(?:办公室|部|组|中心|团队|科|处|室)))$`)
 var explicitYear = regexp.MustCompile(`([0-9]{4})年`)
 var explicitJob = regexp.MustCompile(`(?:岗位|职位)(?:是|为|：|:)[ ]*([^，,。；;！？]+)`)
@@ -95,6 +96,9 @@ func (c *conversation) validatePrivate() error {
 	if onboarding && !job.found && !strings.Contains(evidence, carrier.Title) {
 		return errClarify
 	}
+	if err := c.eventWorkplace(job, interview).validateEntities(entities); err != nil {
+		return err
+	}
 	if err := c.validateParticipants(carrier.Participants, job, interview, self, entities); err != nil {
 		return err
 	}
@@ -108,11 +112,6 @@ func (c *conversation) validatePrivate() error {
 			return errClarify
 		}
 		return nil
-	}
-	for _, p := range entities {
-		if p.Kind == "organization" && companyUnit.MatchString(normalized(p.Name)) {
-			return errClarify
-		}
 	}
 	a := &employee.Profile.Affiliations[0]
 	org := entities[a.OrganizationID]
@@ -191,9 +190,10 @@ func employmentClauses(text string) []string {
 }
 
 type jobEvidence struct {
-	found           bool
-	workplace, role string
-	day             time.Time
+	found bool
+	place workplace
+	role  string
+	day   time.Time
 }
 
 // Extract the speaker's timeline without depending on which items the
@@ -208,7 +208,7 @@ func readJobEvidence(text, stamp string) (jobEvidence, error) {
 			}
 			m := matches[0]
 			job.found = true
-			job.workplace = m[2] + m[3]
+			job.place = splitWorkplace(m[2] + m[3])
 			when = m[1]
 			continue
 		}
@@ -244,7 +244,7 @@ func readJobEvidence(text, stamp string) (jobEvidence, error) {
 
 func (job jobEvidence) validate(employee *BatchItem, org, department string, claims []*BatchItem) error {
 	a := &employee.Profile.Affiliations[0]
-	if !job.found || !matchesWorkplace(job.workplace, org, department) || normalized(a.Title) != normalized(job.role) {
+	if !job.found || job.place.company != normalized(org) || job.place.team != normalized(department) || normalized(a.Title) != normalized(job.role) {
 		return errClarify
 	}
 	if err := checkLocalDay(&a.ValidFrom, job.day, true); err != nil {
@@ -295,13 +295,9 @@ func (c *conversation) validateParticipants(ids []string, job jobEvidence, inter
 			return errClarify
 		}
 		if job.found {
-			// A first-person job assertion identifies one employee. A referenced
-			// organization or team must belong to that same workplace.
-			if p.Kind == "person" {
-				if id != self {
-					return errClarify
-				}
-			} else if !strings.Contains(normalized(job.workplace), normalized(p.Name)) {
+			// A first-person job assertion identifies one employee. All
+			// organizations and teams were checked before traversing links.
+			if p.Kind == "person" && id != self {
 				return errClarify
 			}
 			continue
@@ -339,20 +335,82 @@ func (c *conversation) validateEventDate(event *BatchItem, job jobEvidence, inte
 	return checkLocalDay(&event.OccurredAt, day, false)
 }
 
-// Derive explicit boundaries from the utterance, not from the model's
-// organization name. A flattened company/team would otherwise match verbatim.
-func matchesWorkplace(place, organization, department string) bool {
-	place, organization, department = normalized(place), normalized(organization), normalized(department)
-	if place == "" {
-		return false
+// An entity is persisted even when no other item references it. Derive the
+// expected names from the source, never by joining model-selected fragments.
+type workplace struct{ company, team string }
+
+func splitWorkplace(place string) workplace {
+	place = normalized(place)
+	if strings.ContainsAny(place, "、或/") || multipleUnits.MatchString(place) {
+		return workplace{}
 	}
 	if parts := companyUnit.FindStringSubmatch(place); parts != nil {
-		return parts[1] == organization && parts[2]+parts[3] == department
+		return workplace{parts[1], parts[2] + parts[3]}
 	}
-	if org, unit, ok := strings.Cut(place, "的"); ok {
-		return org == organization && unit != "" && unit == department
+	org, team, split := strings.Cut(place, "的")
+	if !split && eventTeam.MatchString(place) {
+		// A unit without a clear parent cannot establish a company.
+		return workplace{}
 	}
-	return place == organization+department
+	return workplace{org, team}
+}
+
+// Outside a first-person job assertion (e.g. an interview), require a
+// single bounded organization in the event clause. A role after 的 is
+// not a department. Unresolved unit boundaries require clarification.
+var eventCompany = regexp.MustCompile(`(?:^|和|与|在|到|是|加入|属于|应聘)([^和与在到是的，。；、]+(?:公司|集团|企业|银行|大学|医院))`)
+var afterCompany = regexp.MustCompile(`^(?:$|的|参加|进行|面试|应聘|举行|开会|见面|[。！？])`)
+var eventTeam = regexp.MustCompile(`^的?([^的，。；、]+(?:办公室|部|组|中心|团队|科|处|室))(?:$|的|参加|进行|面试)`)
+
+func (c *conversation) eventWorkplace(job jobEvidence, interview bool) workplace {
+	if job.found {
+		if interview {
+			return workplace{}
+		}
+		return job.place
+	}
+	var place workplace
+	for _, assertion := range c.capture.assertions {
+		if interview && !isInterview(assertion) {
+			continue
+		}
+		text := normalized(assertion)
+		matches := eventCompany.FindAllStringSubmatchIndex(text, -1)
+		if len(matches) != 1 || place.company != "" {
+			return workplace{}
+		}
+		m := matches[0]
+		place.company = text[m[2]:m[3]]
+		rest := text[m[3]:]
+		if unit := eventTeam.FindStringSubmatch(rest); unit != nil {
+			place.team = unit[1]
+		} else if !afterCompany.MatchString(rest) {
+			return workplace{}
+		}
+	}
+	return place
+}
+
+func (place workplace) validateEntities(entities map[string]*EntityDraft) error {
+	for _, p := range entities {
+		name := normalized(p.Name)
+		switch p.Kind {
+		case "organization":
+			if place.company == "" || name != place.company {
+				return errClarify
+			}
+		case "team":
+			parent := entities[p.OrganizationID]
+			if place.team == "" || name != place.team || normalized(parent.Name) != place.company {
+				return errClarify
+			}
+		case "person":
+			if name == place.company || name == place.team {
+				return errClarify
+			}
+		}
+	}
+	return nil
 }
 
 // Absolute month/day hints must agree with each other and the local
