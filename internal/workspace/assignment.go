@@ -1,7 +1,5 @@
 package workspace
 
-import "github.com/iiishop/CoDesk/internal/access"
-
 type AssignmentSource struct {
 	MessageID string `json:"messageId"`
 	Task      string `json:"task"`
@@ -62,13 +60,3 @@ type AssignmentDetail struct {
 	Row     AssignmentRow    `json:"row"`
 	Checked bool             `json:"checked"`
 }
-
-func (a *Agent) RecordAssignment(sessionID, messageID, at, zone string) (access.Ref, error) {
-	return access.Ref{}, access.ErrRestricted
-}
-func (a *Agent) SuggestAssignment(req ReportRequest) (Batch, error) {
-	return Batch{}, access.ErrRestricted
-}
-func (s *Service) EditAssignment(q AssignmentEdit) (Batch, error)             { return Batch{}, ErrConflict }
-func (s *Service) AssignmentDetails() ([]AssignmentDetail, error)             { return nil, ErrConflict }
-func (s *Service) CheckAssignment(work Ref, rowID string, checked bool) error { return ErrConflict }

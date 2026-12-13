@@ -54,7 +54,7 @@ func TestVersionOneMigrationPreservesSettings(t *testing.T) {
 		t.Fatalf("settings changed: %q %v", value, err)
 	}
 	var version, foreignKeys int
-	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 12 {
+	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 13 {
 		t.Fatalf("schema version = %d %v", version, err)
 	}
 	if err = db.QueryRow("PRAGMA foreign_keys").Scan(&foreignKeys); err != nil || foreignKeys != 1 {
@@ -183,7 +183,7 @@ func TestWorkspaceUpgradeToV9(t *testing.T) {
 					t.Fatal(err)
 				}
 				var version int
-				if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 12 {
+				if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 13 {
 					t.Fatalf("version %d: %v", version, err)
 				}
 				var pending, organized, events, items int
@@ -328,6 +328,62 @@ func TestAccessUpgradeRecovery(t *testing.T) {
 		}
 		if err = db.Close(); err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+func TestAssignmentUpgradeRollback(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), Filename)
+	legacy, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer legacy.Close()
+	tx, err := legacy.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range migrations[:12] {
+		if err = step(ctx, tx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err = tx.Exec(`PRAGMA user_version=12;
+ INSERT INTO work_item VALUES('legacy',4,'旧事项','','',NULL,'todo','none','','',0);
+ INSERT INTO proposal_batch VALUES('before','task','desktop',1,'pending','digest',NULL);
+ CREATE TABLE assignment_line(t TEXT)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if db, err := Open(ctx, path); err == nil {
+		db.Close()
+		t.Fatal("migration conflict ignored")
+	}
+	var ok bool
+	if err = legacy.QueryRow(`SELECT (SELECT user_version FROM pragma_user_version)=12 AND NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='assignment_source')`).Scan(&ok); err != nil || !ok {
+		t.Fatal("partial migration", err)
+	}
+	if _, err = legacy.Exec("DROP TABLE assignment_line"); err != nil {
+		t.Fatal(err)
+	}
+	if err = legacy.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		db, err := Open(ctx, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = db.QueryRow(`SELECT (SELECT user_version FROM pragma_user_version)=13
+ AND EXISTS(SELECT 1 FROM work_item WHERE revision=4 AND title='旧事项')
+ AND EXISTS(SELECT 1 FROM proposal_batch WHERE id='before' AND digest='digest')
+ AND (SELECT count(*) FROM access_policy)=1 AND NOT EXISTS(SELECT 1 FROM assignment_live)`).Scan(&ok)
+		if err = errors.Join(err, db.Close()); err != nil || !ok {
+			t.Fatal("lost legacy data", err)
 		}
 	}
 }

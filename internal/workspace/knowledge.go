@@ -324,7 +324,7 @@ func (s *Service) undo(tx *sql.Tx, b Batch, review *Batch) (Batch, error) {
 		return b, ErrConflict
 	}
 	_, capture := captureSource(b)
-	if capture && len(changes) > 0 {
+	if (capture || b.AssignmentSource != nil) && len(changes) > 0 {
 		b.BlockedBy, e = captureDependencies(tx, changes[0].event)
 		if e != nil {
 			return b, e
@@ -366,6 +366,17 @@ func (s *Service) undo(tx *sql.Tx, b Batch, review *Batch) (Batch, error) {
 				return b, e
 			}
 		}
+		if d.kind == "work_item" && !deleted {
+			current, e = assignmentSnapshot(tx, d.id)
+			if e != nil {
+				return b, e
+			}
+			var external bool
+			if e = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM external_execution WHERE item=?)", d.id).Scan(&external); e != nil {
+				return b, e
+			}
+			dependency = dependency || external
+		}
 		if d.kind == "entry" {
 			if e = tx.QueryRow("SELECT json_object('folder',folder,'alias',alias) FROM entry WHERE id=?", d.id).Scan(&current); e != nil {
 				return b, e
@@ -387,7 +398,7 @@ func (s *Service) undo(tx *sql.Tx, b Batch, review *Batch) (Batch, error) {
 			}
 			if rev != d.appliedRev {
 				// Only a reviewed, complete snapshot can replace a newer manual edit.
-				allowed := d.kind == "entry" || capture && matchesCaptureHead(Ref{d.kind, d.id, rev}, current)
+				allowed := d.kind == "work_item" && b.AssignmentSource != nil || d.kind == "entry" || capture && matchesCaptureHead(Ref{d.kind, d.id, rev}, current)
 				if rev < d.appliedRev || !allowed {
 					return b, ErrConflict
 				}
@@ -450,6 +461,13 @@ func (s *Service) undo(tx *sql.Tx, b Batch, review *Batch) (Batch, error) {
 	for _, d := range changes {
 		snapshot := `{"deleted":true}`
 		switch d.kind {
+		case "work_item":
+			if b.AssignmentSource == nil {
+				return b, ErrConflict
+			}
+			if _, e = tx.Exec("UPDATE work_item SET deleted=1,revision=revision+1 WHERE id=?", d.id); e == nil {
+				e = s.refreshIndex(tx, Ref{d.kind, d.id, d.rev + 1})
+			}
 		case "entity", "exchange", "document", "claim", "commitment":
 			e = s.restoreCore(tx, Ref{d.kind, d.id, d.rev}, d.appliedRev, d.inverse)
 			if d.inverse != "{}" {

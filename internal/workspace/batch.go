@@ -123,6 +123,13 @@ func loadBatch(tx *sql.Tx, id string) (b Batch, err error) {
 		}
 		return
 	})
+	if err == nil && len(b.Items) > 0 && b.Items[0].Kind == "assignment" {
+		src, e := readAssignmentSource(tx.QueryRow(sourceQuery+"WHERE a.batch=?", b.ID))
+		if e != nil {
+			return b, e
+		}
+		b.AssignmentSource = &src
+	}
 	if err == nil && b.State == "applied" {
 		b.Applied, err = appliedRefs(tx, b)
 		if err == nil {
@@ -338,6 +345,9 @@ func (s *Service) ReviewBatch(q Review) (Batch, error) {
 				return b, ErrConflict
 			}
 			return s.undo(tx, original, &b)
+		}
+		if b.AssignmentSource != nil && q.Action == "apply" {
+			return s.applyAssignment(tx, b, q)
 		}
 		skip := map[string]bool{}
 		for _, id := range q.Skip {
