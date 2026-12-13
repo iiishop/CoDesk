@@ -682,3 +682,99 @@ func TestAssignmentAdjacentDeadlines(t *testing.T) {
 		})
 	}
 }
+
+func TestAssignmentPeriodAlternatives(t *testing.T) {
+	const wed, fri = "2026-12-16", "2026-12-18"
+	// Change only the period or the model's choice of day, never the action.
+	for _, tc := range []struct{ body, due, expected string }{
+		{"请王工周三上午给我资料，我周五上午交方案", fri, wed},
+		{"请王工周三上午给我资料，我周五下午交方案", fri, wed},
+		{"请王工周三上午给我资料，我周五上午或周六上午交方案", "", wed},
+		{"请王工周三上午给我资料，我周五上午或周六下午交方案", "", wed},
+		{"请王工周三上午或周四上午给我资料，我周五下午交方案", fri, ""},
+		{"请王工周三上午或周四下午给我资料，我周五下午交方案", fri, ""},
+		{"请王工周三上午给我资料，我周五上午交方案，或者周六上午交方案，二选一", "", wed},
+		{"请王工周三上午给我资料，我周五上午交方案，或者周六下午交方案，二选一", "", wed},
+		{"请王工周三上午给我资料，或者周四上午给我资料，我周五下午交方案", fri, ""},
+		{"请王工周三上午给我资料，或者周四下午给我资料，我周五下午交方案", fri, ""},
+		{"请王工周三早上九点给我资料、我周五下午三点交方案", fri, wed},
+		{"请王工周三早或周四晚给我资料，我周五下午交方案", fri, ""},
+		{"请王工周三早给我资料，我周五晚交方案，或者周六早交方案", "", wed},
+		{"请王工周三早给我资料，我周五晚交方案", fri, wed},
+		{"请王工周三早9点给我资料，我周五晚8点或周六早9点交方案", "", wed},
+		{"请王工周三早上九点或周四下午三点给我资料，我周五晚上交方案", fri, ""},
+		{"请王工周三中午给我资料，我周五上午 9:30 前交方案，或者周六下午 3:00 前交方案", "", wed},
+		{"请王工周三上午或周四下午给我资料，我周五傍晚或周六早晨交方案", "", ""},
+	} {
+		dueHints, waitHints := []string{"周五"}, []string{"周三"}
+		if tc.due == "" {
+			dueHints = append(dueHints, "周六")
+		}
+		if tc.expected == "" {
+			waitHints = append(waitHints, "周四")
+		}
+		for _, due := range dueHints {
+			for _, wait := range waitHints {
+				t.Run(tc.body+"/"+due+"/"+wait, func(t *testing.T) {
+					s := testWorkspace(t)
+					b := localAssignment(t, s, "periods", tc.body, []AssignmentRow{{
+						ID: "a", Kind: "work", Title: "交方案", Quote: tc.body, Due: due,
+						Waits: []AssignmentWait{{Person: AssignmentRole{Name: "王工"}, Body: "资料", Quote: tc.body, Expected: wait}},
+					}})
+					check := func(stage string, r AssignmentRow) {
+						t.Helper()
+						if r.Due != tc.due {
+							t.Errorf("%s due=%q want %q", stage, r.Due, tc.due)
+						}
+						if len(r.Waits) != 1 || r.Waits[0].Expected != tc.expected {
+							t.Errorf("%s waits=%v want %q", stage, r.Waits, tc.expected)
+						}
+					}
+					check("draft", *b.Items[0].Assignment)
+					_, e := s.ReviewBatch(reviewAssignment(b, "apply"))
+					must(t, e)
+					details, e := s.AssignmentDetails()
+					must(t, e)
+					if len(details) != 1 || details[0].Source.Body != tc.body {
+						t.Fatal("lost original message")
+					}
+					check("saved", details[0].Row)
+				})
+			}
+		}
+	}
+}
+
+func TestAssignmentPeriodOffsetsAndManualDates(t *testing.T) {
+	const text = "请王工周三上午或周四下午给我资料，我周五上午或周六晚上交方案"
+	days := datedActions(text)
+	if len(days) != 4 {
+		t.Fatal(days)
+	}
+	for i, want := range []string{"周三", "周四", "周五", "周六"} {
+		d := days[i]
+		if d.start != strings.Index(text, want) || text[d.start:d.end] != want {
+			t.Fatal("date offset", d)
+		}
+	}
+	s := testWorkspace(t)
+	b := localAssignment(t, s, "edit", text, []AssignmentRow{{
+		ID: "a", Kind: "work", Title: "交方案", Quote: "周六", Due: "周六",
+		Waits: []AssignmentWait{{Person: AssignmentRole{Name: "王工"}, Body: "资料", Quote: "周三", Expected: "周三"}},
+	}})
+	q := editAssignment(b)
+	if q.Rows[0].Due != "" || q.Rows[0].Waits[0].Expected != "" {
+		t.Fatal("short quotes hid alternatives")
+	}
+	q.Rows[0].Due = "2026-12-19"
+	q.Rows[0].Waits[0].Expected = "2026-12-17"
+	edited, e := s.EditAssignment(q)
+	must(t, e)
+	_, e = s.ReviewBatch(reviewAssignment(edited, "apply"))
+	must(t, e)
+	details, e := s.AssignmentDetails()
+	must(t, e)
+	if len(details) != 1 || details[0].Row.Due != "2026-12-19" || details[0].Row.Waits[0].Expected != "2026-12-17" || details[0].Source.Body != text {
+		t.Fatal("manual dates or source changed", details)
+	}
+}

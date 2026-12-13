@@ -74,10 +74,16 @@ func assignmentIntent(text string) string {
 }
 
 const uncertainDate = `(?:待定|待确认|另定|再定|未定|不确定|没定|暂定|尚未确定|再确认)`
+const dayPeriod = `(?:凌晨|清晨|早晨|早上|上午|中午|午后|下午|傍晚|晚上|夜间|深夜|早间|晚间|早|晚)`
+const clockNumber = `[0-9零〇一二两三四五六七八九十]{1,3}`
+const clockTime = clockNumber + `(?:[:：][0-9]{2}|[点时](?:半|一刻|三刻|` + clockNumber + `分?)?)`
 const choiceWord = `(?:或者?|还是|抑或|二选一|任选)`
 
 var (
-	dayToken       = regexp.MustCompile(`\d{4}-\d{2}-\d{2}|今天|明天|大*后天|(?:下+|上+|本|这)?(?:周|星期)[一二三四五六日天]`)
+	dayToken = regexp.MustCompile(`\d{4}-\d{2}-\d{2}|今天|明天|大*后天|(?:下+|上+|本|这)?(?:周|星期)[一二三四五六日天]`)
+	// Parse only a leading time expression. The original date offsets and
+	// any time words inside the action remain intact.
+	timePrefix     = regexp.MustCompile(`^\s*(?:` + dayPeriod + `\s*(?:` + clockTime + `)?|` + clockTime + `)\s*(?:之前|之后|以前|以后|前|后|左右)?\s*`)
 	trailingChoice = regexp.MustCompile(choiceWord + `(?:我|他|她)?$`)
 	shortChoice    = regexp.MustCompile(`^\s*(?:` + choiceWord + `|[、/／~～至])\s*[一二三四五六日天]`)
 	pendingBefore  = regexp.MustCompile(uncertainDate + `\s*$`)
@@ -105,7 +111,7 @@ func datedActions(body string) []datedAction {
 		if i+1 < len(spans) {
 			end = spans[i+1][0]
 		}
-		tail := body[hi:end]
+		tail := timePrefix.ReplaceAllString(body[hi:end], "")
 		// An immediately preceding qualifier belongs to the following date.
 		suffix := tail
 		if i+1 < len(spans) {
