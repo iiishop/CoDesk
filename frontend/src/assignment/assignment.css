@@ -170,3 +170,28 @@ dialog.as-dialog {
     gap: 3px;
   }
 }
+.assignment .as-ambiguous {
+  color: var(--cd-warn-text);
+  font-weight: 600;
+}
+.assignment .as-preview section {
+  padding: 16px 0;
+  border-bottom: 1px solid var(--cd-border-soft);
+}
+.assignment .as-preview .as-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 20px;
+}
+.assignment .as-preview .as-grid div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: baseline;
+}
+.assignment .as-columns section:focus-visible,
+.assignment .as-preview:focus-visible {
+  outline: 2px solid var(--cd-accent);
+  outline-offset: 2px;
+  border-radius: 8px;
+}

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useCapture } from "../components/captureSession";
 import { createOperationId } from "../services/workspaceClient";
 import { RowEditor } from "./RowEditor";
@@ -32,7 +32,17 @@ export function Facts({ row, save }: { row: Row; save?: (row: Row) => void }) {
         {Object.entries(roles).map(([role, name]) => (
           <div key={role}>
             <dt>{name}</dt>
-            <dd>{people(row, role) || "待确认"}</dd>
+            <dd
+              className={
+                row.roles?.some(
+                  (r) => r.role === role && !r.entity && r.candidates?.length,
+                )
+                  ? "as-ambiguous"
+                  : ""
+              }
+            >
+              {people(row, role) || "待确认"}
+            </dd>
           </div>
         ))}
       </dl>
@@ -108,6 +118,8 @@ function Card({
   const rows = (batch.items ?? []).flatMap((it) =>
     it.assignment ? [it.assignment] : [],
   );
+  const inspector = useRef<HTMLElement>(null);
+  const previewList = useRef<HTMLDivElement>(null);
   const [id, focus] = useState("");
   const [mode, set] = useState<{ view: string; digest: string; rev: number }>({
     view: "",
@@ -222,121 +234,147 @@ function Card({
           </div>
           {source.body}
         </div>
-        <div className="as-columns">
-          <section>
-            <div className="as-head">
-              <strong>{preview ? "将创建" : "AI 建议的安排"}</strong>
-              <small>
-                已勾选 {chosen.length} / {rows.length}
-              </small>
-            </div>
-            <p>选中名称可查看详情。</p>
-            {tree(list).map(({ row, depth }) => (
-              <div
-                className={"as-row" + (row === current ? " current" : "")}
-                key={row.id}
-                style={{ paddingInlineStart: 8 + Math.min(depth, 4) * 15 }}
-              >
-                {pending && !preview && (
-                  <input
-                    type="checkbox"
-                    checked={row.selected}
-                    aria-label={"采纳" + row.title}
-                    onChange={() => save({ ...row, selected: !row.selected })}
-                  />
-                )}
-                <button
-                  className="as-name"
-                  aria-pressed={row === current}
-                  onClick={() => {
-                    focus(row.id);
-                    warn("");
-                  }}
-                >
-                  {row.title}
-                  <small>
-                    {kinds[row.kind]}
-                    {row.parent &&
-                      " · 上级「" +
-                        rows.find((r) => r.id === row.parent)?.title +
-                        "」"}
-                    {row.due
-                      ? " · " + dateLabel(row.due)
-                      : row.kind === "work"
-                        ? " · 时间待确认"
-                        : ""}
-                    {row.blockedBy?.map((dep) => (
-                      <span key={dep}>
-                        {" "}
-                        · 依赖「{rows.find((r) => r.id === dep)?.title}」
-                      </span>
-                    ))}
-                    {!!row.matches?.length && !row.distinct && " · 有相似事项"}
-                  </small>
-                </button>
-                {pending && !preview && (
-                  <button
-                    aria-label={"调整" + row.title}
-                    onClick={() => {
-                      focus(row.id);
-                      show("adjust");
-                    }}
-                  >
-                    调整
-                  </button>
-                )}
-              </div>
+        {preview ? (
+          <div className="as-preview" tabIndex={-1} ref={previewList}>
+            {tree(chosen).map(({ row }) => (
+              <section key={row.id}>
+                <strong>{row.title}</strong> · {kinds[row.kind]}
+                {row.parent &&
+                  " · 属于「" +
+                    rows.find((r) => r.id === row.parent)?.title +
+                    "」"}
+                {row.blockedBy?.map((dep) => (
+                  <span key={dep}>
+                    {" "}
+                    · 依赖「{rows.find((r) => r.id === dep)?.title}」
+                  </span>
+                ))}
+                <Facts row={row} />
+              </section>
             ))}
-          </section>
-          {current && (
+            <p>仅创建以上内容。本次不授权、不发送。</p>
+          </div>
+        ) : (
+          <div className="as-columns">
             <section>
               <div className="as-head">
-                <strong>{current.title}</strong>
-                {pending && !preview && (
-                  <button onClick={() => show("edit")}>编辑</button>
-                )}
-                {batch.state === "applied" && batch.applied?.[current.id] && (
-                  <button
-                    onClick={() => locate(batch.applied![current.id]!.id)}
-                  >
-                    查看事项
-                  </button>
-                )}
+                <strong>{pending ? "AI 建议的安排" : "事项明细"}</strong>
+                <small>
+                  已勾选 {chosen.length} / {rows.length}
+                </small>
               </div>
-              <Facts
-                row={current}
-                save={pending && !preview ? save : undefined}
-              />
-              {!!current.matches?.length && (
-                <div className="as-source">
-                  <strong>核对相似事项</strong>
-                  {current.matches.map((m) => (
-                    <p key={m.ref.id}>
-                      <button onClick={() => locate(m.ref.id)}>
-                        {m.title}
-                      </button>
-                      {[m.assignor, m.deliverable, m.due, m.reason]
-                        .filter(Boolean)
-                        .join(" · ")}
-                    </p>
-                  ))}
-                  {pending && !preview && (
-                    <label className="as-inline">
-                      <input
-                        type="checkbox"
-                        checked={current.distinct}
-                        onChange={() =>
-                          save({ ...current, distinct: !current.distinct })
-                        }
-                      />
-                      确认为不同事项，另行创建
-                    </label>
+              <p>选中名称可查看详情。</p>
+              {tree(list).map(({ row, depth }) => (
+                <div
+                  className={"as-row" + (row === current ? " current" : "")}
+                  key={row.id}
+                  style={{ paddingInlineStart: 8 + Math.min(depth, 4) * 15 }}
+                >
+                  {pending && (
+                    <input
+                      type="checkbox"
+                      checked={row.selected}
+                      aria-label={"采纳" + row.title}
+                      onChange={() => save({ ...row, selected: !row.selected })}
+                    />
+                  )}
+                  <button
+                    className="as-name"
+                    aria-pressed={row === current}
+                    onClick={() => {
+                      focus(row.id);
+                      warn("");
+                      const detail = inspector.current;
+                      if (detail && detail.parentElement!.clientWidth <= 720) {
+                        detail.focus({ preventScroll: true });
+                        detail.scrollIntoView?.({ block: "start" });
+                      }
+                    }}
+                  >
+                    {row.title}
+                    <small>
+                      {kinds[row.kind]}
+                      {row.parent &&
+                        " · 上级「" +
+                          rows.find((r) => r.id === row.parent)?.title +
+                          "」"}
+                      {row.due
+                        ? " · " + dateLabel(row.due)
+                        : row.kind === "work"
+                          ? " · 时间待确认"
+                          : ""}
+                      {row.blockedBy?.map((dep) => (
+                        <span key={dep}>
+                          {" "}
+                          · 依赖「{rows.find((r) => r.id === dep)?.title}」
+                        </span>
+                      ))}
+                      {!!row.matches?.length &&
+                        !row.distinct &&
+                        " · 有相似事项"}
+                    </small>
+                  </button>
+                  {pending && (
+                    <button
+                      aria-label={"调整" + row.title}
+                      onClick={() => {
+                        focus(row.id);
+                        show("adjust");
+                      }}
+                    >
+                      调整
+                    </button>
                   )}
                 </div>
-              )}
+              ))}
             </section>
-          )}
-        </div>
+            {current && (
+              <section ref={inspector} tabIndex={-1}>
+                <div className="as-head">
+                  <strong>{current.title}</strong>
+                  {pending && (
+                    <button onClick={() => show("edit")}>编辑</button>
+                  )}
+                  {batch.state === "applied" && batch.applied?.[current.id] && (
+                    <button
+                      onClick={() => locate(batch.applied![current.id]!.id)}
+                    >
+                      查看事项
+                    </button>
+                  )}
+                </div>
+                <Facts row={current} save={pending ? save : undefined} />
+                {!!current.matches?.length && (
+                  <div className="as-source">
+                    <strong>核对相似事项</strong>
+                    {current.matches.map((m) => (
+                      <p key={m.ref.id}>
+                        <button onClick={() => locate(m.ref.id)}>
+                          {m.title}
+                        </button>
+                        {[m.assignor, m.deliverable, m.due, m.reason]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </p>
+                    ))}
+                    {pending && (
+                      <label className="as-inline">
+                        <input
+                          type="checkbox"
+                          checked={current.distinct}
+                          onChange={() =>
+                            save({ ...current, distinct: !current.distinct })
+                          }
+                        />
+                        确认为不同事项，另行创建
+                      </label>
+                    )}
+                  </div>
+                )}
+              </section>
+            )}
+          </div>
+        )}
         {(error || session.warning) && (
           <p role="alert">{error || session.warning}</p>
         )}
@@ -355,7 +393,15 @@ function Card({
                   onClick={() => {
                     const problem = validate(rows, true);
                     if (problem) warn(problem);
-                    else show("preview");
+                    else {
+                      show("preview");
+                      requestAnimationFrame(() => {
+                        previewList.current?.focus({ preventScroll: true });
+                        previewList.current?.scrollIntoView?.({
+                          block: "start",
+                        });
+                      });
+                    }
                   }}
                 >
                   核对所选内容

@@ -101,18 +101,37 @@ withDockPage(
         Object.assign(source, { at, zone });
         return ref;
       };
+      let bindings = [],
+        preview;
+      w.disclosure.PreviewAccess = async (draft) => {
+        if (
+          draft.version !== "v0" ||
+          draft.bindings.length !== 1 ||
+          draft.bindings[0].ref.id !== ref.id ||
+          draft.bindings[0].ai !== "models" ||
+          draft.bindings[0].models[0] !== "test"
+        )
+          throw Error();
+        preview = draft;
+        return {
+          token: "review",
+          changes: [{ ref, before: null, after: null }],
+        };
+      };
+      w.disclosure.ConfirmAccess = async (token) => {
+        if (token !== "review" || !preview) throw Error();
+        bindings = preview.bindings;
+      };
       w.disclosure.AccessCatalog = async () => ({
         model: "合成模型",
         channel: "test",
         items: [{ ref, label: "原话", selectable: true }],
         identities: [],
         draft: {
-          version: "v1",
+          version: bindings.length ? "v1" : "v0",
           scopes: [],
           projects: [],
-          bindings: [
-            { ref, ai: "models", models: ["test"], scopes: [], override: [] },
-          ],
+          bindings,
         },
       });
       w.listEntities = async () =>
@@ -163,6 +182,36 @@ withDockPage(
           throw Error();
         return update(q.rows);
       };
+      window.actions = [];
+      w.reviewBatch = async (q) => {
+        if (
+          q.batchId !== batch.batchId ||
+          q.digest !== batch.digest ||
+          q.rev !== batch.rev ||
+          !q.operationId ||
+          q.skip?.length !== 0
+        )
+          throw Error();
+        window.actions.push(q.action);
+        if (q.action === "apply" && batch.state === "pending") {
+          batch.applied = Object.fromEntries(
+            batch.items
+              .filter(
+                (it) =>
+                  it.assignment.selected && it.assignment.kind !== "check",
+              )
+              .map((it) => [
+                it.id,
+                { id: it.id, kind: "work_item", revision: 1 },
+              ]),
+          );
+          batch.state = "applied";
+        } else if (q.action === "revert" && batch.state === "applied")
+          batch.state = "reverted";
+        else throw Error();
+        batch.rev++;
+        return structuredClone(batch);
+      };
       w.showBatch = async () => structuredClone(batch);
       w.listBatches = async (state) =>
         batch && (!state || state === batch.state)
@@ -181,6 +230,21 @@ withDockPage(
         task === batch?.task ? w.listBatches("") : [];
     });
     await click("整理交办");
+    const permission = page
+      .locator(".cd-dock-chat-body .assignment")
+      .getByText("知悉范围", { exact: true });
+    await permission.waitFor();
+    assert.equal(await page.getByText("确认仅处理这条原话").count(), 0);
+    await permission.click();
+    await page.getByLabel("AI 处理许可").selectOption("models");
+    await click("预览授权变化");
+    assert.equal(await page.evaluate(() => window.request), undefined);
+    await click("确认应用");
+    await page.getByText("已应用，已重新读取当前权限。").waitFor();
+    await page
+      .locator("dialog.access")
+      .getByText("关闭", { exact: true })
+      .click();
     await click("确认仅处理这条原话");
     await page
       .locator(".cd-dock-chat-body .assignment")
@@ -215,8 +279,20 @@ withDockPage(
     await shot("narrow");
     await page.setViewportSize({ width: 390, height: 844 });
     await shot("compact");
+    await page.locator(".as-name").first().click();
+    assert.ok(
+      await page
+        .locator(".as-columns section")
+        .last()
+        .evaluate((e) => e === document.activeElement),
+    );
     await click("核对所选内容");
     await page.getByText("确认创建 4 项").waitFor();
+    assert.equal(await page.locator(".as-preview > section").count(), 4);
+    assert.equal(
+      await page.locator(".as-preview").getByText("预期交付物").count(),
+      3,
+    );
     await click("返回修改");
     const result = await page.evaluate(async () => ({
       chat: window.chatRequests,
@@ -237,6 +313,19 @@ withDockPage(
     assert.equal(result.rows[3].parent, "prep");
     assert.equal(result.rows[2].parent, "");
     assert.deepEqual(result.rows[2].blockedBy, ["prep"]);
+    await click("核对所选内容");
+    await click("确认创建 4 项");
+    await page.getByText("已生效 · v6").waitFor();
+    await click("整批撤销");
+    await click("取消");
+    assert.deepEqual(await page.evaluate(() => window.actions), ["apply"]);
+    await click("整批撤销");
+    await click("确认整批撤销");
+    await page.getByText("已撤销 · v7").waitFor();
+    assert.deepEqual(await page.evaluate(() => window.actions), [
+      "apply",
+      "revert",
+    ]);
     assert.deepEqual(errors, []);
     assert.deepEqual(external, []);
   },
