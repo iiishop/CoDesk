@@ -288,7 +288,7 @@ export function RecoveryDigestCard({
                                 type="button"
                                 className="cd-btn cd-btn--ghost cd-btn--sm"
                                 onClick={() =>
-                                  onNavigate("inbox", {
+                                  onNavigate("workspace", {
                                     params: {
                                       tab: "timeline",
                                       event: ev.id,
@@ -327,7 +327,7 @@ export function RecoveryDigestCard({
                     type="button"
                     className="cd-btn cd-btn--ghost cd-btn--sm"
                     onClick={() =>
-                      onNavigate("inbox", {
+                      onNavigate("workspace", {
                         params: {
                           tab: "timeline",
                           targetType: "summary",

@@ -88,7 +88,7 @@ function renderShell(children?: React.ReactNode, statusOverrides: Partial<Status
       status={status}
       viewModel={viewModel}
       modelStatus={null}
-      inboxUnread={3}
+      workbenchCount={3}
     >
       {children ?? <div>工作区内容</div>}
     </ShellLayout>,

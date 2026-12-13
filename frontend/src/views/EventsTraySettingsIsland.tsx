@@ -477,9 +477,9 @@ export function EventsTraySettingsIsland({
         <button
           type="button"
           className="cd-btn cd-btn--ghost cd-btn--sm"
-          onClick={() => onNavigate("inbox")}
+          onClick={() => onNavigate("workspace", { params: { tab: "inbox" } })}
         >
-          打开收件箱
+          打开工作台提醒
         </button>
       </div>
 

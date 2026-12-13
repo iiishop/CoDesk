@@ -12,7 +12,7 @@
       "description": "多来源证据对照",
       "name": "cross-doc-synthesis",
       "permission": "read,stage",
-      "sha256": "b97c137355bcd6b555142b0c9948388aacad279422777915cec957b4aac3ccb4",
+      "sha256": "826a9a7b5feee4e0a3f1f3ed54971dcfa0454958f46c179766dca76e7ed144eb",
       "version": "1.0.0"
     },
     {

@@ -19,50 +19,55 @@ type ExchangeDraft struct {
 
 func (s *Service) SaveExchange(draft ExchangeDraft) (out ExchangeDraft, err error) {
 	defer s.signalReminder()
-	err = s.transaction(func(tx *sql.Tx) error {
-		if !required(draft.Title, 512) || len(draft.Body) > MaxMarkdown || len(draft.Context) > 4096 || len(draft.Participants) == 0 || len(draft.Participants) > 100 {
-			return errors.New("invalid exchange title, content or participants")
-		}
-		ref, e := s.next(tx, draft.Ref, "exchange")
-		if e != nil {
-			return e
-		}
-		draft.OccurredAt, e = date(draft.OccurredAt, now())
-		if e != nil {
-			return e
-		}
-		draft.Ref = ref
-		_, e = tx.ExecContext(s.ctx, `INSERT INTO exchange(id,revision,title,body,occurred_at,context) VALUES (?,?,?,?,?,?)
+	err = s.transaction(func(tx *sql.Tx) error { return s.writeExchange(tx, draft, &out, false) })
+	return
+}
+func (s *Service) writeExchange(tx *sql.Tx, draft ExchangeDraft, out *ExchangeDraft, capture bool) error {
+	if !required(draft.Title, 512) || len(draft.Body) > MaxMarkdown || len(draft.Context) > 4096 || !capture && len(draft.Participants) == 0 || len(draft.Participants) > 100 {
+		return errors.New("invalid exchange title, content or participants")
+	}
+	ref, e := s.next(tx, draft.Ref, "exchange")
+	if e != nil {
+		return e
+	}
+	fallback := now()
+	if capture {
+		fallback = ""
+	}
+	draft.OccurredAt, e = date(draft.OccurredAt, fallback)
+	if e != nil {
+		return e
+	}
+	draft.Ref = ref
+	_, e = tx.ExecContext(s.ctx, `INSERT INTO exchange(id,revision,title,body,occurred_at,context) VALUES (?,?,?,?,?,?)
 			ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,title=excluded.title,body=excluded.body,
 			occurred_at=excluded.occurred_at,context=excluded.context`, ref.ID, ref.Revision, draft.Title, draft.Body, draft.OccurredAt, draft.Context)
+	if e != nil {
+		return e
+	}
+	if _, e = tx.ExecContext(s.ctx, "INSERT INTO exchange_revision VALUES (?,?,?)", ref.ID, ref.Revision, draft.Body); e != nil {
+		return e
+	}
+	if _, e = tx.ExecContext(s.ctx, "DELETE FROM exchange_participant WHERE exchange_id=?", ref.ID); e != nil {
+		return e
+	}
+	for _, id := range draft.Participants {
+		person, e := s.entity(tx, id)
 		if e != nil {
 			return e
 		}
-		if _, e = tx.ExecContext(s.ctx, "INSERT INTO exchange_revision VALUES (?,?,?)", ref.ID, ref.Revision, draft.Body); e != nil {
+		if person.Kind != "person" {
+			return errors.New("exchange participants must be people")
+		}
+		if _, e = tx.ExecContext(s.ctx, "INSERT OR IGNORE INTO exchange_participant VALUES (?,?)", ref.ID, person.Ref.ID); e != nil {
 			return e
 		}
-		if _, e = tx.ExecContext(s.ctx, "DELETE FROM exchange_participant WHERE exchange_id=?", ref.ID); e != nil {
-			return e
-		}
-		for _, id := range draft.Participants {
-			person, e := s.entity(tx, id)
-			if e != nil {
-				return e
-			}
-			if person.Kind != "person" {
-				return errors.New("exchange participants must be people")
-			}
-			if _, e = tx.ExecContext(s.ctx, "INSERT OR IGNORE INTO exchange_participant VALUES (?,?)", ref.ID, person.Ref.ID); e != nil {
-				return e
-			}
-		}
-		out, e = s.exchange(tx, ref.ID)
-		if e != nil {
-			return e
-		}
-		return s.refreshIndex(tx, ref)
-	})
-	return
+	}
+	*out, e = s.exchange(tx, ref.ID)
+	if e != nil {
+		return e
+	}
+	return s.refreshIndex(tx, ref)
 }
 
 const exchangeColumns = "e.id,e.revision,e.title,e.body,e.context,e.occurred_at"

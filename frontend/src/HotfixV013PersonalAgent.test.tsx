@@ -81,7 +81,7 @@ describe("DEA-732 Personal Agent hotfix regressions", () => {
     // Type an unsent draft
     await user.type(input, "未发送的草稿内容");
 
-    const navLabels = ["收件箱", "工作事项", "档案库", "文档", "画布", "设置", "工作台"];
+    const navLabels = ["工作事项", "档案库", "文档", "画布", "设置", "工作台"];
     for (const label of navLabels) {
       if (label === "档案库") {
         await user.click(screen.getByRole("button", { name: label }));
