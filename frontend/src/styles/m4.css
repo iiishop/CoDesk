@@ -1147,3 +1147,24 @@
     box-shadow: 0 0 0 2px var(--cd-accent);
   }
 }
+
+/* Keep the workbench scroll viewport above the floating composer. */
+.cd-scroll--with-dock:has(.cd-workbench) {
+  margin-bottom: var(--cd-dock-space, 96px);
+  padding-bottom: 12px;
+  scroll-padding-block-end: 12px;
+}
+
+.cd-workbench :is(.cd-workbench-reminder, .cd-batch-card-head) {
+  overflow-wrap: anywhere;
+}
+
+.cd-workbench .cd-batch-card-head > div {
+  max-width: 100%;
+}
+
+.cd-workbench .cd-workbench-reminder {
+  border-top: 1px solid var(--cd-border-soft);
+  padding-top: 12px;
+  font-size: 14px;
+}

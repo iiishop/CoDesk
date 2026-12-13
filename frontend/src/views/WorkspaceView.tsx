@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { Status } from "../../bindings/github.com/iiishop/CoDesk/internal/desktop/models";
 import type {
   Commitment,
@@ -8,13 +8,8 @@ import type {
   ModelStatus,
 } from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
 import { PlusIcon } from "../components/Icons";
-import { RecoveryDigestCard } from "../components/RecoveryDigestCard";
-import {
-  isSummaryItem,
-  openVerifiedSubject,
-  type EventClient,
-  type Item as InboxItem,
-} from "../services/eventClient";
+import { InboxView } from "./InboxView";
+import type { EventClient } from "../services/eventClient";
 import {
   daysOverdue,
   formatShortDate,
@@ -47,23 +42,43 @@ interface WorkspaceViewProps {
   }) => void;
 }
 
-export function WorkspaceView({
+export function WorkspaceView(props: WorkspaceViewProps) {
+  const [params, setParams] = useState(() => new URLSearchParams({ tab: "today" }));
+  const { onNavigate } = props;
+  // Keep internal links local until the shell owns workbench routing.
+  const navigate = useCallback<WorkspaceViewProps["onNavigate"]>((route, options) => {
+    if (route !== "inbox") return onNavigate(route, options);
+    const next = new URLSearchParams();
+    if (typeof options !== "string") {
+      for (const [key, value] of Object.entries(options?.params ?? {})) {
+        if (value) next.set(key, value);
+      }
+    }
+    setParams(next);
+  }, [onNavigate]);
+
+  return (
+    <InboxView
+      {...props}
+      params={params}
+      onNavigate={navigate}
+      overview={<TodayOverview {...props} />}
+    />
+  );
+}
+
+function TodayOverview({
   viewModel,
   modelStatus,
   workspace,
-  eventClient,
   refreshTick,
-  eventsTick,
-  onEventsMutated,
   onNavigate,
-  onToast,
 }: WorkspaceViewProps) {
   const [loading, setLoading] = useState(true);
   const [entities, setEntities] = useState<Entity[]>([]);
   const [commitments, setCommitments] = useState<Commitment[]>([]);
   const [documents, setDocuments] = useState<DocumentSummary[]>([]);
   const [exchanges, setExchanges] = useState<ExchangeDraft[]>([]);
-  const [unreadSummary, setUnreadSummary] = useState<InboxItem | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -92,25 +107,6 @@ export function WorkspaceView({
       active = false;
     };
   }, [workspace, refreshTick]);
-
-  useEffect(() => {
-    let active = true;
-    eventClient
-      .inbox()
-      .then((box) => {
-        if (!active) return;
-        const latestUnread = (box.items ?? []).find(
-          (item) => isSummaryItem(item) && item.readAt === 0,
-        );
-        setUnreadSummary(latestUnread ?? null);
-      })
-      .catch(() => {
-        if (active) setUnreadSummary(null);
-      });
-    return () => {
-      active = false;
-    };
-  }, [eventClient, eventsTick, refreshTick]);
 
   const entityMap = useMemo(() => {
     const map = new Map<string, Entity>();
@@ -167,36 +163,6 @@ export function WorkspaceView({
 
   return (
     <>
-      {unreadSummary && (
-        <RecoveryDigestCard
-          summary={unreadSummary}
-          eventClient={eventClient}
-          eventsTick={eventsTick}
-          compactMode
-          onMarkRead={async (id) => {
-            await eventClient.markRead(id);
-            setUnreadSummary(null);
-            onEventsMutated();
-          }}
-          onNavigate={onNavigate}
-          onOpenSubject={(subjectType, subjectId) => {
-            void openVerifiedSubject(
-              workspace,
-              subjectType,
-              subjectId,
-              onNavigate,
-              (msg) => {
-                onToast?.({
-                  title: "无法打开关联对象",
-                  detail: msg,
-                  tone: "error",
-                });
-              },
-            );
-          }}
-        />
-      )}
-
       <section
         className="cd-island cd-island--hero"
         aria-labelledby="ws-hero-title"
@@ -204,7 +170,7 @@ export function WorkspaceView({
         <div className="cd-island-header">
           <div className="cd-island-title-group">
             <h2 id="ws-hero-title" className="cd-island-title">
-              今日工作台
+              今日承诺与跟进
             </h2>
           </div>
 
@@ -404,7 +370,7 @@ export function WorkspaceView({
       >
         <div className="cd-island-header">
           <h2 id="ws-recent-title" className="cd-island-title">
-            最近动态与本地工作空间
+            最近继续
           </h2>
         </div>
 

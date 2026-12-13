@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { BATCH_PAGE_SIZE, isPendingBatch } from "../services/pendingBatches";
 import type {
   Batch,
   BatchItem,
@@ -22,6 +23,9 @@ import type {
 interface BatchApprovalPanelProps {
   workspace: WorkspaceClient;
   focusBatchId?: string;
+  preview?: BatchSummary[];
+  pending?: BatchSummary[];
+  onRefresh?: () => void;
   refreshTick: number;
   onNavigate: (
     next: AppRoute,
@@ -38,7 +42,6 @@ interface BatchApprovalPanelProps {
 type BatchFilter = "pending" | "applied" | "all";
 type ConflictChoice = "keep_both" | "keep_existing" | "use_new";
 
-const BATCH_PAGE_SIZE = 50;
 
 interface BatchSelectionState {
   /** Items sent in Review.skip (manual unchecks + cascades from manual unchecks). */
@@ -215,6 +218,9 @@ function extractValueCitations(
 export function BatchApprovalPanel({
   workspace,
   focusBatchId,
+  preview,
+  pending,
+  onRefresh,
   refreshTick,
   onNavigate,
   onMutated,
@@ -230,6 +236,7 @@ export function BatchApprovalPanel({
   const [offset, setOffset] = useState(0);
   const [hasMore, setHasMore] = useState(false);
 
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [filter, setFilter] = useState<BatchFilter>("pending");
   const [busyBatchId, setBusyBatchId] = useState<string | null>(null);
   const [manualSkipByBatch, setManualSkipByBatch] = useState<Record<string, Set<string>>>({});
@@ -289,17 +296,22 @@ export function BatchApprovalPanel({
     [workspace],
   );
 
+  // Start the pending filter with the same rows as the workbench badge,
+  // including proposals older than the first page of history.
   const loadSummaries = useCallback(
     async (nextOffset = 0, append = false) => {
       setLoadingList(true);
       setListError("");
       try {
-        const [page, folderList] = await Promise.all([
-          workspace.listBatches("", nextOffset),
+        const [history, folderList] = await Promise.all([
+          preview ?? workspace.listBatches("", nextOffset),
           workspace.listFolders().catch(() => []),
         ]);
+        const page = pending && !append
+          ? [...new Map([...history, ...pending.slice(0, BATCH_PAGE_SIZE)].map(row => [row.batchId, row])).values()]
+          : history;
         setFolders(folderList);
-        setHasMore(page.length >= BATCH_PAGE_SIZE);
+        setHasMore(!preview && history.length >= BATCH_PAGE_SIZE);
         setOffset(nextOffset);
         setSummaries((prev) => {
           if (!append) return page;
@@ -314,7 +326,7 @@ export function BatchApprovalPanel({
         setLoadingList(false);
       }
     },
-    [workspace, fetchBatchDetail],
+    [workspace, fetchBatchDetail, preview, pending],
   );
 
   useEffect(() => {
@@ -346,9 +358,7 @@ export function BatchApprovalPanel({
 
   const pendingCount = useMemo(
     () =>
-      summaries.filter(
-        (b) => b.state === "pending" || b.state === "conflicted" || b.state === "draft",
-      ).length,
+      summaries.filter(isPendingBatch).length,
     [summaries],
   );
   const appliedCount = useMemo(
@@ -358,9 +368,7 @@ export function BatchApprovalPanel({
 
   const visibleSummaries = useMemo(() => {
     if (filter === "pending") {
-      return summaries.filter(
-        (b) => b.state === "pending" || b.state === "conflicted" || b.state === "draft",
-      );
+      return summaries.filter(isPendingBatch);
     }
     if (filter === "applied") {
       return summaries.filter((b) => b.state === "applied");
@@ -586,7 +594,7 @@ export function BatchApprovalPanel({
 
   return (
     <div className="cd-batch-panel">
-      {/* Lightweight state filter */}
+      {!preview && (
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
         <div className="cd-segmented" role="tablist" aria-label="批次审批状态筛选">
           <button
@@ -596,7 +604,7 @@ export function BatchApprovalPanel({
             className={`cd-segmented-btn cd-tabular ${filter === "pending" ? "is-active" : ""}`}
             onClick={() => setFilter("pending")}
           >
-            待处理 ({pendingCount})
+            待处理 ({pending?.length ?? pendingCount})
           </button>
           <button
             type="button"
@@ -622,11 +630,12 @@ export function BatchApprovalPanel({
           type="button"
           className="cd-btn cd-btn--ghost cd-btn--sm"
           disabled={loadingList}
-          onClick={() => void loadSummaries(0, false)}
+          onClick={() => { onRefresh?.(); void loadSummaries(0, false); }}
         >
           刷新批次
         </button>
       </div>
+      )}
 
       {listError && (
         <div className="cd-notice cd-notice--error" role="alert">
@@ -921,6 +930,8 @@ export function BatchApprovalPanel({
             );
           };
 
+          const collapsible = preview && !isComp && isEditable;
+          const showDetails = !collapsible || expanded[batch.batchId];
           const primaryDisabled =
             isBusy ||
             hasStaleRestore ||
@@ -945,6 +956,7 @@ export function BatchApprovalPanel({
                     <span className={`cd-badge ${badge.cls}`}>{badge.label}</span>
                   </div>
                   <div className="cd-tabular" style={{ fontSize: 12.5, color: "var(--cd-text-secondary)", marginTop: 4 }}>
+                    {collapsible && items[0]?.title && <span>{items[0].title} · </span>}
                     {mountItems.length > 0 ? `归档 ${mountItems.length} · ` : ""}
                     {createItems.length > 0 ? `新建 ${createItems.length} · ` : ""}
                     {conflictItems.length > 0 ? `冲突对照 ${conflictItems.length} · ` : ""}
@@ -954,6 +966,16 @@ export function BatchApprovalPanel({
 
                 {/* Single Primary Action per state */}
                 <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0, flexWrap: "wrap" }}>
+                  {collapsible && (
+                    <button
+                      type="button"
+                      className="cd-btn cd-btn--ghost cd-btn--sm"
+                      aria-expanded={Boolean(showDetails)}
+                      onClick={() => setExpanded(prev => ({ ...prev, [batch.batchId]: !showDetails }))}
+                    >
+                      {showDetails ? "收起详情" : conflictItems.length ? "展开冲突" : "查看详情"}
+                    </button>
+                  )}
                   {(batch.state === "pending" || (isComp && batch.state === "draft")) && (
                     <>
                       {!isComp && unresolvedConflicts.length > 0 && (
@@ -971,7 +993,7 @@ export function BatchApprovalPanel({
                           目标已再次变更，禁止继续确认
                         </span>
                       )}
-                      {batch.state === "pending" && !isComp && (
+                      {showDetails && batch.state === "pending" && !isComp && (
                         <button
                           type="button"
                           className="cd-btn cd-btn--ghost cd-btn--sm"
@@ -1032,6 +1054,7 @@ export function BatchApprovalPanel({
                 </div>
               </div>
 
+              {showDetails && <>
               {/* Conflicted terminal state notice */}
               {batch.state === "conflicted" && (
                 <div className="cd-notice cd-notice--error" role="alert">
@@ -1286,6 +1309,7 @@ export function BatchApprovalPanel({
                   </div>
                 )}
               </div>
+              </>}
             </article>
           );
         })

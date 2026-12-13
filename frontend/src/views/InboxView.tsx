@@ -1,4 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { ReactNode } from "react";
+import type { BatchSummary } from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
+import { WorkbenchTabs } from "../components/WorkbenchTabs";
+import { listPendingBatches } from "../services/pendingBatches";
 import { BatchApprovalPanel } from "../components/BatchApprovalPanel";
 import { CopyButton } from "../components/CopyButton";
 import {
@@ -35,6 +39,8 @@ import type {
 } from "../state/router";
 
 interface InboxViewProps {
+  overview?: ReactNode;
+  refreshTick?: number;
   eventClient: EventClient;
   workspace: WorkspaceClient;
   params: URLSearchParams;
@@ -51,8 +57,8 @@ interface InboxViewProps {
   }) => void;
 }
 
-type InboxTab = "batches" | "inbox" | "timeline";
-type InboxReadFilter = "unread" | "all";
+type InboxTab = "today" | "batches" | "inbox" | "timeline";
+type InboxReadFilter = "unread" | "read" | "all";
 type OutcomeFilter = "" | "triggered" | "merged" | "skipped" | "failed";
 
 const PAGE_SIZE = 50;
@@ -121,6 +127,8 @@ function summarizeEventLine(event: Event, chain?: Chain): string {
 }
 
 export function InboxView({
+  overview,
+  refreshTick = 0,
   eventClient,
   workspace,
   params,
@@ -136,7 +144,8 @@ export function InboxView({
   );
 
   const focusBatchId = parsedParams.get("batch") ?? "";
-  const tab: InboxTab =
+  const today = Boolean(overview) && parsedParams.get("tab") === "today";
+  const tab: InboxTab = today ? "today" :
     parsedParams.get("tab") === "timeline"
       ? "timeline"
       : parsedParams.get("tab") === "batches" || Boolean(focusBatchId)
@@ -159,29 +168,24 @@ export function InboxView({
   const [readFilter, setReadFilter] = useState<InboxReadFilter>("unread");
   const [boxItems, setBoxItems] = useState<Item[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
-  const [pendingBatchCount, setPendingBatchCount] = useState(0);
+  const [hasInbox, setHasInbox] = useState(false);
+  const [pending, setPending] = useState<BatchSummary[] | null>(null);
+  const [batchError, setBatchError] = useState("");
+  const [retry, setRetry] = useState(0);
   const [loadingInbox, setLoadingInbox] = useState(true);
   const [inboxError, setInboxError] = useState("");
+  const pendingBatchCount = pending?.length ?? 0;
+  const preview = useMemo(() => pending?.slice(0, 3), [pending]);
 
   useEffect(() => {
     let active = true;
-    workspace
-      .listBatches("", 0)
-      .then((list) => {
-        if (!active) return;
-        const cnt = list.filter(
-          (b) =>
-            b.state === "pending" ||
-            b.state === "conflicted" ||
-            b.state === "draft",
-        ).length;
-        setPendingBatchCount(cnt);
-      })
-      .catch(() => undefined);
-    return () => {
-      active = false;
-    };
-  }, [workspace, eventsTick]);
+    setBatchError("");
+    listPendingBatches(workspace).then(
+      rows => { if (active) setPending(rows); },
+      err => { if (active) setBatchError(errorMessage(err)); },
+    );
+    return () => { active = false; };
+  }, [workspace, eventsTick, refreshTick, retry]);
 
   const [allEvents, setAllEvents] = useState<Event[]>([]);
   const [timelineEvents, setTimelineEvents] = useState<Event[]>([]);
@@ -248,9 +252,10 @@ export function InboxView({
     try {
       const [box, events] = await Promise.all([
         eventClient.inbox(),
-        eventClient.timeline(emptyEventFilter()),
+        today ? [] : eventClient.timeline(emptyEventFilter()),
       ]);
       if (!isCurrent()) return;
+      setHasInbox(true);
       setBoxItems(box.items ?? []);
       setUnreadCount(box.unread ?? 0);
       setAllEvents(events);
@@ -262,14 +267,14 @@ export function InboxView({
         setLoadingInbox(false);
       }
     }
-  }, [eventClient]);
+  }, [eventClient, today]);
 
   useEffect(() => {
     void loadInboxData();
     return () => {
       inboxSeqRef.current += 1;
     };
-  }, [loadInboxData, eventsTick]);
+  }, [loadInboxData, eventsTick, refreshTick, retry]);
 
   // Load filtered timeline (both workItemEvents and timeline branches share monotonic timelineSeqRef + mountedRef guard)
   const loadTimelineData = useCallback(async () => {
@@ -335,11 +340,12 @@ export function InboxView({
   ]);
 
   useEffect(() => {
+    if (tab !== "timeline") return;
     void loadTimelineData();
     return () => {
       timelineSeqRef.current += 1;
     };
-  }, [loadTimelineData, eventsTick]);
+  }, [loadTimelineData, eventsTick, tab]);
 
   const invalidateTraces = useCallback(() => {
     const nextEpoch = traceEpochRef.current + 1;
@@ -440,6 +446,10 @@ export function InboxView({
     };
   }, [tab, focusEventId, timelineEvents.length]);
 
+  useEffect(() => {
+    if (focusSummaryId) setReadFilter("all");
+  }, [focusSummaryId]);
+
   // Auto-highlight targeted inbox item from URL
   useEffect(() => {
     if (tab !== "inbox" || !focusItemId) return;
@@ -508,6 +518,8 @@ export function InboxView({
       onEventsMutated();
       onToast?.({ title: "已将全部提醒标为已读", tone: "ok" });
     } catch (err) {
+      await loadInboxData();
+      onEventsMutated();
       onToast?.({
         title: "批量标记已读未完成",
         detail: errorMessage(err),
@@ -531,13 +543,14 @@ export function InboxView({
   const activeSummary = useMemo(() => {
     const summaries = boxItems.filter((it) => isSummaryItem(it));
     if (summaries.length === 0) return null;
+    if (today) return summaries.find(it => it.readAt === 0) ?? null;
     if (focusSummaryId) {
       const found = summaries.find((it) => it.id === focusSummaryId);
       if (found) return found;
     }
     const unreadSummary = summaries.find((it) => it.readAt === 0);
-    return unreadSummary ?? (readFilter === "all" ? summaries[0] : null);
-  }, [boxItems, focusSummaryId, readFilter]);
+    return unreadSummary ?? (readFilter !== "unread" ? summaries[0] : null);
+  }, [boxItems, focusSummaryId, readFilter, today]);
 
   // Keep historical summaries (other than the 1 top featured card) accessible in the list
   const regularItems = useMemo(
@@ -548,12 +561,10 @@ export function InboxView({
     [boxItems, activeSummary],
   );
 
-  const regularUnreadCount = useMemo(
-    () => regularItems.filter((it) => it.readAt === 0).length,
-    [regularItems],
-  );
+  const regularUnreadCount = regularItems.filter(item => !item.readAt).length;
 
   const visibleInboxItems = useMemo(() => {
+    if (readFilter === "read") return regularItems.filter(it => it.readAt !== 0);
     if (readFilter === "unread") {
       return regularItems.filter((it) => it.readAt === 0);
     }
@@ -655,11 +666,95 @@ export function InboxView({
     setExpandedEventIds((prev) => ({ ...prev, [eventId]: !prev[eventId] }));
   };
 
+  const count = batchError || inboxError || !pending || !hasInbox
+    ? null : pendingBatchCount + unreadCount;
+  const tabs = overview && (
+    <WorkbenchTabs
+      tab={tab}
+      count={count}
+      select={value => onNavigate("inbox", { params: {
+        tab: value === "batches" && !pendingBatchCount && unreadCount ? "inbox" : value,
+      } })}
+    />
+  );
+
+  if (today) {
+    const unread = regularItems.filter(item => !item.readAt);
+    return (
+      <div className="cd-m4-page cd-workbench">
+        {tabs}
+        {batchError || inboxError ? (
+          <div className="cd-notice cd-notice--error" role="alert">
+            待处理列表读取失败，{batchError || inboxError}
+            <button className="cd-btn cd-btn--sm" onClick={() => setRetry(n => n + 1)}>重试</button>
+          </div>
+        ) : count === null ? (
+          <div role="status" className="cd-hint">正在读取待办…</div>
+        ) : count === 0 ? (
+          <div role="status" className="cd-hint">暂无待审批批次或未读提醒</div>
+        ) : (
+          <section className="cd-island" aria-label="待你处理">
+            <div className="cd-island-header">
+              <h2 className="cd-island-title">待你处理</h2>
+              <div className="cd-actions">
+                <button className="cd-btn cd-btn--ghost cd-btn--sm" onClick={() => updateRouteParams({ tab: "batches" })}>
+                  待审批 · {pendingBatchCount}
+                </button>
+                <button className="cd-btn cd-btn--ghost cd-btn--sm" onClick={() => updateRouteParams({ tab: "inbox" })}>
+                  未读提醒 · {unreadCount}
+                </button>
+              </div>
+            </div>
+            {!!preview?.length && (
+              <BatchApprovalPanel
+                workspace={workspace}
+                preview={preview}
+                refreshTick={eventsTick}
+                onNavigate={onNavigate}
+                onMutated={onEventsMutated}
+                onToast={onToast}
+              />
+            )}
+            {activeSummary && (
+              <RecoveryDigestCard
+                summary={activeSummary}
+                eventClient={eventClient}
+                eventsTick={eventsTick}
+                compactMode
+                onMarkRead={handleMarkRead}
+                onNavigate={onNavigate}
+                onOpenSubject={handleOpenSubject}
+              />
+            )}
+            {unread.slice(0, 3).map(item => (
+              <div className="cd-island-header cd-workbench-reminder" key={item.id}>
+                <span>{item.title}</span>
+                <div className="cd-actions">
+                  <button className="cd-btn cd-btn--ghost cd-btn--sm" onClick={() =>
+                    updateRouteParams(isSummaryItem(item)
+                      ? { tab: "inbox", summary: item.id }
+                      : item.eventId ? { tab: "timeline", event: item.eventId }
+                      : { tab: "timeline", targetType: "inbox", targetId: item.id })
+                  }>
+                    {isSummaryItem(item) ? "展开该摘要" : "查看来龙去脉"}
+                  </button>
+                  <button className="cd-btn cd-btn--sm" onClick={() => void handleMarkRead(item.id)}>标为已读</button>
+                </div>
+              </div>
+            ))}
+          </section>
+        )}
+        {overview}
+      </div>
+    );
+  }
+
   return (
-    <div className="cd-m4-page">
-      {/* Light page header bar */}
+    <div className={overview ? "cd-m4-page cd-workbench" : "cd-m4-page"}>
+      {tabs}
+      {(!overview || tab !== "timeline") && (
       <div className="cd-m4-topbar">
-        <div className="cd-segmented" role="tablist" aria-label="收件箱与事件脉络切换">
+        <div className="cd-segmented" role="tablist" aria-label={overview ? "审批与提醒切换" : "收件箱与事件脉络切换"}>
           <button
             type="button"
             role="tab"
@@ -678,7 +773,7 @@ export function InboxView({
           >
             {unreadCount > 0 ? `待处理提醒 · ${unreadCount}` : "待处理提醒"}
           </button>
-          <button
+          {!overview && <button
             type="button"
             role="tab"
             aria-selected={tab === "timeline"}
@@ -686,7 +781,7 @@ export function InboxView({
             onClick={() => updateRouteParams({ tab: "timeline", batch: undefined })}
           >
             事件脉络
-          </button>
+          </button>}
         </div>
 
         <div className="cd-actions" style={{ gap: 8 }}>
@@ -710,10 +805,14 @@ export function InboxView({
         </div>
       </div>
 
+      )}
+
       {tab === "batches" ? (
         <BatchApprovalPanel
           workspace={workspace}
           focusBatchId={focusBatchId}
+          pending={pending ?? undefined}
+          onRefresh={() => setRetry(n => n + 1)}
           refreshTick={eventsTick}
           onNavigate={onNavigate}
           onMutated={onEventsMutated}
@@ -748,6 +847,15 @@ export function InboxView({
                 <button
                   type="button"
                   role="tab"
+                  aria-selected={readFilter === "read"}
+                  className="cd-segmented-btn cd-tabular"
+                  onClick={() => setReadFilter("read")}
+                >
+                  已读 ({regularItems.length - regularUnreadCount})
+                </button>
+                <button
+                  type="button"
+                  role="tab"
                   aria-selected={readFilter === "all"}
                   className="cd-segmented-btn cd-tabular"
                   onClick={() => setReadFilter("all")}
@@ -761,7 +869,7 @@ export function InboxView({
                 className="cd-btn cd-btn--ghost cd-btn--sm cd-btn--has-icon"
                 onClick={() => {
                   invalidateTraces();
-                  void loadInboxData();
+                  setRetry(n => n + 1);
                 }}
               >
                 <RefreshIcon size={13} />
@@ -799,7 +907,7 @@ export function InboxView({
                   </>
                 ) : (
                   <>
-                    <h3 className="cd-empty-title">没有未读提醒</h3>
+                    <h3 className="cd-empty-title">{readFilter === "read" ? "没有已读提醒" : "没有未读提醒"}</h3>
                     <p className="cd-empty-desc">
                       本地提醒与每日交流汇总会显示在这里，离线期间的积压将合并为摘要。
                     </p>
