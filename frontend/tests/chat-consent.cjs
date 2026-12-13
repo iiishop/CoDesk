@@ -28,13 +28,86 @@ withDockPage(async (page) => {
       }),
     );
   }
-  for (const [width, height] of [
+  await page.setViewportSize({ width: 390, height: 720 });
+  await page.goto("http://localhost/documents?unconfigured#/workspace");
+  await page.locator(".cd-workbench").waitFor();
+  await input.focus();
+  await visible(button("配置模型"));
+  await button("关闭引导").click();
+  await input.fill("离线草稿");
+  await input.press("Enter");
+  await visible(button("配置模型"));
+  assert.equal(await dialog.count(), 0);
+  assert.equal(await input.inputValue(), "离线草稿");
+  assert.deepEqual(await page.evaluate(() => window.chatRequests), []);
+  await page.goto("http://localhost/documents?retry#/workspace");
+  await page.locator(".cd-workbench").waitFor();
+  await page.waitForFunction(() =>
+    document
+      .querySelector(".cd-dock-input")
+      .placeholder.includes("向 Agent 提问"),
+  );
+  await visible(input);
+  assert.ok(
+    await page.locator(".cd-scroll").evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+      return el.scrollTop > 0 && el.closest(".cd-shell").scrollTop === 0;
+    }),
+  );
+  await page.evaluate(() => {
+    const chat = window.workspace.chat;
+    window.workspace.chat = async (req) => {
+      window.workspace.chat = chat;
+      throw Error("invalid_proposal");
+    };
+  });
+  await input.fill("重试核对");
+  await input.press("Enter");
+  await visible(send);
+  await send.click();
+  await button("重试").click();
+  await visible(send);
+  assert.equal(await button("关闭引导").count(), 0);
+  await send.click();
+  await page.getByText("已回复：重试核对").waitFor();
+
+  for (const [width, height, delayed] of [
+    [390, 720, true],
     [390, 720],
     [720, 450],
   ]) {
     await page.setViewportSize({ width, height });
-    await page.goto("http://localhost/documents?" + width + "#/organization");
+    await page.goto(
+      delayed
+        ? "http://localhost/documents?delayed#/workspace"
+        : "http://localhost/documents?" + width + "#/organization",
+    );
+    const guide = page.getByText("连接个人模型后即可使用 Agent", {
+      exact: true,
+    });
+    if (delayed) {
+      await input.focus();
+      await guide.waitFor();
+    }
     await input.fill("核对两份资料");
+    if (delayed) {
+      await input.press("Enter");
+      await visible(guide);
+      assert.equal(await dialog.count(), 0);
+      await page.evaluate(() => window.releaseConfig());
+      await page.waitForFunction(() =>
+        document
+          .querySelector(".cd-dock-input")
+          .placeholder.includes("向 Agent 提问"),
+      );
+      await guide.waitFor({ state: "detached" });
+      await input.press("Enter");
+      await send.waitFor();
+      await button("取消授权").click();
+      assert.ok(await input.evaluate((el) => el === document.activeElement));
+      assert.equal(await input.inputValue(), "核对两份资料");
+      assert.equal(await guide.count(), 0);
+    }
     await input.press("Enter");
     await send.waitFor();
     await dialog.locator("summary").click();
@@ -51,7 +124,9 @@ withDockPage(async (page) => {
       .evaluate((el) => (el.scrollTop = 145));
     await visible(dialog.getByText("已选 2 项，筛选隐藏 1 项"));
     await visible(send);
-    await shot("filtered-" + width);
+    assert.equal(await guide.count(), 0);
+    assert.deepEqual(await page.evaluate(() => window.chatRequests), []);
+    await shot(delayed ? "delayed" : "filtered-" + width);
     await button("核对已选").click();
     const remove = button("移除 评审纪要 · 段落 1");
     await visible(remove);

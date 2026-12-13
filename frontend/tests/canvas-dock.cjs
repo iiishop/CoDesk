@@ -34,6 +34,8 @@ async function checkDraft(page, name, failures, selection = false) {
       value: input.value,
       font: style.fontSize,
       textWidth: ctx.measureText(input.value).width,
+      inputWidth: input.getBoundingClientRect().width,
+      padding: parseFloat(style.paddingLeft) + parseFloat(style.paddingRight),
       contentWidth:
         input.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
       overflow: input.scrollWidth - input.clientWidth,
@@ -61,6 +63,9 @@ async function checkDraft(page, name, failures, selection = false) {
   if (metrics.buttons.length !== 3 || !metrics.buttons.every(Boolean))
     failures.push(name + " button hit");
   if (selection) {
+    // Keep room for the draft even when clientWidth excludes inline padding.
+    if (metrics.inputWidth - 2 * metrics.padding < metrics.textWidth)
+      failures.push(name + " insufficient compact input space");
     if (!metrics.title.includes("画布选区 · 画布空白处") || metrics.label !== "画布选区")
       failures.push(name + " selection scope");
   } else if (metrics.title || metrics.label !== "询问画布") {
@@ -164,9 +169,12 @@ async function withDockPage(check, { offline = false, external = [] } = {}) {
 
       const modelStatus = { state: "ready", provider: "openai-compatible", model: "test",
         baseUrl: "https://example.invalid", supportsVision: true, hasKey: true };
+      if (location.search === "?unconfigured")
+        Object.assign(modelStatus, {state:"needs_model", hasKey:false, model:""});
       import { sample, sampleImage } from "../tests/editorSample";
       import { emptyProfile } from "./test/profileFixture";
       const documents = location.pathname === "/documents";
+      const delayed = location.search === "?delayed";
       const capture = location.pathname === "/capture";
       const conflict = location.pathname === "/conflict";
       const length = Number(new URLSearchParams(location.search).get("length"));
@@ -178,7 +186,10 @@ async function withDockPage(check, { offline = false, external = [] } = {}) {
         modelStatus,
         ...(documents && { entities:[{...emptyProfile(),name:"林晨",kind:"person",aliases:[],redirectTo:"",ref:{kind:"entity",id:"demo",revision:1}}],documents: [
           {ref:{kind:"document",id:"report",revision:1},title:"研发周报",markdown:sample,recordedAt:"2026-12-12T12:00:00Z"},
-          {ref:{kind:"document",id:"review",revision:1},title:"评审纪要",markdown:"# 评审纪要",recordedAt:"2026-12-11T12:00:00Z"}
+          {ref:{kind:"document",id:"review",revision:1},title:"评审纪要",markdown:"# 评审纪要",recordedAt:"2026-12-11T12:00:00Z"},
+          ...(delayed ? Array.from({length:9}, (_,i) => ({
+            ref:{kind:"document",id:"extra-"+i,revision:1},title:"合成文档"+i,markdown:"记录"+i,recordedAt:"2026-12-10T12:00:00Z"
+          })) : [])
         ] }),
         ...(conflict && { batches: [{batchId:"plan",task:"review",state:"pending",rev:1,digest:"pending",skipped:[],
           citations:{old:{section:"Q4DeliveryPlan".repeat(4)+".txt",body:"原文"}},
@@ -204,6 +215,11 @@ async function withDockPage(check, { offline = false, external = [] } = {}) {
           return sampleImage();
         };
         window.workspace = workspaceClient;
+      }
+      if (delayed) {
+        const config = workspaceClient.getModelConfig;
+        const gate = new Promise(resolve => { window.releaseConfig = resolve; });
+        workspaceClient.getModelConfig = async () => { await gate; return config(); };
       }
       window.chatRequests = [];
       const chat = workspaceClient.chat;
