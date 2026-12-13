@@ -112,8 +112,9 @@ func New(db *store.DB, adapters map[string]Resolver, channels ...Channel) *Owner
 }
 
 type Change struct {
-	Ref           Ref
-	Before, After []string
+	Ref    Ref      `json:"ref"`
+	Before []string `json:"before"`
+	After  []string `json:"after"`
 }
 type Preview struct {
 	edges         map[Ref][]Ref

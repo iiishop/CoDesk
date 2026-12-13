@@ -9,6 +9,10 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 // @ts-ignore: Unused imports
 import * as $models from "./models.js";
 
+export function AccessCatalog(): $CancellablePromise<$models.DisclosureCatalog> {
+    return $Call.ByID(2500122787);
+}
+
 export function AppendChatMessage(sessionID: string, m: $models.ChatMessage): $CancellablePromise<void> {
     return $Call.ByID(2715937991, sessionID, m);
 }
@@ -23,6 +27,10 @@ export function Chat(q: $models.ChatRequest): $CancellablePromise<$models.ChatAn
 
 export function ClearChatHistory(sessionID: string): $CancellablePromise<string> {
     return $Call.ByID(3907095975, sessionID);
+}
+
+export function ConfirmAccess(token: string): $CancellablePromise<void> {
+    return $Call.ByID(3559250612, token);
 }
 
 export function Decide(d: $models.ProposalDecision): $CancellablePromise<$models.Proposal> {
@@ -40,8 +48,16 @@ export function Embed(req: $models.EmbedRequest): $CancellablePromise<$models.Re
     return $Call.ByID(1043052455, req);
 }
 
+export function ExportReport(token: string): $CancellablePromise<string> {
+    return $Call.ByID(2083687490, token);
+}
+
 export function Generate(generation: number, kind: string): $CancellablePromise<$models.AgentRun> {
     return $Call.ByID(2349712045, generation, kind);
+}
+
+export function GenerateReport(request: $models.ReportRequest): $CancellablePromise<$models.AudienceReport> {
+    return $Call.ByID(635821923, request);
 }
 
 export function GetChatHistory(): $CancellablePromise<$models.ChatHistory> {
@@ -60,8 +76,16 @@ export function ListActiveProposals(): $CancellablePromise<$models.Proposal[] | 
     return $Call.ByID(1810668943);
 }
 
+export function PreviewAccess(draft: $models.AccessDraft): $CancellablePromise<$models.AccessPreview> {
+    return $Call.ByID(2425579344, draft);
+}
+
 export function SetModelConfig(input: $models.ModelSettings): $CancellablePromise<$models.ModelStatus> {
     return $Call.ByID(3113419605, input);
+}
+
+export function SuggestScope(description: string): $CancellablePromise<$models.ScopeSuggestion> {
+    return $Call.ByID(4265201556, description);
 }
 
 export function SyncContext(page: $models.PageContext): $CancellablePromise<$models.ContextSnapshot> {
@@ -77,4 +101,8 @@ export function TaskInstructions(task: string): $CancellablePromise<string> {
 
 export function TestModelConfig(input: $models.ModelSettings): $CancellablePromise<void> {
     return $Call.ByID(3259503573, input);
+}
+
+export function ViewReport(token: string): $CancellablePromise<$models.AudienceReport> {
+    return $Call.ByID(1831378189, token);
 }
