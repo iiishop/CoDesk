@@ -119,6 +119,14 @@ func (s *snapshot) validate(previous []Binding) error {
 			}
 		}
 	}
+	// Only a grant already stored on this exact revision and fragment
+	// can remain dormant after a channel is removed. Never register it as live.
+	priorModels := make(map[Ref][]string, len(previous))
+	for _, old := range previous {
+		if old.AI == "models" {
+			priorModels[old.Ref] = old.Models
+		}
+	}
 	for _, b := range s.rules {
 		for _, id := range b.Override {
 			if s.dir.kinds[id] != "person" {
@@ -126,7 +134,7 @@ func (s *snapshot) validate(previous []Binding) error {
 			}
 		}
 		for _, id := range b.Models {
-			if _, ok := s.gate.channels[id]; !ok {
+			if _, ok := s.gate.channels[id]; !ok && !slices.Contains(priorModels[b.Ref], id) {
 				return ErrRestricted
 			}
 		}
