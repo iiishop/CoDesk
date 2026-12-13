@@ -440,3 +440,7 @@ func (idx scopeIndex) selectors(target string) ([]access.Selector, int) {
 	}
 	return result, 1
 }
+
+func (a *Agent) GenerateBriefReport(period string, req ReportRequest) (AudienceReport, error) {
+	return AudienceReport{}, access.ErrRestricted
+}

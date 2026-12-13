@@ -336,3 +336,11 @@ func (h *Host) Close() {
 		}
 	}
 }
+
+func (a *EventService) GetReminderRules() (events.ReminderRules, error) {
+	return a.h.engine.ReminderRules()
+}
+func (a *EventService) SaveReminderRules(r events.ReminderRules) (events.ReminderRules, error) {
+	return a.h.engine.SaveReminderRules(r)
+}
+func (a *EventService) ReminderBoard() (events.Board, error) { return a.h.engine.ReminderBoard() }
