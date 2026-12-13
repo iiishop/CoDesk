@@ -66,7 +66,7 @@ import type {
 export interface WorkspaceClient {
   disclosure: {
     [K in "AccessCatalog" | "PreviewAccess" | "ConfirmAccess" | "SuggestScope"
-      | "SuggestScopeFrom" | "GenerateReport" | "ViewReport" | "ExportReport"]:
+      | "SuggestScopeFrom" | "GenerateBriefReport" | "GenerateReport" | "ViewReport" | "ExportReport"]:
       (...args: Parameters<(typeof AgentApi)[K]>) =>
         Promise<Awaited<ReturnType<(typeof AgentApi)[K]>>>;
   };

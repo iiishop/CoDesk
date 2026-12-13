@@ -1,3 +1,4 @@
+import { ReminderPanel } from "../reminders/ReminderPanel";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { BatchSummary } from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
@@ -691,6 +692,10 @@ export function InboxView({
     />
   );
 
+  const reminders = (today || tab === "inbox") && (
+    <ReminderPanel key={tab + eventsTick} workspace={workspace} eventClient={eventClient}
+      onNavigate={onNavigate} today={today} inbox={boxItems} />
+  );
   if (today) {
     const unread = regularItems.filter(item => !item.readAt);
     return (
@@ -760,6 +765,7 @@ export function InboxView({
             ))}
           </section>
         )}
+        {reminders}
         {overview}
       </div>
     );
@@ -814,7 +820,7 @@ export function InboxView({
           <button
             type="button"
             className="cd-btn cd-btn--ghost cd-btn--sm"
-            onClick={() => onNavigate("system", "system-events-tray")}
+            onClick={() => onNavigate("system", "system-reminders")}
           >
             提醒设置
           </button>
@@ -823,6 +829,7 @@ export function InboxView({
 
       )}
 
+      {reminders}
       {tab === "batches" ? (
         <BatchApprovalPanel
           workspace={workspace}

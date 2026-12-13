@@ -23,10 +23,11 @@ var (
 )
 
 type Engine struct {
-	db   *store.DB
-	now  func() time.Time
-	scan sync.Mutex
-	Wake chan struct{}
+	AuthorizeReminder func(*sql.Tx, string, int64, string, string) (string, error)
+	db                *store.DB
+	now               func() time.Time
+	scan              sync.Mutex
+	Wake              chan struct{}
 }
 
 func New(db *store.DB) *Engine { return &Engine{db: db, now: wallClock, Wake: make(chan struct{}, 1)} }
@@ -66,6 +67,9 @@ type slot struct {
 
 func (e *Engine) claim(now time.Time) (page []slot, err error) {
 	err = e.write(func(tx *sql.Tx) (result error) {
+		if err := e.enqueue(tx, now); err != nil {
+			return err
+		}
 		day := now.Format(time.DateOnly)
 		// The first scan of the local day is the daily slot, even across a missing
 		// midnight. A repeated wall-clock hour cannot create a second occurrence.
@@ -116,7 +120,24 @@ const validSQL = `CASE
  WHEN s.rule_id='change' AND s.next_fire_at<?1-86400 THEN 'expired'
  ELSE '' END`
 
-func evaluate(tx *sql.Tx, s slot, now time.Time) error {
+func (e *Engine) evaluatePage(tx *sql.Tx, page []slot, now time.Time) error {
+	var current map[string]plan
+	for _, s := range page {
+		if s.Type == "assignment" && current == nil {
+			var err error
+			current, err = e.plans(tx, now)
+			if err != nil {
+				return err
+			}
+		}
+		if err := evaluate(tx, s, now, current[s.Key]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func evaluate(tx *sql.Tx, s slot, now time.Time, p plan) error {
 	result, err := tx.Exec("UPDATE schedule SET state='done' WHERE id=? AND lease_until=? AND batch_id=? AND state='pending'", s.ID, s.Lease, s.Batch)
 	if err != nil {
 		return err
@@ -135,6 +156,21 @@ func evaluate(tx *sql.Tx, s slot, now time.Time) error {
 		s.Source = s.Type
 	}
 	effect := key("local", s.Rule, s.Type, s.Subject, s.Point, "inbox")
+	snapshot := s.Snapshot
+	if s.Type == "assignment" {
+		effect = key("local", s.Key, "inbox")
+		snapshot = s.Point
+		if reason == "" {
+			if p.Key == "" {
+				reason = "stale"
+			} else if p.Snapshot != s.Snapshot {
+				reason = "revoked"
+			}
+		}
+		if s.Rule == "brief" {
+			effect = key("brief", s.Point)
+		}
+	}
 	outcome := "triggered"
 	if reason == "" {
 		var duplicate, cooling bool
@@ -144,7 +180,7 @@ func evaluate(tx *sql.Tx, s slot, now time.Time) error {
 		}
 		if duplicate {
 			reason = "duplicate"
-		} else if cooling {
+		} else if cooling && s.Type != "assignment" {
 			reason = "cooldown"
 		}
 	}
@@ -152,7 +188,7 @@ func evaluate(tx *sql.Tx, s slot, now time.Time) error {
 		outcome = "skipped"
 	}
 	id := rand.Text()
-	if _, err = tx.Exec(`INSERT INTO local_event(id,provider_id,source_type,source_key,kind,subject_type,subject_id,revision,snapshot,occurred_at,received_at,outcome) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, id, s.Provider, s.Source, s.Key, s.Rule, s.Type, s.Subject, s.Revision, s.Snapshot, s.Fire, now.Unix(), outcome); err != nil {
+	if _, err = tx.Exec(`INSERT INTO local_event(id,provider_id,source_type,source_key,kind,subject_type,subject_id,revision,snapshot,occurred_at,received_at,outcome) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, id, s.Provider, s.Source, s.Key, s.Rule, s.Type, s.Subject, s.Revision, snapshot, s.Fire, now.Unix(), outcome); err != nil {
 		return err
 	}
 	if _, err = tx.Exec("INSERT INTO event_trace VALUES(NULL,?,?,?,?,?,'rule',?,?,?)", id, s.Rule, version, enabled, outcome, s.Rule, reason, now.Unix()); err != nil {
@@ -160,6 +196,15 @@ func evaluate(tx *sql.Tx, s slot, now time.Time) error {
 	}
 	if reason != "" {
 		return nil
+	}
+	if s.Rule == "brief" {
+		raw, err := json.Marshal(p.refs)
+		if err != nil {
+			return err
+		}
+		if _, err = tx.Exec("INSERT INTO personal_brief VALUES(?,?,?)", s.Point, id, string(raw)); err != nil {
+			return err
+		}
 	}
 	if _, err = tx.Exec("INSERT INTO inbox(effect_key,event_id,batch_id,created_at) VALUES(?,?,?,?)", effect, id, s.Batch, now.Unix()); err != nil {
 		return err
@@ -171,6 +216,7 @@ func evaluate(tx *sql.Tx, s slot, now time.Time) error {
 func (e *Engine) Scan() error {
 	e.scan.Lock()
 	defer e.scan.Unlock()
+	var resumed bool
 	for {
 		now := e.now()
 		page, err := e.claim(now)
@@ -178,15 +224,28 @@ func (e *Engine) Scan() error {
 			return err
 		}
 		if len(page) == 0 {
-			return e.finish(now)
+			if err := e.finish(now); err != nil {
+				return err
+			}
+			// A replacement may be beyond the old batch high-water mark.
+			// Drain it once after closing that batch, including after restart.
+			// Don't spin on outstanding leases or continuously changing inputs.
+			if resumed {
+				return nil
+			}
+			var pending bool
+			if err := e.db.QueryRow(`SELECT NOT EXISTS(SELECT 1 FROM event_batch WHERE closed=0)
+ AND EXISTS(SELECT 1 FROM schedule WHERE state='pending' AND rule_id='brief' AND next_fire_at<=? AND lease_until<=?)`, now.Unix(), now.Unix()).Scan(&pending); err != nil {
+				return err
+			}
+			if !pending {
+				return nil
+			}
+			resumed = true
+			continue
 		}
 		if err = e.write(func(tx *sql.Tx) error {
-			for _, s := range page {
-				if err := evaluate(tx, s, now); err != nil {
-					return err
-				}
-			}
-			return nil
+			return e.evaluatePage(tx, page, e.now())
 		}); err != nil {
 			return err
 		}

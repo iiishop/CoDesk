@@ -5,7 +5,14 @@ import { PolicyEditor } from "./PolicyEditor";
 import { Report } from "./Report";
 import "./access.css";
 
-type Props = { api: API; focusId?: string; report?: boolean; onClose?: () => void };
+type Props = {
+  api: API;
+  focusId?: string;
+  report?: boolean;
+  brief?: boolean;
+  onOpen?: () => void;
+  onClose?: () => void;
+};
 export function AccessEntry(props: Props) {
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
@@ -16,10 +23,23 @@ export function AccessEntry(props: Props) {
         ref={button}
         aria-haspopup="dialog"
         role={props.focusId ? "menuitem" : undefined}
-        className={props.focusId ? "cd-menu-item" : "cd-dock-quick-chip"}
-        onClick={() => setOpen(true)}
+        className={
+          props.brief
+            ? "primary"
+            : props.focusId
+              ? "cd-menu-item"
+              : "cd-dock-quick-chip"
+        }
+        onClick={() => {
+          props.onOpen?.();
+          setOpen(true);
+        }}
       >
-        {props.report ? "准备报告" : "知悉范围"}
+        {props.brief
+          ? "准备日报或周报"
+          : props.report
+            ? "准备报告"
+            : "知悉范围"}
       </button>
       {open &&
         createPortal(
@@ -40,6 +60,7 @@ function AccessDialog({
   api,
   focusId,
   report,
+  brief,
   close,
 }: Props & { close: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -103,14 +124,17 @@ function AccessDialog({
     const hide = () => {
       if (document.hidden) fail();
     };
+    const withdraw = () => fail("已隐藏报告，请重新核对权限。");
+    if (report) window.addEventListener("blur", withdraw);
     window.addEventListener("focus", check);
     document.addEventListener("visibilitychange", hide);
     return () => {
       live = false;
+      window.removeEventListener("blur", withdraw);
       window.removeEventListener("focus", check);
       document.removeEventListener("visibilitychange", hide);
     };
-  }, [api, data]);
+  }, [api, data, report]);
   useLayoutEffect(() => {
     if (error)
       dialog.current?.querySelector<HTMLElement>('[role="alert"]')?.focus();
@@ -146,6 +170,7 @@ function AccessDialog({
         <>
           {saved && <p role="status">已应用，已重新读取当前权限。</p>}
           <Editor
+            brief={brief}
             api={api}
             onEdit={() => setSaved(false)}
             applying={() => setApplying(true)}
@@ -155,6 +180,7 @@ function AccessDialog({
             close={close}
             savedProject={saved ? savedProject : undefined}
             reload={(id) => {
+              window.dispatchEvent(new Event("codesk:access-changed"));
               setSavedProject(id);
               load(true);
             }}

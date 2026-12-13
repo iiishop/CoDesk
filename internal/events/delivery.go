@@ -117,24 +117,59 @@ func (e *Engine) Recover() error {
 	})
 }
 
-const eligible = `SELECT count(*) FROM delivery d JOIN delivery part ON part.id=d.id OR part.digest_id=d.id
+const eligible = `SELECT s.subject_type,s.source_key,s.snapshot FROM delivery d JOIN delivery part ON part.id=d.id OR part.digest_id=d.id
  JOIN inbox i ON i.effect_key=part.effect_key OR i.summary_id=part.effect_key
  JOIN local_event ev ON ev.id=i.event_id JOIN schedule s ON s.source_key=ev.source_key
  JOIN trigger_rule r ON r.id=s.rule_id JOIN event_trace t ON t.event_id=ev.id AND t.target_type='rule'
  WHERE d.id=?2 AND r.version=t.rule_version AND (` + validSQL + `)=''`
 
+// All members of a digest are checked in one snapshot, including independent
+// deadlines on the same assignment. A changed fact cannot validate its sibling.
+func (e *Engine) eligibleCount(tx *sql.Tx, id, filter string, now time.Time) (int, error) {
+	rows, err := tx.Query(eligible+filter, now.Unix(), id)
+	if err != nil {
+		return 0, err
+	}
+	members, err := collect(rows, func(row *sql.Rows, s *slot) error { return row.Scan(&s.Type, &s.Key, &s.Snapshot) })
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	var current map[string]plan
+	for _, s := range members {
+		if s.Type == "assignment" {
+			if current == nil {
+				current, err = e.plans(tx, now)
+				if err != nil {
+					return 0, err
+				}
+			}
+			if p, ok := current[s.Key]; !ok || p.Snapshot != s.Snapshot {
+				continue
+			}
+		}
+		n++
+	}
+	return n, nil
+}
+
 // Recheck follows the OS permission call, which may have taken seconds.
-func (e *Engine) Recheck(id string) (int, error) {
-	var n int
-	err := e.db.QueryRow(eligible+" AND d.state='attempted' AND i.read_at=0 AND (SELECT native FROM event_settings)=1", e.now().Unix(), id).Scan(&n)
-	return n, err
+func (e *Engine) Recheck(id string) (n int, err error) {
+	err = e.write(func(tx *sql.Tx) error {
+		var x error
+		n, x = e.eligibleCount(tx, id, " AND d.state='attempted' AND i.read_at=0 AND (SELECT native FROM event_settings)=1", e.now())
+		return x
+	})
+	return
 }
 func (e *Engine) CanOpen(id string) bool {
-	if e.db == nil {
-		return false
-	}
 	var n int
-	return e.db.QueryRow(eligible+" AND d.state IN ('submitted','attempted') AND (SELECT native FROM event_settings)=1", e.now().Unix(), id).Scan(&n) == nil && n > 0
+	err := e.write(func(tx *sql.Tx) error {
+		var x error
+		n, x = e.eligibleCount(tx, id, " AND d.state IN ('submitted','attempted') AND (SELECT native FROM event_settings)=1", e.now())
+		return x
+	})
+	return err == nil && n > 0
 }
 
 // Dispatch is owned by a single worker. The callback sees only an opaque
@@ -171,7 +206,7 @@ func (e *Engine) Dispatch(visible func() bool, send func(string, int) string) er
 					return err
 				}
 			}
-			if err = tx.QueryRow(eligible+" AND i.read_at=0", now.Unix(), id).Scan(&count); err != nil {
+			if count, err = e.eligibleCount(tx, id, " AND i.read_at=0", now); err != nil {
 				return err
 			}
 			var limited bool

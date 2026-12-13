@@ -67,6 +67,9 @@ async function open(isReport = false, changes: Partial<API> = {}) {
         })),
       })),
     ConfirmAccess: vi.fn<API["ConfirmAccess"]>().mockResolvedValue(undefined),
+    GenerateBriefReport: vi
+      .fn<API["GenerateBriefReport"]>()
+      .mockResolvedValue(report),
     GenerateReport: vi.fn<API["GenerateReport"]>().mockResolvedValue(report),
     ViewReport: vi.fn<API["ViewReport"]>().mockResolvedValue(report),
     ExportReport: vi
@@ -494,3 +497,77 @@ it("resolves a dynamic audience by ID and removes every owner label in the audie
     expect(dialog.innerHTML).not.toContain(selector.id);
   }
 });
+
+it("withdraws report text, sources and recipients on loss of window focus", async () => {
+  const { click, check } = await open(true);
+  await check(/上线日期/);
+  await click("生成私人草稿");
+  await screen.findByText(report.body);
+  act(() => window.dispatchEvent(new Event("blur")));
+  expect(screen.queryByText(report.body)).toBeNull();
+  expect(screen.queryByText(/上线日期/)).toBeNull();
+  expect(screen.queryByText(/方晴/)).toBeNull();
+  await click("重新核对");
+  await screen.findByRole("checkbox", { name: /上线日期/ });
+  expect(screen.queryByText(report.body)).toBeNull();
+});
+
+it.each([
+  ["daily", [], []],
+  ["weekly", ["CTO"], ["p"]],
+  ["daily", ["市场部"], ["q"]],
+  ["weekly", ["CTO", "市场部"], ["p", "q"]],
+] as const)(
+  "confirms %s for %j, sends only refs and withdraws the preview when export is denied",
+  async (period, groups, ids) => {
+    const result = { ...report, audience: [...ids], body: "本期获准内容" };
+    const { click, check, user, api } = await open(true, {
+      AccessCatalog: vi.fn<API["AccessCatalog"]>().mockResolvedValue({
+        ...initial,
+        identities: [
+          { selector: person, label: "方晴" },
+          { selector: { kind: "person", id: "q" }, label: "沈砚" },
+          {
+            selector: { kind: "role", id: "o", title: "CTO" },
+            label: "CTO",
+            memberIds: ["p"],
+          },
+          {
+            selector: { kind: "team", id: "m" },
+            label: "市场部",
+            memberIds: ["q"],
+          },
+        ],
+      }),
+      GenerateBriefReport: vi
+        .fn<API["GenerateBriefReport"]>()
+        .mockResolvedValue(result),
+      ViewReport: vi.fn<API["ViewReport"]>().mockResolvedValue(result),
+    });
+    await user.selectOptions(await screen.findByLabelText("报告类型"), period);
+    await check(/上线日期/);
+    for (const group of groups) await check(new RegExp("^" + group));
+    await click("核对受众");
+    expect(api.GenerateBriefReport).not.toHaveBeenCalled();
+    await click("确认并重新生成");
+    await screen.findByText(result.body);
+    expect(api.GenerateBriefReport).toHaveBeenCalledExactlyOnceWith(period, {
+      refs: [ref],
+      audience: ids,
+      channel: "ch",
+      version: "v1",
+      confirmed: true,
+    });
+    expect(api.GenerateReport).not.toHaveBeenCalled();
+    if (!ids.length) {
+      expect(screen.queryByText("导出当前版")).toBeNull();
+      return;
+    }
+    await click("导出当前版");
+    await screen.findByRole("alert");
+    expect(api.ExportReport).toHaveBeenCalledExactlyOnceWith(result.token);
+    expect(document.body.innerHTML).not.toMatch(
+      /本期获准内容|SECRET|方晴|上线日期/,
+    );
+  },
+);

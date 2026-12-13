@@ -30,7 +30,16 @@ function save(body: string) {
     URL.revokeObjectURL(link.href);
   }
 }
-export function Report({ api, data, fail, close }: EditorProps) {
+export function Report({
+  api,
+  data,
+  fail,
+  close,
+  brief,
+}: EditorProps & { brief?: boolean }) {
+  const [period, setPeriod] = useState(brief ? "daily" : "");
+  const periodName =
+    period === "daily" ? "日报" : period === "weekly" ? "周报" : "报告";
   const items = data.items.filter((i) => i.selectable);
   const [keys, select] = useState<string[]>([]);
   const [chosen, choose] = useState<string[]>([]);
@@ -76,13 +85,16 @@ export function Report({ api, data, fail, close }: EditorProps) {
         const versions: Ticket[] = [];
         for (const ids of groups) {
           signal.throwIfAborted();
-          const pending = api.GenerateReport({
+          const request = {
             channel: data.channel,
             version: data.draft.version,
             refs,
             audience: ids,
-            confirmed: ids.length > 0,
-          });
+            confirmed: !!period || ids.length > 0,
+          };
+          const pending = period
+            ? api.GenerateBriefReport(period, request)
+            : api.GenerateReport(request);
           const abort = () => {
             if ("cancel" in pending && typeof pending.cancel === "function")
               void Promise.resolve(pending.cancel()).catch(() => {});
@@ -191,6 +203,7 @@ export function Report({ api, data, fail, close }: EditorProps) {
             <p className="access-note">
               <People data={data} title="报告受众" ids={visible.audience} />
             </p>
+            {period && <strong>{periodName} · 仅预览，未发送</strong>}
             <article>{visible.body}</article>
             <small>
               本人核对来源 ·{" "}
@@ -224,9 +237,12 @@ export function Report({ api, data, fail, close }: EditorProps) {
             <People data={data} title="报告受众" ids={audience} />
           </p>
           <p>
-            {separate && audience.length > 1
-              ? "分别生成，每人独立取材"
-              : "共同版，仅使用所有受众都可知的资料"}{" "}
+            {periodName} ·{" "}
+            {!audience.length
+              ? "仅本人可见"
+              : separate && audience.length > 1
+                ? "分别生成，每人独立取材"
+                : "共同版，仅使用所有受众都可知的资料"}{" "}
             · {data.model}
           </p>
           <small>按当前名单重新检索和生成，不沿用私人草稿或聊天内容。</small>
@@ -239,6 +255,14 @@ export function Report({ api, data, fail, close }: EditorProps) {
         </>
       ) : (
         <>
+          <label>
+            报告类型
+            <select value={period} onChange={(e) => setPeriod(e.target.value)}>
+              <option value="">一般报告</option>
+              <option value="daily">日报</option>
+              <option value="weekly">周报</option>
+            </select>
+          </label>
           <div className="access-grid">
             <div>
               <Choices
@@ -302,9 +326,11 @@ export function Report({ api, data, fail, close }: EditorProps) {
             <button
               className="primary"
               disabled={!enabled || !data.channel || !refs.length}
-              onClick={() => (audience.length ? setConfirm(true) : generate())}
+              onClick={() =>
+                audience.length || period ? setConfirm(true) : generate()
+              }
             >
-              {audience.length ? "核对受众" : "生成私人草稿"}
+              {audience.length || period ? "核对受众" : "生成私人草稿"}
             </button>
           </footer>
         </>

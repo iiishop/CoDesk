@@ -1,3 +1,4 @@
+import { ReminderPanel } from "../reminders/ReminderPanel";
 import { AssignmentFilter, useAssignments } from "../assignment/AssignmentQuery";
 import { Assignments } from "../assignment/Assignments";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -1591,7 +1592,9 @@ export function WorkItemsView({
               )}
             </section>
 
-            <Assignments key={selectedItem.ref.id} item={selectedItem.ref.id} workspace={workspace} refreshTick={refreshTick} onNavigate={onNavigate} onMutated={onMutated} />
+            <ReminderPanel key={JSON.stringify([selectedItem.ref.id, refreshTick, eventsTick])}
+              workspace={workspace} eventClient={eventClient} item={selectedItem.ref.id} onNavigate={onNavigate} />
+            <Assignments key={selectedItem.ref.id} item={selectedItem.ref.id} workspace={workspace} refreshTick={refreshTick + eventsTick} onNavigate={onNavigate} onMutated={onMutated} />
             {/* Island 2: Generic External Execution & Sync Slot */}
             <ExternalExecutionSlot
               item={selectedItem}

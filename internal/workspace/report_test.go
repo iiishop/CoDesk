@@ -242,3 +242,86 @@ func testAudiencePi(t *testing.T, duplicate bool) {
 		}
 	}
 }
+
+func TestBriefAudience(t *testing.T) {
+	s := testWorkspace(t)
+	_, err := s.db.Exec("INSERT INTO entity(id,revision,kind,name) VALUES('p',1,'person','CTO'),('q',1,'person','市场部成员')")
+	must(t, err)
+	applyFollow(t, s, localAssignment(t, s, "report", "请2026-12-17提交方案", []AssignmentRow{{ID: "test", Kind: "work", Title: "方案", Quote: "2026-12-17提交方案", Due: day, Deliverable: "CTO_ONLY"}}))
+	a, requests := assignmentAgent(t, s)
+	c, err := a.AccessCatalog()
+	must(t, err)
+	var refs []access.Ref
+	for _, item := range c.Items {
+		r := item.Ref
+		if r.Kind != "conversation_message" && r.Kind != "work_item" && r.Kind != "work_due" && r.Kind != "work_deliverable" && r.Kind != "work_field" && r.Kind != "work_evidence" {
+			continue
+		}
+		ids := []string{"p", "q"}
+		if r.Kind == "work_deliverable" {
+			ids = []string{"p"}
+		}
+		if r.Kind == "work_field" {
+			ids = []string{}
+		}
+		grant := AccessBinding{Ref: r, Override: &ids, AI: "models", Models: []string{c.Channel}}
+		if r.Kind == "work_evidence" {
+			grant.AI = "deny"
+			grant.Models = nil
+		}
+		c.Draft.Bindings = append(c.Draft.Bindings, grant)
+		if item.Selectable && r.Kind != "conversation_message" {
+			refs = append(refs, r)
+		}
+	}
+	v, err := a.PreviewAccess(c.Draft)
+	must(t, err)
+	must(t, a.ConfirmAccess(v.Token))
+	c, err = a.AccessCatalog()
+	must(t, err)
+	req := ReportRequest{Refs: refs, Version: c.Draft.Version, Channel: c.Channel, Audience: []string{"p"}}
+	if _, err = a.GenerateBriefReport("daily", req); err == nil || len(requests) != 0 {
+		t.Fatal("unconfirmed")
+	}
+	req.Confirmed = true
+	if _, err = a.GenerateBriefReport("other", req); err == nil || len(requests) != 0 {
+		t.Fatal("unknown period")
+	}
+	var last string
+	for _, period := range []string{"daily", "weekly"} {
+		for _, aud := range [][]string{nil, {"p"}, {"q"}, {"p", "q"}} {
+			req.Audience = aud
+			out, err := a.GenerateBriefReport(period, req)
+			must(t, err)
+			if len(requests) != 1 {
+				t.Fatal("request count")
+			}
+			view, err := a.ViewReport(out.Token)
+			must(t, err)
+			for _, text := range []string{<-requests, out.Body, view.Body} {
+				if !strings.Contains(text, day) || strings.Contains(text, "CTO_ONLY") != (len(aud) == 0 || len(aud) == 1 && aud[0] == "p") || strings.Contains(text, "方案") != (len(aud) == 0) {
+					t.Fatal(period, aud, text)
+				}
+			}
+			body, err := a.ExportReport(out.Token)
+			if len(aud) == 0 {
+				if err == nil || body != "" {
+					t.Fatal("private export")
+				}
+			} else {
+				must(t, err)
+				if body != view.Body {
+					t.Fatal(body)
+				}
+			}
+			last = out.Token
+		}
+	}
+	c.Draft.Bindings = nil
+	v, err = a.PreviewAccess(c.Draft)
+	must(t, err)
+	must(t, a.ConfirmAccess(v.Token))
+	if body, err := a.ExportReport(last); err == nil || body != "" {
+		t.Fatal("revoked export")
+	}
+}

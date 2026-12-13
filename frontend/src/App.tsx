@@ -99,9 +99,20 @@ export function App({
     setRefreshTick((n) => n + 1);
   }, []);
 
+  useEffect(() => {
+    window.addEventListener("codesk:access-changed", triggerRefresh);
+    return () => window.removeEventListener("codesk:access-changed", triggerRefresh);
+  }, [triggerRefresh]);
+
   const triggerEventsRefresh = useCallback(() => {
     setEventsTick((n) => n + 1);
   }, []);
+
+  useEffect(() => {
+    // Recheck the current local day and visibility after sleep or app switching.
+    window.addEventListener("focus", triggerEventsRefresh);
+    return () => window.removeEventListener("focus", triggerEventsRefresh);
+  }, [triggerEventsRefresh]);
 
   // The workbench publishes its own count. Elsewhere load just the badge data.
   useEffect(() => {
@@ -489,7 +500,7 @@ export function App({
             controller={controller}
             workspace={workspaceClient}
             eventClient={eventClient}
-            eventsTick={eventsTick}
+            eventsTick={eventsTick + refreshTick}
             modelStatus={modelStatus}
             onModelStatusChange={setModelStatus}
             onConnectorsSummaryChange={(summary) => {

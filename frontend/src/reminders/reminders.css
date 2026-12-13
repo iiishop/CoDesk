@@ -1,0 +1,95 @@
+.reminders {
+  font-size: 14px;
+  line-height: 1.55;
+}
+.reminders h3 {
+  font-size: 16px;
+}
+.reminders .as-head > * {
+  min-width: 0;
+  max-width: 100%;
+}
+.reminders .reminder-preview {
+  margin: 0;
+  padding: 16px 20px;
+  border-radius: 18px;
+}
+.reminder-preview b {
+  display: block;
+  margin-top: 12px;
+}
+.reminders label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  margin-block: 6px;
+}
+.reminders :is(select, input:not([type="checkbox"])) {
+  font: inherit;
+  color: inherit;
+  background: var(--cd-surface-tint);
+  border: 1px solid var(--cd-border-soft);
+  border-radius: 12px;
+  padding: 6px 10px;
+  min-width: 0;
+  min-height: 36px;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.reminders label :is(input:not([type="checkbox"]), select) {
+  flex: 1 1 120px;
+}
+.reminders button {
+  font-size: 13px;
+  transition:
+    background-color 180ms var(--cd-ease-out),
+    transform 140ms var(--cd-ease-out);
+}
+.reminders button:enabled:active {
+  transform: scale(0.97);
+}
+.reminders button.primary:enabled:hover {
+  background: #2c52ce;
+}
+@media (max-width: 639px) {
+  .reminders :is(select, label, input:not([type="checkbox"])) {
+    min-height: 44px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .reminders button {
+    transition: none;
+  }
+  .reminders button:enabled:active {
+    transform: none;
+  }
+}
+.reminders form {
+  margin-top: 16px;
+}
+.reminder-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 16px;
+}
+.reminder-choices label {
+  margin: 0;
+}
+.reminders .as-grid label {
+  display: grid;
+}
+.reminders .as-grid :is(input, select) {
+  width: 100%;
+}
+.reminder-row {
+  padding-block: 14px;
+  border-bottom: 1px solid var(--cd-border-soft);
+}
+.reminder-row > div:first-child {
+  flex: 1 1 260px;
+}
+.reminders .as-columns {
+  margin-top: 16px;
+}

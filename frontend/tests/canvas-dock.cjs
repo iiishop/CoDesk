@@ -222,9 +222,11 @@ async function withDockPage(check, { offline = false, external = [] } = {}) {
       const desktop = createStrictMockDesktopClient(createDefaultDesktopStatus({
         os: "linux", architecture: "amd64", version: "${fs.readFileSync(path.join(src, "..", "..", "VERSION"), "utf8").trim()}",
       }));
+      const eventMock = createMockEventClient();
+      if (documents) window.eventMock = eventMock;
       createRoot(document.getElementById("root")).render(
         <App client={desktop.client} workspaceClient={workspaceClient}
-          canvasClient={canvasClient} eventClient={createMockEventClient().client} />
+          canvasClient={canvasClient} eventClient={eventMock.client} />
       );
     `,
     },

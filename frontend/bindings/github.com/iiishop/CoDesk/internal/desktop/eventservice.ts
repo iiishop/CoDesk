@@ -23,6 +23,10 @@ export function Channels(): $CancellablePromise<$models.Channels> {
     return $Call.ByID(3406678143);
 }
 
+export function GetReminderRules(): $CancellablePromise<events$0.ReminderRules> {
+    return $Call.ByID(454706394);
+}
+
 export function GetSettings(): $CancellablePromise<events$0.Settings> {
     return $Call.ByID(1513387452);
 }
@@ -37,6 +41,14 @@ export function MarkRead(id: string): $CancellablePromise<void> {
 
 export function Organization(id: string): $CancellablePromise<events$0.Organization> {
     return $Call.ByID(2413934104, id);
+}
+
+export function ReminderBoard(): $CancellablePromise<events$0.Board> {
+    return $Call.ByID(352478051);
+}
+
+export function SaveReminderRules(r: events$0.ReminderRules): $CancellablePromise<events$0.ReminderRules> {
+    return $Call.ByID(1685695619, r);
 }
 
 export function SaveSettings(s: events$0.Settings): $CancellablePromise<void> {

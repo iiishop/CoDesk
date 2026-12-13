@@ -62,6 +62,10 @@ export function Generate(generation: number, kind: string): $CancellablePromise<
     return $Call.ByID(2349712045, generation, kind);
 }
 
+export function GenerateBriefReport(period: string, req: $models.ReportRequest): $CancellablePromise<$models.AudienceReport> {
+    return $Call.ByID(917772409, period, req);
+}
+
 export function GenerateReport(req: $models.ReportRequest): $CancellablePromise<$models.AudienceReport> {
     return $Call.ByID(635821923, req);
 }

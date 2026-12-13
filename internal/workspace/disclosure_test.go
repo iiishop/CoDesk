@@ -10,7 +10,7 @@ import (
 )
 
 func TestDisclosureContract(t *testing.T) {
-	for _, name := range []string{"AccessCatalog", "SuggestScope", "SuggestScopeFrom", "PreviewAccess", "ConfirmAccess", "GenerateReport", "ViewReport", "ExportReport"} {
+	for _, name := range []string{"AccessCatalog", "SuggestScope", "SuggestScopeFrom", "PreviewAccess", "ConfirmAccess", "GenerateReport", "GenerateBriefReport", "ViewReport", "ExportReport"} {
 		if _, ok := reflect.TypeOf((*Agent)(nil)).MethodByName(name); !ok {
 			t.Errorf("missing desktop action %s", name)
 		}

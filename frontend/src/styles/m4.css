@@ -1172,7 +1172,7 @@
 }
 
 /* Keep the workbench scroll viewport above the floating composer. */
-.cd-scroll--with-dock:has(.cd-workbench) {
+.cd-scroll--with-dock:has(.cd-workbench, #system-reminders) {
   margin-bottom: var(--cd-dock-space, 96px);
   padding-bottom: 12px;
   scroll-padding-block-end: 12px;
@@ -1193,6 +1193,6 @@
 }
 
 /* Keep deep-link scrolling inside main, including for tall trace panels. */
-.cd-main-column:has(.cd-workbench) {
+.cd-main-column:has(.cd-workbench, #system-reminders) {
   overflow: clip;
 }

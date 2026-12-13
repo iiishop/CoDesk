@@ -2,6 +2,9 @@ import { Events } from "@wailsio/runtime";
 import * as EventService from "../../bindings/github.com/iiishop/CoDesk/internal/desktop/eventservice";
 import type { Channels } from "../../bindings/github.com/iiishop/CoDesk/internal/desktop/models";
 import type {
+  Board,
+  Reminder,
+  ReminderRules,
   Box,
   Chain,
   Delivery,
@@ -20,6 +23,9 @@ import type {
 import { errorMessage, type WorkspaceClient } from "./workspaceClient";
 
 export type {
+  Board,
+  Reminder,
+  ReminderRules,
   Box,
   Chain,
   Channels,
@@ -44,6 +50,9 @@ export interface EventClient {
     expected: Organization,
     pending: boolean,
   ): Promise<void>;
+  reminderBoard(): Promise<Board>;
+  getReminderRules(): Promise<ReminderRules>;
+  saveReminderRules(rules: ReminderRules): Promise<ReminderRules>;
   getSettings(): Promise<Settings>;
   saveSettings(settings: Settings): Promise<void>;
   channels(): Promise<Channels>;
@@ -67,6 +76,8 @@ export const EVENT_KINDS = [
   "overdue",
   "daily",
   "change",
+  "reminder",
+  "brief",
   "notification",
 ] as const;
 
@@ -177,6 +188,9 @@ export const wailsEventClient: EventClient = {
   organization: (id) => EventService.Organization(id),
   setPending: (id, expected, pending) =>
     EventService.SetPending(id, expected, pending),
+  reminderBoard: EventService.ReminderBoard,
+  getReminderRules: EventService.GetReminderRules,
+  saveReminderRules: EventService.SaveReminderRules,
   getSettings: () => EventService.GetSettings(),
   saveSettings: (settings) => EventService.SaveSettings(settings),
   channels: () => EventService.Channels(),
@@ -292,6 +306,8 @@ export function labelSourceCategory(providerId: string, sourceType: string): str
         return "交流整理";
       case "work_item":
         return "工作事项";
+      case "assignment":
+        return "交办提醒与简报";
       case "settings":
         return "提醒设置";
       default:
@@ -318,6 +334,10 @@ export function labelSourceCategory(providerId: string, sourceType: string): str
 export function labelEventKindCategory(event: Pick<Event, "providerId" | "sourceType" | "kind">): string {
   if (event.providerId === "local" || event.providerId === "") {
     switch (event.kind) {
+      case "reminder":
+        return "交办提醒";
+      case "brief":
+        return "每日简报";
       case "overdue":
         return "承诺已逾期";
       case "due":

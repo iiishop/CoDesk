@@ -12,6 +12,7 @@ export type SystemSectionId =
   | "system-storage"
   | "system-model"
   | "system-events-tray"
+  | "system-reminders"
   | "system-node"
   | "system-pi"
   | "system-connectors"

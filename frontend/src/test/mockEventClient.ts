@@ -1,5 +1,7 @@
 import { vi } from "vitest";
 import {
+  type Board,
+  type ReminderRules,
   type Box,
   type Chain,
   type Channels,
@@ -16,6 +18,8 @@ import {
 } from "../services/eventClient";
 
 export interface MockEventSeed {
+  board?: Board;
+  rules?: ReminderRules;
   events?: Event[];
   edges?: Record<string, Edge[]>;
   items?: Item[];
@@ -77,7 +81,23 @@ export function createMockEventClient(seed: MockEventSeed = {}) {
     for (const cb of trayListeners) cb();
   };
 
+  let rules: ReminderRules = seed.rules ?? {
+    version: 1, enabled: false, brief: true, briefTime: "08:30",
+    time: "09:30", leadDays: 2, repeat: "once", scope: "all",
+    conditions: ["near", "waiting", "blocked", "report", "decision"],
+  };
   const client: EventClient = {
+    reminderBoard: vi.fn(async (): Promise<Board> => structuredClone(seed.board ?? {
+      day: new Date(nowUnix() * 1000).toLocaleDateString("sv-SE"),
+      briefDay: "", items: null, brief: null,
+    })),
+    getReminderRules: vi.fn(async () => structuredClone(rules)),
+    saveReminderRules: vi.fn(async (draft: ReminderRules) => {
+      if (draft.version !== rules.version) throw Error("revision_conflict");
+      rules = structuredClone({ ...draft, version: rules.version + 1 });
+      emitEvents();
+      return structuredClone(rules);
+    }),
     timeline: vi.fn(async (filter: Filter): Promise<Event[]> => {
       validateEventFilter(filter);
       const indexed = events.map((ev, idx) => ({ ev, idx }));
