@@ -27,7 +27,7 @@ func (c *conversation) validatePrivate() error {
 	entities := map[string]*EntityDraft{}
 	var carrier, employee *BatchItem
 	var claims []*BatchItem
-	self := false
+	var self string
 	for j := range c.items {
 		i := &c.items[j]
 		if i.Assignment != nil || !coreItem(i.Kind) || i.Target != "" || internalText.MatchString(i.Title) {
@@ -37,7 +37,12 @@ func (c *conversation) validatePrivate() error {
 			i.Reason = ""
 		}
 		if i.Source != nil {
+			if carrier != nil {
+				return errProposal
+			}
 			carrier = i
+		} else if i.OccurredAt != "" {
+			return errProposal
 		}
 		if i.Kind == "claim" && (i.Predicate == "position" || i.Predicate == "works_at") {
 			claims = append(claims, i)
@@ -57,10 +62,10 @@ func (c *conversation) validatePrivate() error {
 			return errProposal
 		}
 		if p.Kind == "person" && i.Title == "本人" {
-			if self {
+			if self != "" {
 				return errClarify
 			}
-			self = true
+			self = "@" + i.ID
 		}
 		if len(p.Affiliations) > 0 {
 			// One assertion must identify one unambiguous person and workplace.
@@ -74,15 +79,33 @@ func (c *conversation) validatePrivate() error {
 	if carrier == nil {
 		return errProposal
 	}
-	interview := strings.Contains(c.question, "面试") || strings.Contains(c.question, "应聘")
-	if interview && carrier.OccurredAt != "" {
-		if err := c.interviewDate(carrier.OccurredAt); err != nil {
+	// The carrier is independently writable. Its timestamp must have
+	// evidence even if the model removes all affiliations and claims.
+	evidence := strings.Join(c.capture.assertions, "，")
+	interview := isInterview(evidence)
+	// A label may contradict the source, but cannot establish a date.
+	onboarding := strings.Contains(carrier.Title, "入职") || strings.Contains(carrier.Title, "上班") || strings.Contains(carrier.Title, "任职")
+	if interview && onboarding || !interview && isInterview(carrier.Title) {
+		return errClarify
+	}
+	var job jobEvidence
+	if carrier.OccurredAt != "" || onboarding || employee != nil && employee.Title == "本人" {
+		var err error
+		job, err = readJobEvidence(evidence, c.stamp)
+		if err != nil {
 			return err
 		}
 	}
-	onboarding := strings.Contains(carrier.Title, "入职") || strings.Contains(carrier.Title, "上班") || strings.Contains(carrier.Title, "任职")
+	if onboarding && !job.found && !strings.Contains(evidence, carrier.Title) {
+		return errClarify
+	}
+	if carrier.OccurredAt != "" {
+		if err := c.validateEventDate(carrier, job, interview, self, entities); err != nil {
+			return err
+		}
+	}
 	if employee == nil {
-		if len(claims) > 0 || onboarding {
+		if len(claims) > 0 {
 			return errClarify
 		}
 		return nil
@@ -132,7 +155,7 @@ func (c *conversation) validatePrivate() error {
 		title := normalized(a.Title)
 		person := normalized(employee.Title)
 		company := normalized(org.Name)
-		if onboarding || department != "" || title == "" || a.ValidFrom != "" || !interview ||
+		if department != "" || title == "" || a.ValidFrom != "" || !interview ||
 			!strings.Contains(text, company+"的"+title+person) && !strings.Contains(text, person+"是"+company+"的"+title) {
 			return errClarify
 		}
@@ -146,7 +169,7 @@ func (c *conversation) validatePrivate() error {
 	if interview {
 		return errClarify
 	}
-	return c.validateSelfJob(employee, org.Name, department, carrier, claims)
+	return job.validate(employee, org.Name, department, claims)
 }
 
 // A subject followed only by timing information can govern the next
@@ -168,63 +191,106 @@ func employmentClauses(text string) []string {
 	return clauses
 }
 
-func (c *conversation) validateSelfJob(employee *BatchItem, org, department string, carrier *BatchItem, claims []*BatchItem) error {
-	a := &employee.Profile.Affiliations[0]
+type jobEvidence struct {
+	found           bool
+	workplace, role string
+	day             time.Time
+}
+
+// Extract the speaker's timeline without depending on which items the
+// model chose to stage. A different person's plans cannot supply this date.
+func readJobEvidence(text, stamp string) (jobEvidence, error) {
+	var job jobEvidence
 	var when string
-	found, role := false, false
-	for _, part := range employmentClauses(c.question) {
+	for _, part := range employmentClauses(text) {
 		if matches := selfJob.FindAllStringSubmatch(part, -1); len(matches) > 0 {
-			if found || len(matches) != 1 {
-				return errClarify
+			if job.found || len(matches) != 1 || !jobModifiers.MatchString(matches[0][1]) {
+				return job, errClarify
 			}
 			m := matches[0]
-			if !jobModifiers.MatchString(m[1]) || !matchesWorkplace(m[2]+m[3], org, department) {
-				return errClarify
-			}
+			job.found = true
+			job.workplace = m[2] + m[3]
 			when = m[1]
-			found = true
 			continue
 		}
 		if m := explicitJob.FindStringSubmatch(part); m != nil {
-			if !found || m[0] != part || normalized(a.Title) != normalized(m[1]) {
-				return errClarify
+			if !job.found || m[0] != part || job.role != "" && normalized(job.role) != normalized(m[1]) {
+				return job, errClarify
 			}
-			role = true
+			job.role = m[1]
 			continue
 		}
-		// Only a continuation of this employment statement can supply a date.
-		// Do not borrow a date from a different person's plans in the same turn.
-		if found {
-			for _, verb := range []string{"上班", "入职", "任职"} {
-				if prefix, ok := strings.CutSuffix(part, verb); ok {
-					if !jobModifiers.MatchString(prefix) {
-						return errClarify
-					}
-					when += prefix
-					break
+		if !job.found {
+			continue
+		}
+		for _, verb := range []string{"上班", "入职", "任职"} {
+			if prefix, ok := strings.CutSuffix(part, verb); ok {
+				if !jobModifiers.MatchString(prefix) {
+					return job, errClarify
 				}
+				when += prefix
+				break
 			}
 		}
 	}
-	if !found || !role && a.Title != "" {
+	if job.found {
+		var err error
+		job.day, err = assertedDay(when, stamp)
+		if err != nil {
+			return job, err
+		}
+	}
+	return job, nil
+}
+
+func (job jobEvidence) validate(employee *BatchItem, org, department string, claims []*BatchItem) error {
+	a := &employee.Profile.Affiliations[0]
+	if !job.found || !matchesWorkplace(job.workplace, org, department) || normalized(a.Title) != normalized(job.role) {
 		return errClarify
 	}
-	day, err := employmentDay(when, c.stamp)
-	if err != nil {
-		return err
-	}
-	if err = checkJobDate(&a.ValidFrom, day, true); err != nil {
+	if err := checkLocalDay(&a.ValidFrom, job.day, true); err != nil {
 		return err
 	}
 	if a.ValidFrom != "" {
 		employee.Reason = "请核对本人任职起始日 " + a.ValidFrom[:10] + "。"
 	}
 	for _, claim := range claims {
-		if err = checkJobDate(&claim.ValidFrom, day, true); err != nil {
+		if err := checkLocalDay(&claim.ValidFrom, job.day, true); err != nil {
 			return err
 		}
 	}
-	return checkJobDate(&carrier.OccurredAt, day, false)
+	return nil
+}
+
+func isInterview(text string) bool {
+	return strings.Contains(text, "面试") || strings.Contains(text, "应聘")
+}
+
+func (c *conversation) validateEventDate(event *BatchItem, job jobEvidence, interview bool, self string, entities map[string]*EntityDraft) error {
+	// A generated title cannot select the calendar or exempt the event.
+	// Only an asserted, unambiguous local day authorizes an event timestamp.
+	if interview {
+		if job.found || len(c.capture.assertions) != 1 {
+			return errClarify
+		}
+		return c.interviewDate(event.OccurredAt, c.capture.assertions[0])
+	}
+	if job.found {
+		for _, id := range event.Participants {
+			if p := entities[id]; p == nil || p.Kind == "person" && id != self {
+				return errClarify
+			}
+		}
+		return checkLocalDay(&event.OccurredAt, job.day, false)
+	}
+	if len(c.capture.assertions) != 1 {
+		return errClarify
+	}
+	day, err := assertedDay(c.capture.assertions[0], c.stamp)
+	if err != nil {
+		return err
+	}
+	return checkLocalDay(&event.OccurredAt, day, false)
 }
 
 // Derive explicit boundaries from the utterance, not from the model's
@@ -266,7 +332,7 @@ func matchesCalendar(text string, day time.Time, requireDay, requireYear bool) b
 
 // Resolve the local day once, solely from the speaker's evidence.
 // Zero means no date was asserted. It never authorizes a model-supplied date.
-func employmentDay(text, stamp string) (time.Time, error) {
+func assertedDay(text, stamp string) (time.Time, error) {
 	today, err := time.Parse(time.RFC3339, stamp)
 	if err != nil {
 		return time.Time{}, errClarify
@@ -301,7 +367,7 @@ func employmentDay(text, stamp string) (time.Time, error) {
 	return time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, today.Location()), nil
 }
 
-func checkJobDate(raw *string, day time.Time, start bool) error {
+func checkLocalDay(raw *string, day time.Time, start bool) error {
 	if *raw != "" {
 		supplied, err := time.Parse(time.RFC3339, *raw)
 		if err != nil {
@@ -320,7 +386,7 @@ func checkJobDate(raw *string, day time.Time, start bool) error {
 
 // Only a past or present day in the current month is sufficiently
 // anchored for review without an explicit year.
-func (c *conversation) interviewDate(raw string) error {
+func (c *conversation) interviewDate(raw, text string) error {
 	today, err := time.Parse(time.RFC3339, c.stamp)
 	if err != nil {
 		return errClarify
@@ -330,8 +396,8 @@ func (c *conversation) interviewDate(raw string) error {
 		return errProposal
 	}
 	when = when.In(today.Location())
-	requireYear := when.Year() != today.Year() || when.Month() != today.Month() || when.Day() > today.Day() || strings.Contains(c.question, "去年")
-	if !matchesCalendar(c.question, when, true, requireYear) {
+	requireYear := when.Year() != today.Year() || when.Month() != today.Month() || when.Day() > today.Day() || strings.Contains(text, "去年")
+	if !matchesCalendar(text, when, true, requireYear) {
 		return errClarify
 	}
 	return nil

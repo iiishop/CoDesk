@@ -81,15 +81,28 @@ func TestChatPreviewBound(t *testing.T) {
 }
 
 func TestPrivatePiTurns(t *testing.T) {
-	runPrivatePiTurns(t, secondTurn, secondStage)
+	runPiCorrection(t, secondTurn, secondStage, 4)
 }
 
 func TestEmploymentCorrection(t *testing.T) {
-	t.Run("comma", func(t *testing.T) { runPrivatePiTurns(t, commaTurn, jobClaims(secondStage)) })
-	t.Run("undated", func(t *testing.T) { runPrivatePiTurns(t, undatedTurn, jobClaims(undated(secondStage))) })
+	t.Run("comma", func(t *testing.T) { runPiCorrection(t, commaTurn, jobClaims(secondStage), 6) })
+	t.Run("undated", func(t *testing.T) { runPiCorrection(t, undatedTurn, jobClaims(undated(secondStage)), 6) })
 }
 
-func runPrivatePiTurns(t *testing.T, finalText, standard string) {
+func standaloneEvent(title, date string) string {
+	return fmt.Sprintf(`{"item":{"items":[{"id":"p","kind":"entity","title":"本人","profile":{"kind":"person"}},{"id":"e","kind":"exchange","title":%q,"participants":["@p"],"occurredAt":%q}]}}`, title, date)
+}
+
+func TestStandaloneEventCorrection(t *testing.T) {
+	t.Run("dated", func(t *testing.T) {
+		runPiCorrection(t, secondTurn, standaloneEvent("到岗", "2026-12-13T16:00:00Z"), 2)
+	})
+	t.Run("undated", func(t *testing.T) {
+		runPiCorrection(t, undatedTurn, standaloneEvent("入职", ""), 2)
+	})
+}
+
+func runPiCorrection(t *testing.T, finalText, standard string, wantItems int) {
 	var suggestion atomic.Pointer[string]
 
 	suggestion.Store(&standard)
@@ -196,7 +209,8 @@ func runPrivatePiTurns(t *testing.T, finalText, standard string) {
 		if j == 1 {
 			// Reject conflicting model output before offering any review, then
 			// allow a corrected proposal for the same utterance in this session.
-			for _, tc := range []struct{ name, question, stage string }{
+			type rejection struct{ name, question, stage string }
+			cases := []rejection{
 				{"wrong_actor", fromTomorrow, strings.Replace(secondStage, "本人", "张某", 1)},
 				{"wrong_event_date", secondTurn, jobEvent("2025-12-14T00:00:00+08:00")},
 				{"folded_team", secondTurn, foldedJob()},
@@ -205,7 +219,18 @@ func runPrivatePiTurns(t *testing.T, finalText, standard string) {
 				{"position_date", undatedTurn, strings.Replace(jobClaims(undated(secondStage)), `"predicate":"position"`, `"predicate":"position","validFrom":"`+forgedDate+`"`, 1)},
 				{"works_at_date", undatedTurn, strings.Replace(jobClaims(undated(secondStage)), `"predicate":"works_at"`, `"predicate":"works_at","validFrom":"`+forgedDate+`"`, 1)},
 				{"event_date", undatedTurn, undated(jobEvent(forgedDate))},
-			} {
+			}
+			if wantItems == 2 {
+				cases = []rejection{
+					{"arrive", undatedTurn, standaloneEvent("到岗", forgedDate)},
+					{"onboard", undatedTurn, standaloneEvent("入职", forgedDate)},
+					{"arrive_explicit", secondTurn, standaloneEvent("到岗", forgedDate)},
+					{"event_only", secondTurn, standaloneEvent("工作记录", forgedDate)},
+					{"wrong_local_day", secondTurn, standaloneEvent("工作记录", "2026-12-13T15:59:59Z")},
+					{"bare_exchange", secondTurn, `{"item":{"items":[{"id":"e","kind":"exchange","title":"记录","occurredAt":"2020-01-01T00:00:00+08:00"}]}}`},
+				}
+			}
+			for _, tc := range cases {
 				if tc.question != finalText && !(tc.question == fromTomorrow && finalText == secondTurn) {
 					continue
 				}
@@ -233,9 +258,9 @@ func runPrivatePiTurns(t *testing.T, finalText, standard string) {
 		q = makeReq(fmt.Sprint("turn", j), text)
 		answer, e := send(q)
 		must(t, e)
-		want := 5 - j
-		if j == 1 && finalText != secondTurn {
-			want += 2
+		want := 5
+		if j == 1 {
+			want = wantItems
 		}
 		if answer.Batch == nil || len(answer.Batch.Items) != want || answer.Batch.State != "pending" {
 			t.Fatal("missing review", answer)
@@ -251,6 +276,23 @@ func runPrivatePiTurns(t *testing.T, finalText, standard string) {
 		if state, e := a.ChatStatus(q.Task); e != nil || state != "completed" {
 			t.Fatal(state, e)
 		}
+	}
+	if wantItems == 2 {
+		want := ""
+		if finalText == secondTurn {
+			want = "2026-12-13T16:00:00.000000000Z"
+		}
+		var ok bool
+		must(t, s.db.QueryRow(`SELECT
+      (SELECT count(*) FROM exchange WHERE deleted=0)=2
+      AND EXISTS(SELECT 1 FROM exchange WHERE deleted=0 AND body=? AND occurred_at=?)
+      AND EXISTS(SELECT 1 FROM exchange WHERE deleted=0 AND body=? AND datetime(occurred_at)='2026-12-02 16:00:00')
+      AND (SELECT count(*) FROM entity_affiliation)=1
+      AND (SELECT count(*) FROM claim WHERE deleted=0)=2`, finalText, want, firstTurn).Scan(&ok))
+		if !ok {
+			t.Fatal("wrong corrected event or changed interview")
+		}
+		return
 	}
 	if finalText != secondTurn {
 		from := "2026-12-13 16:00:00"
@@ -553,6 +595,48 @@ func TestInterviewDates(t *testing.T) {
 			}
 			if !errors.Is(e, tc.want) {
 				t.Fatalf("got %v want %v", e, tc.want)
+			}
+		})
+	}
+}
+
+func TestPrivateEventEvidence(t *testing.T) {
+	t.Run("bare exchange", func(t *testing.T) {
+		c := conversation{question: secondTurn, stamp: "2026-12-13T12:00:00+08:00", searches: []string{"甲公司"}}
+		_, err := c.privateTool(nil)(t.Context(), "codesk_stage", []byte(`{"item":{"items":[{"id":"e","kind":"exchange","title":"记录","occurredAt":"2026-12-13T16:00:00Z"}]}}`))
+		must(t, err)
+		must(t, c.validatePrivate())
+		if len(c.items) != 1 || c.items[0].OccurredAt != "2026-12-13T16:00:00Z" {
+			t.Fatal("lost event")
+		}
+	})
+
+	for _, tc := range []struct {
+		name, text, title, when string
+		want                    error
+	}{
+		{"correct renamed", secondTurn, "工作记录", "2026-12-14T09:00:00+08:00", nil},
+		{"correct onboard", secondTurn, "入职", "2026-12-14T09:00:00+08:00", nil},
+		{"absent date", undatedTurn, "工作记录", "", nil},
+		{"borrowed date", undatedTurn + "，张某明天出差", "到岗", "2026-12-14T00:00:00+08:00", errClarify},
+		{"ambiguous events", "我在12月3号参加面试，明天开始上班", "到岗", "2026-12-03T00:00:00+08:00", errClarify},
+		{"interview as onboarding", firstTurn, "入职", "2026-12-03T00:00:00+08:00", errClarify},
+		{"onboarding as interview", secondTurn, "面试", "2026-12-14T00:00:00+08:00", errClarify},
+		{"other event", "我在2026年12月12日参加了会议", "会议", "2026-12-12T13:00:00+08:00", nil},
+		{"wrong other event", "我在2026年12月12日参加了会议", "会议", forgedDate, errClarify},
+		{"no evidence", "我在公司参加了会议", "会议", forgedDate, errClarify},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := conversation{question: tc.text, stamp: "2026-12-13T12:00:00+08:00", searches: []string{"甲公司"}}
+			_, err := c.privateTool(nil)(t.Context(), "codesk_stage", []byte(standaloneEvent(tc.title, tc.when)))
+			if err == nil {
+				err = c.validatePrivate()
+			}
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("got %v want %v", err, tc.want)
+			}
+			if err == nil && (len(c.items) != 2 || c.items[1].OccurredAt != tc.when) {
+				t.Fatal("lost event or changed its time")
 			}
 		})
 	}
