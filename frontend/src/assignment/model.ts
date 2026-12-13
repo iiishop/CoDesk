@@ -48,7 +48,9 @@ export type Entity = Awaited<ReturnType<Props["workspace"]["resolveEntity"]>>;
 export type Profiles = ReadonlyMap<string, { revision: number; label: string }>;
 export function hasBoundPerson(row: Row) {
   return (
-    row.roles?.some((r) => r.entity) || row.waits?.some((w) => w.person.entity)
+    row.roles?.some(
+      (r) => r.entity || (row.change?.kind === "owner" && r.candidates?.length),
+    ) || row.waits?.some((w) => w.person.entity)
   );
 }
 
@@ -99,7 +101,21 @@ export function validate(rows: Row[], final = false) {
     active.add(row.id);
     if (!row.title.trim()) return "请填写名称。";
     if (row.kind !== "work" && !row.parent) return "请选择上级事项。";
-    if (row.selected && final && row.matches?.length && !row.distinct)
+    if (row.selected && final && row.change && !row.distinct) {
+      const { target, value } = row.change;
+      if (
+        !target ||
+        (row.matches?.length &&
+          !row.matches.some(
+            (m) =>
+              m.ref.id === target.id &&
+              m.ref.revision === target.revision &&
+              m.ref.kind === target.kind,
+          ))
+      )
+        return "请选择需要更新的事项，或另行创建。";
+      if (!value.trim()) return "请填写建议值。";
+    } else if (row.selected && final && row.matches?.length && !row.distinct)
       return "请先核对相似事项，或取消勾选「" + row.title + "」。";
     for (const id of [row.parent, ...(row.blockedBy ?? [])].filter(Boolean)) {
       const target = all.get(id);

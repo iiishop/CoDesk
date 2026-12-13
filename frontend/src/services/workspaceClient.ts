@@ -74,6 +74,9 @@ export interface WorkspaceClient {
   suggestAssignment(...args: Parameters<typeof AgentApi.SuggestAssignment>): Promise<Batch>;
   assignmentDetails(): Promise<import("../../bindings/github.com/iiishop/CoDesk/internal/workspace/models").AssignmentDetail[]>;
   checkAssignment(...args: Parameters<typeof ServiceApi.CheckAssignment>): Promise<void>;
+  proposeChange(...args: Parameters<typeof ServiceApi.ProposeChange>): Promise<Batch>;
+  recheckAssignment(...args: Parameters<typeof ServiceApi.RecheckAssignment>): Promise<Batch>;
+  queryAssignments(...args: Parameters<typeof ServiceApi.QueryAssignments>): ReturnType<WorkspaceClient["assignmentDetails"]>;
   editAssignment(...args: Parameters<typeof ServiceApi.EditAssignment>): Promise<Batch>;
   // Entities & aliases
   listEntities(kind: string): Promise<Entity[]>;
@@ -589,6 +592,9 @@ export const wailsWorkspaceClient: WorkspaceClient = {
   suggestAssignment: async q => normalizeBatch(await AgentApi.SuggestAssignment(q)),
   assignmentDetails: async () => (await ServiceApi.AssignmentDetails()) ?? [],
   checkAssignment: ServiceApi.CheckAssignment,
+  proposeChange: async (...args) => normalizeBatch(await ServiceApi.ProposeChange(...args)),
+  recheckAssignment: async (...args) => normalizeBatch(await ServiceApi.RecheckAssignment(...args)),
+  queryAssignments: async (...args) => (await ServiceApi.QueryAssignments(...args)) ?? [],
   editAssignment: async q => normalizeBatch(await ServiceApi.EditAssignment(q)),
   listEntities: async (kind) => (await ServiceApi.ListEntities(kind)) ?? [],
   resolveEntity: (id) => ServiceApi.ResolveEntity(id),

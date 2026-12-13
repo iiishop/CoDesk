@@ -220,3 +220,31 @@ dialog.as-dialog {
 .as-dialog [aria-invalid="true"] {
   border-color: var(--cd-error-text);
 }
+.assignment .as-diff {
+  display: grid;
+  grid-template-columns: minmax(0, 0.85fr) minmax(0, 1fr) minmax(0, 1.2fr);
+  gap: 16px;
+  margin-block: 12px;
+  align-items: baseline;
+}
+.as-diff small {
+  display: block;
+}
+.as-diff div:last-child {
+  color: var(--cd-accent);
+  font-weight: 600;
+}
+@container (max-width:760px) {
+  .assignment .as-diff {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    row-gap: 6px;
+  }
+  .as-diff strong {
+    grid-column: 1/-1;
+  }
+}
+@container (max-width:340px) {
+  .assignment .as-diff {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
