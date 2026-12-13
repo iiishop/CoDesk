@@ -2,7 +2,14 @@ import { useEffect, useState } from "react";
 import type { AssignmentDetail } from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
 import type { Item } from "../../bindings/github.com/iiishop/CoDesk/internal/workitem/models";
 import { Facts } from "./AssignmentCard";
-import { dateLabel, people, type Props } from "./model";
+import { useProfiles } from "./useProfiles";
+import {
+  hasBoundPerson,
+  dateLabel,
+  people,
+  personLabel,
+  type Props,
+} from "./model";
 import { useOperation } from "../access/useOperation";
 
 type View = Pick<Props, "workspace" | "onNavigate"> & {
@@ -21,6 +28,10 @@ export function Assignments({
     details: AssignmentDetail[];
     items: Item[];
   }>();
+  const profiles = useProfiles(
+    workspace,
+    data?.details.some((d) => hasBoundPerson(d.row)) ? data : undefined,
+  );
   const [error, fail] = useState("");
   const [revision, retry] = useState(0);
   const { run, busy } = useOperation();
@@ -91,7 +102,7 @@ export function Assignments({
             </button>
           </div>
         )}
-        <Facts row={row} />
+        <Facts profiles={profiles} row={row} />
         {family
           .filter((d) => d.row.parent === row.id)
           .map((d) =>
@@ -155,7 +166,11 @@ export function Assignments({
           text: d.row
             .waits!.filter((w) => w.status === "waiting")
             .map((w) =>
-              [w.person.name, w.body, dateLabel(w.expected)].join(" · "),
+              [
+                personLabel(w.person, profiles),
+                w.body,
+                dateLabel(w.expected),
+              ].join(" · "),
             )
             .join("、"),
         })),
@@ -163,8 +178,8 @@ export function Assignments({
     {
       title: "待汇报",
       entries: active
-        .filter((d) => people(d.row, "reporter"))
-        .map((d) => ({ d, text: people(d.row, "reporter") })),
+        .filter((d) => people(d.row, "reporter", profiles))
+        .map((d) => ({ d, text: people(d.row, "reporter", profiles) })),
     },
   ];
   return (

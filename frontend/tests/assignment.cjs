@@ -252,6 +252,78 @@ withDockPage(
       .click();
     await page.locator(".cd-batch-panel").getByText("确认交办事项").waitFor();
     await shot("wide");
+    async function checkPeople(scope, labels, name) {
+      const expected = labels.join("、");
+      async function check() {
+        const value = scope
+          .locator("dl")
+          .first()
+          .getByText("协作人", { exact: true })
+          .locator("+ dd");
+        await scope.getByText(expected, { exact: true }).first().waitFor();
+        assert.deepEqual((await value.innerText()).split("、"), labels);
+      }
+      await check();
+      await scope.getByRole("button", { name: "核对所选内容" }).click();
+      await scope.locator(".as-preview").waitFor();
+      await check();
+      if (name) await shot(name);
+      await scope.getByRole("button", { name: "返回修改" }).click();
+      await scope.locator(".as-columns").waitFor();
+      await check();
+    }
+    const panel = page.locator(".cd-batch-panel .assignment");
+    async function both(labels, name) {
+      await checkPeople(panel, labels, name);
+      await click("回到消息");
+      const chat = page.locator(".cd-dock-chat-body .assignment");
+      await checkPeople(chat, labels);
+      await chat.getByRole("button", { name: "待审批与提醒" }).click();
+      await chat.waitFor({ state: "hidden" });
+    }
+    await both(["李工 · 身份待确认"]);
+
+    const columns = page.locator(".as-columns");
+    const first = page.locator(".as-name").first();
+    const edit = page.getByRole("button", { name: "编辑", exact: true });
+    const dialog = page.locator("dialog.as-dialog");
+    async function layout(width, expected) {
+      await page.setViewportSize({ width, height: 900 });
+      await first.press("Enter");
+      const result = await columns.evaluate((el) => {
+        const [left, right] = Array.from(el.children, (c) =>
+          c.getBoundingClientRect(),
+        );
+        return [
+          el.clientWidth,
+          left.width,
+          right.width,
+          right.top > left.top ? "stacked" : right.left - left.right,
+          document.activeElement === el.lastElementChild,
+        ];
+      });
+      assert.deepEqual(
+        result,
+        expected <= 760
+          ? [expected, expected, expected, "stacked", true]
+          : [expected, (expected - 36) / 2, (expected - 36) / 2, 36, false],
+      );
+    }
+    await layout(1100, 750);
+    await shot("single");
+    for (const width of [759, 760, 761]) await layout(width + 350, width);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const adjust = page.getByRole("button", { name: "调整提交调研方案" });
+    const primary = page.getByRole("button", { name: "核对所选内容" });
+    for (const button of [adjust, primary])
+      assert.ok((await button.boundingBox()).height >= 36);
+    const indents = await columns
+      .locator(".as-row")
+      .evaluateAll((rows) =>
+        rows.map((row) => parseFloat(getComputedStyle(row).paddingInlineStart)),
+      );
+    assert.equal(indents[1] - indents[0], 20);
+
     await click("调整核对调研参数");
     await page.getByLabel("上级事项").selectOption("prep");
     await click("保存到草稿");
@@ -262,6 +334,8 @@ withDockPage(
     await page.getByText("已勾选 4 / 5").waitFor();
     await page.locator(".as-name").first().click();
     await click("编辑");
+    assert.equal((await dialog.boundingBox()).width, 540);
+    assert.ok((await dialog.boundingBox()).height <= 810);
     await page.getByLabel("协作人", { exact: true }).first().selectOption("a");
     if (process.env.SHOTS)
       await page.screenshot({ path: path.join(process.env.SHOTS, "edit.png") });
@@ -275,6 +349,24 @@ withDockPage(
       false,
     );
     await dock.getByRole("button", { name: "待审批与提醒" }).click();
+    assert.equal(
+      await page.evaluate(
+        async () =>
+          (await window.workspace.showBatch("batch")).items[0].assignment
+            .roles[2].entity.id,
+      ),
+      "a",
+    );
+    await both(["李工 · 研发部"], "research");
+    await click("编辑");
+    await dialog.getByLabel("协作人", { exact: true }).selectOption("b");
+    await click("保存到草稿");
+    await both(["李工 · 运营部"], "operations");
+    await click("编辑");
+    await click("＋ 添加协作人");
+    await dialog.getByLabel("协作人", { exact: true }).last().selectOption("a");
+    await click("保存到草稿");
+    await both(["李工 · 运营部", "李工 · 研发部"], "both");
     await page.setViewportSize({ width: 760, height: 980 });
     await shot("narrow");
     await page.setViewportSize({ width: 390, height: 844 });
@@ -286,6 +378,41 @@ withDockPage(
         .last()
         .evaluate((e) => e === document.activeElement),
     );
+    for (const button of [adjust, primary])
+      assert.ok((await button.boundingBox()).height >= 44);
+    await edit.click();
+    assert.equal(
+      await dialog.evaluate((e) => getComputedStyle(e).paddingTop),
+      "16px",
+    );
+    assert.ok((await dialog.boundingBox()).height <= 844 * 0.9 + 1);
+    const body = dialog.getByLabel("等待内容");
+    await body.fill("");
+    await click("保存到草稿");
+    await dialog.getByText("请填写等待内容。").waitFor();
+    assert.ok(await body.evaluate((e) => e === document.activeElement));
+    if (process.env.SHOTS)
+      await page.screenshot({
+        path: path.join(process.env.SHOTS, "invalid.png"),
+      });
+    await body.fill("调研资料");
+    await body.press("Tab");
+    assert.equal(await dialog.getByRole("alert").count(), 0);
+    assert.equal(
+      await dialog.getByLabel("事项截止").inputValue(),
+      "2026-12-18",
+    );
+    assert.equal(
+      await dialog.getByLabel("预计回复").inputValue(),
+      "2026-12-16",
+    );
+    if (process.env.SHOTS)
+      await page.screenshot({
+        path: path.join(process.env.SHOTS, "corrected.png"),
+      });
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "hidden" });
+    assert.ok(await edit.evaluate((e) => e === document.activeElement));
     await click("核对所选内容");
     await page.getByText("确认创建 4 项").waitFor();
     assert.equal(await page.locator(".as-preview > section").count(), 4);
@@ -309,19 +436,24 @@ withDockPage(
       refs: [{ id: "source", kind: "conversation_message", revision: 1 }],
       audience: [],
     });
-    assert.equal(result.rows[0].roles[2].entity.id, "a");
+    assert.deepEqual(
+      result.rows[0].roles
+        .filter((r) => r.role === "collaborator")
+        .map((r) => r.entity.id),
+      ["b", "a"],
+    );
     assert.equal(result.rows[3].parent, "prep");
     assert.equal(result.rows[2].parent, "");
     assert.deepEqual(result.rows[2].blockedBy, ["prep"]);
     await click("核对所选内容");
     await click("确认创建 4 项");
-    await page.getByText("已生效 · v6").waitFor();
+    await page.getByText("已生效 · v8").waitFor();
     await click("整批撤销");
     await click("取消");
     assert.deepEqual(await page.evaluate(() => window.actions), ["apply"]);
     await click("整批撤销");
     await click("确认整批撤销");
-    await page.getByText("已撤销 · v7").waitFor();
+    await page.getByText("已撤销 · v9").waitFor();
     assert.deepEqual(await page.evaluate(() => window.actions), [
       "apply",
       "revert",

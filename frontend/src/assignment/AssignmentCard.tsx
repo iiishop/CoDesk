@@ -4,10 +4,13 @@ import { createOperationId } from "../services/workspaceClient";
 import { RowEditor } from "./RowEditor";
 import {
   dateLabel,
+  hasBoundPerson,
   intents,
   kinds,
   roles,
   people,
+  personLabel,
+  type Profiles,
   tree,
   validate,
   type Batch,
@@ -15,8 +18,17 @@ import {
   type Row,
 } from "./model";
 import "./assignment.css";
+import { useProfiles } from "./useProfiles";
 
-export function Facts({ row, save }: { row: Row; save?: (row: Row) => void }) {
+export function Facts({
+  row,
+  save,
+  profiles,
+}: {
+  profiles: Profiles;
+  row: Row;
+  save?: (row: Row) => void;
+}) {
   if (row.kind === "check") return <p>{row.quote}</p>;
   return (
     <>
@@ -41,7 +53,7 @@ export function Facts({ row, save }: { row: Row; save?: (row: Row) => void }) {
                   : ""
               }
             >
-              {people(row, role) || "待确认"}
+              {people(row, role, profiles) || "待确认"}
             </dd>
           </div>
         ))}
@@ -49,7 +61,7 @@ export function Facts({ row, save }: { row: Row; save?: (row: Row) => void }) {
       {row.waits?.map((w, i) => (
         <div className="as-source" key={w.quote + i}>
           <div className="as-head">
-            <strong>等待回复 · {w.person.name}</strong>
+            <strong>等待回复 · {personLabel(w.person, profiles)}</strong>
             <small>预计 {dateLabel(w.expected)}</small>
           </div>
           <p>
@@ -70,7 +82,7 @@ export function Facts({ row, save }: { row: Row; save?: (row: Row) => void }) {
                   })
                 }
               />
-              关联{w.person.name}的承诺 · 有明确答复
+              关联{personLabel(w.person, profiles)}的承诺 · 有明确答复
             </label>
           )}
         </div>
@@ -142,6 +154,8 @@ function Card({
   const pending = batch.state === "pending";
   const chosen = rows.filter((r) => r.selected);
   const preview = view === "preview";
+  const bound = rows.some(hasBoundPerson);
+  const profiles = useProfiles(workspace, bound ? batch : undefined, preview);
   const list = preview || batch.state === "applied" ? chosen : rows;
   const current = list.find((r) => r.id === id) ?? list[0];
   const busy = !!session.busy || !!session.loading;
@@ -249,7 +263,7 @@ function Card({
                     · 依赖「{rows.find((r) => r.id === dep)?.title}」
                   </span>
                 ))}
-                <Facts row={row} />
+                <Facts profiles={profiles} row={row} />
               </section>
             ))}
             <p>仅创建以上内容。本次不授权、不发送。</p>
@@ -268,7 +282,7 @@ function Card({
                 <div
                   className={"as-row" + (row === current ? " current" : "")}
                   key={row.id}
-                  style={{ paddingInlineStart: 8 + Math.min(depth, 4) * 15 }}
+                  style={{ paddingInlineStart: 8 + Math.min(depth, 4) * 20 }}
                 >
                   {pending && (
                     <input
@@ -285,7 +299,12 @@ function Card({
                       focus(row.id);
                       warn("");
                       const detail = inspector.current;
-                      if (detail && detail.parentElement!.clientWidth <= 720) {
+                      if (
+                        detail &&
+                        getComputedStyle(detail)
+                          .getPropertyValue("--as-stacked")
+                          .trim() === "1"
+                      ) {
                         detail.focus({ preventScroll: true });
                         detail.scrollIntoView?.({ block: "start" });
                       }
@@ -343,7 +362,11 @@ function Card({
                     </button>
                   )}
                 </div>
-                <Facts row={current} save={pending ? save : undefined} />
+                <Facts
+                  profiles={profiles}
+                  row={current}
+                  save={pending ? save : undefined}
+                />
                 {!!current.matches?.length && (
                   <div className="as-source">
                     <strong>核对相似事项</strong>

@@ -44,17 +44,51 @@ export const dateLabel = (day: string) =>
         weekday: "short",
       })
     : "时间待确认";
-export const people = (row: Row, role: string) =>
-  [
-    ...new Set(
-      [...(row.roles ?? []), ...(row.waits ?? []).map((w) => w.person)]
-        .filter((r) => r.role === role)
-        .map(
-          (r) =>
-            r.name + (!r.entity && r.candidates?.length ? " · 身份待确认" : ""),
-        ),
-    ),
-  ].join("、");
+export type Entity = Awaited<ReturnType<Props["workspace"]["resolveEntity"]>>;
+export type Profiles = ReadonlyMap<string, { revision: number; label: string }>;
+export function hasBoundPerson(row: Row) {
+  return (
+    row.roles?.some((r) => r.entity) || row.waits?.some((w) => w.person.entity)
+  );
+}
+
+export function identity(e: Entity) {
+  const current = (e.affiliations ?? []).filter((a) => a.isCurrent);
+  const departments = current.map((a) => a.departmentName).filter(Boolean);
+  const units = departments.length
+    ? departments
+    : [e.organizationName, ...current.map((a) => a.organizationName)].filter(
+        Boolean,
+      );
+  return [e.name, ...new Set(units)].join(" · ");
+}
+
+export function personLabel(person: AssignmentRole, profiles: Profiles) {
+  const ref = person.entity;
+  if (!ref)
+    return person.name + (person.candidates?.length ? " · 身份待确认" : "");
+  const entity = profiles.get(ref.id);
+  if (!entity || ref.kind !== "entity" || ref.revision !== entity.revision)
+    return person.name + " · 身份待确认";
+  if (entity.label === person.name && (person.candidates?.length ?? 0) > 1)
+    return person.name + " · 身份待确认";
+  return entity.label;
+}
+
+export function people(row: Row, role: string, profiles: Profiles) {
+  const labels = new Map<string, string>();
+  for (const person of [
+    ...(row.roles ?? []),
+    ...(row.waits ?? []).map((w) => w.person),
+  ]) {
+    if (person.role !== role) continue;
+    labels.set(
+      person.entity ? "entity:" + person.entity.id : "name:" + person.name,
+      personLabel(person, profiles),
+    );
+  }
+  return [...labels.values()].join("、");
+}
 export function validate(rows: Row[], final = false) {
   const all = new Map(rows.map((r) => [r.id, r]));
   const done = new Set<string>(),

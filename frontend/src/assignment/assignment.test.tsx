@@ -1,9 +1,17 @@
+import { emptyProfile } from "../test/profileFixture";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { it, expect, vi, beforeAll } from "vitest";
 import { ChatAssignment } from "./ChatAssignment";
 import { BatchApprovalPanel } from "../components/BatchApprovalPanel";
-import { arrange, validate, type Row, type Batch } from "./model";
+import {
+  identity,
+  people,
+  arrange,
+  validate,
+  type Row,
+  type Batch,
+} from "./model";
 import { createMockWorkspaceClient } from "../test/mockWorkspaceClient";
 import { Assignments } from "./Assignments";
 const source = {
@@ -389,4 +397,160 @@ it("stages the compensation before permitting rejection and preserves the manual
       skip: [],
     }),
   );
+});
+
+it("keeps distinct same-name profiles visible on both surfaces through preview and back", async () => {
+  const refs = ["a", "b"].map((id) => ({ id, kind: "entity", revision: 1 }));
+  const role = {
+    name: "李工",
+    role: "collaborator",
+    entity: null,
+    candidates: refs,
+  };
+  const { client, chat, panel } = setup([row("方案", { roles: [role] })]);
+  client.listEntities = async () =>
+    refs.map((ref, i) => ({
+      ...emptyProfile(),
+      kind: "person",
+      name: "李工",
+      aliases: [],
+      redirectTo: "",
+      ref,
+      organizationName: i ? "运营部" : "研发部",
+    }));
+  const user = userEvent.setup();
+  render(
+    <>
+      {chat}
+      {panel}
+    </>,
+  );
+  await waitFor(() =>
+    expect(
+      screen.getAllByRole("article", { name: "确认交办事项" }),
+    ).toHaveLength(2),
+  );
+  async function verify(expected: string[]) {
+    for (const card of screen.getAllByRole("article", {
+      name: "确认交办事项",
+    })) {
+      const area = within(card);
+      function check() {
+        const label = area.getByText("协作人").nextElementSibling!;
+        expect(label).toBeVisible();
+        expect(label.textContent?.split("、")).toEqual(expected);
+      }
+      await waitFor(check);
+      await user.click(area.getByText("核对所选内容"));
+      await waitFor(check);
+      await user.click(area.getByText("返回修改"));
+      await waitFor(check);
+    }
+  }
+  await verify(["李工 · 身份待确认"]);
+  for (const [id, add, expected] of [
+    ["a", false, ["李工 · 研发部"]],
+    ["b", false, ["李工 · 运营部"]],
+    ["a", true, ["李工 · 运营部", "李工 · 研发部"]],
+  ] as const) {
+    await user.click(screen.getAllByText("编辑")[0]);
+    if (add) await user.click(screen.getByText("＋ 添加协作人"));
+    const choices = within(screen.getByRole("dialog")).getAllByLabelText(
+      "协作人",
+    );
+    await user.selectOptions(choices[choices.length - 1], id);
+    await user.click(screen.getByText("保存到草稿"));
+    await verify([...expected]);
+  }
+  client.listEntities = async () => {
+    throw Error("denied");
+  };
+  await user.click(screen.getAllByText("核对所选内容")[0]);
+  expect(
+    await screen.findByText("李工 · 身份待确认、李工 · 身份待确认"),
+  ).toBeVisible();
+});
+it("focuses each incomplete wait field and clears the warning on correction or removal", async () => {
+  const { chat } = setup([
+    row("方案", {
+      due: "2026-12-18",
+      waits: [
+        {
+          person,
+          quote: source.body,
+          expected: "2026-12-16",
+          body: "资料",
+          status: "waiting",
+          promise: null,
+          link: false,
+        },
+      ],
+    }),
+  ]);
+  render(chat);
+  const user = userEvent.setup();
+  await user.click(await screen.findByText("编辑"));
+  const input = screen.getByLabelText("等待内容");
+  await user.clear(input);
+  await user.click(screen.getByText("保存到草稿"));
+  expect(input).toHaveFocus();
+  expect(input).toHaveAccessibleDescription("请填写等待内容。");
+  await user.type(input, "样本");
+  await user.tab();
+  expect(screen.queryByRole("alert")).toBeNull();
+  await user.click(screen.getByText("添加等待"));
+  await user.click(screen.getByText("保存到草稿"));
+  expect(screen.getAllByLabelText("等待对象").at(-1)).toHaveFocus();
+  await user.click(screen.getAllByText("移除等待")[1]);
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(input).toHaveValue("样本");
+  expect(screen.getByLabelText("事项截止")).toHaveValue("2026-12-18");
+});
+
+it("uses only current departments and exact revisions, deduplicating repeat references by id", () => {
+  const ref = { kind: "entity", id: "a", revision: 2 };
+  const affiliation = {
+    departmentName: "研发部",
+    departmentId: "rd",
+    organizationName: "公司",
+    organizationId: "org",
+    isCurrent: true,
+    title: "工程师",
+    validFrom: "",
+    validTo: "",
+    note: "",
+  };
+  const label = identity({
+    ...emptyProfile(),
+    ref,
+    kind: "person",
+    aliases: [],
+    redirectTo: "",
+    name: "李工",
+    organizationName: "公司",
+    affiliations: [
+      { ...affiliation, isCurrent: false, departmentName: "旧部门" },
+      affiliation,
+    ],
+  });
+  expect(label).toBe("李工 · 研发部");
+  const member = {
+    role: "collaborator",
+    name: "李工",
+    entity: ref,
+    candidates: [],
+  };
+  const proposal = row("方案", {
+    roles: [member, member, { ...member, entity: { ...ref, id: "b" } }],
+  });
+  expect(
+    people(
+      proposal,
+      "collaborator",
+      new Map([
+        ["a", { revision: 2, label }],
+        ["b", { revision: 3, label: "李工 · 未核实" }],
+      ]),
+    ),
+  ).toBe("李工 · 研发部、李工 · 身份待确认");
 });

@@ -1,7 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useId, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   arrange,
+  identity,
+  type Entity,
   kinds,
   roles,
   validate,
@@ -11,18 +13,6 @@ import {
   type AssignmentWait,
 } from "./model";
 
-type Entity = Awaited<ReturnType<Props["workspace"]["resolveEntity"]>>;
-function identity(e: Entity) {
-  return [
-    e.name,
-    e.organizationName,
-    ...(e.affiliations ?? [])
-      .filter((a) => a.isCurrent)
-      .map((a) => a.departmentName || a.title),
-  ]
-    .filter(Boolean)
-    .join(" · ");
-}
 function blank(role: string): AssignmentRole {
   return { role, name: "", entity: null, candidates: [] };
 }
@@ -30,7 +20,9 @@ function Person({
   person,
   entities,
   change,
+  errorId,
 }: {
+  errorId?: string;
   person: AssignmentRole;
   entities: Entity[];
   change: (next: AssignmentRole) => void;
@@ -44,6 +36,8 @@ function Person({
   return (
     <select
       aria-label={roles[person.role]}
+      aria-invalid={errorId ? true : undefined}
+      aria-describedby={errorId}
       value={value}
       onChange={(event) => {
         const id = event.target.value;
@@ -103,12 +97,20 @@ export function RowEditor({
     [error, warn] = useState("");
   const [adding, add] = useState("");
   const [entities, load] = useState<Entity[]>([]);
+  const fieldPrefix = useId();
+  const [attempt, validateWaits] = useState(0);
   const dialog = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
     const el = dialog.current!;
     el.showModal();
     return () => el.close();
   }, []);
+  useLayoutEffect(() => {
+    if (attempt)
+      dialog.current
+        ?.querySelector<HTMLElement>('[aria-invalid="true"]')
+        ?.focus();
+  }, [attempt]);
   useEffect(() => {
     if (adjust || row.kind === "check") return;
     let active = true;
@@ -147,7 +149,7 @@ export function RowEditor({
       draft.kind !== "check" &&
       waits.some((w) => !w.person.name || !w.body.trim())
     )
-      return warn("请补全等待对象与内容，或移除这条等待。");
+      return validateWaits((n) => n + 1);
     save(next);
   }
   return createPortal(
@@ -337,48 +339,71 @@ export function RowEditor({
                       ))}
                   </div>
                   <p>角色可重合。同名未选时不关联档案，角色不授予权限。</p>
-                  {waits.map((w, i) => (
-                    <div className="as-source" key={w.quote + "-" + i}>
-                      <label>
-                        等待对象
-                        <Person
-                          entities={entities}
-                          person={w.person}
-                          change={(person) => editWait(i, { person })}
-                        />
-                      </label>
-                      <label>
-                        等待内容
-                        <input
-                          value={w.body}
-                          onChange={(e) =>
-                            editWait(i, { body: e.target.value })
+                  {waits.map((w, i) => {
+                    const missingPerson =
+                      attempt > 0 && !w.person.name
+                        ? fieldPrefix + "-person-" + i
+                        : undefined;
+                    const missingBody =
+                      attempt > 0 && !w.body.trim()
+                        ? fieldPrefix + "-body-" + i
+                        : undefined;
+                    return (
+                      <div className="as-source" key={w.quote + "-" + i}>
+                        <label>
+                          等待对象
+                          <Person
+                            entities={entities}
+                            person={w.person}
+                            errorId={missingPerson}
+                            change={(person) => editWait(i, { person })}
+                          />
+                        </label>
+                        {missingPerson && (
+                          <p role="alert" id={missingPerson}>
+                            请选择等待对象。
+                          </p>
+                        )}
+                        <label>
+                          等待内容
+                          <input
+                            value={w.body}
+                            aria-invalid={missingBody ? true : undefined}
+                            aria-describedby={missingBody}
+                            onChange={(e) =>
+                              editWait(i, { body: e.target.value })
+                            }
+                          />
+                        </label>
+                        {missingBody && (
+                          <p role="alert" id={missingBody}>
+                            请填写等待内容。
+                          </p>
+                        )}
+                        <label>
+                          预计回复
+                          <input
+                            type="date"
+                            value={w.expected}
+                            onChange={(e) =>
+                              editWait(i, { expected: e.target.value })
+                            }
+                          />
+                        </label>
+                        {w.quote}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            update({
+                              waits: waits.filter((other) => other !== w),
+                            })
                           }
-                        />
-                      </label>
-                      <label>
-                        预计回复
-                        <input
-                          type="date"
-                          value={w.expected}
-                          onChange={(e) =>
-                            editWait(i, { expected: e.target.value })
-                          }
-                        />
-                      </label>
-                      {w.quote}
-                      <button
-                        type="button"
-                        onClick={() =>
-                          update({
-                            waits: waits.filter((other) => other !== w),
-                          })
-                        }
-                      >
-                        移除等待
-                      </button>
-                    </div>
-                  ))}
+                        >
+                          移除等待
+                        </button>
+                      </div>
+                    );
+                  })}
                   <button
                     type="button"
                     onClick={() =>
