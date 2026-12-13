@@ -125,6 +125,8 @@ export interface WorkspaceClient {
   generate(generation: number, kind: string): Promise<AgentRun>;
   listActiveProposals(): Promise<Proposal[]>;
   decide(decision: ProposalDecision): Promise<Proposal>;
+  previewChat(request: ChatRequest): Promise<string>;
+  chatStatus(task: string): Promise<string>;
   chat(request: ChatRequest): Promise<ChatAnswer>;
   cancelChat(task: string): Promise<boolean>;
   getChatHistory(): Promise<ChatHistory>;
@@ -214,9 +216,17 @@ export interface ClassifiedAgentError {
 export function classifyAgentError(err: unknown): ClassifiedAgentError {
   const raw = errorMessage(err).trim();
   const lower = raw.toLowerCase();
+  if (lower.includes("invalid_proposal") || lower.includes("clarification_required")) {
+    return {
+      message: lower.includes("invalid_proposal")
+        ? "建议格式有误，请修改原话或重试整理。"
+        : "请补充本人身份、所属组织或具体日期后再发送。",
+      showSettings: false, needsReconcile: false, isCancelled: false,
+    };
+  }
   if (lower.includes("restricted")) {
     return {
-      message: "暂时无法核对权限。请在知悉范围中核对授权。",
+      message: "授权不可用或已过期，请在知悉范围中核对授权后重新预览。",
       showSettings: false,
       needsReconcile: false,
       isCancelled: false,
@@ -316,7 +326,7 @@ export function classifyAgentError(err: unknown): ClassifiedAgentError {
   }
   if (lower.includes("stale_revision") || lower.includes("revision_conflict")) {
     return {
-      message: "当前上下文或记录已发生变更，请刷新后重试。",
+      message: "来源或记录已发生变更，请重新预览并核对。",
       showSettings: false,
       needsReconcile: false,
       isCancelled: false,
@@ -332,7 +342,7 @@ export function classifyAgentError(err: unknown): ClassifiedAgentError {
   }
   if (lower.includes("model_delivery_unknown")) {
     return {
-      message: "模型请求传输结果未知，请稍后重试。",
+      message: "模型请求传输结果未知，请先核查再确认是否重试。",
       showSettings: false,
       needsReconcile: false,
       isCancelled: false,
@@ -363,9 +373,9 @@ export function classifyAgentError(err: unknown): ClassifiedAgentError {
     };
   }
   return {
-    message: `无法连接模型接口，请检查网络或配置。（${raw || "未知错误"}）`,
-    showSettings: true,
-    needsReconcile: false,
+    message: "请求结果未知，请核查批次后再重试。",
+    showSettings: false,
+    needsReconcile: true,
     isCancelled: false,
   };
 }
@@ -639,6 +649,8 @@ export const wailsWorkspaceClient: WorkspaceClient = {
   generate: (generation, kind) => AgentApi.Generate(generation, kind),
   listActiveProposals: async () => (await AgentApi.ListActiveProposals()) ?? [],
   decide: (decision) => AgentApi.Decide(decision),
+  previewChat: AgentApi.PreviewChat,
+  chatStatus: AgentApi.ChatStatus,
   chat: async (request) => {
     const ans = await AgentApi.Chat(request);
     return {

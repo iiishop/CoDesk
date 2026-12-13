@@ -43,7 +43,7 @@ function createSession(workspace: WorkspaceClient, id: string) {
         update({
           batch,
           failed: false,
-          warning: "",
+          warning: changed || state.failed ? "" : state.warning,
           ...(changed ? { assignmentNeedsReview: false, choices: {}, edit: undefined, skips: new Set<string>() } : {}),
         });
         return batch;
@@ -66,14 +66,20 @@ function createSession(workspace: WorkspaceClient, id: string) {
     // A lost receipt must be reconciled before either surface may submit again.
     writing = (async () => {
       let receipt: Batch | undefined;
+      let recovery = "未确认变更，已刷新批次，请核对后重试。";
       try {
         receipt = await send();
-      } catch {
-        update({ warning: "操作结果未知，正在核查批次。" });
+      } catch (err) {
+        const code = err instanceof Error ? err.message : String(err);
+        if (/restricted/i.test(code))
+          recovery = "授权已失效，未确认变更。请核对知悉范围、来源和当前模型后重新整理。";
+        else if (/revision_conflict|stale_revision/i.test(code))
+          recovery = "记录已发生变更，未确认变更。请核对最新批次与来源后重试。";
+        update({ warning: "正在核查批次。" });
       }
       const fresh = await read();
       if (!receipt && fresh.state === expected.state && fresh.rev === expected.rev)
-        update({ warning: "未确认变更，已刷新批次，请核对后重试。" });
+        update({ warning: recovery });
       if (
         receipt &&
         fresh.state === "pending" &&

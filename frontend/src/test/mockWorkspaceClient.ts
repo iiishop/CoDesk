@@ -1,3 +1,4 @@
+import { refKey } from "../access/catalog";
 import { relationFixture } from "./relationFixture";
 import { saveProfile, mergeProfile, profileMatches } from "./profileFixture";
 import { enums } from "./workspaceContract.json";
@@ -556,9 +557,65 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
 
   const relations = relationFixture(entities, resolveId);
   async function restricted(): Promise<never> { throw new Error("restricted"); }
+  const receipts = new Map<string, string>();
+  let preview: { request: string; token: string } | undefined;
+  let previewSeq = 0;
+  function privateCatalog() {
+    return {
+      channel: "test-channel",
+      model: modelStatus.model + " · " + modelStatus.baseUrl,
+      draft: { version: "test-version", scopes: [], bindings: [], projects: [] },
+      identities: [],
+      items: [
+        ...entities
+          .filter((e) => !e.redirectTo)
+          .map((e) => ({
+            ref: { ...e.ref, kind: "field", part: "name" },
+            label: e.name,
+            selectable: true,
+          })),
+        ...documents.flatMap((d) =>
+          d.markdown.split(/\n\n/).map((_, i) => ({
+            ref: { ...d.ref, kind: "paragraph", part: String(i + 1) },
+            label: d.title + " · 段落 " + (i + 1),
+            selectable: true,
+          })),
+        ),
+        ...workItems.map((w) => ({
+          ref: { ...w.ref, kind: "work_field", part: "title" },
+          label: w.title,
+          selectable: w.status !== "cancelled",
+        })),
+      ],
+    };
+  }
+  function validatePrivate(req: ChatRequest) {
+    const data = privateCatalog();
+    if (
+      req.scope !== "private" ||
+      req.sessionId !== chatSessionId ||
+      req.version !== data.draft.version ||
+      req.channel !== data.channel ||
+      !req.task ||
+      !req.question.trim() ||
+      req.references ||
+      req.chunks ||
+      !modelStatus.hasKey ||
+      req.model !== modelStatus.model ||
+      req.baseUrl !== modelStatus.baseUrl
+    )
+      throw Error("restricted");
+    const sources = req.sources ?? [];
+    if (
+      sources.length > 32 ||
+      new Set(sources.map(refKey)).size !== sources.length ||
+      sources.some((r) => !data.items.some((i) => i.selectable && refKey(i.ref) === refKey(r)))
+    )
+      throw Error("invalid_reference:");
+  }
   const client: WorkspaceClient = {
     disclosure: {
-      AccessCatalog: restricted,
+      AccessCatalog: vi.fn(async () => privateCatalog()),
       PreviewAccess: restricted,
       ConfirmAccess: restricted,
       SuggestScope: restricted,
@@ -1455,31 +1512,26 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
     ),
 
     // v0.1.2 Personal Agent global chat, archive batch, folders, open schema & batch review
+    previewChat: vi.fn(async (req:ChatRequest) => {
+      preview = undefined;
+      if (req.confirmed || req.token) throw Error("restricted");
+      validatePrivate(req);
+      preview = {request:JSON.stringify(req), token:"preview-"+(++previewSeq)};
+      return preview.token;
+    }),
+    chatStatus: vi.fn(async (task:string) => activeChatTasks.has(task) ? "running" : receipts.get(task) ?? "missing"),
     chat: vi.fn(async (req: ChatRequest): Promise<ChatAnswer> => {
-      if (!req.task?.trim() || !req.question?.trim()) {
-        throw new Error("invalid_chat_request");
-      }
-      if (!req.confirmed || req.scope !== "workspace") {
-        throw new Error("consent_required");
-      }
-      if (!modelStatus.hasKey || req.baseUrl !== modelStatus.baseUrl || req.model !== modelStatus.model || activeChatTasks.has(req.task)) {
-        throw Error("revision_conflict");
-      }
-      const selected = new Map<string, Ref>();
-      for (const ref of req.references ?? []) {
-        try {
-          if (
-            !enums.chatReference.includes(ref.kind) || req.chunks?.length ||
-            (ref.kind === "entity" && resolveId(ref.id) !== ref.id) ||
-            (ref.kind === "work_item" && workItems.some(w => w.ref.id === ref.id && w.status === "cancelled"))
-          ) throw Error();
-          checkRef(ref);
-          selected.set(JSON.stringify([ref.kind, ref.id]), ref);
-        } catch {
-          throw Error("invalid_reference: reselect or remove the unavailable reference");
-        }
-      }
-      if (req.references) req = { ...req, references: [...selected.values()] };
+      if (!req.confirmed) throw Error("consent_required");
+      if (req.scope === "private") {
+        const expected = preview;
+        preview = undefined;
+        validatePrivate(req);
+        if (!expected || req.token !== expected.token ||
+            JSON.stringify({...req,confirmed:false,token:undefined}) !== expected.request || receipts.has(req.task)) throw Error("restricted");
+        receipts.set(req.task,"failed");
+      } else if (!req.task.startsWith("synth_") || req.scope !== "workspace" || !req.chunks?.length ||
+          !modelStatus.hasKey || req.model !== modelStatus.model || req.baseUrl !== modelStatus.baseUrl) throw Error("restricted");
+      if (activeChatTasks.has(req.task)) throw Error("revision_conflict");
       activeChatTasks.add(req.task);
       try {
         if (mockControls.onChat) {
@@ -1492,8 +1544,13 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
             if (idx >= 0) batches[idx] = structuredClone(custom.batch);
             else batches.unshift(structuredClone(custom.batch));
           }
+          receipts.set(req.task,"completed");
           return structuredClone(custom);
         }
+        receipts.set(req.task,"completed");
+        if (req.scope === "private") return {
+          text:"已回复：" + req.question, evidence:{mode:"keyword", citations:[],objects:[]},batch:null,truncated:false,
+        };
         const matchedCitations = chunks.filter((c) => {
           if (req.chunks && req.chunks.length > 0) {
             return req.chunks.includes(c.chunkId);

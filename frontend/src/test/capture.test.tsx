@@ -352,3 +352,21 @@ it("does not restore approvals from display history without a task match", async
   expect(client.showBatch).not.toHaveBeenCalled();
   expect(screen.queryByLabelText("对话沉淀")).toBeNull();
 });
+
+it.each([
+  ["restricted", /授权已失效/],
+  ["revision_conflict", /记录已发生变更/],
+  ["unknown", /未确认变更/],
+] as const)("reconciles %s and shows the recovery action on both review surfaces", async (error, message) => {
+  const { user, client, dock } = setup(proposal(), true);
+  const inbox = within(screen.getByLabelText("审批"));
+  await inbox.findByText("全部采纳");
+  vi.mocked(client.reviewBatch).mockRejectedValueOnce(Error(error));
+  const before = vi.mocked(client.showBatch).mock.calls.length;
+  await user.click(await dock.findByText("全部采纳"));
+  expect(await dock.findByText(message)).toBeVisible();
+  expect(await inbox.findByText(message)).toBeVisible();
+  expect(vi.mocked(client.showBatch).mock.calls.length).toBeGreaterThan(before);
+  expect(client.reviewBatch).toHaveBeenCalledTimes(1);
+  expect(dock.queryByText("已沉淀至工作空间")).toBeNull();
+});

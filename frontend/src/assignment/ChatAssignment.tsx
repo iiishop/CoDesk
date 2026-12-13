@@ -32,6 +32,7 @@ export function ChatAssignment({
 }) {
   const { workspace } = props;
   const [batch, setBatch] = useState<Batch>();
+  const [sourceId, setSourceId] = useState("");
   const [permission, setPermission] = useState<Permission>();
   const [error, setError] = useState("");
   const [revision, reload] = useState(0);
@@ -72,6 +73,7 @@ export function ChatAssignment({
         binding = data.bindings.get(key);
       if (ref.kind !== "conversation_message" || !data.labels.has(key))
         throw Error();
+      if (live) setSourceId(ref.id);
       if (live)
         setPermission({
           ref,
@@ -155,13 +157,13 @@ export function ChatAssignment({
           <p>
             只处理这条原话，不带入其他对话或档案。请先在知悉范围中核对处理许可。
           </p>
-          <AccessEntry
-            api={workspace.disclosure}
-            focusId={permission.ref.id}
-            onClose={() => reload((n) => n + 1)}
-          />
         </>
       )}
+      {sourceId && <AccessEntry
+        api={workspace.disclosure}
+        focusId={sourceId}
+        onClose={() => reload(n => n + 1)}
+      />}
       <div className="as-actions">
         <button disabled={!!busy} onClick={() => reload((n) => n + 1)}>
           重新核对
