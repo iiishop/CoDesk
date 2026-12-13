@@ -243,7 +243,20 @@ func (e *Engine) plans(tx *sql.Tx, now time.Time) (map[string]plan, error) {
 		if err != nil {
 			return nil, err
 		}
+		// Keep the day-level inbox effect stable. A skipped attempt has no
+		// effect, but its immutable source key belongs to the audit trail.
+		// Advance only after the skip commits, never while a lease is live.
+		var skipped int64
+		if err := tx.QueryRow(`SELECT coalesce(max(s.id),0)
+ FROM schedule s JOIN local_event v ON v.workspace='local' AND v.provider_id=s.provider_id AND v.source_key=s.source_key
+ WHERE s.subject_type='assignment' AND s.subject_id=? AND s.rule_id='brief'
+ AND s.revision=? AND v.outcome='skipped'`, day, r.Version).Scan(&skipped); err != nil {
+			return nil, err
+		}
 		k := key("brief", fmt.Sprint(r.Version), day)
+		if skipped != 0 {
+			k = key(k, fmt.Sprint(skipped))
+		}
 		out[k] = plan{slot: slot{Key: k, Subject: day, Revision: r.Version, Rule: "brief", Point: day, Snapshot: key(string(raw)), Fire: now.Unix()}, refs: refs}
 	}
 	return out, nil

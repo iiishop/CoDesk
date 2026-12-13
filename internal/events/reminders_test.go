@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"github.com/iiishop/CoDesk/internal/workspace"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -408,4 +409,168 @@ func TestReminderConditionIdentity(t *testing.T) {
 	if len(b.Items) != 1 || b.Items[0].Condition != "report" {
 		t.Fatal("unblocked", b)
 	}
+}
+
+// A lease survives process loss, but its inputs can change before evaluation.
+// Only a committed brief consumes the day, even if an earlier attempt was skipped.
+func TestBriefLeaseRecovery(t *testing.T) {
+	for _, mode := range []string{"unchanged", "move", "revokeDue", "revokeAll", "cancel", "restore", "policy", "disable"} {
+		t.Run(mode, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "brief.db")
+			e := assignmentEngine(t, path)
+			execSQL(t, e, `UPDATE assignment_line SET current_data=json_set((SELECT data FROM assignment_live),'$.id','x','$.title','SECRET')`)
+			r := configure(t, e, true)
+			enable(t, e)
+			start := noon.Add(-3 * time.Hour)
+			now := start
+			page, err := e.claim(now)
+			check(t, err)
+			if len(page) != 1 || page[0].Rule != "brief" {
+				t.Fatal(page)
+			}
+			allow := true
+			restart := func() {
+				check(t, e.db.Close())
+				e = open(t, path)
+				e.now = func() time.Time { return now }
+				gate := workspace.ReminderAccess(e.db)
+				e.AuthorizeReminder = func(tx *sql.Tx, id string, rev int64, kind, part string) (string, error) {
+					if !allow && (mode == "revokeAll" || mode == "restore" || kind == "work_due") {
+						return "", unavailable
+					}
+					return gate(tx, id, rev, kind, part)
+				}
+				check(t, e.Recover())
+			}
+			restart()
+			want := 2
+			switch mode {
+			case "move":
+				s := workspace.New(t.Context(), e.db)
+				list, err := s.QueryAssignments("", now.Format(time.DateOnly))
+				check(t, err)
+				b, err := s.ProposeChange("move", workspace.AssignmentChange{Target: &list[0].Work, Kind: "due", Value: "2027-01-01"}, "改期至元旦")
+				check(t, err)
+				_, err = s.ReviewBatch(workspace.Review{Operation: "apply", ID: b.ID, Rev: b.Rev, Digest: b.Digest, Action: "apply"})
+				check(t, err)
+				want = 1
+			case "revokeDue":
+				allow = false
+				want = 1
+			case "revokeAll", "restore":
+				allow = false
+				want = 0
+			case "cancel":
+				execSQL(t, e, "UPDATE work_item SET status='cancelled',revision=revision+1")
+				want = 0
+			case "policy":
+				execSQL(t, e, "INSERT INTO access_policy(version,policy,actor) VALUES(2,'{}','owner')")
+			case "disable":
+				r.Brief = false
+				_, err = e.SaveReminderRules(r)
+				check(t, err)
+			}
+			check(t, e.Scan())
+			var count int
+			check(t, e.db.QueryRow("SELECT count(*) FROM personal_brief").Scan(&count))
+			if count != 0 {
+				t.Fatal("bypassed live lease")
+			}
+			var calls int
+			for _, elapsed := range []time.Duration{3 * time.Minute, 4 * time.Minute, 3 * time.Hour, 6 * time.Hour} {
+				now = start.Add(elapsed)
+				if elapsed == 4*time.Minute {
+					restart()
+					if mode == "restore" {
+						allow = true
+						want = 2
+					}
+				}
+				check(t, e.Scan())
+				b, err := e.ReminderBoard()
+				check(t, err)
+				if len(b.Items) != want || want > 0 && b.Items[want-1].Condition != "waiting" {
+					t.Fatal(b)
+				}
+				expect := want
+				if mode == "disable" {
+					expect = 0
+				}
+				var records, receipts, old int
+				check(t, e.db.QueryRow(`SELECT (SELECT count(*) FROM personal_brief),
+ (SELECT count(*) FROM inbox i JOIN local_event v ON v.id=i.event_id WHERE v.kind='brief'),
+ (SELECT count(*) FROM inbox i JOIN local_event v ON v.id=i.event_id WHERE v.source_key=?)`, page[0].Key).Scan(&records, &receipts, &old))
+				if len(b.Brief) != expect || records != receipts || records > 1 || (records == 1) != (expect > 0) || expect > 0 && b.Brief[expect-1].Condition != "waiting" {
+					t.Fatalf("%s active=%d records=%d receipts=%d brief=%d", now, len(b.Items), records, receipts, len(b.Brief))
+				}
+				if mode != "unchanged" && old != 0 {
+					t.Fatal("stale snapshot reached inbox")
+				}
+				check(t, e.Dispatch(background, func(id string, n int) string {
+					valid, err := e.Recheck(id)
+					check(t, err)
+					if n != valid || valid == 0 {
+						t.Fatal("invalid submission", n, valid)
+					}
+					if now.Before(noon) {
+						calls++
+						if valid != 1 {
+							t.Fatal("duplicate brief")
+						}
+					}
+					return ""
+				}))
+				if calls != records {
+					t.Fatal("brief submissions", calls, records)
+				}
+			}
+		})
+	}
+}
+
+// A crash after skipping the old claim leaves its batch open. A failure
+// writing the replacement must not leave a partial event or consume the day.
+func TestBriefReplacementRollback(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "recovery.db")
+	e := assignmentEngine(t, path)
+	configure(t, e, true)
+	now := noon.Add(-3 * time.Hour)
+	page, err := e.claim(now)
+	check(t, err)
+	if len(page) != 1 || page[0].Rule != "brief" {
+		t.Fatal(page)
+	}
+	execSQL(t, e, "UPDATE access_epoch SET value=value+1")
+	check(t, e.write(func(tx *sql.Tx) error { return e.evaluatePage(tx, page, now) }))
+	reopen := func() {
+		check(t, e.db.Close())
+		e = open(t, path)
+		e.now = func() time.Time { return now }
+		e.AuthorizeReminder = workspace.ReminderAccess(e.db)
+		check(t, e.Recover())
+	}
+	reopen()
+	execSQL(t, e, `CREATE TEMP TRIGGER fail_receipt BEFORE INSERT ON inbox BEGIN SELECT RAISE(ABORT,'receipt fault'); END`)
+	if err = e.Scan(); err == nil || !strings.Contains(err.Error(), "receipt fault") {
+		t.Fatalf("missing injected failure: %v", err)
+	}
+	assert := func(want int) {
+		t.Helper()
+		var skipped, events, briefs, receipts int
+		check(t, e.db.QueryRow(`SELECT count(*) FILTER(WHERE outcome='skipped'),count(*) FILTER(WHERE outcome<>'skipped'),
+ (SELECT count(*) FROM personal_brief),(SELECT count(*) FROM inbox) FROM local_event WHERE kind='brief'`).Scan(&skipped, &events, &briefs, &receipts))
+		if skipped != 1 || events != want || briefs != want || receipts != want {
+			t.Fatal(skipped, events, briefs, receipts)
+		}
+	}
+	assert(0)
+	reopen()
+	check(t, e.Scan())
+	assert(0)
+	now = now.Add(2 * time.Minute)
+	check(t, e.Scan())
+	assert(1)
+	reopen()
+	check(t, e.Scan())
+	assert(1)
 }

@@ -216,6 +216,7 @@ func evaluate(tx *sql.Tx, s slot, now time.Time, p plan) error {
 func (e *Engine) Scan() error {
 	e.scan.Lock()
 	defer e.scan.Unlock()
+	var resumed bool
 	for {
 		now := e.now()
 		page, err := e.claim(now)
@@ -223,7 +224,25 @@ func (e *Engine) Scan() error {
 			return err
 		}
 		if len(page) == 0 {
-			return e.finish(now)
+			if err := e.finish(now); err != nil {
+				return err
+			}
+			// A replacement may be beyond the old batch high-water mark.
+			// Drain it once after closing that batch, including after restart.
+			// Don't spin on outstanding leases or continuously changing inputs.
+			if resumed {
+				return nil
+			}
+			var pending bool
+			if err := e.db.QueryRow(`SELECT NOT EXISTS(SELECT 1 FROM event_batch WHERE closed=0)
+ AND EXISTS(SELECT 1 FROM schedule WHERE state='pending' AND rule_id='brief' AND next_fire_at<=? AND lease_until<=?)`, now.Unix(), now.Unix()).Scan(&pending); err != nil {
+				return err
+			}
+			if !pending {
+				return nil
+			}
+			resumed = true
+			continue
 		}
 		if err = e.write(func(tx *sql.Tx) error {
 			return e.evaluatePage(tx, page, e.now())
