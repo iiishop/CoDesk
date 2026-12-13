@@ -104,7 +104,7 @@ func (a *Agent) SuggestScopeFrom(req ReportRequest) (ScopeSuggestion, error) {
 	if e != nil {
 		return ScopeSuggestion{}, e
 	}
-	suggestion, e := a.SuggestScope(r.Body)
+	suggestion, e := a.scopeDraft(r.Body, true)
 	if e != nil {
 		return ScopeSuggestion{}, e
 	}
@@ -228,7 +228,30 @@ func (a *Agent) ExportReport(token string) (string, error) {
 // Suggestions never receive an Owner or write to storage. Keep the raw
 // instruction on device, including ambiguous or excluded names.
 func (a *Agent) SuggestScope(description string) (ScopeSuggestion, error) {
-	d := strings.TrimSpace(description)
+	return a.scopeDraft(description, false)
+}
+
+// Only explicit directives can nominate people. A name mentioned in
+// supporting prose or an unrecognized instruction is not a positive match.
+func scopeDirective(clause string) (target string, exclude bool) {
+	for _, prefix := range []string{"不要给", "禁止", "不允许", "排除", "不含", "不给", "不可给", "别给"} {
+		if rest, ok := strings.CutPrefix(clause, prefix); ok {
+			return strings.TrimSpace(rest), true
+		}
+	}
+	if rest, ok := strings.CutSuffix(clause, "除外"); ok {
+		return strings.TrimSpace(rest), true
+	}
+	for _, prefix := range []string{"允许", "仅限", "仅", "只给", "开放给", "给", "包括", "包含"} {
+		if rest, ok := strings.CutPrefix(clause, prefix); ok {
+			return strings.TrimSpace(rest), false
+		}
+	}
+	return "", false
+}
+
+func (a *Agent) scopeDraft(text string, fromModel bool) (ScopeSuggestion, error) {
+	d := strings.TrimSpace(text)
 	if d == "" || len(d) > 4096 {
 		return ScopeSuggestion{}, access.ErrRestricted
 	}
@@ -236,49 +259,84 @@ func (a *Agent) SuggestScope(description string) (ScopeSuggestion, error) {
 	if e != nil {
 		return ScopeSuggestion{}, e
 	}
-	out := ScopeSuggestion{Scope: access.Scope{ID: rand.Text(), Description: d, Name: d}}
-	roles := map[string]int{}
-	for _, i := range c.Identities {
-		if i.Selector.Kind == "role" {
-			roles[i.Selector.Title]++
+	out := ScopeSuggestion{Scope: access.Scope{ID: rand.Text()}}
+	// Model output is untrusted. Only directory selectors cross into the
+	// editable policy. The caller attaches verified source refs separately.
+	if !fromModel {
+		out.Scope.Name = d
+		out.Scope.Description = d
+	}
+	candidates := map[string][]AccessIdentity{}
+	for _, identity := range c.Identities {
+		name := identity.Label
+		if identity.Selector.Kind == "role" {
+			name = identity.Selector.Title
+		}
+		candidates[name] = append(candidates[name], identity)
+	}
+	labels := map[string][]access.Ref{}
+	if !fromModel {
+		for _, item := range c.Items {
+			if item.Ref.Kind != "entity" && item.Label != "" {
+				labels[item.Label] = append(labels[item.Label], item.Ref)
+			}
 		}
 	}
 	for _, clause := range strings.FieldsFunc(d, func(r rune) bool { return strings.ContainsRune("，,。；;\n", r) }) {
-		negative := strings.Contains(clause, "排除") || strings.Contains(clause, "不含") || strings.Contains(clause, "除外") || strings.Contains(clause, "不允许")
-		var found bool
-		for _, i := range c.Identities {
-			name := i.Label
-			if i.Selector.Kind == "role" {
-				name = i.Selector.Title
-			}
-			if !strings.Contains(clause, name) {
-				continue
-			}
-			if len(i.MemberIDs) == 0 || i.Selector.Kind == "role" && roles[name] != 1 {
-				out.Unresolved = append(out.Unresolved, clause)
-				found = true
-				continue
-			}
-			found = true
-			if negative {
-				out.Scope.Exclude = append(out.Scope.Exclude, i.Selector)
-			} else {
-				out.Scope.Include = append(out.Scope.Include, i.Selector)
+		clause = strings.TrimSpace(clause)
+		target, exclude := scopeDirective(clause)
+		content := target
+		if target == "" {
+			content = clause
+		}
+		if rest, ok := strings.CutPrefix(clause, "把"); ok && !fromModel {
+			if title, to, ok := strings.Cut(rest, "开放给"); ok && len(labels[strings.TrimSpace(title)]) == 1 {
+				content, target = strings.TrimSpace(title), strings.TrimSpace(to)
 			}
 		}
-		for _, i := range c.Items {
-			if i.Ref.Kind == "entity" {
-				continue
+		target = strings.TrimSpace(strings.TrimLeft(target, "：:"))
+		found := false
+		if !exclude && len(labels[content]) == 1 {
+			out.Refs = append(out.Refs, labels[content][0])
+			found = true
+		}
+		if target != "" && (!found || content != target) {
+			list := &out.Scope.Include
+			if exclude {
+				list = &out.Scope.Exclude
 			}
-			if i.Label != "" && strings.Contains(clause, i.Label) && !negative {
-				out.Refs = append(out.Refs, i.Ref)
-				found = true
-			}
+			updated, ok := appendSelectors(*list, target, candidates)
+			*list, found = updated, ok
 		}
 		if !found {
+			if fromModel {
+				if strings.HasPrefix(clause, "依据") {
+					continue
+				}
+				clause = "模型建议中有未确认的人员或资料"
+			}
 			out.Unresolved = append(out.Unresolved, clause)
 		}
 	}
+	out.Scope.Include = slices.DeleteFunc(out.Scope.Include, func(sel access.Selector) bool { return slices.Contains(out.Scope.Exclude, sel) })
 	out.Unresolved = slices.Compact(out.Unresolved)
 	return out, nil
+}
+
+// Resolve the entire list before accepting any of it. In a mixed or
+// incomplete directive a later name may still be governed by a negation.
+func appendSelectors(existing []access.Selector, target string, candidates map[string][]AccessIdentity) ([]access.Selector, bool) {
+	result := existing
+	for name := range strings.SplitSeq(target, "、") {
+		title, roleOnly := strings.CutPrefix(strings.TrimSpace(name), "现任")
+		options := candidates[strings.TrimSpace(title)]
+		if len(options) != 1 || len(options[0].MemberIDs) == 0 || roleOnly && options[0].Selector.Kind != "role" {
+			return existing, false
+		}
+		sel := options[0].Selector
+		if !slices.Contains(result, sel) {
+			result = append(result, sel)
+		}
+	}
+	return result, true
 }

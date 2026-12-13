@@ -3,6 +3,7 @@ package workspace
 import (
 	"encoding/json"
 	"github.com/iiishop/CoDesk/internal/access"
+	"github.com/iiishop/CoDesk/internal/pi"
 	"reflect"
 	"strings"
 	"testing"
@@ -178,4 +179,127 @@ func TestRetireDeletedProfilePolicy(t *testing.T) {
 	v, e = a.PreviewAccess(c.Draft)
 	must(t, e)
 	must(t, a.ConfirmAccess(v.Token))
+}
+
+func TestRevokeAfterModelSwitch(t *testing.T) {
+	s := testWorkspace(t)
+	a, err := NewAgent(s, t.TempDir(), func() *pi.Bridge { return nil })
+	must(t, err)
+	configure := func(id string) {
+		_, err := a.SetModelConfig(ModelSettings{Provider: "openai-compatible", BaseURL: "http://127.0.0.1:8080/v1", Model: id, APIKey: "synthetic"})
+		must(t, err)
+	}
+	configure("old")
+	for _, title := range []string{"first", "second"} {
+		_, err := s.SaveDocument(DocumentDraft{Title: title, Markdown: "text"})
+		must(t, err)
+	}
+	c, err := a.AccessCatalog()
+	must(t, err)
+	for _, i := range c.Items {
+		if i.Ref.Kind == "document" {
+			c.Draft.Bindings = append(c.Draft.Bindings, AccessBinding{Ref: i.Ref, AI: "models", Models: []string{c.Channel}})
+		}
+	}
+	if len(c.Draft.Bindings) != 2 {
+		t.Fatal("fixture")
+	}
+	p, err := a.PreviewAccess(c.Draft)
+	must(t, err)
+	must(t, a.ConfirmAccess(p.Token))
+	configure("new")
+	d, err := a.AccessCatalog()
+	must(t, err)
+	if d.Channel == c.Channel {
+		t.Fatal("channel unchanged")
+	}
+	d.Draft.Bindings[0].AI = "deny"
+	d.Draft.Bindings[0].Models = nil
+	p, err = a.PreviewAccess(d.Draft)
+	must(t, err)
+	must(t, a.ConfirmAccess(p.Token))
+	after, err := a.AccessCatalog()
+	must(t, err)
+	if !reflect.DeepEqual(after.Draft.Bindings, d.Draft.Bindings) {
+		t.Fatal("dormant channel changed")
+	}
+	o, ch, _, err := a.disclosureOwner()
+	must(t, err)
+	for _, b := range after.Draft.Bindings {
+		for _, model := range []string{ch.ID, c.Channel} {
+			if o.Check(t.Context(), access.Request{Action: access.Private, Channel: model}, b.Ref).Allowed {
+				t.Fatal("old or new model incorrectly granted")
+			}
+		}
+	}
+	for _, model := range []string{c.Channel, "unknown"} {
+		after.Draft.Bindings[0].AI = "models"
+		after.Draft.Bindings[0].Models = []string{model}
+		if _, err = a.PreviewAccess(after.Draft); err == nil {
+			t.Fatal("unknown model added")
+		}
+	}
+	after.Draft.Bindings[0].AI = "deny"
+	after.Draft.Bindings[0].Models = nil
+	after.Draft.Bindings[1].AI = "deny"
+	after.Draft.Bindings[1].Models = nil
+	p, err = a.PreviewAccess(after.Draft)
+	must(t, err)
+	must(t, a.ConfirmAccess(p.Token))
+}
+
+func TestScopeDraftExclusions(t *testing.T) {
+	s := testWorkspace(t)
+	a, err := NewAgent(s, t.TempDir(), nil)
+	must(t, err)
+	_, err = s.db.Exec("INSERT INTO entity(id,revision,kind,name) VALUES ('p',1,'person','小甲'),('q',1,'person','小乙')")
+	must(t, err)
+	_, err = s.SaveDocument(DocumentDraft{Title: "周报", Markdown: "first\n\nsecond"})
+	must(t, err)
+	for _, phrase := range []string{"允许小甲，不要给小乙", "允许小甲，禁止小乙", "允许小甲，允许名单不含小甲、小乙", "允许小甲，别让小乙知道", "允许小甲，不要给小乙和小甲以外的人", "允许小甲，允许小乙，禁止小乙", "允许小甲，包含周报，排除周报 · 段落 2"} {
+		v, err := a.SuggestScope(phrase)
+		must(t, err)
+		if len(v.Scope.Include) != 1 || v.Scope.Include[0].ID != "p" {
+			t.Errorf("wrong allow list for %q", phrase)
+		}
+		if len(v.Unresolved) == 0 && (len(v.Scope.Exclude) != 1 || v.Scope.Exclude[0].ID != "q") {
+			t.Errorf("missing exclusion or review for %q", phrase)
+		}
+		for _, person := range v.Scope.Include {
+			if person.ID == "q" {
+				t.Errorf("negative person recommended as included")
+			}
+		}
+		for _, r := range v.Refs {
+			if r.Kind == "document" && len(v.Unresolved) == 0 && strings.Contains(phrase, "排除") {
+				t.Error("whole document recommended without resolving paragraph exception")
+			}
+		}
+	}
+}
+
+func TestScopeDraftPositiveSelection(t *testing.T) {
+	s := testWorkspace(t)
+	a, e := NewAgent(s, t.TempDir(), nil)
+	must(t, e)
+	_, e = s.db.Exec(`INSERT INTO entity(id,revision,kind,name) VALUES ('a',1,'person','甲'),('b',1,'person','乙'),('o',1,'organization','公司');
+ INSERT INTO entity_affiliation VALUES('a','o',NULL,'CTO',1,'','','')`)
+	must(t, e)
+	doc, e := s.SaveDocument(DocumentDraft{Title: "发布安排", Markdown: "text"})
+	must(t, e)
+	v, e := a.SuggestScope("把发布安排开放给现任 CTO")
+	must(t, e)
+	if len(v.Refs) != 1 || v.Refs[0].ID != doc.Ref.ID || len(v.Scope.Include) != 1 || v.Scope.Include[0].Kind != "role" || len(v.Unresolved) != 0 {
+		t.Fatal(v)
+	}
+	v, e = a.SuggestScope("允许甲、乙")
+	must(t, e)
+	if len(v.Scope.Include) != 2 {
+		t.Fatal(v)
+	}
+	v, e = a.SuggestScope("不要把发布安排开放给乙")
+	must(t, e)
+	if len(v.Scope.Include) > 0 || len(v.Unresolved) == 0 {
+		t.Fatal(v)
+	}
 }

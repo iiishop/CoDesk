@@ -48,7 +48,7 @@ func TestAudiencePi(t *testing.T) {
 		text := q.Messages[1].Content
 		requests <- q.Messages[0].Content + text
 		if strings.Contains(q.Messages[0].Content, "建议知悉范围") {
-			text = "允许甲，排除乙"
+			text = "允许甲，排除乙，依据 PRIVATE_4 乙"
 		}
 		select {
 		case token := <-revoke:
@@ -122,6 +122,22 @@ func TestAudiencePi(t *testing.T) {
 	if after.Draft.Version != req.Version {
 		t.Fatal("suggestion wrote policy")
 	}
+	if suggestion.Scope.Name != "" || suggestion.Scope.Description != "" || suggestion.Scope.Include[0].ID != "p" || len(suggestion.Scope.Exclude) != 1 || suggestion.Scope.Exclude[0].ID != "q" {
+		t.Fatal("model prose contaminated policy fields or suggested people")
+	}
+	suggestion.Scope.Name = "已审阅"
+	after.Draft.Scopes = append(after.Draft.Scopes, suggestion.Scope)
+	reviewed, err := a.PreviewAccess(after.Draft)
+	must(t, err)
+	must(t, a.ConfirmAccess(reviewed.Token))
+	var stored bool
+	must(t, s.db.QueryRow("SELECT EXISTS(SELECT 1 FROM access_policy WHERE instr(policy,'PRIVATE_4')>0)").Scan(&stored))
+	if stored {
+		t.Fatal("source persisted in scope")
+	}
+	c, e = a.AccessCatalog()
+	must(t, e)
+	req.Version = c.Draft.Version
 	for _, aud := range [][]string{nil, {"p"}, {"q"}, {"p", "q"}} {
 		req.Audience = aud
 		req.Confirmed = len(aud) > 0
