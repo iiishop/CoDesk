@@ -386,3 +386,26 @@ func TestChatRevocation(t *testing.T) {
 		t.Fatal("still permitted", e)
 	}
 }
+func TestInterviewDates(t *testing.T) {
+	for _, tc := range []struct {
+		name, text, stage string
+		want              error
+	}{
+		{"wrong-year", firstTurn, strings.Replace(firstStage, "2026-12-03", "2027-12-03", 1), errClarify},
+		{"wrong-day", firstTurn, strings.Replace(firstStage, "2026-12-03", "2026-12-14", 1), errClarify},
+		{"year-given", strings.Replace(firstTurn, "12月", "2025年12月", 1), strings.Replace(firstStage, "2026-12-03", "2025-12-03", 1), nil},
+		{"interviewer", firstTurn, firstStage, nil},
+		{"interview-as-hire", firstTurn, strings.Replace(firstStage, "张某", "本人", 1), errClarify},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := conversation{question: tc.text, stamp: "2026-12-13T12:00:00+08:00", searches: []string{"甲公司"}}
+			_, e := c.privateTool(nil)(t.Context(), "codesk_stage", []byte(tc.stage))
+			if e == nil {
+				e = c.validatePrivate()
+			}
+			if !errors.Is(e, tc.want) {
+				t.Fatalf("got %v want %v", e, tc.want)
+			}
+		})
+	}
+}

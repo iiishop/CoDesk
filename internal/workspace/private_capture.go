@@ -1,8 +1,8 @@
 package workspace
 
 import (
-	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -21,6 +21,7 @@ func (c *conversation) validatePrivate() error {
 	var me string
 	carrier := false
 	job := selfJob.MatchString(c.question)
+	interview := strings.Contains(c.question, "面试") || strings.Contains(c.question, "应聘")
 	for j := range c.items {
 		i := &c.items[j]
 		if i.Assignment != nil || !coreItem(i.Kind) || i.Target != "" || internalText.MatchString(i.Title) {
@@ -31,6 +32,11 @@ func (c *conversation) validatePrivate() error {
 		}
 		if i.Source != nil {
 			carrier = true
+			if interview && i.OccurredAt != "" {
+				if err := c.interviewDate(i.OccurredAt); err != nil {
+					return err
+				}
+			}
 		}
 		if i.Kind != "entity" {
 			continue
@@ -66,6 +72,9 @@ func (c *conversation) validatePrivate() error {
 			if a.Title != "" && !strings.Contains(normalized(c.question), normalized(a.Title)) {
 				return errClarify
 			}
+			if interview && !job && me == "@"+i.ID {
+				return errClarify
+			}
 			if job {
 				if m := belongsTo.FindStringSubmatch(c.question); m != nil {
 					name := entities[a.OrganizationID].Name
@@ -97,6 +106,13 @@ func (c *conversation) validatePrivate() error {
 	if !carrier {
 		return errProposal
 	}
+	if interview && !job && me != "" {
+		for _, i := range c.items {
+			if i.Kind == "claim" && i.SubjectID == me && (i.Predicate == "position" || i.Predicate == "works_at") {
+				return errClarify
+			}
+		}
+	}
 	if job {
 		if me == "" || len(entities[me].Affiliations) != 1 {
 			return errClarify
@@ -120,37 +136,69 @@ func (c *conversation) validatePrivate() error {
 	return nil
 }
 
+// Absolute month/day hints must agree with each other and the local
+// calendar. Relative language can supply the year across New Year's Eve.
+func matchesCalendar(text string, day time.Time, requireDay, requireYear bool) bool {
+	dates := monthDay.FindAllStringSubmatch(text, -1)
+	years := explicitYear.FindAllStringSubmatch(text, -1)
+	if requireDay && len(dates) != 1 || requireYear && len(years) != 1 {
+		return false
+	}
+	for _, m := range dates {
+		if strings.TrimLeft(m[1], "0") != strconv.Itoa(int(day.Month())) || strings.TrimLeft(m[2], "0") != strconv.Itoa(day.Day()) {
+			return false
+		}
+	}
+	for _, m := range years {
+		if m[1] != strconv.Itoa(day.Year()) {
+			return false
+		}
+	}
+	return true
+}
+
 func (c *conversation) startDate(value *string) error {
-	t, err := time.Parse(time.RFC3339, c.stamp)
+	today, err := time.Parse(time.RFC3339, c.stamp)
 	if err != nil {
 		return errClarify
 	}
-	if !strings.Contains(c.question, "明天") {
-		if monthDay.MatchString(c.question) && !strings.Contains(c.question, "年") {
-			return errClarify
-		}
-		if _, err = date(*value, ""); err != nil {
+	var supplied time.Time
+	if *value != "" {
+		supplied, err = time.Parse(time.RFC3339, *value)
+		if err != nil {
 			return errProposal
+		}
+		supplied = supplied.In(today.Location())
+	}
+	if !strings.Contains(c.question, "明天") {
+		if monthDay.MatchString(c.question) && (supplied.IsZero() || !matchesCalendar(c.question, supplied, true, true)) {
+			return errClarify
 		}
 		return nil
 	}
-	tomorrow := t.AddDate(0, 0, 1)
-	for _, m := range explicitYear.FindAllStringSubmatch(c.question, -1) {
-		if m[1] != fmt.Sprint(tomorrow.Year()) {
-			return errClarify
-		}
+	tomorrow := today.AddDate(0, 0, 1)
+	if !matchesCalendar(c.question, tomorrow, false, false) || !supplied.IsZero() && supplied.Format(time.DateOnly) != tomorrow.Format(time.DateOnly) {
+		return errClarify
 	}
-	for _, m := range monthDay.FindAllStringSubmatch(c.question, -1) {
-		if strings.TrimLeft(m[1], "0") != fmt.Sprint(int(tomorrow.Month())) || strings.TrimLeft(m[2], "0") != fmt.Sprint(tomorrow.Day()) {
-			return errClarify
-		}
+	*value = time.Date(tomorrow.Year(), tomorrow.Month(), tomorrow.Day(), 0, 0, 0, 0, today.Location()).Format(time.RFC3339)
+	return nil
+}
+
+// Only a past or present day in the current month is sufficiently
+// anchored for review without an explicit year.
+func (c *conversation) interviewDate(raw string) error {
+	today, err := time.Parse(time.RFC3339, c.stamp)
+	if err != nil {
+		return errClarify
 	}
-	if *value != "" {
-		v, e := time.Parse(time.RFC3339, *value)
-		if e != nil || v.In(t.Location()).Format(time.DateOnly) != tomorrow.Format(time.DateOnly) {
-			return errClarify
-		}
+	when, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return errProposal
 	}
-	*value = time.Date(tomorrow.Year(), tomorrow.Month(), tomorrow.Day(), 0, 0, 0, 0, t.Location()).Format(time.RFC3339)
+	when = when.In(today.Location())
+	requireYear := when.Year() != today.Year() || when.Month() != today.Month() || when.Day() > today.Day() || strings.Contains(c.question, "去年")
+	if !matchesCalendar(c.question, when, true, requireYear) {
+		return errClarify
+	}
 	return nil
 }
