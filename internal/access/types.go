@@ -116,6 +116,7 @@ type Change struct {
 	Before, After []string
 }
 type Preview struct {
+	edges         map[Ref][]Ref
 	Changes       []Change
 	owner         *Owner
 	pending       string

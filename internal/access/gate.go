@@ -210,6 +210,11 @@ func (o *Owner) Process(ctx context.Context, q Request, refs []Ref, c Channel, r
 	if err != nil {
 		return Result{}, err
 	}
+	// Load may span expiry or a change in lineage. Reopen the store and
+	// check the original request immediately before crossing the model boundary.
+	if err = o.with(ctx, false, r.recheck); err != nil {
+		return Result{}, err
+	}
 	r.body, err = run(parts)
 	if err != nil {
 		return Result{}, err
@@ -225,19 +230,8 @@ func (o *Owner) release(ctx context.Context, r Result, deliver func([]string, st
 		return ErrRestricted
 	}
 	return o.with(ctx, false, func(s *snapshot) error {
-		if r.version != s.version {
-			return ErrRestricted
-		}
-		for _, ref := range r.refs {
-			if !s.allowed(r.request, ref) {
-				return ErrRestricted
-			}
-		}
-		if !maps.EqualFunc(s.edges(), r.edges, slices.Equal[[]Ref]) {
-			return ErrRestricted
-		}
-		if ctx.Err() != nil {
-			return ctx.Err()
+		if err := r.recheck(s); err != nil {
+			return err
 		}
 		return deliver(slices.Clone(r.request.Audience), r.body)
 	})
@@ -273,4 +267,24 @@ func (s *snapshot) edges() map[Ref][]Ref {
 		edges[ref] = append([]Ref{parent}, n.Sources...)
 	}
 	return edges
+}
+
+func (s *snapshot) sameEdges(expected map[Ref][]Ref) bool {
+	return maps.EqualFunc(s.edges(), expected, slices.Equal[[]Ref])
+}
+
+func (r Result) recheck(s *snapshot) error {
+	if r.version != s.version {
+		return ErrRestricted
+	}
+	for _, ref := range r.refs {
+		if !s.allowed(r.request, ref) {
+			return ErrRestricted
+		}
+	}
+	if !s.sameEdges(r.edges) {
+		return ErrRestricted
+	}
+
+	return s.ctx.Err()
 }

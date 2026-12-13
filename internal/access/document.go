@@ -11,12 +11,17 @@ import (
 // asking for the parent would expose restricted paragraphs and the title.
 func document(ctx context.Context, tx *sql.Tx, r Ref) (Node, error) {
 	var exists bool
-	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM document d JOIN document_revision v
- ON d.id=v.document_id AND d.revision=v.revision WHERE d.deleted=0 AND d.id=? AND d.revision=?)`, r.ID, r.Revision).Scan(&exists)
+	var current int64
+	var deleted bool
+	err := tx.QueryRowContext(ctx, `SELECT d.revision,d.deleted FROM document d JOIN document_revision v
+ ON d.id=v.document_id WHERE d.id=? AND v.revision=?`, r.ID, r.Revision).Scan(&current, &deleted)
 	if err != nil {
 		return Node{}, err
 	}
-	if !exists {
+	if current > r.Revision || deleted {
+		return Node{}, errRetired
+	}
+	if current != r.Revision {
 		return Node{}, ErrRestricted
 	}
 	if r.Kind == "document" && r.Part == "" {

@@ -399,3 +399,91 @@ func TestAmbiguousRoleAndAuditRollback(t *testing.T) {
 		t.Fatal(count, err)
 	}
 }
+
+func TestPreviewNestedLineage(t *testing.T) {
+	for _, change := range []string{"parent revision", "unavailable", "cycle", "removed binding"} {
+		t.Run(change, func(t *testing.T) {
+			d, _ := setup(t)
+			ctx := t.Context()
+			parent := Ref{"sample", "parent", 1, ""}
+			active := parent
+			o := New(d, map[string]Resolver{"sample": func(ctx context.Context, tx *sql.Tx, r Ref) (Node, error) {
+				switch r {
+				case summary:
+					return Node{Sources: []Ref{field}}, nil
+				case field:
+					return Node{Parent: &active}, nil
+				case parent, Ref{"sample", "parent", 2, ""}:
+					return Node{Parent: &doc}, nil
+				}
+				return Node{}, ErrRestricted
+			}}, local)
+			p := draft()
+			p.Bindings = append(p.Bindings[:2], p.Bindings[3])
+			expected := 0
+			if change == "removed binding" {
+				apply(t, o, p)
+				expected++
+				p.Bindings = p.Bindings[:2]
+			}
+			v, err := o.Preview(ctx, p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch change {
+			case "unavailable":
+				active.ID = "missing"
+			case "cycle":
+				active = summary
+			default:
+				active.Revision++
+			}
+			if err = o.Confirm(ctx, v); err == nil {
+				t.Fatal("accepted changed nested parent")
+			}
+			var count int
+			if err = d.QueryRow("SELECT count(*) FROM access_policy WHERE actor='owner'").Scan(&count); err != nil || count != expected {
+				t.Fatal(count, err)
+			}
+			if change == "parent revision" || change == "removed binding" {
+				apply(t, o, p)
+			}
+		})
+	}
+}
+
+func TestProcessSourceChangeDuringLoad(t *testing.T) {
+	d, _ := setup(t)
+	source := first
+	o := New(d, map[string]Resolver{"sample": func(ctx context.Context, tx *sql.Tx, r Ref) (Node, error) {
+		if r == summary {
+			return Node{Sources: []Ref{source}, Load: func() (string, error) { source = second; return "synthetic", nil }}, nil
+		}
+		return sample(ctx, tx, r)
+	}}, local)
+	apply(t, o, draft())
+	q := Request{Action: Report, Audience: []string{"a"}, Channel: local.ID}
+	_, err := o.Process(t.Context(), q, []Ref{summary}, local, func([]string) (string, error) { t.Fatal("called with changed source"); return "", nil })
+	if !errors.Is(err, ErrRestricted) {
+		t.Fatal(err)
+	}
+}
+
+func TestRemoveObsoleteDocumentGrants(t *testing.T) {
+	d, o := setup(t)
+	p := draft()
+	p.Bindings = p.Bindings[:2]
+	apply(t, o, p)
+	v, err := o.Preview(t.Context(), Policy{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec(t, d, "UPDATE document SET revision=2; INSERT INTO document_revision VALUES('d',2,'edited','TWO','now')")
+	if err = o.Confirm(t.Context(), v); !errors.Is(err, ErrRestricted) {
+		t.Fatal("retired since preview", err)
+	}
+	p.Bindings = p.Bindings[:1]
+	p.Bindings[0].Ref.Revision = 2
+	apply(t, o, p)
+	check(t, o, Ref{"paragraph", "d", 2, "1"}, true, "b")
+}

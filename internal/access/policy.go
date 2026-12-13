@@ -13,6 +13,10 @@ import (
 	"github.com/iiishop/CoDesk/internal/store"
 )
 
+// Only a resolver that verified retirement in the store may signal this.
+// A missing record, unknown adapter or read failure cannot prove retirement.
+var errRetired = fmt.Errorf("retired revision: %w", ErrRestricted)
+
 type snapshot struct {
 	nodes   map[Ref]Node
 	ctx     context.Context
@@ -101,7 +105,7 @@ func (s *snapshot) index() error {
 	return nil
 }
 
-func (s *snapshot) validate() error {
+func (s *snapshot) validate(previous []Binding) error {
 	for _, m := range s.policy.Projects {
 		if s.dir.kinds[m.Project] != "project" || s.dir.kinds[m.Person] != "person" || !m.Until.IsZero() && !m.From.Before(m.Until) {
 			return ErrRestricted
@@ -139,8 +143,26 @@ func (s *snapshot) validate() error {
 				return ErrRestricted
 			}
 		}
-		if _, err := s.resolve(b.Ref); err != nil {
+		// Owner reads traverse every edge, even for private resources with
+		// no eligible recipients. A partial audience walk can short circuit.
+		if !s.allowed(Request{Action: Read}, b.Ref) {
+			return ErrRestricted
+		}
+	}
+	// Removing a child rule restores inheritance and may itself grant access.
+	for _, b := range previous {
+		if _, kept := s.rules[b.Ref]; kept {
+			continue
+		}
+		if _, err := s.resolve(b.Ref); err == errRetired {
+			// Already retired roots can only be removed. They have no live
+			// edge entry, so retirement between preview and confirm still fails.
+			continue
+		} else if err != nil {
 			return err
+		}
+		if !s.allowed(Request{Action: Read}, b.Ref) {
+			return ErrRestricted
 		}
 	}
 	return nil
@@ -175,14 +197,14 @@ func (o *Owner) Preview(ctx context.Context, p Policy) (Preview, error) {
 		if err := next.index(); err != nil {
 			return err
 		}
-		if err := next.validate(); err != nil {
+		if err := next.validate(s.policy.Bindings); err != nil {
 			return err
 		}
 		pending, err := next.fingerprint(0, 0, string(body))
 		if err != nil {
 			return err
 		}
-		v = Preview{pending: pending, owner: o, body: string(body), version: s.version}
+		v = Preview{edges: next.edges(), pending: pending, owner: o, body: string(body), version: s.version}
 		for _, b := range p.Bindings {
 			v.Changes = append(v.Changes, Change{b.Ref, s.people(b.Ref), next.people(b.Ref)})
 		}
@@ -207,6 +229,7 @@ func (o *Owner) Confirm(ctx context.Context, v Preview) error {
 		if s.version != v.version {
 			return ErrRestricted
 		}
+		previous := s.policy.Bindings
 		s.policy = Policy{}
 		if err := json.Unmarshal([]byte(v.body), &s.policy); err != nil {
 			return err
@@ -214,11 +237,11 @@ func (o *Owner) Confirm(ctx context.Context, v Preview) error {
 		if err := s.index(); err != nil {
 			return err
 		}
-		if err := s.validate(); err != nil {
+		if err := s.validate(previous); err != nil {
 			return err
 		}
 		pending, err := s.fingerprint(0, 0, v.body)
-		if err != nil || pending != v.pending {
+		if err != nil || pending != v.pending || !s.sameEdges(v.edges) {
 			return ErrRestricted
 		}
 		_, err = s.tx.ExecContext(ctx, "INSERT INTO access_policy(policy,actor) VALUES(?,'owner')", v.body)
