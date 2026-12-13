@@ -143,7 +143,7 @@ function Results({
             <summary>查看来源</summary>
             {d.source.body}
             {d.history?.map((event) => (
-              <p key={event.batchId}>
+              <p key={event.batchId + ":" + event.revision}>
                 {event.reverted ? "已撤销 · " : ""}
                 {fields[event.change.kind]} · {event.source.body}
               </p>

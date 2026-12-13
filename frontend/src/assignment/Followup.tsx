@@ -10,6 +10,7 @@ import type {
   AssignmentChange as Change,
   AssignmentDetail as Detail,
 } from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
+import { labelWorkItemStatus } from "../services/workItemContract";
 import { useOperation } from "../access/useOperation";
 import { createOperationId } from "../services/workspaceClient";
 import {
@@ -67,6 +68,21 @@ export function Dialog({
     document.body,
   );
 }
+function previousValue(change: Change) {
+  if (!change.before) return "尚无记录";
+  if (change.kind === "completed") return labelWorkItemStatus(change.before);
+  if (change.kind !== "partial" && change.kind !== "reply")
+    return change.before;
+  const states: Record<string, string> = {
+    waiting: "等待回复",
+    partial: "部分收到",
+    replied: "已回复",
+  };
+  return change.before.replace(
+    / · (waiting|partial|replied)$/,
+    (_, state: string) => " · " + states[state],
+  );
+}
 export function Difference({ change: c }: { change: Change }) {
   return (
     <>
@@ -74,7 +90,7 @@ export function Difference({ change: c }: { change: Change }) {
         <strong>{fields[c.kind] ?? c.kind}</strong>
         <div>
           <small>当前值</small>
-          <span>{c.before || "尚无记录"}</span>
+          <span>{previousValue(c)}</span>
         </div>
         <div>
           <small>建议值</small>

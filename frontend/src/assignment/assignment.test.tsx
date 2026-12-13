@@ -767,3 +767,100 @@ it("wait changes reload the current list and require selection after switching",
     }),
   );
 });
+it("keeps apply and reversal in the same batch distinct in detail and query", async () => {
+  const { client, props } = setup([]);
+  const event = {
+    batchId: "move",
+    revision: 2,
+    at: source.at,
+    source,
+    change: dueChange,
+    reverted: false,
+  };
+  const history = [
+    event,
+    {
+      ...event,
+      revision: 3,
+      reverted: true,
+      change: {
+        ...dueChange,
+        value: dueChange.before,
+        before: dueChange.value,
+      },
+    },
+  ];
+  const d = {
+    work,
+    source,
+    checked: false,
+    row: row("方案"),
+    batchId: "origin",
+    history,
+  };
+  client.assignmentDetails = client.queryAssignments = async () => [d];
+  client.listWorkItems = async () => [
+    {
+      ref: work,
+      title: "方案",
+      status: "todo",
+      ownerId: "",
+      priority: "",
+      goal: "",
+      acceptance: "",
+      blockedBy: [],
+      blocks: [],
+      createdAt: "",
+      updatedAt: "",
+      externalPhase: "",
+      providerId: "",
+    },
+  ];
+  const errors = vi.spyOn(console, "error");
+  try {
+    render(
+      <>
+        <Assignments {...props} item="work" />
+        <AssignmentQuery {...props} query="CTO 交办了什么" />
+      </>,
+    );
+    await screen.findByText(/版本 3 · 已撤销/);
+    const links = screen.getAllByText("查看依据");
+    expect(links).toHaveLength(2);
+    for (const link of links) await userEvent.click(link);
+    expect(props.onNavigate.mock.calls).toEqual(
+      Array(2).fill([
+        "workspace",
+        { params: { tab: "batches", batch: "move" } },
+      ]),
+    );
+    await userEvent.click(screen.getByText("查询交办"));
+    await userEvent.click(await screen.findByText("查看来源"));
+    expect(
+      within(screen.getByRole("dialog")).getAllByText(/事项截止/),
+    ).toHaveLength(2);
+    expect(
+      errors.mock.calls.filter((args) => String(args[0]).includes("same key")),
+    ).toEqual([]);
+  } finally {
+    errors.mockRestore();
+  }
+});
+it("withdraws the old approval across both surfaces when Go rejects a stale pending revision", async () => {
+  const { chat, panel, client, props, batch } = setup([
+    row("方案", { change: dueChange, matches: [match] }),
+  ]);
+  client.reviewBatch = vi.fn(async () => {
+    throw Error("revision_conflict");
+  });
+  const ui = render(chat);
+  await userEvent.click(await screen.findByText("核对所选内容"));
+  await userEvent.click(screen.getByText("确认采纳 1 项"));
+  await screen.findByText(/需重新核对/);
+  ui.rerender(panel);
+  await screen.findByText(/需重新核对/);
+  expect(screen.queryByText("核对所选内容")).toBeNull();
+  expect(screen.queryByText("确认采纳 1 项")).toBeNull();
+  expect(batch.state).toBe("pending");
+  expect(props.onMutated).toHaveBeenCalled();
+});
