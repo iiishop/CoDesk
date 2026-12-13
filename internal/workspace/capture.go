@@ -70,8 +70,8 @@ func (c *conversation) stageTool(raw []byte) (any, error) {
 		return nil, ErrConflict
 	}
 	text := strings.TrimSpace(c.question)
-	intent := classifyCapture(text)
-	if text != "" && intent.carrier == "" {
+	carrier := classifyCapture(text)
+	if text != "" && carrier == "" {
 		return map[string]bool{"answerOnly": true}, nil
 	}
 	start := len(c.items)
@@ -82,7 +82,7 @@ func (c *conversation) stageTool(raw []byte) (any, error) {
 			c.items = c.items[:start]
 			return nil, ErrConflict
 		}
-		result, err = c.propose(i, intent)
+		result, err = c.propose(i, carrier)
 		if err != nil {
 			c.items = c.items[:start]
 			return nil, err
@@ -91,7 +91,7 @@ func (c *conversation) stageTool(raw []byte) (any, error) {
 	return result, nil
 }
 
-func (c *conversation) proposeCore(i BatchItem, intent captureIntent) (any, error) {
+func (c *conversation) proposeCore(i BatchItem, carrier string) (any, error) {
 	if c.question == "" || len(c.searches) == 0 || i.Base != 0 && i.Target == "" || i.Source != nil || i.PriorClaim != nil || i.References != nil || i.Type != "" || i.Entry != "" || i.Folder != "" || len(i.Fields)+len(i.Values) > 0 || len(i.Reason) > 1024 {
 		return nil, ErrConflict
 	}
@@ -129,7 +129,7 @@ func (c *conversation) proposeCore(i BatchItem, intent captureIntent) (any, erro
 		if slices.ContainsFunc(c.items, func(j BatchItem) bool { return j.Source != nil }) {
 			return nil, ErrConflict
 		}
-		i.Kind = intent.carrier
+		i.Kind = carrier
 		if i.Markdown != "" {
 			i.Body = i.Markdown
 		}
@@ -166,7 +166,7 @@ func (c *conversation) proposeCore(i BatchItem, intent captureIntent) (any, erro
 			return nil, ErrConflict
 		}
 	case "commitment":
-		if !required(i.Body, 4096) || !c.supportsCommitment(i, intent.statements) {
+		if !required(i.Body, 4096) || !c.supportsCommitment(i) {
 			return nil, ErrConflict
 		}
 	}

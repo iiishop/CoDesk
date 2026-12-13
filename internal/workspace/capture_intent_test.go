@@ -1,22 +1,41 @@
 package workspace
 
 import (
+	"crypto/rand"
+	"database/sql"
+	"errors"
 	"strings"
 	"testing"
 )
 
 func TestCaptureSpeechActs(t *testing.T) {
 	s := testWorkspace(t)
-	batches := 0
-	for _, tc := range []struct{ text, want string }{
+	type intentCase struct{ text, want string }
+	cases := []intentCase{
 		{"怎么把交流记录存成文档？", ""},
+		{interview + "。下一轮该怎么准备？", "exchange"},
+		{"请记成笔记：下一轮面试要准备哪些材料？", "document"},
+		{"请把“下一轮面试要准备哪些材料？”记成笔记", "document"},
+		{"请记成笔记：如何准备面试？\n明天和迦智面试。", "document"},
+		{"请记进时间线：如何准备面试？", "exchange"},
+		{"请记成笔记：记进时间线：如何准备面试？", "document"},
+		{"记成笔记是什么意思？", ""},
+		{"请问如何记成笔记：下一轮面试要准备哪些材料？", ""},
+		{"请不要记成笔记：下一轮面试要准备哪些材料？", ""},
+		{"“请记成笔记：下一轮面试要准备哪些材料？”", ""},
+		{"请把下列内容存成文档：是否续约？", "document"},
 		{"请问今天开会吗？", ""},
 		{"如何记进时间线", ""},
 		{"为了整理资料，怎么把交流记录存成文档？", ""},
 		{"今天的会议决定了评审日期，是真的吗？", ""},
 		{"今天会议定在周五。王强提到“存成文档”。", "exchange"},
 		{"帮我查一下怎么存成文档", ""},
-		{"帮我查一下存成文档的步骤", ""},
+		{"请帮我查询：\n迦智的资料", ""},
+		{"请不要存成文档：\n明天和迦智面试。", ""},
+		{"请问存成文档的用法", ""},
+		{"请帮我记成笔记，明天应该准备哪些材料？", "document"},
+		{"请记成笔记：\n如何准备面试？", "document"},
+		{"“记进时间线”只是举例", ""},
 		{"请问，如何存成文档？", ""},
 		{"请记一条交流：今天讨论了如何提高收益。", "exchange"},
 		{"“存成文档”是什么意思？", ""},
@@ -30,8 +49,16 @@ func TestCaptureSpeechActs(t *testing.T) {
 		{"今天例会改到周五。请记进时间线。如何存成文档？", "exchange"},
 		{"请把“是否续约？”记成笔记", "document"},
 		{"存成文档：" + interview + "。下一轮该怎么准备？", "document"},
-	} {
+	}
+	for _, prefix := range []string{"", "请", "麻烦", "请您", "能否", "麻烦你"} {
+		for _, query := range []string{"帮我查一下迦智的资料", "检索迦智的资料", "帮我查一下存成文档的步骤"} {
+			cases = append(cases, intentCase{prefix + query, ""})
+		}
+	}
+	for _, tc := range cases {
 		t.Run(tc.text, func(t *testing.T) {
+			var batches int
+			must(t, s.db.QueryRow("SELECT count(*) FROM proposal_batch").Scan(&batches))
 			b := captureBatch(t, s, tc.text, `{"item":{"kind":"exchange","id":"original","title":"例会"}}`)
 			if tc.want == "" {
 				if b.ID != "" {
@@ -40,9 +67,33 @@ func TestCaptureSpeechActs(t *testing.T) {
 				compensationCount(t, s, batches, "SELECT count(*) FROM proposal_batch")
 				return
 			}
-			batches++
+			compensationCount(t, s, batches+1, "SELECT count(*) FROM proposal_batch")
 			if b.State != "pending" || len(b.Items) != 1 || b.Items[0].Kind != tc.want || b.Items[0].Source == nil || b.Items[0].Source.Body != tc.text {
 				t.Fatalf("want %s, got %s %+v", tc.want, b.State, b.Items)
+			}
+			src := b.Items[0].Source
+			applied := reviewCapture(t, s, b, "apply")
+			if applied.State != "applied" {
+				t.Fatal(applied.State)
+			}
+			stored, err := s.Source(src.ID)
+			must(t, err)
+			if stored.Body != tc.text || stored.QuoteHash != sum([]byte(tc.text)) {
+				t.Fatal(stored)
+			}
+			id := applied.Applied["original"].ID
+			if tc.want == "document" {
+				doc, err := s.GetDocument(id, 0)
+				must(t, err)
+				if doc.Markdown != tc.text {
+					t.Fatal(doc.Markdown)
+				}
+			} else {
+				ex, err := s.GetExchange(id)
+				must(t, err)
+				if ex.Body != tc.text {
+					t.Fatal(ex.Body)
+				}
 			}
 		})
 	}
@@ -56,10 +107,11 @@ func TestCapturePromiseScope(t *testing.T) {
  {"id":"c","kind":"commitment","title":"计划","body":"周五给李梅发送计划","promisorId":"@a","promiseeId":"@b"}]}}`
 	const action = "周五给李梅发送计划"
 	rejected := testWorkspace(t)
-	for _, tc := range []struct {
+	type promiseCase struct {
 		text string
 		want bool
-	}{
+	}
+	cases := []promiseCase{
 		{"王强承诺" + action, true},
 		{"王强没有承诺" + action, false},
 		{"王强否认曾经承诺" + action, false},
@@ -69,7 +121,18 @@ func TestCapturePromiseScope(t *testing.T) {
 		{"王强可能承诺" + action, false},
 		{"李梅向王强承诺" + action, false},
 		{"王强承诺" + action + "，是真的吗？", false},
-		{"王强承诺" + action + "，但随后撤回了。", false},
+		{"王强承诺" + action + "。王强撤销了" + action + "的承诺。", false},
+		{"王强承诺" + action + "。王强撤回了周五给张三发送计划的承诺。", true},
+		{"王强承诺" + action + "。随后他收回了这项承诺。", false},
+		{"王强承诺" + action + "。王强随后并未撤回。", true},
+		{"王强承诺" + action + "。王强承诺周五给张三发送计划。随后撤回了。", true},
+		{"王强承诺" + action + "。王强撤回了周一发报价的承诺。", true},
+		{"王强承诺" + action + "。张三撤回了" + action + "的承诺。", true},
+		{"王强承诺" + action + "。王强随后撤回了该承诺。", false},
+		{"王强承诺" + action + "。王强承诺周一给李梅发送报价。随后撤回了。", true},
+		{"王强否认承诺" + action + "。王强承诺" + action, true},
+		{"王强承诺" + action + "。随后撤回了。王强重新承诺" + action, true},
+		{"请记成笔记：王强承诺" + action + "吗？", false},
 		{"若评审通过，王强承诺" + action, false},
 		{"王强承诺：" + action, true},
 		{"王强承诺" + action + "，下一步怎么准备？", true},
@@ -83,21 +146,42 @@ func TestCapturePromiseScope(t *testing.T) {
 		{"王强没有承诺周一回复。王强承诺" + action, true},
 		{"王强承诺" + action + "。怎么准备？", true},
 		{"王强向李梅承诺" + action, true},
-	} {
+	}
+	for _, sep := range []string{"，", "。", "；", "\n", ",", ";", "."} {
+		cases = append(cases, promiseCase{"王强承诺" + action + sep + "但随后撤回了。", false},
+			promiseCase{"王强承诺" + action + sep + "张三撤回了周一发报价的承诺。", true})
+	}
+	for _, tc := range cases {
 		t.Run(tc.text, func(t *testing.T) {
+			s := rejected
+			if tc.want {
+				s = testWorkspace(t)
+			}
+			c := conversation{s: s, types: map[string]bool{}, sources: map[string]Citation{}}
+			_, err := c.prompt(ChatRequest{Question: tc.text})
+			must(t, err)
+			_, err = c.tool(t.Context(), "codesk_search", []byte(`{"query":"王强"}`))
+			must(t, err)
+			_, err = c.tool(t.Context(), "codesk_stage", []byte(raw))
 			if !tc.want {
-				c := conversation{s: rejected, question: tc.text, searches: []string{"王强"}}
-				_, err := c.stageTool([]byte(raw))
-				if len(c.items) != 0 {
+				if len(c.items) != 0 || err != nil && !errors.Is(err, ErrConflict) {
 					t.Fatal("unsupported commitment staged", err)
 				}
-				compensationCount(t, rejected, 0, "SELECT count(*) FROM commitment")
+				compensationCount(t, s, 0, "SELECT count(*) FROM proposal_batch")
+				compensationCount(t, s, 0, "SELECT count(*) FROM commitment")
 				return
 			}
-			s := testWorkspace(t)
-			b := reviewCapture(t, s, captureBatch(t, s, tc.text, raw), "apply")
+			must(t, err)
+			must(t, s.transaction(func(tx *sql.Tx) error { return c.submit(tx, rand.Text()) }))
+			compensationCount(t, s, 1, "SELECT count(*) FROM proposal_batch")
+			b := reviewCapture(t, s, *c.result.Batch, "apply")
 			cm, e := s.GetCommitment(b.Applied["c"].ID)
 			must(t, e)
+			ev, e := s.GetEvidence(cm.EvidenceID)
+			must(t, e)
+			if ev.Quote != tc.text {
+				t.Fatal(ev.Quote)
+			}
 			if cm.Status != "agreed" || cm.Body != action || cm.PromisorID != b.Applied["a"].ID || cm.PromiseeID != b.Applied["b"].ID {
 				t.Fatal(cm)
 			}
