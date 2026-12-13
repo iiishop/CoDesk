@@ -13,6 +13,7 @@ import (
 )
 
 type disclosureState struct {
+	chat    chatPreview
 	pending string
 	owner   *access.Owner
 	preview access.Preview

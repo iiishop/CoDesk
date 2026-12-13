@@ -11,20 +11,26 @@ import (
 	"strings"
 	"time"
 
+	"github.com/iiishop/CoDesk/internal/access"
 	"github.com/iiishop/CoDesk/internal/modelconfig"
 	"github.com/iiishop/CoDesk/internal/pi"
 	"github.com/iiishop/CoDesk/internal/skills"
 )
 
 type ChatRequest struct {
-	Task       string   `json:"task"`
-	Question   string   `json:"question"`
-	References []Ref    `json:"references,omitempty"`
-	Chunks     []string `json:"chunks,omitempty"`
-	Confirmed  bool     `json:"confirmed"`
-	Scope      string   `json:"scope"`
-	BaseURL    string   `json:"baseUrl"`
-	Model      string   `json:"model"`
+	SessionID  string       `json:"sessionId,omitempty"`
+	Version    string       `json:"version,omitempty"`
+	Channel    string       `json:"channel,omitempty"`
+	Sources    []access.Ref `json:"sources,omitempty"`
+	Token      string       `json:"token,omitempty"`
+	Task       string       `json:"task"`
+	Question   string       `json:"question"`
+	References []Ref        `json:"references,omitempty"`
+	Chunks     []string     `json:"chunks,omitempty"`
+	Confirmed  bool         `json:"confirmed"`
+	Scope      string       `json:"scope"`
+	BaseURL    string       `json:"baseUrl"`
+	Model      string       `json:"model"`
 }
 type ChatAnswer struct {
 	Text      string        `json:"text"`

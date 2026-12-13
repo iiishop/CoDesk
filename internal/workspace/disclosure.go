@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/iiishop/CoDesk/internal/access"
+	"github.com/iiishop/CoDesk/internal/modelconfig"
 	"slices"
 	"strings"
 )
@@ -129,7 +130,7 @@ func (a *Agent) disclosureOwner() (*access.Owner, access.Channel, string, error)
 	var ch access.Channel
 	var label string
 	if has {
-		ch.ID = fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%q/%q/%q/%x", opts.Provider, opts.BaseURL, opts.Model, key))))
+		ch.ID = channelID(opts, key)
 		label = opts.Model + " · " + opts.BaseURL
 		return access.New(a.s.db, adapters(), ch), ch, label, e
 	}
@@ -186,4 +187,8 @@ func distinguishIdentities(ids []AccessIdentity) {
 			label = fmt.Sprintf("%s · %d · %s", item.Label, n, item.Selector.ID)
 		}
 	}
+}
+
+func channelID(opts modelconfig.Options, key [32]byte) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%q/%q/%q/%x", opts.Provider, opts.BaseURL, opts.Model, key))))
 }
