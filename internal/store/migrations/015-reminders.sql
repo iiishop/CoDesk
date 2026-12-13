@@ -40,10 +40,10 @@ CREATE VIEW reminder_facts AS
  FROM active a,json_each(data,'$.waits') j JOIN waits o ON o.work=a.work AND o.idx=j.key
  WHERE status<>'done' AND j.value->>'$.status'='waiting' AND j.value->>'$.expected'<>''
  UNION ALL
- SELECT work,'blocked',b.id,'',b.id FROM active JOIN blocked_by d ON d.item=work JOIN work_item b ON b.id=d.blocker
+ SELECT work,'blocked',b.id,'','blocked' FROM active JOIN blocked_by d ON d.item=work JOIN work_item b ON b.id=d.blocker
  WHERE active.status<>'done' AND b.deleted=0 AND b.status NOT IN ('done','cancelled')
  UNION ALL
- SELECT work,'report',cast(j.key AS TEXT),'',json_array(status='done',j.value) FROM active,json_each(data,'$.roles') j
+ SELECT work,'report',cast(j.key AS TEXT),'',cast(status='done' AS TEXT) FROM active,json_each(data,'$.roles') j
  WHERE j.value->>'$.role'='reporter' AND j.value->>'$.name'<>''
  AND NOT EXISTS(SELECT 1 FROM changes c WHERE c.work=active.work AND c.kind='reported')
  UNION ALL

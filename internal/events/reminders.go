@@ -170,7 +170,17 @@ func (e *Engine) facts(tx *sql.Tx, r ReminderRules, now time.Time) ([]fact, erro
 		f.Reason, f.Next = msg.reason, msg.next
 		// Work revision fences the read, but isn't the identity of either clock.
 		// Updating one date must not consume or replace its sibling.
-		f.token = key(f.WorkID, f.Condition, f.part, f.identity)
+		// The board and dispatch both identify a condition by work and kind.
+		// Only individual waits have separate clocks. Each blocker/recipient
+		// must qualify before it can witness the same ongoing condition.
+		if f.Condition == "blocked" || f.Condition == "report" {
+			if n := len(out); n > 0 && out[n-1].WorkID == f.WorkID && out[n-1].Condition == f.Condition {
+				continue
+			}
+			f.token = key(f.WorkID, f.Condition, f.identity)
+		} else {
+			f.token = key(f.WorkID, f.Condition, f.part, f.identity)
+		}
 		out = append(out, f)
 	}
 	return out, nil

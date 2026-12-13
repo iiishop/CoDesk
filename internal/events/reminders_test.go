@@ -375,3 +375,37 @@ func TestBriefReferencesAndLocalFallback(t *testing.T) {
 		}
 	}
 }
+
+func TestReminderConditionIdentity(t *testing.T) {
+	e := assignmentEngine(t, ":memory:")
+	execSQL(t, e, `INSERT INTO work_item VALUES('a',1,'A','','',NULL,'todo','none','','',0),('b',1,'B','','',NULL,'todo','none','','',0);
+ INSERT INTO blocked_by VALUES('w','a'),('w','b');
+ UPDATE assignment_line SET current_data=json_set((SELECT data FROM assignment_live),'$.roles',json('[{"role":"reporter","name":"甲"},{"role":"reporter","name":"乙"}]'))`)
+	r := configure(t, e, false)
+	r.Conditions = []string{"blocked", "report"}
+	_, err := e.SaveReminderRules(r)
+	check(t, err)
+	check(t, e.Scan())
+	b, err := e.ReminderBoard()
+	check(t, err)
+	if len(b.Items) != 2 || b.Items[0].Condition != "blocked" || b.Items[1].Condition != "report" {
+		t.Fatal("duplicate work condition", b)
+	}
+	for _, item := range b.Items {
+		if item.EventID == "" {
+			t.Fatal("missing receipt")
+		}
+	}
+	execSQL(t, e, "UPDATE work_item SET status='done' WHERE id='a'")
+	b, err = e.ReminderBoard()
+	check(t, err)
+	if len(b.Items) != 2 || b.Items[0].EventID == "" {
+		t.Fatal("still blocked", b)
+	}
+	execSQL(t, e, "UPDATE work_item SET status='done' WHERE id='b'")
+	b, err = e.ReminderBoard()
+	check(t, err)
+	if len(b.Items) != 1 || b.Items[0].Condition != "report" {
+		t.Fatal("unblocked", b)
+	}
+}
