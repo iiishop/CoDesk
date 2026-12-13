@@ -55,10 +55,6 @@
 
 /* Reserve room for the draft before a full-length canvas title crowds it out. */
 @container (max-width: 464px) {
-  .cd-scroll--canvas + .cd-dock-anchor .cd-dock-context-pill--attached + .cd-dock-input {
-    padding-inline: 2px;
-  }
-
   .cd-canvas-compact-label {
     display: inline;
     white-space: nowrap;

@@ -71,26 +71,44 @@ withDockPage(async (page) => {
   await send.click();
   await page.getByText("已回复：重试核对").waitFor();
 
-  for (const [width, height, delayed] of [
-    [390, 720, true],
+  const shellTop = () =>
+    page.locator(".cd-shell").evaluate((el) => el.scrollTop);
+  for (const [width, height, workbench] of [
+    [390, 720, "ready"],
+    [390, 720, "delayed"],
     [390, 720],
     [720, 450],
   ]) {
     await page.setViewportSize({ width, height });
     await page.goto(
-      delayed
-        ? "http://localhost/documents?delayed#/workspace"
+      workbench
+        ? "http://localhost/documents?" + workbench + "#/workspace"
         : "http://localhost/documents?" + width + "#/organization",
     );
     const guide = page.getByText("连接个人模型后即可使用 Agent", {
       exact: true,
     });
-    if (delayed) {
+    if (workbench) {
+      await page.locator(".cd-workbench").waitFor();
+      if (workbench === "ready") {
+        await page.waitForFunction(() =>
+          document
+            .querySelector(".cd-dock-input")
+            .placeholder.includes("向 Agent 提问"),
+        );
+        assert.equal(await guide.count(), 0);
+      }
+      // Check the untouched viewport before focus or Playwright can scroll it.
+      await visible(input);
+      assert.equal(await shellTop(), 0);
+      await shot(workbench + "-initial");
+    }
+    if (workbench === "delayed") {
       await input.focus();
       await guide.waitFor();
     }
     await input.fill("核对两份资料");
-    if (delayed) {
+    if (workbench === "delayed") {
       await input.press("Enter");
       await visible(guide);
       assert.equal(await dialog.count(), 0);
@@ -103,6 +121,11 @@ withDockPage(async (page) => {
       await guide.waitFor({ state: "detached" });
       await input.press("Enter");
       await send.waitFor();
+      await page.keyboard.press("Escape");
+      assert.ok(await input.evaluate((el) => el === document.activeElement));
+      assert.equal(await guide.count(), 0);
+      await input.press("Enter");
+      await visible(send);
       await button("取消授权").click();
       assert.ok(await input.evaluate((el) => el === document.activeElement));
       assert.equal(await input.inputValue(), "核对两份资料");
@@ -126,7 +149,14 @@ withDockPage(async (page) => {
     await visible(send);
     assert.equal(await guide.count(), 0);
     assert.deepEqual(await page.evaluate(() => window.chatRequests), []);
-    await shot(delayed ? "delayed" : "filtered-" + width);
+    if (workbench) {
+      assert.equal(await shellTop(), 0);
+      console.log(workbench, {
+        send: await send.boundingBox(),
+        shellTop: await shellTop(),
+      });
+    }
+    await shot(workbench || "filtered-" + width);
     await button("核对已选").click();
     const remove = button("移除 评审纪要 · 段落 1");
     await visible(remove);
