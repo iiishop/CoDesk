@@ -87,7 +87,10 @@ var accessSchema string
 //go:embed migrations/013-assignment.sql
 var assignmentSchema string
 
-var migrations = []migration{script(initial), script(workspace), script(work), migrateEvents, migrateConnectors, migratePairs, script(archive), migrateBatch, script(fields), script(profiles), script(organizationRelations), script(accessSchema), script(assignmentSchema)}
+//go:embed migrations/014-followup.sql
+var followupSchema string
+
+var migrations = []migration{script(initial), script(workspace), script(work), migrateEvents, migrateConnectors, migratePairs, script(archive), migrateBatch, script(fields), script(profiles), script(organizationRelations), script(accessSchema), script(assignmentSchema), script(followupSchema)}
 
 const Filename = "workspace.sqlite"
 

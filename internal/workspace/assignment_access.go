@@ -31,6 +31,7 @@ func assignmentSources(ctx context.Context, tx *sql.Tx, r access.Ref) ([]access.
 	switch r.Kind {
 	case "work_item":
 		query = `SELECT 'conversation_message',source,1,'' FROM assignment_live WHERE work=?1 AND data->>'$.kind'<>'check'
+ UNION SELECT 'conversation_message',a.source,1,'' FROM assignment_event e JOIN assignment_source a ON e.batch=a.batch WHERE e.work=?1
  UNION ALL SELECT 'work_item',w.id,w.revision,'' FROM assignment_live l JOIN work_item w ON w.id=l.parent WHERE l.work=?1 AND w.id<>l.work`
 		args = args[:1]
 	case "work_parent", "work_dependency":

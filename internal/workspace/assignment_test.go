@@ -66,6 +66,10 @@ func assignmentAgent(t *testing.T, s *Service) (*Agent, chan string) {
 		result := input
 		if strings.Contains(input, assignmentText) {
 			result = assignmentJSON
+		} else if strings.Contains(input, partialText) {
+			result = `{"rows":[{"id":"reply","kind":"work","title":"资料","quote":"` + partialText + `","change":{"kind":"partial","value":"传感器参数","recipient":"王工","expected":"明天"}}]}`
+		} else if strings.Contains(input, moveText) {
+			result = `{"rows":[{"id":"move","kind":"work","title":"改期","quote":"CTO 改为下周五","change":{"kind":"due","value":"下周五"}},{"id":"fair","kind":"work","title":"准备展会材料","quote":"另准备展会材料"}]}`
 		}
 		raw, _ := json.Marshal(map[string]any{"id": "test", "object": "chat.completion.chunk", "model": "fixture", "created": 1, "choices": []any{map[string]any{"index": 0, "delta": map[string]string{"role": "assistant", "content": result}, "finish_reason": "stop"}}})
 		w.Header().Set("Content-Type", "text/event-stream")

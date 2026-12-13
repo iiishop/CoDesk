@@ -375,7 +375,7 @@ func (s *Service) undo(tx *sql.Tx, b Batch, review *Batch) (Batch, error) {
 			if e = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM external_execution WHERE item=?)", d.id).Scan(&external); e != nil {
 				return b, e
 			}
-			dependency = dependency || external
+			dependency = d.inverse == "{}" && (dependency || external)
 		}
 		if d.kind == "entry" {
 			if e = tx.QueryRow("SELECT json_object('folder',folder,'alias',alias) FROM entry WHERE id=?", d.id).Scan(&current); e != nil {
@@ -402,7 +402,10 @@ func (s *Service) undo(tx *sql.Tx, b Batch, review *Batch) (Batch, error) {
 				if rev < d.appliedRev || !allowed {
 					return b, ErrConflict
 				}
-				if _, e = tx.Exec("INSERT INTO object_version VALUES(?,?,?,?,?,'manual',unixepoch(),?,?)", d.kind, d.id, rev, review.ID, d.item, current, sum([]byte(current))); e != nil {
+				// A later reviewed assignment already journaled its own head.
+				// Preserve that version and only snapshot unjournaled manual edits.
+				if _, e = tx.Exec(`INSERT INTO object_version SELECT ?1,?2,?3,?4,?5,'manual',unixepoch(),?6,?7
+ WHERE ?1<>'work_item' OR NOT EXISTS(SELECT 1 FROM object_version WHERE kind=?1 AND object=?2 AND rev=?3 AND actor='desktop')`, d.kind, d.id, rev, review.ID, d.item, current, sum([]byte(current))); e != nil {
 					return b, e
 				}
 			}
@@ -464,6 +467,10 @@ func (s *Service) undo(tx *sql.Tx, b Batch, review *Batch) (Batch, error) {
 		case "work_item":
 			if b.AssignmentSource == nil {
 				return b, ErrConflict
+			}
+			if d.inverse != "{}" {
+				snapshot, e = s.restoreLine(tx, b.ID, Ref{d.kind, d.id, d.rev}, d.inverse)
+				break
 			}
 			if _, e = tx.Exec("UPDATE work_item SET deleted=1,revision=revision+1 WHERE id=?", d.id); e == nil {
 				e = s.refreshIndex(tx, Ref{d.kind, d.id, d.rev + 1})
