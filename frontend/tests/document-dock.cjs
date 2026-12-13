@@ -1,0 +1,188 @@
+// PW=/path/to/playwright SHOTS=/path/to/screenshots node tests/document-dock.cjs
+const assert = require("node:assert/strict");
+const path = require("node:path");
+const { withDockPage } = require("./canvas-dock.cjs");
+const external = [],
+  errors = [];
+withDockPage(
+  async (page) => {
+    page.on("pageerror", (err) => {
+      errors.push(err.message);
+      console.error(err.stack);
+    });
+    const button = (name) => page.getByRole("button", { name, exact: true });
+    const click = (name) => button(name).click();
+    const shot = (name) =>
+      process.env.SHOTS &&
+      page.screenshot({ path: path.join(process.env.SHOTS, name + ".png") });
+    const title = page.getByLabel("文档标题", { exact: true });
+    const diagram = page.locator(".cd-diagram img");
+    const ready = () =>
+      page.waitForFunction(
+        () =>
+          document.querySelector(".cd-diagram img")?.naturalWidth &&
+          document.querySelector('img[alt="附件"]')?.naturalWidth,
+      );
+    try {
+      await page.setViewportSize({ width: 1440, height: 960 });
+      await page.goto("http://localhost/documents#/workspace");
+      assert.equal(await page.evaluate(() => navigator.onLine), false);
+      await page.getByText("研发周报", { exact: true }).click();
+      assert.equal(await page.locator(".cd-nav-link").count(), 6);
+      await ready();
+      assert.equal(await title.inputValue(), "研发周报");
+      assert.equal(await page.locator("td").count(), 2);
+      await page.getByLabel("完成任务").check();
+      for (const [width, height, collapsed] of [
+        [1440, 960, false],
+        [820, 760, true],
+        [820, 760, false],
+        [1440, 960, true],
+      ]) {
+        await page.setViewportSize({ width, height });
+        if (
+          Boolean(await page.locator(".cd-sidebar--collapsed").count()) !==
+          collapsed
+        )
+          await page.locator(".cd-sidebar-toggle").click();
+        await page.waitForFunction(
+          (w) => document.querySelector(".cd-sidebar").offsetWidth === w,
+          collapsed ? 64 : 240,
+        );
+        for (const mode of ["rich", "source"]) {
+          if (mode === "rich") await ready();
+          else await page.locator(".cm-content").waitFor();
+          await page.mouse.move(0, 0);
+          const name = [width, collapsed ? "collapsed" : "expanded", mode].join(
+            "-",
+          );
+          await shot(name);
+          const metrics = await page.evaluate(() => {
+            const rect = (s) =>
+              document.querySelector(s).getBoundingClientRect();
+            return {
+              overflow: [
+                "main",
+                ".cd-doc-topbar",
+                ".cd-doc-cm-scroll",
+                ".cd-md-tools",
+              ].map((s) => {
+                const el = document.querySelector(s);
+                return el.scrollWidth - el.clientWidth;
+              }),
+              clearance:
+                rect(".cd-dock-quick-row").top -
+                rect(".cd-doc-editor-island").bottom,
+              title: rect(".cd-doc-title-input").width,
+            };
+          });
+          console.log(name, metrics);
+          assert.ok(
+            metrics.overflow.every((n) => n <= 1) &&
+              metrics.clearance >= 0 &&
+              metrics.title > 80,
+          );
+          await click(mode === "rich" ? "源码" : "排版编辑");
+        }
+      }
+      await ready();
+      await diagram.click();
+      await page.keyboard.press("End");
+      await page.keyboard.insertText(" [");
+      await page.locator(".ProseMirror h1").click();
+      await page
+        .locator(".cd-diagram")
+        .filter({ hasText: /第.*行/ })
+        .waitFor();
+      await shot("diagram-error");
+      await title.fill("周报更新");
+      await page.evaluate(() => (location.hash = "#/documents?doc=review"));
+      await page.waitForFunction(
+        () =>
+          document.querySelector(".cd-doc-title-input")?.value === "评审纪要",
+      );
+      const report = await page.evaluate(() =>
+        window.workspace.getDocument("report", 0),
+      );
+      assert.equal(report.title, "周报更新");
+      assert.match(report.markdown, /- \[x\]/);
+      await page.goBack();
+      await page.waitForFunction(
+        () =>
+          document.querySelector(".cd-doc-title-input")?.value === "周报更新",
+      );
+      await click("版本历史");
+      await page
+        .locator(".cd-doc-drawer")
+        .getByText("v1", { exact: true })
+        .click();
+      assert.equal(
+        await page.locator(".cm-content").getAttribute("contenteditable"),
+        "false",
+      );
+      await click("关闭");
+      await click("返回当前编辑");
+      await click("更多文档操作");
+      const download = page.waitForEvent("download");
+      await page.getByRole("menuitem", { name: "导出为 .md" }).click();
+      assert.match((await download).suggestedFilename(), /\.md$/);
+      await click("放入画布");
+      await click("+ 新建画布并放入");
+      await page.getByText(/^已放入画布/).waitFor();
+      await page
+        .locator(".cd-doc-rail input[type=file][accept]")
+        .setInputFiles({
+          name: "review.txt",
+          mimeType: "text/plain",
+          buffer: Buffer.from("project notes"),
+        });
+      await click("发起跨文档整理");
+      await click("确认授权并开始整理");
+      await click("查看批次审批单");
+      await page
+        .getByText("里程碑日期存在冲突", { exact: true })
+        .first()
+        .waitFor();
+      assert.match(page.url(), /#\/workspace\?tab=batches&batch=batch_\d+/);
+      console.log(page.url());
+      await shot("batches");
+      await page.goBack();
+      await page.waitForFunction(
+        () => document.querySelector(".cd-doc-title-input")?.value === "review",
+      );
+      await page.evaluate(
+        () =>
+          (location.hash =
+            "#/documents?doc=report&revision=1&startByte=2&endByte=14"),
+      );
+      await page.waitForFunction(
+        () => window.getSelection().toString() === "项目周报",
+      );
+      assert.equal(
+        await page.locator(".cd-source-highlight").innerText(),
+        "项目周报",
+      );
+      await shot("anchor");
+      await page.locator(".cd-cm-entity-chip").click();
+      await page.waitForURL(/organization.*entity=demo/);
+      await page.goBack();
+      await click("返回当前编辑");
+      await page.locator(".ProseMirror a").click();
+      await page.waitForURL(/organization.*entity=demo/);
+      assert.deepEqual(errors, []);
+      assert.deepEqual(external, []);
+      console.log(page.context().browser().version(), {
+        offline: true,
+        external,
+        errors,
+      });
+    } catch (error) {
+      console.error(
+        page.url(),
+        (await page.locator("body").innerText()).slice(-800),
+      );
+      throw error;
+    }
+  },
+  { offline: true, external },
+);

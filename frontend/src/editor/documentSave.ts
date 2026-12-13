@@ -78,6 +78,12 @@ export function documentSave(
     timer = setTimeout(() => void flush(), 1200);
   }
   return {
+    get saved() {
+      return saved;
+    },
+    get dirty() {
+      return !!pending || !equal(draft, saved);
+    },
     edit,
     flush,
     dispose() {

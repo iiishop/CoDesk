@@ -337,6 +337,7 @@ export function App({
     sourceId: string,
     startByte = 0,
     endByte = 0,
+    revision?: number,
   ) => {
     if (sourceKind === "exchange") {
       setExternalAnchor({
@@ -349,7 +350,15 @@ export function App({
         params: { tab: "exchanges", exchange: sourceId },
       });
     } else if (sourceKind === "document") {
-      navigate("documents", { params: { doc: sourceId } });
+      navigate("documents", {
+        params: {
+          doc: sourceId,
+          ...(endByte > startByte && {
+            startByte: String(startByte), endByte: String(endByte),
+            revision: revision ? String(revision) : undefined,
+          }),
+        },
+      });
     }
   };
 
@@ -446,6 +455,7 @@ export function App({
           />
         ) : route === "documents" ? (
           <DocumentsView
+            guard={guard}
             workspace={workspaceClient}
             canvasClient={canvasClient}
             params={params}

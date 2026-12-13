@@ -7,6 +7,7 @@ import {
   remarkStringifyOptionsCtx,
 } from "@milkdown/kit/core";
 import { uploadConfig } from "@milkdown/kit/plugin/upload";
+import { linkAttr } from "@milkdown/kit/preset/commonmark";
 import { insertTableCommand } from "@milkdown/kit/preset/gfm";
 import {
   addColumnAfter,
@@ -71,6 +72,12 @@ export function richEditor(
   let source = value;
   const view = () => crepe.editor.action((ctx) => ctx.get(editorViewCtx));
   crepe.editor.config((ctx) => {
+    // Milkdown neutralizes non-web protocols in href. Keep only the validated
+    // entity id for local navigation without relaxing URL sanitization.
+    ctx.set(linkAttr.key, (mark) => {
+      const id = /^codesk:\/\/entity\/([\w-]+)$/.exec(mark.attrs.href)?.[1];
+      return id ? { "data-entity-id": id } : {};
+    });
     // The default trailing paragraph can rewrite a final table on selection alone.
     ctx.update(trailingConfig.key, (options) => ({
       ...options,

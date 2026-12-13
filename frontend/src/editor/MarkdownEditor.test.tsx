@@ -204,3 +204,25 @@ it("accepts results only from the current diagram frame and falls back to source
   expect(document.querySelector("pre")).toBeVisible();
   expect(changes).not.toHaveBeenCalled();
 });
+
+it("routes only validated local entities without exposing a custom href", async () => {
+  const open = vi.fn();
+  render(
+    <MarkdownEditor
+      value="[负责人](codesk://entity/demo) [其他](https://example.invalid)"
+      mode="rich"
+      onModeChange={vi.fn()}
+      entities={[]}
+      resolvedNames={{ demo: { canonicalId: "current", name: "林晨" } }}
+      onClickEntityRef={open}
+      images={{ read, archive }}
+      onChange={changes}
+    />,
+  );
+  const link = await screen.findByText("负责人");
+  expect(link.getAttribute("href")).not.toBe("codesk://entity/demo");
+  fireEvent.click(link);
+  fireEvent.click(screen.getByText("其他"));
+  expect(open).toHaveBeenCalledExactlyOnceWith("current");
+  expect(changes).not.toHaveBeenCalled();
+});

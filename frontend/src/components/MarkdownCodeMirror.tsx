@@ -25,6 +25,7 @@ export interface MarkdownCodeMirrorProps {
   entities: Entity[];
   resolvedNames: Record<string, { name: string; canonicalId: string } | null>;
   insertTrigger?: number;
+  highlight?: { from: number; to: number };
   onChange: (next: string) => void;
   onSaveShortcut?: () => void;
   onClickEntityRef: (entityId: string) => void;
@@ -118,6 +119,7 @@ export function MarkdownCodeMirror({
   entities,
   resolvedNames,
   insertTrigger = 0,
+  highlight,
   onChange,
   onSaveShortcut,
   onClickEntityRef,
@@ -126,6 +128,7 @@ export function MarkdownCodeMirror({
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   const readOnlyCompartment = useRef(new Compartment());
+  const anchorCompartment = useRef(new Compartment());
   const decoCompartment = useRef(new Compartment());
 
   const onChangeRef = useRef(onChange);
@@ -253,11 +256,13 @@ export function MarkdownCodeMirror({
       doc: value,
       extensions: [
         markdown(),
+        EditorView.contentAttributes.of({ tabindex: "0" }),
         EditorView.lineWrapping,
         codeskEditorTheme,
         cmPlaceholder("开始撰写本地文档，输入 @ 可插入稳定人物或组织引用…"),
         saveKeymap,
-        readOnlyCompartment.current.of(EditorState.readOnly.of(readOnly)),
+        readOnlyCompartment.current.of([EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly)]),
+        anchorCompartment.current.of([]),
         decoCompartment.current.of(makeDecoPlugin),
         EditorView.updateListener.of((update) => {
           if (update.docChanged) {
@@ -312,12 +317,32 @@ export function MarkdownCodeMirror({
     view.dispatch({
       effects: [
         readOnlyCompartment.current.reconfigure(
-          EditorState.readOnly.of(readOnly),
+          [EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly)],
         ),
         decoCompartment.current.reconfigure(makeDecoPlugin),
       ],
     });
   }, [readOnly, makeDecoPlugin]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    if (!highlight || highlight.to > view.state.doc.length) {
+      view.dispatch({ effects: anchorCompartment.current.reconfigure([]) });
+      return;
+    }
+    const { from, to } = highlight;
+    view.dispatch({
+      selection: { anchor: from, head: to },
+      effects: [
+        anchorCompartment.current.reconfigure(EditorView.decorations.of(
+          Decoration.set([Decoration.mark({ class: "cd-source-highlight" }).range(from, to)]),
+        )),
+        EditorView.scrollIntoView(from, { y: "center" }),
+      ],
+    });
+    view.focus();
+  }, [highlight]);
 
   // External trigger to open @ mention popover
   useEffect(() => {
@@ -352,7 +377,7 @@ export function MarkdownCodeMirror({
         ref={hostRef}
         data-testid="codemirror-editor"
         onKeyDown={(e) => {
-          if (mentionQuery === null || mentionCandidates.length === 0) return;
+          if (e.nativeEvent.isComposing || mentionQuery === null || mentionCandidates.length === 0) return;
           if (e.key === "ArrowDown") {
             e.preventDefault();
             setMentionIndex((i) => (i + 1) % mentionCandidates.length);

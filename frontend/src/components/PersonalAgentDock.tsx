@@ -244,6 +244,7 @@ interface PersonalAgentDockProps {
     sourceId: string,
     startByte?: number,
     endByte?: number,
+    revision?: number,
   ) => void;
   onMutated: () => void;
   onToast?: (toast: {
@@ -1293,7 +1294,7 @@ export function PersonalAgentDock({
           setStaleChunkIds((prev) => ({ ...prev, [citation.chunkId]: true }));
           return;
         }
-        onLocateSource("document", verified.doc, verified.start, verified.end);
+        onLocateSource("document", verified.doc, verified.start, verified.end, verified.rev);
       } catch {
         setStaleChunkIds((prev) => ({ ...prev, [citation.chunkId]: true }));
       }
@@ -2156,6 +2157,7 @@ export function PersonalAgentDock({
                               evSource.id,
                               evStart,
                               evEnd,
+                              evSource.revision,
                             )
                           }
                         >

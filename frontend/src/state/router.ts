@@ -131,6 +131,18 @@ export function useHashRoute(): {
       const hash = window.location.hash;
       // navigate() already applied this location synchronously.
       if (hash === accepted.current) return;
+      const proceed = () => {
+        const parsed = parseHashLocation(hash);
+        accepted.current = canonicalizeInbox(hash, parsed);
+        setLoc(parsed);
+        if (parsed.sectionId) {
+          window.requestAnimationFrame(() => {
+            const target = document.getElementById(parsed.sectionId!);
+            target?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+            target?.focus?.({ preventScroll: true });
+          });
+        }
+      };
       if (guard.current) {
         window.history.replaceState(
           null,
@@ -138,22 +150,11 @@ export function useHashRoute(): {
           accepted.current || window.location.pathname + window.location.search,
         );
         guard.current(() => {
-          window.location.hash = hash;
+          // Accept the original history entry without creating another hashchange.
+          window.history.replaceState(null, "", hash || window.location.pathname + window.location.search);
+          proceed();
         });
-        return;
-      }
-      const parsed = parseHashLocation(hash);
-      accepted.current = canonicalizeInbox(hash, parsed);
-      setLoc(parsed);
-      if (parsed.sectionId) {
-        window.requestAnimationFrame(() => {
-          const target = document.getElementById(parsed.sectionId!);
-          if (target) {
-            target.scrollIntoView?.({ behavior: "smooth", block: "start" });
-            target.focus?.({ preventScroll: true });
-          }
-        });
-      }
+      } else proceed();
     };
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);

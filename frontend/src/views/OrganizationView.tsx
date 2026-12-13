@@ -608,7 +608,10 @@ export function OrganizationView({
           nonce: Date.now(),
         });
       } else if (ev.source.kind === "document") {
-        onNavigate("documents", { params: { doc: ev.source.id } });
+        onNavigate("documents", { params: {
+          doc: ev.source.id, revision: String(ev.source.revision),
+          startByte: String(ev.startByte), endByte: String(ev.endByte),
+        } });
       }
     },
     [onNavigate],

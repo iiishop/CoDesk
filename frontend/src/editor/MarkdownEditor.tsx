@@ -8,8 +8,9 @@ import { imagePath, type DocumentImages } from "./images";
 import { richEditor, tableActions } from "./rich";
 import "./editor.css";
 
-type Props = Omit<MarkdownCodeMirrorProps, "insertTrigger" | "readOnly"> & {
+type Props = Omit<MarkdownCodeMirrorProps, "readOnly"> & {
   images: DocumentImages;
+  onComposing?(value: boolean): void;
   mode: "rich" | "source";
   onModeChange(mode: Props["mode"]): void;
 };
@@ -98,6 +99,13 @@ export function MarkdownEditor(props: Props) {
     };
   }, [rich, generation]);
 
+  useLayoutEffect(
+    () => () => {
+      if (composing.current) latest.current.onComposing?.(false);
+    },
+    [],
+  );
+
   const startText = useRef("");
   const pendingEnd = useRef(0);
   function start() {
@@ -105,6 +113,7 @@ export function MarkdownEditor(props: Props) {
     if (composing.current) return;
     startText.current = text.current;
     composing.current = true;
+    latest.current.onComposing?.(true);
     setLocked(true);
   }
   function end() {
@@ -116,6 +125,7 @@ export function MarkdownEditor(props: Props) {
       composing.current = false;
       if (text.current !== startText.current)
         latest.current.onChange(text.current);
+      latest.current.onComposing?.(false);
       setLocked(false);
     }, 0);
   }
@@ -192,9 +202,7 @@ export function MarkdownEditor(props: Props) {
         const link = (event.target as Element).closest("a");
         if (!link) return;
         event.preventDefault();
-        const id = /^codesk:\/\/entity\/([\w-]+)$/.exec(
-          link.getAttribute("href") || "",
-        )?.[1];
+        const id = link.dataset.entityId;
         if (id)
           props.onClickEntityRef(props.resolvedNames[id]?.canonicalId ?? id);
       }}

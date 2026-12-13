@@ -140,7 +140,7 @@ async function checkNarrowCanvas(page, failures) {
   assert.deepEqual(await page.evaluate(() => window.intents), selectionIntents);
 }
 
-async function withDockPage(check) {
+async function withDockPage(check, { offline = false, external = [] } = {}) {
   const src = path.resolve(__dirname, "../src");
   const styles = fs
     .readFileSync(path.join(src, "main.tsx"), "utf8")
@@ -162,7 +162,9 @@ async function withDockPage(check) {
 
       const modelStatus = { state: "ready", provider: "openai-compatible", model: "test",
         baseUrl: "https://example.invalid", supportsVision: true, hasKey: true };
-      const { client: canvasClient } = createMockCanvasClient({ agent: modelStatus });
+      import { sample, sampleImage } from "../tests/editorSample";
+      import { emptyProfile } from "./test/profileFixture";
+      const documents = location.pathname === "/documents";
       const capture = location.pathname === "/capture";
       const conflict = location.pathname === "/conflict";
       const length = Number(new URLSearchParams(location.search).get("length"));
@@ -170,8 +172,12 @@ async function withDockPage(check) {
         ? ("我在 12 月初和迦智的 CTO 孙逸超完成了一场面试，岗位为 CTO 助理。" +
            "我们聊了岗位职责和团队协作方式，也讨论了入职后需要了解的业务流程。".repeat(60)).slice(0, length)
         : "面试";
-      const { client: workspaceClient } = createMockWorkspaceClient({
+      const { client: workspaceClient, documents: liveDocuments } = createMockWorkspaceClient({
         modelStatus,
+        ...(documents && { entities:[{...emptyProfile(),name:"林晨",kind:"person",aliases:[],redirectTo:"",ref:{kind:"entity",id:"demo",revision:1}}],documents: [
+          {ref:{kind:"document",id:"report",revision:1},title:"研发周报",markdown:sample,recordedAt:"2026-12-12T12:00:00Z"},
+          {ref:{kind:"document",id:"review",revision:1},title:"评审纪要",markdown:"# 评审纪要",recordedAt:"2026-12-11T12:00:00Z"}
+        ] }),
         ...(conflict && { batches: [{batchId:"plan",task:"review",state:"pending",rev:1,digest:"pending",skipped:[],
           citations:{old:{section:"Q4DeliveryPlan".repeat(4)+".txt",body:"原文"}},
           items:[{id:"date",kind:"knowledge_record",title:"Q4DeliveryPlan".repeat(6),body:"周四",
@@ -188,6 +194,14 @@ async function withDockPage(check) {
       if (location.pathname === "/long") {
         const apply = canvasClient.apply;
         canvasClient.apply = cmd => apply(cmd.action === "create" ? { ...cmd, title: "${longTitle}" } : cmd);
+      }
+      const { client: canvasClient } = createMockCanvasClient({ agent: modelStatus, documents: liveDocuments });
+      if (documents) {
+        workspaceClient.readDocumentImage = async path => {
+          if (path !== "assets/" + "a".repeat(64) + ".png") throw Error("unknown asset");
+          return sampleImage();
+        };
+        window.workspace = workspaceClient;
       }
       window.chatRequests = [];
       const chat = workspaceClient.chat;
@@ -206,7 +220,7 @@ async function withDockPage(check) {
         throw Error("busy");
       };
       const desktop = createStrictMockDesktopClient(createDefaultDesktopStatus({
-        os: "linux", architecture: "amd64",
+        os: "linux", architecture: "amd64", version: "${fs.readFileSync(path.join(src, "..", "..", "VERSION"), "utf8").trim()}",
       }));
       createRoot(document.getElementById("root")).render(
         <App client={desktop.client} workspaceClient={workspaceClient}
@@ -223,6 +237,9 @@ async function withDockPage(check) {
       {
         name: "mock-functions",
         setup(b) {
+          b.onLoad({ filter: /mermaid\.min\.js$/ }, ({path}) => ({
+            contents: fs.readFileSync(path, "utf8"), loader: "text",
+          }));
           b.onResolve({ filter: /^vitest$/ }, () => ({ path: "vi", namespace: "mock" }));
           b.onLoad({ filter: /.*/, namespace: "mock" }, () => ({
             contents: "export const vi = { fn: f => f }",
@@ -234,11 +251,14 @@ async function withDockPage(check) {
 
   const browser = await chromium.launch();
   try {
-    const page = await browser.newPage({ reducedMotion: "reduce" });
+    const page = await browser.newPage({ offline, reducedMotion: "reduce" });
     page.setDefaultTimeout(5000);
     await page.route("**/*", (route) => {
       const url = new URL(route.request().url());
-      if (url.hostname !== "localhost") return route.abort();
+      if (url.origin !== "http://localhost") {
+        external.push(url.href);
+        return route.abort();
+      }
       if (url.pathname.startsWith("/wails"))
         return route.fulfill({ contentType: "application/javascript", body: "" });
       const file = outputFiles.find((f) => path.basename(f.path) === url.pathname.slice(1));

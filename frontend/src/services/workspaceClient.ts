@@ -119,6 +119,7 @@ export interface WorkspaceClient {
   agentEvidence(query: string): Promise<AgentEvidence>;
 
   // v0.1.2 Archive, chunks, embeddings, batches, folders & open knowledge
+  readDocumentImage(path: string): Promise<string>;
   archive(file: ImportFile): Promise<Receipt>;
   archiveBatch(files: ImportFile[]): Promise<FileOutcome[]>;
   listChunks(doc: string, offset: number): Promise<Citation[]>;
@@ -590,6 +591,7 @@ export const wailsWorkspaceClient: WorkspaceClient = {
 
   listDocuments: async () => (await ServiceApi.ListDocuments()) ?? [],
   getDocument: (id, revision) => ServiceApi.GetDocument(id, revision),
+  readDocumentImage: (path) => ServiceApi.ReadDocumentImage(path),
   saveDocument: (draft) => ServiceApi.SaveDocument(draft),
   documentHistory: async (id) => (await ServiceApi.DocumentHistory(id)) ?? [],
   importMarkdown: (file) => ServiceApi.ImportMarkdown(file),
