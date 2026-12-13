@@ -167,16 +167,20 @@ func TestPendingRevision(t *testing.T) {
 	}
 }
 
-func TestTruncatedImages(t *testing.T) {
-	s := testWorkspace(t)
+func archiveImages(t *testing.T) map[string][]byte {
 	var jpg bytes.Buffer
 	must(t, jpeg.Encode(&jpg, image.NewRGBA(image.Rect(0, 0, 2, 2)), nil))
 	decode := func(b string) []byte { d, e := base64.StdEncoding.DecodeString(b); must(t, e); return d }
-	for ext, full := range map[string][]byte{
+	return map[string][]byte{
 		"png":  decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="),
 		"jpeg": jpg.Bytes(), "jpg": jpg.Bytes(),
 		"webp": decode("UklGRjwAAABXRUJQVlA4IDAAAADQAQCdASoCAAIAAgA0JaACdLoB+AADsAD+8MQL/yC5YXXI1/8gP+QH/ID/+PIAAAA="),
-	} {
+	}
+}
+
+func TestTruncatedImages(t *testing.T) {
+	s := testWorkspace(t)
+	for ext, full := range archiveImages(t) {
 		t.Run(ext, func(t *testing.T) {
 			bad := bytes.Clone(full[:len(full)-2])
 			switch ext {

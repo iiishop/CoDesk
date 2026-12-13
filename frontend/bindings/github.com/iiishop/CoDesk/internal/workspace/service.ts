@@ -145,6 +145,13 @@ export function OrganizationRelationHistory(id: string): $CancellablePromise<$mo
     return $Call.ByID(2458470969, id);
 }
 
+/**
+ * ReadDocumentImage resolves a Markdown asset identifier, never a filesystem path.
+ */
+export function ReadDocumentImage(path: string): $CancellablePromise<string> {
+    return $Call.ByID(2671730370, path);
+}
+
 export function RebuildSearch(): $CancellablePromise<void> {
     return $Call.ByID(4224231055);
 }
