@@ -1,0 +1,388 @@
+package workspace
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"github.com/iiishop/CoDesk/internal/access"
+	"github.com/iiishop/CoDesk/internal/pi"
+	"net/http"
+	"net/http/httptest"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+const firstTurn = "我在12月3号和甲公司的CTO张某进行了一场面试"
+const secondTurn = "我现在属于甲公司的研发办公室，明天（12月14号）开始上班，岗位是技术管培生"
+const firstStage = `{"item":{"items":[
+{"id":"o","kind":"entity","title":"甲公司","profile":{"kind":"organization"}},
+{"id":"p","kind":"entity","title":"张某","profile":{"kind":"person","affiliations":[{"organizationId":"@o","title":"CTO","isCurrent":true}]}},
+{"id":"e","kind":"exchange","title":"面试","participants":["@p","@o"],"occurredAt":"2026-12-03T00:00:00+08:00"},
+{"id":"r","kind":"claim","title":"职位","subjectId":"@p","predicate":"position","value":"CTO","layer":"fact"},
+{"id":"i","kind":"claim","title":"面试","subjectId":"@p","predicate":"interview","value":"12月3号面试","layer":"fact"}]}}`
+const secondStage = `{"item":{"items":[
+{"id":"o","kind":"entity","title":"甲公司","profile":{"kind":"organization"}},
+{"id":"d","kind":"entity","title":"研发办公室","profile":{"kind":"team","organizationId":"@o"}},
+{"id":"p","kind":"entity","title":"本人","profile":{"kind":"person","affiliations":[{"organizationId":"@o","departmentId":"@d","title":"技术管培生","validFrom":"2026-12-14T00:00:00+08:00","isCurrent":true}]}},
+{"id":"e","kind":"exchange","title":"入职","participants":["@p"]}]}}`
+
+func TestContinuation(t *testing.T) {
+	s := testWorkspace(t)
+	for j, q := range []string{firstTurn, secondTurn} {
+		c := conversation{s: s, question: q, stamp: time.Date(2026, 12, 13, 12, 0, 0, 0, time.FixedZone("CST", 8*3600)).Format(time.RFC3339), sources: map[string]Citation{}}
+		_, e := c.tool(t.Context(), "codesk_search", json.RawMessage(`{"query":"甲公司"}`))
+		must(t, e)
+		_, e = c.tool(t.Context(), "codesk_stage", json.RawMessage([]string{firstStage, secondStage}[j]))
+		if e != nil {
+			t.Fatalf("turn %d stage: %v", j+1, e)
+		}
+		must(t, s.transaction(func(tx *sql.Tx) error { return c.submit(tx, []string{"first", "second"}[j]) }))
+		b := reviewCapture(t, s, *c.result.Batch, "apply")
+		t.Log(j+1, len(b.Items), b.State)
+	}
+}
+func TestChatPreviewBound(t *testing.T) {
+	a, err := NewAgent(testWorkspace(t), t.TempDir(), nil)
+	must(t, err)
+	if _, err = a.PreviewChat(ChatRequest{Question: "你好"}); err == nil {
+		t.Fatal("missing target")
+	}
+}
+
+func TestPrivatePiTurns(t *testing.T) {
+	s := testWorkspace(t)
+	node, e := exec.LookPath("node")
+	must(t, e)
+	script, e := filepath.Abs("../../sidecar/host.mjs")
+	must(t, e)
+	bridge, e := pi.Start(t.Context(), node, script, filepath.Join(t.TempDir(), "pi"))
+	must(t, e)
+	defer bridge.Close()
+	a, e := NewAgent(s, t.TempDir(), func() *pi.Bridge { return bridge })
+	must(t, e)
+	h, e := a.GetChatHistory()
+	must(t, e)
+	must(t, a.AppendChatMessage(h.SessionID, ChatMessage{ID: "history", Sender: "user", Text: "NEVER_HISTORY"}))
+	doc, e := s.SaveDocument(DocumentDraft{Title: "NEVER_TITLE", Markdown: "ONLY_SELECTED\n\nNEVER_PARAGRAPH"})
+	must(t, e)
+	var calls atomic.Int32
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Messages []struct{ Content any }
+			Model    string
+			Tools    []any
+		}
+		if r.URL.Path != "/chat/completions" || json.NewDecoder(r.Body).Decode(&req) != nil || req.Model != "fixture" || len(req.Tools) != 3 || len(req.Messages) < 2 {
+			t.Error("unexpected Pi request")
+			w.WriteHeader(400)
+			return
+		}
+		calls.Add(1)
+		input := fmt.Sprint(req.Messages[1].Content)
+		if strings.Contains(input, "中途撤权") {
+			cat, e := a.AccessCatalog()
+			if e != nil {
+				t.Error(e)
+				return
+			}
+			cat.Draft.Bindings = nil
+			preview, e := a.PreviewAccess(cat.Draft)
+			if e != nil {
+				t.Error(e)
+				return
+			}
+			if e = a.ConfirmAccess(preview.Token); e != nil {
+				t.Error(e)
+				return
+			}
+		}
+		if strings.Contains(fmt.Sprint(req.Messages), "NEVER_") || strings.Contains(input, "ONLY_SELECTED") != strings.Contains(input, "复查") {
+			t.Error("source isolation")
+		}
+		step := (len(req.Messages) - 2) / 2
+		delta := map[string]any{"role": "assistant", "content": "请核对资料"}
+		finish := "stop"
+		if step < 2 && !strings.Contains(input, "复查") {
+			name, args := "codesk_search", `{"query":"甲公司"}`
+			if step == 1 {
+				name, args = "codesk_stage", firstStage
+				if strings.Contains(input, "岗位是") {
+					args = secondStage
+				}
+				if strings.Contains(input, "错误") {
+					args = `{"item":{"unknown":1}}`
+				}
+			}
+			finish = "tool_calls"
+			delete(delta, "content")
+			delta["tool_calls"] = []any{map[string]any{"index": 0, "id": fmt.Sprint("call", step), "type": "function", "function": map[string]any{"name": name, "arguments": args}}}
+		}
+		data, err := json.Marshal(delta)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintf(w, "data: {\"id\":\"a\",\"choices\":[{\"index\":0,\"delta\":%s,\"finish_reason\":\"%s\"}],\"usage\":{\"prompt_tokens\":900,\"completion_tokens\":120,\"total_tokens\":1020}}\n\ndata: [DONE]\n\n", data, finish)
+	}))
+	defer api.Close()
+	_, e = a.SetModelConfig(ModelSettings{Provider: "openai-compatible", Model: "fixture", BaseURL: api.URL, APIKey: "fixture-key"})
+	must(t, e)
+	a.chatClock = func() time.Time { return time.Date(2026, 12, 13, 12, 0, 0, 0, time.FixedZone("CST", 8*3600)) }
+	makeReq := func(id, text string) ChatRequest {
+		cat, e := a.AccessCatalog()
+		must(t, e)
+		return ChatRequest{SessionID: h.SessionID, Task: id, Question: text, Channel: cat.Channel, Version: cat.Draft.Version, Scope: "private", Model: "fixture", BaseURL: api.URL}
+	}
+	send := func(q ChatRequest) (ChatAnswer, error) {
+		token, e := a.PreviewChat(q)
+		if e != nil {
+			return ChatAnswer{}, e
+		}
+		q.Token, q.Confirmed = token, true
+		return a.Chat(q)
+	}
+	q := makeReq("bad", "错误格式")
+	if _, e = send(q); !errors.Is(e, errProposal) {
+		t.Fatal("format", e)
+	}
+	if status, e := a.ChatStatus("bad"); e != nil || status != "failed" {
+		t.Fatal(status, e)
+	}
+	for j, text := range []string{firstTurn, secondTurn} {
+		q = makeReq(fmt.Sprint("turn", j), text)
+		answer, e := send(q)
+		must(t, e)
+		if answer.Batch == nil || len(answer.Batch.Items) != 5-j || answer.Batch.State != "pending" {
+			t.Fatal("missing review", answer)
+		}
+		n := calls.Load()
+		if _, e = send(q); !errors.Is(e, ErrConflict) || calls.Load() != n {
+			t.Fatal("replay", e)
+		}
+		b := reviewCapture(t, s, *answer.Batch, "apply")
+		if b.State != "applied" {
+			t.Fatal(b.State)
+		}
+		if state, e := a.ChatStatus(q.Task); e != nil || state != "completed" {
+			t.Fatal(state, e)
+		}
+	}
+	assertEmployment(t, s)
+	repeated, e := send(makeReq("duplicate", secondTurn))
+	must(t, e)
+	if repeated.Batch != nil || !strings.Contains(repeated.Text, "已有") {
+		t.Fatal("duplicate proposal")
+	}
+	q = makeReq("third", "复查")
+	r := access.Ref{Kind: "paragraph", ID: doc.Ref.ID, Revision: doc.Ref.Revision, Part: "1"}
+	q.Sources = []access.Ref{r}
+	n := calls.Load()
+	if _, e = send(q); !errors.Is(e, access.ErrRestricted) || calls.Load() != n {
+		t.Fatal("ungranted", e)
+	}
+	cat, e := a.AccessCatalog()
+	must(t, e)
+	cat.Draft.Bindings = []AccessBinding{{Ref: access.Ref{Kind: "document", ID: r.ID, Revision: r.Revision}, AI: "models", Models: []string{cat.Channel}}}
+	view, e := a.PreviewAccess(cat.Draft)
+	must(t, e)
+	must(t, a.ConfirmAccess(view.Token))
+	q.Version = makeReq("third", "复查").Version
+	answer, e := send(q)
+	must(t, e)
+	if answer.Batch != nil || answer.Text != "请核对资料" || calls.Load() != n+1 {
+		t.Fatal(answer)
+	}
+	q.Task, q.Question = "revoke", "复查中途撤权"
+	if _, e = send(q); !errors.Is(e, access.ErrRestricted) {
+		t.Fatal("inflight", e)
+	}
+	rows, e := s.BatchesByTask(q.Task)
+	must(t, e)
+	if len(rows) > 0 {
+		t.Fatal("revoked result committed")
+	}
+}
+
+func assertEmployment(t *testing.T, s *Service) {
+	t.Helper()
+	var good bool
+	must(t, s.db.QueryRow(`SELECT (SELECT count(*) FROM entity WHERE kind='organization' AND deleted=0)=1
+ AND (SELECT count(*) FROM entity WHERE kind='team' AND deleted=0)=1
+ AND (SELECT count(*) FROM entity WHERE kind='person' AND deleted=0)=2
+ AND (SELECT count(*) FROM entity_affiliation)=2
+ AND EXISTS(SELECT 1 FROM entity_affiliation a JOIN entity p ON p.id=a.entity_id JOIN entity d ON d.id=a.department_id JOIN entity o ON o.id=d.organization_id AND o.id=a.organization_id
+ WHERE p.name='本人' AND o.name='甲公司' AND d.name='研发办公室' AND a.title='技术管培生' AND datetime(a.valid_from)='2026-12-13 16:00:00')
+ AND EXISTS(SELECT 1 FROM exchange WHERE body=? AND datetime(occurred_at)='2026-12-02 16:00:00')
+ AND EXISTS(SELECT 1 FROM conversation_message WHERE body=?)`, firstTurn, secondTurn).Scan(&good))
+	if !good {
+		t.Fatal("lost interview, wrong identity, date or duplicate")
+	}
+}
+
+func TestPrivateJobSafety(t *testing.T) {
+	for _, tc := range []struct {
+		name, question, stage string
+		want                  error
+	}{
+		{"existing", secondTurn, secondStage, nil},
+		{"wrong year", secondTurn, strings.Replace(secondStage, "2026", "2027", 1), errClarify},
+		{"wrong team", secondTurn, strings.Replace(secondStage, "@d", "@o", 1), errClarify},
+		{"wrong actor", "张某告诉我，" + secondTurn, strings.Replace(secondStage, "本人", "张某", 1), errClarify},
+		{"ambiguous company", secondTurn, secondStage, errClarify},
+		{"ambiguous self", secondTurn, secondStage, errClarify},
+		{"alias only", secondTurn, secondStage, errClarify},
+		{"wrong department", secondTurn, strings.Replace(secondStage, `"departmentId":"@d",`, "", 1), errClarify},
+		{"wrong organization", secondTurn, strings.Replace(secondStage, "甲公司", "公司", 1), errClarify},
+		{"year conflict", strings.Replace(secondTurn, "12月", "2027年12月", 1), secondStage, errClarify},
+		{"alias collision", secondTurn, secondStage, errClarify},
+		{"interview job", "我在甲公司面试，岗位是技术管培生，研发办公室", secondStage, errProposal},
+		{"bad fields", secondTurn, strings.Replace(secondStage, "departmentId", "department", 1), errProposal},
+		{"missing day", strings.Replace(secondTurn, "明天", "", 1), secondStage, errClarify},
+		{"inconsistent title", secondTurn, strings.Replace(secondStage, "技术管培生", "研发", 1), errClarify},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := testWorkspace(t)
+			org, e := s.SaveEntity(EntityDraft{Kind: "organization", Name: "甲公司"})
+			must(t, e)
+			team, e := s.SaveEntity(EntityDraft{Kind: "team", Name: "研发办公室", OrganizationID: org.Ref.ID})
+			must(t, e)
+			selfDraft := EntityDraft{Kind: "person", Name: "本人"}
+			if tc.name == "alias only" {
+				selfDraft = EntityDraft{Kind: "person", Name: "张某", Aliases: []Alias{{Text: "本人"}}}
+			}
+			self, e := s.SaveEntity(selfDraft)
+			must(t, e)
+			if tc.name == "ambiguous company" {
+				_, e = s.SaveEntity(EntityDraft{Kind: "organization", Name: "甲公司"})
+				must(t, e)
+			}
+			if tc.name == "ambiguous self" {
+				_, e = s.SaveEntity(EntityDraft{Kind: "person", Name: "我"})
+				must(t, e)
+			}
+			if tc.name == "alias collision" {
+				_, e = s.SaveEntity(EntityDraft{Kind: "person", Name: "张某", Aliases: []Alias{{Text: "本人"}}})
+				must(t, e)
+			}
+			c := conversation{s: s, question: tc.question, stamp: "2026-12-13T12:00:00+08:00", searches: []string{"甲公司"}}
+			_, e = c.privateTool(nil)(t.Context(), "codesk_stage", json.RawMessage(tc.stage))
+			if e == nil {
+				e = c.validatePrivate()
+			}
+			if e == nil {
+				e = s.transaction(func(tx *sql.Tx) error { return c.submit(tx, "test") })
+			}
+			if !errors.Is(e, tc.want) {
+				t.Fatalf("got %v, want %v", e, tc.want)
+			}
+			if tc.want == nil {
+				b := reviewCapture(t, s, *c.result.Batch, "apply")
+				if b.State != "applied" || b.Items[0].Target != org.Ref.ID || b.Items[1].Target != team.Ref.ID || b.Items[2].Target != self.Ref.ID {
+					t.Fatal("wrong reuse")
+				}
+				b = reviewCapture(t, s, b, "revert")
+				if b.State != "reverted" {
+					t.Fatal(b.State)
+				}
+			}
+		})
+	}
+}
+
+func TestPreviewInvalidationAndApproval(t *testing.T) {
+	s := testWorkspace(t)
+	a, e := NewAgent(s, t.TempDir(), func() *pi.Bridge { return nil })
+	must(t, e)
+	h, e := a.GetChatHistory()
+	must(t, e)
+	cfg := ModelSettings{Provider: "openai-compatible", BaseURL: "http://127.0.0.1:19100", Model: "fixture", APIKey: "fixture-key"}
+	_, e = a.SetModelConfig(cfg)
+	must(t, e)
+	cat, e := a.AccessCatalog()
+	must(t, e)
+	q := ChatRequest{Scope: "private", Task: "x", Question: "测试", Model: cfg.Model, BaseURL: cfg.BaseURL, Channel: cat.Channel, Version: cat.Draft.Version, SessionID: h.SessionID}
+	for _, change := range []string{"question", "expiry", "replacement", "model"} {
+		copy := q
+		copy.Token, e = a.PreviewChat(copy)
+		must(t, e)
+		copy.Confirmed = true
+		switch change {
+		case "question":
+			copy.Question = "另一条"
+		case "expiry":
+			a.disclosure.chat.until = time.Now().Add(-time.Minute)
+		case "replacement":
+			_, e = a.PreviewChat(q)
+			must(t, e)
+		case "model":
+			cfg.Model = "other"
+			_, e = a.SetModelConfig(cfg)
+			must(t, e)
+		}
+		if _, e = a.Chat(copy); !errors.Is(e, access.ErrRestricted) {
+			t.Fatal(change, e)
+		}
+		if status, e := a.ChatStatus(copy.Task); e != nil || status != "missing" {
+			t.Fatal(status, e)
+		}
+	}
+	b := captureBatch(t, s, firstTurn, firstStage)
+	_, e = s.db.Exec("INSERT INTO agent_chat_receipt VALUES(?,?,?,?,?,?,?)", b.Task, "completed", q.SessionID, q.Channel, q.Version, "[]", b.ID)
+	must(t, e)
+	if _, e = s.ReviewBatch(Review{Operation: "apply", Action: "apply", ID: b.ID, Rev: b.Rev, Digest: b.Digest}); !errors.Is(e, access.ErrRestricted) {
+		t.Fatal("stale approval", e)
+	}
+	b = reviewCapture(t, s, b, "reject")
+	if b.State != "rejected" {
+		t.Fatal(b.State)
+	}
+	_, e = s.db.Exec("INSERT INTO agent_chat_receipt VALUES('lost','running',?,?,?,'[]',NULL)", q.SessionID, q.Channel, q.Version)
+	must(t, e)
+	if status, e := a.ChatStatus("lost"); e != nil || status != "unknown" {
+		t.Fatal(status, e)
+	}
+}
+
+func TestChatRevocation(t *testing.T) {
+	s := testWorkspace(t)
+	a, e := NewAgent(s, t.TempDir(), func() *pi.Bridge { return nil })
+	must(t, e)
+	h, e := a.GetChatHistory()
+	must(t, e)
+	cfg := ModelSettings{Provider: "openai-compatible", BaseURL: "http://127.0.0.1:19100", Model: "fixture", APIKey: "fixture-key"}
+	_, e = a.SetModelConfig(cfg)
+	must(t, e)
+	obj, e := s.SaveEntity(EntityDraft{Kind: "organization", Name: "甲公司", Bio: "NEVER_BIO"})
+	must(t, e)
+	cat, e := a.AccessCatalog()
+	must(t, e)
+	root := access.Ref{Kind: "entity", ID: obj.Ref.ID, Revision: 1}
+	name := access.Ref{Kind: "field", ID: obj.Ref.ID, Revision: 1, Part: "name"}
+	change := func(bindings []AccessBinding) {
+		cat.Draft.Bindings = bindings
+		p, e := a.PreviewAccess(cat.Draft)
+		must(t, e)
+		must(t, a.ConfirmAccess(p.Token))
+		cat, e = a.AccessCatalog()
+		must(t, e)
+	}
+	change([]AccessBinding{{Ref: root, AI: "models", Models: []string{cat.Channel}}})
+	q := ChatRequest{Scope: "private", Task: "mention", Question: "查询", Model: cfg.Model, BaseURL: cfg.BaseURL, SessionID: h.SessionID, Version: cat.Draft.Version, Channel: cat.Channel, Sources: []access.Ref{name}}
+	token, e := a.PreviewChat(q)
+	must(t, e)
+	change(nil)
+	q.Confirmed, q.Token = true, token
+	if _, e = a.Chat(q); !errors.Is(e, access.ErrRestricted) {
+		t.Fatal("revocation", e)
+	}
+	q.Confirmed, q.Token, q.Version = false, "", cat.Draft.Version
+	if _, e = a.PreviewChat(q); !errors.Is(e, access.ErrRestricted) {
+		t.Fatal("still permitted", e)
+	}
+}

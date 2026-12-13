@@ -105,8 +105,17 @@ func (c *conversation) proposeCore(i BatchItem) (any, error) {
 		if p == nil || p.Ref != (Ref{}) || p.Name != "" && p.Name != i.Title || p.OrganizationName != "" || p.Kind != "person" && p.Kind != "organization" && p.Kind != "team" {
 			return nil, ErrConflict
 		}
+		// Resolve first-person spelling locally. Do not allow a model
+		// to nominate another person through an alias or target.
+		self := p.Kind == "person" && (i.Title == "本人" || i.Title == "我")
+		if self {
+			if !firstPerson.MatchString(c.question) || i.Target != "" || len(i.Aliases)+len(p.Aliases) != 0 {
+				return nil, errClarify
+			}
+			i.Title = "本人"
+		}
 		// Never create a new identity solely on the authority of retrieved text.
-		if !strings.Contains(normalized(c.question), normalized(i.Title)) && !slices.ContainsFunc(c.result.Evidence.Objects, func(h SearchHit) bool {
+		if !self && !strings.Contains(normalized(c.question), normalized(i.Title)) && !slices.ContainsFunc(c.result.Evidence.Objects, func(h SearchHit) bool {
 			return h.Ref.Kind == "entity" && h.Title == i.Title && h.Ref.ID == i.Target
 		}) {
 			return nil, ErrConflict
@@ -212,6 +221,9 @@ func applicantRole(text, title string) bool {
 func matchEntity(tx *sql.Tx, i BatchItem, parent string) (Ref, error) {
 	p := i.Profile
 	names := []string{i.Title}
+	if p.Kind == "person" && i.Title == "本人" {
+		names = append(names, "我")
+	}
 	for _, a := range p.Aliases {
 		names = append(names, a.Text)
 	}
@@ -232,6 +244,18 @@ func matchEntity(tx *sql.Tx, i BatchItem, parent string) (Ref, error) {
 	}
 	if len(matches) == 0 {
 		return Ref{}, nil
+	}
+	if p.Kind == "person" && i.Title == "本人" {
+		var name string
+		if len(matches) != 1 {
+			return Ref{}, ErrConflict
+		}
+		if e := tx.QueryRow("SELECT name FROM entity WHERE id=?", matches[0].ID).Scan(&name); e != nil {
+			return Ref{}, e
+		}
+		if name != "本人" && name != "我" {
+			return Ref{}, ErrConflict
+		}
 	}
 	for _, m := range matches {
 		if m.ID == i.Target {
@@ -278,6 +302,9 @@ func (c *conversation) bindCapture(tx *sql.Tx, batch string) error {
 				return ErrConflict
 			}
 			match, e := matchEntity(tx, *i, parent)
+			if errors.Is(e, ErrConflict) {
+				return errClarify
+			}
 			if e != nil {
 				return e
 			}

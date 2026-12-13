@@ -140,7 +140,6 @@ func (a *Agent) disclosureOwner() (*access.Owner, access.Channel, string, error)
 // The old aggregate requests cannot attest complete fragment lineage.
 // Keep the desktop signatures for existing clients. No fallbacks to
 // unfiltered prompts, cached vectors or stored chat history.
-func (a *Agent) Chat(q ChatRequest) (ChatAnswer, error) { return ChatAnswer{}, access.ErrRestricted }
 func (a *Agent) Generate(generation int64, kind string) (AgentRun, error) {
 	return AgentRun{}, access.ErrRestricted
 }

@@ -29,8 +29,7 @@ type ChatHistory struct {
 // Additive migration in the agent startup transaction, including upgrades
 // from workspaces created before the desktop had local chat history.
 func initChatHistory(tx *sql.Tx) error {
-	if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS agent_chat_receipt(task TEXT PRIMARY KEY, state TEXT NOT NULL, session TEXT NOT NULL, channel TEXT NOT NULL, version TEXT NOT NULL, sources TEXT NOT NULL);
- CREATE TABLE IF NOT EXISTS agent_chat_session(
+	if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS agent_chat_session(
  singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL UNIQUE);
  CREATE TABLE IF NOT EXISTS agent_chat_message(
  seq INTEGER PRIMARY KEY, session TEXT NOT NULL REFERENCES agent_chat_session(id),

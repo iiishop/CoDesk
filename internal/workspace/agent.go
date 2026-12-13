@@ -13,6 +13,7 @@ import (
 )
 
 type Agent struct {
+	chatClock  func() time.Time
 	disclosure disclosureState
 	chats      sync.Map
 	embedding  sync.Mutex
@@ -25,7 +26,7 @@ type Agent struct {
 }
 
 func NewAgent(s *Service, root string, bridge func() *pi.Bridge) (*Agent, error) {
-	a := &Agent{s: s, bridge: bridge, config: modelconfig.Store{Root: root, DB: s.db}}
+	a := &Agent{chatClock: time.Now, s: s, bridge: bridge, config: modelconfig.Store{Root: root, DB: s.db}}
 	if s.db == nil {
 		return a, nil
 	}

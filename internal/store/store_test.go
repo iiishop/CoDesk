@@ -54,7 +54,7 @@ func TestVersionOneMigrationPreservesSettings(t *testing.T) {
 		t.Fatalf("settings changed: %q %v", value, err)
 	}
 	var version, foreignKeys int
-	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 15 {
+	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 16 {
 		t.Fatalf("schema version = %d %v", version, err)
 	}
 	if err = db.QueryRow("PRAGMA foreign_keys").Scan(&foreignKeys); err != nil || foreignKeys != 1 {
@@ -183,7 +183,7 @@ func TestWorkspaceUpgradeToV9(t *testing.T) {
 					t.Fatal(err)
 				}
 				var version int
-				if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 15 {
+				if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 16 {
 					t.Fatalf("version %d: %v", version, err)
 				}
 				var pending, organized, events, items int
@@ -378,7 +378,7 @@ func TestAssignmentUpgradeRollback(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		err = db.QueryRow(`SELECT (SELECT user_version FROM pragma_user_version)=15
+		err = db.QueryRow(`SELECT (SELECT user_version FROM pragma_user_version)=16
  AND EXISTS(SELECT 1 FROM work_item WHERE revision=4 AND title='旧事项')
  AND EXISTS(SELECT 1 FROM proposal_batch WHERE id='before' AND digest='digest')
  AND (SELECT count(*) FROM access_policy)=1 AND NOT EXISTS(SELECT 1 FROM assignment_live)`).Scan(&ok)
@@ -438,7 +438,7 @@ func TestFollowUpgradeRollback(t *testing.T) {
 		if e != nil {
 			t.Fatal(e)
 		}
-		e = db.QueryRow(`SELECT (SELECT user_version FROM pragma_user_version)=15 AND EXISTS(SELECT 1 FROM assignment_live WHERE work='w' AND revision=4 AND data->>'$.due'='2026-12-18' AND source='m') AND NOT EXISTS(SELECT 1 FROM assignment_event)`).Scan(&ok)
+		e = db.QueryRow(`SELECT (SELECT user_version FROM pragma_user_version)=16 AND EXISTS(SELECT 1 FROM assignment_live WHERE work='w' AND revision=4 AND data->>'$.due'='2026-12-18' AND source='m') AND NOT EXISTS(SELECT 1 FROM assignment_event)`).Scan(&ok)
 		if e = errors.Join(e, db.Close()); e != nil || !ok {
 			t.Fatal("lost v13 data", e)
 		}
@@ -490,11 +490,68 @@ func TestReminderUpgradeRollback(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		err = db.QueryRow(`SELECT (SELECT user_version FROM pragma_user_version)=15 AND (SELECT quiet_start FROM event_settings)='17:30'
+		err = db.QueryRow(`SELECT (SELECT user_version FROM pragma_user_version)=16 AND (SELECT quiet_start FROM event_settings)='17:30'
  AND EXISTS(SELECT 1 FROM schedule WHERE source_key='legacy' AND state='pending') AND (SELECT count(*) FROM reminder_rules)=1
  AND NOT EXISTS(SELECT 1 FROM trigger_rule WHERE id IN ('brief','reminder') AND enabled)`).Scan(&ok)
 		if err = errors.Join(err, db.Close()); err != nil || !ok {
 			t.Fatal("lost v14 data", err)
+		}
+	}
+}
+
+func TestChatUpgradeRollback(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), Filename)
+	legacy, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer legacy.Close()
+	tx, err := legacy.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range migrations[:15] {
+		if err = m(ctx, tx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err = tx.Exec(`PRAGMA user_version=15;
+ INSERT INTO proposal_batch VALUES('kept','first','desktop',7,'applied','digest',NULL);
+ INSERT INTO conversation_message VALUES('evidence','kept',0,'合成原话','2026-12-13');
+ CREATE TABLE agent_chat_receipt(fault TEXT)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if db, e := Open(ctx, path); e == nil {
+		db.Close()
+		t.Fatal("fault ignored")
+	}
+	var version int
+	if err = legacy.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 15 {
+		t.Fatal(version, err)
+	}
+	if _, err = legacy.Exec("DROP TABLE agent_chat_receipt"); err != nil {
+		t.Fatal(err)
+	}
+	if err = legacy.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		db, e := Open(ctx, path)
+		if e != nil {
+			t.Fatal(e)
+		}
+		var ok bool
+		e = db.QueryRow(`SELECT (SELECT user_version FROM pragma_user_version)=16
+ AND EXISTS(SELECT 1 FROM proposal_batch b JOIN conversation_message m ON m.session_id=b.id
+ WHERE b.task='first' AND b.rev=7 AND b.state='applied' AND m.body='合成原话')
+ AND NOT EXISTS(SELECT 1 FROM agent_chat_receipt)`).Scan(&ok)
+		if e = errors.Join(e, db.Close()); e != nil || !ok {
+			t.Fatal("lost approved source", e)
 		}
 	}
 }
