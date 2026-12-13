@@ -824,6 +824,11 @@ export function PersonalAgentDock({
   const isAgentReady =
     nodeReady && hasModelKey && modelStatus?.state === "ready";
 
+  // Focus can precede the initial model configuration response.
+  useLayoutEffect(() => {
+    if (isAgentReady) setOfflineGuideOpen(false);
+  }, [isAgentReady]);
+
   const entityMap = useMemo(() => {
     const m = new Map<string, Entity>();
     for (const e of entities) m.set(e.ref.id, e);
@@ -899,7 +904,7 @@ export function PersonalAgentDock({
     invalidate();
     window.addEventListener("codesk:access-changed", invalidate);
     return () => window.removeEventListener("codesk:access-changed", invalidate);
-  }, [draft, currentConsentKey, canvasAction, mode, hasModelKey]);
+  }, [draft, currentConsentKey, canvasAction, mode, hasModelKey, nodeReady]);
 
   const expireReferences = useCallback(
     (stale: ReferenceChoice[]) => {
@@ -1039,6 +1044,7 @@ export function PersonalAgentDock({
       setOfflineGuideOpen(true);
       return;
     }
+    setOfflineGuideOpen(false);
     const owner = sessionRef.current;
     setChatSheetOpen(true);
     const attempt = ++preparation.current;
@@ -1814,7 +1820,7 @@ export function PersonalAgentDock({
       )}
 
       {/* Offline / Missing Node / Missing Key Graceful Guide (P0-3) */}
-      {mode === "agent" && offlineGuideOpen && (
+      {mode === "agent" && offlineGuideOpen && !pendingConsentQuestion && (
         <div className="cd-dock-sheet" role="status">
           <div className="cd-dock-sheet-head">
             <div className="cd-island-header">
