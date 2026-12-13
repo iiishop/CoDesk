@@ -1,3 +1,5 @@
+import { Editor, editorViewCtx } from "@milkdown/kit/core";
+import { TextSelection } from "@milkdown/kit/prose/state";
 import {
   act,
   fireEvent,
@@ -155,12 +157,22 @@ it("does not save or navigate away with a partial title composition", async () =
 });
 
 it.each([
-  ["plain", "a\\|b"],
-  ["code", "a\\|b"],
-  ["code", "中文  `a\\|b\\\\|c`"],
+  ["plain", "a\\|b", "replace"],
+  ["plain", "甲 `乙`", "replace"],
+  ["plain", "  中文  ", "paste"],
+  ["plain", "   ", "paste"],
+  ["code", "\\|", "paste"],
+  ["code", "甲  乙", "paste"],
+  ["code", "x`y`", "paste"],
+  ["code", "|", "paste"],
+  ["code", "  x`y`  ", "pasteAll"],
+  ["code", "a\\|b", "replace"],
+  ["code", "中文  `a\\|b\\\\|c`", "replace"],
 ])(
-  "keeps a literal backslash before a table pipe in %s (%s) through switching and saved reopen",
-  async (kind, value) => {
+  "keeps table input in %s (%s) through switching and saved reopen",
+  async (kind, value, method) => {
+    const editor = Editor.make();
+    vi.spyOn(Editor, "make").mockReturnValueOnce(editor);
     const fence = kind === "code" ? "`" : "";
     const { client, container } = await setup(
       "|a|b|\n|---|---|\n|中文  示例|" + fence + "a\\|b" + fence + "|\n",
@@ -168,21 +180,40 @@ it.each([
     const selector = kind === "code" ? "td code" : "td:last-child p";
     const cell = () => container.querySelector(selector);
     await waitFor(() => expect(cell()?.textContent).toBe("a|b"));
+    const pasteInside = method === "paste" && kind === "code";
+    const expected = pasteInside ? "a" + value + "|b" : value;
     await act(async () => {
-      cell()!.firstChild!.textContent = value;
+      if (method === "replace") {
+        cell()!.firstChild!.textContent = value;
+        return;
+      }
+      const view = editor.action((ctx) => ctx.get(editorViewCtx));
+      const start = view.posAtDOM(cell()!.firstChild!, 0);
+      const selection = pasteInside
+        ? TextSelection.create(view.state.doc, start + 1)
+        : TextSelection.create(view.state.doc, start, start + 3);
+      view.dispatch(view.state.tr.setSelection(selection));
+      fireEvent.paste(view.dom, {
+        clipboardData: {
+          files: [],
+          types: ["text/plain"],
+          getData: (type: string) => (type === "text/plain" ? value : ""),
+        },
+      });
     });
+    expect(cell()?.textContent).toBe(expected);
     await waitFor(() => expect(client.saveDocument).toHaveBeenCalledTimes(1), {
       timeout: 2500,
     });
     expect((await client.getDocument("a", 0)).ref.revision).toBe(2);
     fireEvent.click(screen.getByText("源码"));
     fireEvent.click(screen.getByText("排版编辑"));
-    await waitFor(() => expect(cell()?.textContent).toBe(value));
+    await waitFor(() => expect(cell()?.textContent).toBe(expected));
     jump("#/documents?doc=b");
     await screen.findByDisplayValue("b");
     jump("#/documents?doc=a");
     await screen.findByDisplayValue("a");
-    await waitFor(() => expect(cell()?.textContent).toBe(value));
+    await waitFor(() => expect(cell()?.textContent).toBe(expected));
     expect(client.saveDocument).toHaveBeenCalledTimes(1);
   },
 );

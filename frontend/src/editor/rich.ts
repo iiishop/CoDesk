@@ -49,6 +49,14 @@ const tableCode = $remark("tableCode", () => () => (tree) => {
   });
 });
 
+// A complete replacement can lose the non-inclusive code mark at both ends.
+function selectedCode(view: EditorView, from: number, to: number) {
+  if (from === to) return;
+  const node = view.state.doc.resolve(from).nodeAfter;
+  if (node?.isText && to - from <= node.nodeSize)
+    return node.marks.find((mark) => mark.type.name === "inlineCode");
+}
+
 const listView: NodeViewConstructor = (node, view, getPos) => {
   const dom = document.createElement("li");
   if (node.attrs.checked == null) return { dom, contentDOM: dom };
@@ -114,6 +122,18 @@ export function richEditor(
       ...options,
       handlers: {
         ...options.handlers,
+        text(node, parent, state, info) {
+          const value = options.handlers!.text!(node, parent, state, info);
+          // GFM trims cell padding. Encode only the outer spaces after
+          // Markdown escaping so they survive as literal text on reload.
+          if (parent?.type !== "tableCell") return value;
+          const leading = parent.children[0] === node && value.startsWith(" ");
+          const trailing =
+            parent.children.at(-1) === node && value.endsWith(" ");
+          let escaped = leading ? value.replace(/^ /, "&#32;") : value;
+          if (trailing) escaped = escaped.replace(/ $/, "&#32;");
+          return escaped;
+        },
         inlineCode(
           node: { type: "inlineCode"; value: string },
           parent,
@@ -142,18 +162,43 @@ export function richEditor(
         code_block: codeView,
         list_item: listView,
       },
-      // Replacing a whole code span can put both endpoints outside its
-      // non-inclusive mark. Keep the replacement literal before input rules
-      // try to interpret backticks against the old document.
-      handleTextInput(view, from, to, text, defaultTransaction) {
-        if (from === to || !isInTable(view.state)) return false;
-        const node = view.state.doc.resolve(from).nodeAfter;
-        if (!node?.isText || to - from > node.nodeSize) return false;
-        const code = node.marks.find((mark) => mark.type.name === "inlineCode");
-        if (!code) return false;
+      // Milkdown parses plain clipboard text as Markdown. A single line
+      // in one cell is literal input, including spaces and code delimiters.
+      handlePaste(view, event) {
+        const { state } = view;
+        const { $from, $to } = state.selection;
+        const data = event.clipboardData;
+        if (
+          !isInTable(state) ||
+          !$from.sameParent($to) ||
+          !$from.parent.inlineContent ||
+          !data ||
+          data.files.length ||
+          data.getData("text/html")
+        )
+          return false;
+        const text = data.getData("text/plain");
+        if (!text || /[\r\n]/.test(text)) return false;
+        const code = selectedCode(view, $from.pos, $to.pos);
+        const tr = state.tr.insertText(text);
+        if (code) tr.addMark($from.pos, $from.pos + text.length, code);
         view.dispatch(
-          defaultTransaction().addMark(from, from + text.length, code),
+          tr
+            .setMeta("paste", true)
+            .setMeta("uiEvent", "paste")
+            .scrollIntoView(),
         );
+        return true;
+      },
+      // Input rules assume only the last character is new. Applying them
+      // to a batch can delete text at offsets in the previous cell value.
+      handleTextInput(view, from, to, text, defaultTransaction) {
+        if (!isInTable(view.state)) return false;
+        const code = selectedCode(view, from, to);
+        if (!code && text.length <= 1) return false;
+        const tr = defaultTransaction();
+        if (code) tr.addMark(from, from + text.length, code);
+        view.dispatch(tr);
         return true;
       },
       dispatchTransaction(this: EditorView, tr) {

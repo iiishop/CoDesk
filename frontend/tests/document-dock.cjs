@@ -32,6 +32,31 @@ withDockPage(
       await ready();
       assert.equal(await title.inputValue(), "研发周报");
       assert.equal(await page.locator("td").count(), 2);
+      // A real closing keystroke should still apply the inline code rule.
+      const cell = page.locator("td").first();
+      await cell.click();
+      await page.keyboard.press("Home");
+      await page.keyboard.press("Shift+End");
+      await page.keyboard.type("甲 `乙`");
+      assert.equal(await cell.textContent(), "甲 乙");
+      assert.equal(await cell.locator("code").textContent(), "乙");
+      await page.getByText("已保存 · v2", { exact: true }).waitFor();
+      const saved = await page.evaluate(() =>
+        window.workspace.getDocument("report", 0),
+      );
+      assert.equal(saved.ref.revision, 2);
+      assert.ok(saved.markdown.includes("甲 `乙`"));
+      await page.evaluate(() => (location.hash = "#/documents?doc=review"));
+      await page.waitForFunction(
+        () =>
+          document.querySelector(".cd-doc-title-input")?.value === "评审纪要",
+      );
+      await page.goBack();
+      await ready();
+      assert.equal(await cell.textContent(), "甲 乙");
+      assert.equal(await cell.locator("code").textContent(), "乙");
+      await page.reload();
+      await ready();
       await page.getByLabel("完成任务").check();
       for (const [width, height, collapsed] of [
         [1440, 960, false],
