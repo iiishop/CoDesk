@@ -79,8 +79,8 @@ func (c *conversation) validatePrivate() error {
 	if carrier == nil {
 		return errProposal
 	}
-	// The carrier is independently writable. Its timestamp must have
-	// evidence even if the model removes all affiliations and claims.
+	// The carrier is independently writable. Resolve the source once, then
+	// check its links and its timestamp independently of other proposed facts.
 	evidence := strings.Join(c.capture.assertions, "，")
 	interview := isInterview(evidence)
 	// A label may contradict the source, but cannot establish a date.
@@ -88,19 +88,18 @@ func (c *conversation) validatePrivate() error {
 	if interview && onboarding || !interview && isInterview(carrier.Title) {
 		return errClarify
 	}
-	var job jobEvidence
-	if carrier.OccurredAt != "" || onboarding || employee != nil && employee.Title == "本人" {
-		var err error
-		job, err = readJobEvidence(evidence, c.stamp)
-		if err != nil {
-			return err
-		}
+	job, err := readJobEvidence(evidence, c.stamp)
+	if err != nil {
+		return err
 	}
 	if onboarding && !job.found && !strings.Contains(evidence, carrier.Title) {
 		return errClarify
 	}
+	if err := c.validateParticipants(carrier.Participants, job, interview, self, entities); err != nil {
+		return err
+	}
 	if carrier.OccurredAt != "" {
-		if err := c.validateEventDate(carrier, job, interview, self, entities); err != nil {
+		if err := c.validateEventDate(carrier, job, interview); err != nil {
 			return err
 		}
 	}
@@ -266,7 +265,59 @@ func isInterview(text string) bool {
 	return strings.Contains(text, "面试") || strings.Contains(text, "应聘")
 }
 
-func (c *conversation) validateEventDate(event *BatchItem, job jobEvidence, interview bool, self string, entities map[string]*EntityDraft) error {
+// A person named as background in a different clause is not necessarily
+// involved in this event. Only link people supported by the event itself.
+func (c *conversation) validateParticipants(ids []string, job jobEvidence, interview bool, self string, entities map[string]*EntityDraft) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	if job.found && interview {
+		return errClarify
+	}
+	var source string
+	if !job.found {
+		for _, part := range c.capture.assertions {
+			if interview && !isInterview(part) {
+				continue
+			}
+			if source != "" {
+				return errClarify
+			}
+			source = part
+		}
+		if source == "" {
+			return errClarify
+		}
+	}
+	for _, id := range ids {
+		p := entities[id]
+		if p == nil {
+			return errClarify
+		}
+		if job.found {
+			// A first-person job assertion identifies one employee. A referenced
+			// organization or team must belong to that same workplace.
+			if p.Kind == "person" {
+				if id != self {
+					return errClarify
+				}
+			} else if !strings.Contains(normalized(job.workplace), normalized(p.Name)) {
+				return errClarify
+			}
+			continue
+		}
+		if id == self {
+			if !firstPerson.MatchString(source) {
+				return errClarify
+			}
+		} else if !strings.Contains(normalized(source), normalized(p.Name)) {
+			return errClarify
+		}
+	}
+	return nil
+}
+
+func (c *conversation) validateEventDate(event *BatchItem, job jobEvidence, interview bool) error {
 	// A generated title cannot select the calendar or exempt the event.
 	// Only an asserted, unambiguous local day authorizes an event timestamp.
 	if interview {
@@ -276,11 +327,6 @@ func (c *conversation) validateEventDate(event *BatchItem, job jobEvidence, inte
 		return c.interviewDate(event.OccurredAt, c.capture.assertions[0])
 	}
 	if job.found {
-		for _, id := range event.Participants {
-			if p := entities[id]; p == nil || p.Kind == "person" && id != self {
-				return errClarify
-			}
-		}
 		return checkLocalDay(&event.OccurredAt, job.day, false)
 	}
 	if len(c.capture.assertions) != 1 {

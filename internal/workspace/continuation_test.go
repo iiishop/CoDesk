@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -93,7 +94,101 @@ func standaloneEvent(title, date string) string {
 	return fmt.Sprintf(`{"item":{"items":[{"id":"p","kind":"entity","title":"本人","profile":{"kind":"person"}},{"id":"e","kind":"exchange","title":%q,"participants":["@p"],"occurredAt":%q}]}}`, title, date)
 }
 
+// A proposal can omit either employment or the date independently.
+func actorStage(job bool, participants []string, date string) string {
+	stage := standaloneEvent("工作记录", date)
+	if job {
+		stage = strings.Replace(jobEvent(date), "入职", "工作记录", 1)
+	}
+	if slices.Contains(participants, "@other") {
+		stage = strings.Replace(stage, `{"id":"e"`, `{"id":"other","kind":"entity","title":"张某","profile":{"kind":"person"}},{"id":"e"`, 1)
+	}
+	refs, _ := json.Marshal(participants)
+	return strings.Replace(stage, `"participants":["@p"]`, `"participants":`+string(refs), 1)
+}
+
+func TestEventParticipants(t *testing.T) {
+	for _, path := range []struct {
+		name string
+		job  bool
+	}{{"event", false}, {"employment", true}} {
+		for _, actors := range []struct {
+			name  string
+			ids   []string
+			valid bool
+		}{
+			{"self", []string{"@p"}, true},
+			{"interviewer", []string{"@other"}, false},
+			{"mixed", []string{"@p", "@other"}, false},
+			{"none", []string{}, true},
+		} {
+			for _, date := range []struct {
+				name, value string
+				valid       bool
+			}{
+				{"correct", "2026-12-14T00:00:00+08:00", true},
+				{"empty", "", true},
+				{"conflicting", forgedDate, false},
+			} {
+				t.Run(path.name+"/"+actors.name+"/"+date.name, func(t *testing.T) {
+					s := testWorkspace(t)
+					c := conversation{s: s, question: commaTurn, stamp: "2026-12-13T12:00:00+08:00", searches: []string{"甲公司"}}
+					_, err := c.privateTool(nil)(t.Context(), "codesk_stage", []byte(actorStage(path.job, actors.ids, date.value)))
+					must(t, err)
+					var want error
+					if !actors.valid || !date.valid {
+						want = errClarify
+					}
+					if err = c.validatePrivate(); !errors.Is(err, want) {
+						t.Fatalf("got %v want %v", err, want)
+					}
+					if want != nil {
+						return
+					}
+					event := c.items[len(c.items)-1]
+					if !slices.Equal(event.Participants, actors.ids) || event.OccurredAt != date.value {
+						t.Fatal("event changed")
+					}
+					must(t, s.transaction(func(tx *sql.Tx) error { return c.submit(tx, "actor") }))
+					b := reviewCapture(t, s, *c.result.Batch, "apply")
+					if b.State != "applied" {
+						t.Fatal(b.State)
+					}
+					var stored string
+					must(t, s.db.QueryRow("SELECT occurred_at FROM exchange WHERE body=? AND deleted=0", commaTurn).Scan(&stored))
+					expected := ""
+					if date.value != "" {
+						expected = "2026-12-13T16:00:00.000000000Z"
+					}
+					if stored != expected {
+						t.Fatalf("event date %q, want %q", stored, expected)
+					}
+					names := ""
+					if len(actors.ids) > 0 {
+						names = "本人"
+					}
+					assertParticipants(t, s, commaTurn, names)
+				})
+			}
+		}
+	}
+}
+
+func assertParticipants(t *testing.T, s *Service, body, want string) {
+	t.Helper()
+	var names string
+	must(t, s.db.QueryRow(`SELECT coalesce(group_concat(p.name),'')
+ FROM exchange e JOIN exchange_participant ep ON ep.exchange_id=e.id
+ JOIN entity p ON p.id=ep.entity_id WHERE e.body=? AND e.deleted=0`, body).Scan(&names))
+	if names != want {
+		t.Fatalf("participants %q, want %q", names, want)
+	}
+}
+
 func TestStandaloneEventCorrection(t *testing.T) {
+	t.Run("actor", func(t *testing.T) {
+		runPiCorrection(t, commaTurn, standaloneEvent("入职", ""), 2)
+	})
 	t.Run("dated", func(t *testing.T) {
 		runPiCorrection(t, secondTurn, standaloneEvent("到岗", "2026-12-13T16:00:00Z"), 2)
 	})
@@ -230,6 +325,13 @@ func runPiCorrection(t *testing.T, finalText, standard string, wantItems int) {
 					{"bare_exchange", secondTurn, `{"item":{"items":[{"id":"e","kind":"exchange","title":"记录","occurredAt":"2020-01-01T00:00:00+08:00"}]}}`},
 				}
 			}
+			if finalText == commaTurn {
+				cases = append(cases,
+					rejection{"wrong_without_date", commaTurn, strings.Replace(standaloneEvent("入职", ""), "本人", "张某", 1)},
+					rejection{"neutral_wrong", commaTurn, actorStage(wantItems != 2, []string{"@other"}, "")},
+					rejection{"neutral_mixed", commaTurn, actorStage(wantItems != 2, []string{"@p", "@other"}, "")},
+				)
+			}
 			for _, tc := range cases {
 				if tc.question != finalText && !(tc.question == fromTomorrow && finalText == secondTurn) {
 					continue
@@ -245,6 +347,8 @@ func runPiCorrection(t *testing.T, finalText, standard string, wantItems int) {
 					must(t, err)
 					status, err := a.ChatStatus(tc.name)
 					must(t, err)
+					assertParticipants(t, s, firstTurn, "张某")
+					assertParticipants(t, s, tc.question, "")
 					if after := jobRows(t, s); after != before {
 						t.Fatalf("rejected turn changed rows: %v -> %v", before, after)
 					}
@@ -277,6 +381,8 @@ func runPiCorrection(t *testing.T, finalText, standard string, wantItems int) {
 			t.Fatal(state, e)
 		}
 	}
+	assertParticipants(t, s, firstTurn, "张某")
+	assertParticipants(t, s, finalText, "本人")
 	if wantItems == 2 {
 		want := ""
 		if finalText == secondTurn {
