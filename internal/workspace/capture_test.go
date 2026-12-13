@@ -44,7 +44,7 @@ func TestCaptureTool(t *testing.T) {
 		t.Fatal(c.items)
 	}
 }
-func checkInterview(t *testing.T, s *Service, b Batch) {
+func checkInterview(t *testing.T, s *Service, b Batch, original string) {
 	rows, e := s.BatchesByTask(b.Task)
 	must(t, e)
 	if len(rows) != 1 || rows[0].ID != b.ID {
@@ -66,7 +66,7 @@ func checkInterview(t *testing.T, s *Service, b Batch) {
 	}
 	exchanges, e := s.ListExchanges(people[0].Ref.ID)
 	must(t, e)
-	if len(exchanges) != 1 || exchanges[0].Body != interview {
+	if len(exchanges) != 1 || exchanges[0].Body != original {
 		t.Fatal(exchanges)
 	}
 	claims, e := s.ClaimTimeline(ClaimQuery{EntityID: people[0].Ref.ID})
@@ -81,7 +81,7 @@ func checkInterview(t *testing.T, s *Service, b Batch) {
 		for _, ref := range cl.EvidenceRefs {
 			ev, e := s.GetEvidence(ref.ID)
 			must(t, e)
-			if ev.Quote != interview {
+			if ev.Quote != original {
 				t.Fatal(ev)
 			}
 		}

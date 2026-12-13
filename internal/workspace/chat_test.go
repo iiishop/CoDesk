@@ -346,16 +346,17 @@ func TestChatSynthesisReview(t *testing.T) {
 	_, e = a.SyncContext(PageContext{SchemaVersion: 1, Ref: unselected.Ref})
 	must(t, e)
 	capture := q
-	capture.Task = "interview"
 	capture.Chunks = nil
-	capture.Question = interview
-	result, e := a.Chat(capture)
-	must(t, e)
-	if result.Batch == nil || result.Batch.State != "pending" {
-		t.Fatal(result)
+	for j, text := range []string{interview, interview + "。下一轮该怎么准备？"} {
+		capture.Task = fmt.Sprint("interview", j)
+		capture.Question = text
+		result, e := a.Chat(capture)
+		must(t, e)
+		if result.Batch == nil || result.Batch.State != "pending" {
+			t.Fatal(result)
+		}
+		checkInterview(t, s, *result.Batch, text)
 	}
-	checkInterview(t, s, *result.Batch)
-
 }
 
 func TestToolInputBoundary(t *testing.T) {
