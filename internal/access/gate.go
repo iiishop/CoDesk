@@ -1,0 +1,276 @@
+package access
+
+import (
+	"context"
+	"database/sql"
+	"maps"
+	"slices"
+)
+
+func (s *snapshot) resolve(r Ref) (Node, error) {
+	if n, ok := s.nodes[r]; ok {
+		return n, nil
+	}
+	f := s.gate.resolvers[r.Kind]
+	if r.Kind == "" || r.ID == "" || r.Revision < 1 || f == nil {
+		return Node{}, ErrRestricted
+	}
+	n, err := f(s.ctx, s.tx, r)
+	if err != nil {
+		return Node{}, err
+	}
+	if n.Parent != nil {
+		parent := *n.Parent
+		n.Parent = &parent
+	}
+	n.Sources = slices.Clone(n.Sources)
+	s.nodes[r] = n
+	return n, nil
+}
+
+func (s *snapshot) includes(b Binding, id string) bool {
+	if b.Override != nil {
+		return slices.Contains(b.Override, id)
+	}
+	for _, key := range b.Scopes {
+		scope := s.scopes[key]
+		for _, x := range scope.Include {
+			if x.Kind == "role" && len(s.dir.members[x]) > 1 {
+				return false
+			}
+		}
+		for _, x := range scope.Exclude {
+			kind := x.Kind
+			if kind == "role" {
+				kind = "organization"
+			}
+			if s.dir.kinds[x.ID] != kind {
+				return false
+			}
+		}
+		if !s.dir.matches(scope.Include, id) || s.dir.matches(scope.Exclude, id) {
+			return false
+		}
+	}
+	return len(b.Scopes) > 0
+}
+
+func (s *snapshot) permit(r Ref, ids []string, c Channel, path map[Ref]bool) bool {
+	if path[r] || len(path) >= 64 {
+		return false
+	}
+	n, err := s.resolve(r)
+	if err != nil {
+		return false
+	}
+	path[r] = true
+	defer delete(path, r)
+	if b, ok := s.rules[r]; ok {
+		for _, id := range ids {
+			if !s.includes(b, id) {
+				return false
+			}
+		}
+		if c.ID != "" && !(b.AI == "local" && c.Local || b.AI == "models" && slices.Contains(b.Models, c.ID)) {
+			return false
+		}
+	} else if n.Parent == nil && (len(ids) > 0 || c.ID != "") {
+		return false
+	}
+	if n.Parent != nil && !s.permit(*n.Parent, ids, c, path) {
+		return false
+	}
+	for _, src := range n.Sources {
+		if !s.permit(src, ids, c, path) {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *snapshot) allowed(q Request, r Ref) bool {
+	c, known := s.gate.channels[q.Channel]
+	switch q.Action {
+	case Read, Write:
+		if q.Channel != "" || len(q.Audience) != 0 {
+			return false
+		}
+	case Private:
+		if !known || len(q.Audience) != 0 {
+			return false
+		}
+	case Report:
+		if !known || len(q.Audience) == 0 {
+			return false
+		}
+		for _, id := range q.Audience {
+			if s.dir.kinds[id] != "person" {
+				return false
+			}
+		}
+	default:
+		return false
+	}
+	return s.permit(r, q.Audience, c, map[Ref]bool{})
+}
+
+func (g *Gate) Check(ctx context.Context, q Request, r Ref) Decision {
+	return g.Batch(ctx, q, []Ref{r})[0]
+}
+
+// Batch is advisory. Only the operation methods below release payloads.
+func (g *Gate) Batch(ctx context.Context, q Request, refs []Ref) []Decision {
+	out := make([]Decision, len(refs))
+	err := g.with(ctx, false, func(s *snapshot) error {
+		for i, r := range refs {
+			out[i] = Decision{Reason: "restricted", Version: s.version}
+			if s.allowed(q, r) {
+				out[i] = Decision{Allowed: true, Version: s.version, Content: []Ref{r}}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		for i := range out {
+			out[i] = Decision{Reason: "restricted"}
+		}
+	}
+	return out
+}
+
+func (s *snapshot) load(q Request, refs []Ref) ([]string, error) {
+	if len(refs) == 0 {
+		return nil, ErrRestricted
+	}
+	var nodes []Node
+	for _, r := range refs {
+		if !s.allowed(q, r) {
+			return nil, ErrRestricted
+		}
+		n, err := s.resolve(r)
+		if err != nil || n.Load == nil {
+			return nil, ErrRestricted
+		}
+		nodes = append(nodes, n)
+	}
+	var parts []string
+	for _, n := range nodes {
+		part, err := n.Load()
+		if err != nil {
+			return nil, err
+		}
+		parts = append(parts, part)
+	}
+	return parts, nil
+}
+
+func (o *Owner) Read(ctx context.Context, refs []Ref) ([]string, error) {
+	var parts []string
+	err := o.with(ctx, false, func(s *snapshot) error {
+		var err error
+		parts, err = s.load(Request{Action: Read}, refs)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return parts, nil
+}
+
+// Write runs a trusted revision-advancing mutation in the checked transaction.
+func (o *Owner) Write(ctx context.Context, r Ref, mutate func(*sql.Tx, Ref) error) error {
+	err := o.with(ctx, true, func(s *snapshot) error {
+		if mutate == nil || !s.allowed(Request{Action: Write}, r) {
+			return ErrRestricted
+		}
+		return mutate(s.tx, r)
+	})
+	if err == nil {
+		o.db.Changed()
+	}
+	return err
+}
+
+// Process is invoked by the host after confirming the audience. Do not hold
+// SQLite while awaiting the model. A late result must survive a fresh check.
+func (o *Owner) Process(ctx context.Context, q Request, refs []Ref, c Channel, run func([]string) (string, error)) (Result, error) {
+	if run == nil || q.Action != Private && q.Action != Report || o.channels[q.Channel] != c {
+		return Result{}, ErrRestricted
+	}
+	q.Audience = slices.Clone(q.Audience)
+	r := Result{gate: o.ownerGate, request: q, refs: slices.Clone(refs)}
+	var parts []string
+	err := o.with(ctx, false, func(s *snapshot) error {
+		r.version = s.version
+		var err error
+		parts, err = s.load(q, r.refs)
+		r.edges = s.edges()
+		return err
+	})
+	if err != nil {
+		return Result{}, err
+	}
+	r.body, err = run(parts)
+	if err != nil {
+		return Result{}, err
+	}
+	if _, err = o.View(ctx, r); err != nil {
+		return Result{}, err
+	}
+	return r, nil
+}
+
+func (o *Owner) release(ctx context.Context, r Result, deliver func([]string, string) error) error {
+	if r.gate != o.ownerGate {
+		return ErrRestricted
+	}
+	return o.with(ctx, false, func(s *snapshot) error {
+		if r.version != s.version {
+			return ErrRestricted
+		}
+		for _, ref := range r.refs {
+			if !s.allowed(r.request, ref) {
+				return ErrRestricted
+			}
+		}
+		if !maps.EqualFunc(s.edges(), r.edges, slices.Equal[[]Ref]) {
+			return ErrRestricted
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return deliver(slices.Clone(r.request.Audience), r.body)
+	})
+}
+
+func (o *Owner) View(ctx context.Context, r Result) (string, error) {
+	var body string
+	err := o.release(ctx, r, func(_ []string, text string) error { body = text; return nil })
+	if err != nil {
+		return "", err
+	}
+	return body, nil
+}
+
+// Export holds the workspace connection for final handoff. The sink must not
+// reenter the store or automatically retry an ambiguous external outcome.
+func (o *Owner) Export(ctx context.Context, r Result, send func([]string, string) error) error {
+	if send == nil || r.request.Action != Report {
+		return ErrRestricted
+	}
+	return o.release(ctx, r, send)
+}
+
+// Keep the complete lineage, without retaining loaders or transaction handles.
+// An alternate permitted source cannot stand in for a removed original.
+func (s *snapshot) edges() map[Ref][]Ref {
+	edges := make(map[Ref][]Ref, len(s.nodes))
+	for ref, n := range s.nodes {
+		var parent Ref
+		if n.Parent != nil {
+			parent = *n.Parent
+		}
+		edges[ref] = append([]Ref{parent}, n.Sources...)
+	}
+	return edges
+}

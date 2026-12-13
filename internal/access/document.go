@@ -1,0 +1,50 @@
+package access
+
+import (
+	"context"
+	"database/sql"
+	"strconv"
+	"strings"
+)
+
+// A document is a policy container. It has no whole-body loader: otherwise
+// asking for the parent would expose restricted paragraphs and the title.
+func document(ctx context.Context, tx *sql.Tx, r Ref) (Node, error) {
+	var exists bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM document d JOIN document_revision v
+ ON d.id=v.document_id AND d.revision=v.revision WHERE d.deleted=0 AND d.id=? AND d.revision=?)`, r.ID, r.Revision).Scan(&exists)
+	if err != nil {
+		return Node{}, err
+	}
+	if !exists {
+		return Node{}, ErrRestricted
+	}
+	if r.Kind == "document" && r.Part == "" {
+		return Node{}, nil
+	}
+	index, err := strconv.Atoi(r.Part)
+	if r.Kind != "paragraph" || err != nil || index < 1 || strconv.Itoa(index) != r.Part {
+		return Node{}, ErrRestricted
+	}
+	// Compute only the count in SQLite. No text crosses the adapter before authorization.
+	err = tx.QueryRowContext(ctx, `WITH normalized(body) AS (
+ SELECT replace(markdown,char(13,10),char(10)) FROM document_revision WHERE document_id=? AND revision=?
+ ) SELECT ? <= 1+(length(cast(body AS blob))-length(cast(replace(body,char(10,10),'') AS blob)))/2 FROM normalized`, r.ID, r.Revision, index).Scan(&exists)
+	if err != nil {
+		return Node{}, err
+	}
+	if !exists {
+		return Node{}, ErrRestricted
+	}
+	return Node{Parent: &Ref{"document", r.ID, r.Revision, ""}, Load: func() (string, error) {
+		var body string
+		if err := tx.QueryRowContext(ctx, "SELECT markdown FROM document_revision WHERE document_id=? AND revision=?", r.ID, r.Revision).Scan(&body); err != nil {
+			return "", err
+		}
+		parts := strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n\n")
+		if index > len(parts) {
+			return "", ErrRestricted
+		}
+		return parts[index-1], nil
+	}}, nil
+}

@@ -81,7 +81,10 @@ var profiles string
 //go:embed migrations/011-organization-relations.sql
 var organizationRelations string
 
-var migrations = []migration{script(initial), script(workspace), script(work), migrateEvents, migrateConnectors, migratePairs, script(archive), migrateBatch, script(fields), script(profiles), script(organizationRelations)}
+//go:embed migrations/012-access.sql
+var accessSchema string
+
+var migrations = []migration{script(initial), script(workspace), script(work), migrateEvents, migrateConnectors, migratePairs, script(archive), migrateBatch, script(fields), script(profiles), script(organizationRelations), script(accessSchema)}
 
 const Filename = "workspace.sqlite"
 
