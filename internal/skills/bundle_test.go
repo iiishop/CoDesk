@@ -38,6 +38,11 @@ func TestBundle(t *testing.T) {
 	if !ed25519.Verify(key, b, sig) {
 		t.Fatal("manifest signature")
 	}
+	wrongKey := bytes.Clone(key)
+	wrongKey[0] ^= 1
+	if ed25519.Verify(wrongKey, b, sig) {
+		t.Fatal("signature accepted with a different public key")
+	}
 	for _, s := range m.Skills {
 		if s.Permission != "read,stage" || s.Version != "1.0.0" || s.Description == "" {
 			t.Fatal(s)
