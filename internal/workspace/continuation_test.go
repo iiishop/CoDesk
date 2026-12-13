@@ -31,6 +31,18 @@ const secondStage = `{"item":{"items":[
 {"id":"p","kind":"entity","title":"本人","profile":{"kind":"person","affiliations":[{"organizationId":"@o","departmentId":"@d","title":"技术管培生","validFrom":"2026-12-14T00:00:00+08:00","isCurrent":true}]}},
 {"id":"e","kind":"exchange","title":"入职","participants":["@p"]}]}}`
 
+const fromTomorrow = "张某是甲公司的CTO，我从明天（12月14号）起在甲公司的研发办公室上班，岗位是技术管培生"
+
+func jobEvent(at string) string {
+	return strings.Replace(secondStage, `"title":"入职"`, `"title":"入职","occurredAt":"`+at+`"`, 1)
+}
+
+func foldedJob() string {
+	return strings.NewReplacer("甲公司", "甲公司的研发办公室",
+		`{"id":"d","kind":"entity","title":"研发办公室","profile":{"kind":"team","organizationId":"@o"}},`, "",
+		`"departmentId":"@d",`, "").Replace(secondStage)
+}
+
 func TestContinuation(t *testing.T) {
 	s := testWorkspace(t)
 	for j, q := range []string{firstTurn, secondTurn} {
@@ -55,6 +67,9 @@ func TestChatPreviewBound(t *testing.T) {
 }
 
 func TestPrivatePiTurns(t *testing.T) {
+	var suggestion atomic.Pointer[string]
+	standard := secondStage
+	suggestion.Store(&standard)
 	s := testWorkspace(t)
 	node, e := exec.LookPath("node")
 	must(t, e)
@@ -112,7 +127,7 @@ func TestPrivatePiTurns(t *testing.T) {
 			if step == 1 {
 				name, args = "codesk_stage", firstStage
 				if strings.Contains(input, "岗位是") {
-					args = secondStage
+					args = *suggestion.Load()
 				}
 				if strings.Contains(input, "错误") {
 					args = `{"item":{"unknown":1}}`
@@ -155,6 +170,31 @@ func TestPrivatePiTurns(t *testing.T) {
 		t.Fatal(status, e)
 	}
 	for j, text := range []string{firstTurn, secondTurn} {
+		if j == 1 {
+			// Reject conflicting model output before offering any review, then
+			// allow a corrected proposal for the same utterance in this session.
+			for _, tc := range []struct{ name, question, stage string }{
+				{"wrong_actor", fromTomorrow, strings.Replace(secondStage, "本人", "张某", 1)},
+				{"wrong_event_date", secondTurn, jobEvent("2025-12-14T00:00:00+08:00")},
+				{"folded_team", secondTurn, foldedJob()},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					suggestion.Store(&tc.stage)
+					answer, err := send(makeReq(tc.name, tc.question))
+					if !errors.Is(err, errClarify) || answer.Batch != nil {
+						t.Fatalf("expected clarification without review, got %v", err)
+					}
+					batches, err := s.BatchesByTask(tc.name)
+					must(t, err)
+					status, err := a.ChatStatus(tc.name)
+					must(t, err)
+					if len(batches) != 0 || status != "failed" {
+						t.Fatalf("unexpected receipts: %d %s", len(batches), status)
+					}
+				})
+			}
+			suggestion.Store(&standard)
+		}
 		q = makeReq(fmt.Sprint("turn", j), text)
 		answer, e := send(q)
 		must(t, e)
@@ -231,6 +271,21 @@ func TestPrivateJobSafety(t *testing.T) {
 		want                  error
 	}{
 		{"existing", secondTurn, secondStage, nil},
+		{"from tomorrow reuse", fromTomorrow, secondStage, nil},
+		{"join workplace", "我明天加入甲公司的研发办公室，岗位是技术管培生", secondStage, nil},
+		{"join missing team", "我明天加入甲公司的研发办公室，岗位是技术管培生", strings.Replace(secondStage, `"departmentId":"@d",`, "", 1), errClarify},
+		{"folded without separator", strings.Replace(secondTurn, "公司的", "公司", 1), strings.Replace(foldedJob(), "公司的", "公司", 1), errClarify},
+		{"surplus folded company", secondTurn, strings.Replace(secondStage, `{"id":"d"`, `{"id":"other","kind":"entity","title":"甲公司的研发办公室","profile":{"kind":"organization"}},{"id":"d"`, 1), errClarify},
+		{"wrong event actor", fromTomorrow, strings.NewReplacer(`{"id":"e"`, `{"id":"other","kind":"entity","title":"张某","profile":{"kind":"person"}},{"id":"e"`, `"participants":["@p"]`, `"participants":["@other"]`).Replace(secondStage), errClarify},
+		{"wrong workplace", fromTomorrow, strings.Replace(secondStage, "甲公司", "公司", 1), errClarify},
+		{"folded workplace", fromTomorrow, foldedJob(), errClarify},
+		{"missing team in workplace", fromTomorrow, strings.Replace(secondStage, `"departmentId":"@d",`, "", 1), errClarify},
+		{"wrong event local day", secondTurn, jobEvent("2026-12-13T15:59:59Z"), errClarify},
+		{"correct event local day", secondTurn, jobEvent("2026-12-13T16:00:00Z"), nil},
+		{"another person after subject", "我和张某说他明天在甲公司的研发办公室上班，岗位是技术管培生", secondStage, errClarify},
+		{"negated affiliation", "我现在不属于甲公司的研发办公室，明天（12月14号）开始上班，岗位是技术管培生", secondStage, errClarify},
+		{"multiple workplaces", secondTurn + "，我还在乙公司上班", secondStage, errClarify},
+		{"contradictory roles", secondTurn + "，职位是经理", secondStage, errClarify},
 		{"wrong year", secondTurn, strings.Replace(secondStage, "2026", "2027", 1), errClarify},
 		{"wrong team", secondTurn, strings.Replace(secondStage, "@d", "@o", 1), errClarify},
 		{"wrong actor", "张某告诉我，" + secondTurn, strings.Replace(secondStage, "本人", "张某", 1), errClarify},
