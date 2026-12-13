@@ -3,6 +3,7 @@ package workspace
 import (
 	"crypto/sha256"
 	"database/sql"
+	"errors"
 	"fmt"
 	"github.com/iiishop/CoDesk/internal/access"
 	"slices"
@@ -69,7 +70,7 @@ func (a *Agent) AccessCatalog() (DisclosureCatalog, error) {
 		return c, access.ErrRestricted
 	}
 	c.Channel, c.Model = channel.ID, model
-	err = o.Inspect(a.s.ctx, func(tx *sql.Tx, p access.Policy, v string, m map[access.Selector][]string) error {
+	err = o.Inspect(a.s.ctx, func(tx *sql.Tx, p access.Policy, v string, m map[access.Selector][]string) (err error) {
 		c.Draft = AccessDraft{Version: v, Scopes: p.Scopes, Projects: p.Projects}
 		for _, b := range p.Bindings {
 			x := AccessBinding{Ref: b.Ref, Scopes: b.Scopes, AI: b.AI, Models: b.Models}
@@ -82,7 +83,7 @@ func (a *Agent) AccessCatalog() (DisclosureCatalog, error) {
 		if e != nil {
 			return e
 		}
-		defer rows.Close()
+		defer func() { err = errors.Join(err, rows.Close()) }()
 		for rows.Next() {
 			var sel access.Selector
 			var label string
@@ -109,28 +110,13 @@ func (a *Agent) AccessCatalog() (DisclosureCatalog, error) {
 			return e
 		}
 		slices.SortFunc(c.Identities, func(x, y AccessIdentity) int { return strings.Compare(x.Label, y.Label) })
-		return nil
+		return catalogItems(a.s.ctx, tx, &c)
 	})
 	if err != nil {
 		return DisclosureCatalog{}, access.ErrRestricted
 	}
 	return c, nil
 }
-func (a *Agent) SuggestScope(description string) (ScopeSuggestion, error) {
-	return ScopeSuggestion{}, access.ErrRestricted
-}
-func (a *Agent) PreviewAccess(draft AccessDraft) (AccessPreview, error) {
-	return AccessPreview{}, access.ErrRestricted
-}
-func (a *Agent) ConfirmAccess(token string) error { return access.ErrRestricted }
-func (a *Agent) GenerateReport(request ReportRequest) (AudienceReport, error) {
-	return AudienceReport{}, access.ErrRestricted
-}
-func (a *Agent) ViewReport(token string) (AudienceReport, error) {
-	return AudienceReport{}, access.ErrRestricted
-}
-func (a *Agent) ExportReport(token string) (string, error) { return "", access.ErrRestricted }
-
 func (a *Agent) disclosureOwner() (*access.Owner, access.Channel, string, error) {
 	opts, has, key, e := a.config.Target(a.s.ctx)
 	var ch access.Channel
@@ -138,7 +124,22 @@ func (a *Agent) disclosureOwner() (*access.Owner, access.Channel, string, error)
 	if has {
 		ch.ID = fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%q/%q/%q/%x", opts.Provider, opts.BaseURL, opts.Model, key))))
 		label = opts.Model + " · " + opts.BaseURL
-		return access.New(a.s.db, nil, ch), ch, label, e
+		return access.New(a.s.db, adapters(), ch), ch, label, e
 	}
-	return access.New(a.s.db, nil), ch, label, e
+	return access.New(a.s.db, adapters()), ch, label, e
+}
+
+// The old aggregate requests cannot attest complete fragment lineage.
+// Keep the desktop signatures for existing clients. No fallbacks to
+// unfiltered prompts, cached vectors or stored chat history.
+func (a *Agent) Chat(q ChatRequest) (ChatAnswer, error) { return ChatAnswer{}, access.ErrRestricted }
+func (a *Agent) Generate(generation int64, kind string) (AgentRun, error) {
+	return AgentRun{}, access.ErrRestricted
+}
+
+func (a *Agent) Embed(req EmbedRequest) (Retrieval, error) {
+	if req.Confirmed {
+		return Retrieval{}, access.ErrRestricted
+	}
+	return a.legacyEmbed(req)
 }

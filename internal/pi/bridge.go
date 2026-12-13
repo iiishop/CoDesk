@@ -275,8 +275,14 @@ func (b *Bridge) read(out io.Reader) {
 			if waiter != nil {
 				waiter <- response
 			}
-		case "revision.check":
-			result, _ := json.Marshal(b.authorized(response.Params) || b.authorizeRun(response.Params))
+		case "revision.check", "model.check":
+			var allowed bool
+			if response.Method == "model.check" {
+				allowed = b.authorizeRun(response.Params)
+			} else {
+				allowed = b.authorized(response.Params)
+			}
+			result, _ := json.Marshal(allowed)
 			if b.send(context.Background(), frame{ID: response.ID, Result: result}, nil) != nil {
 				return
 			}

@@ -77,7 +77,7 @@ func TestReviewCompleteByRemoval(t *testing.T) {
 				gap = add("资料")
 			}
 			ready <- gap.Ref
-			res, e := a.Embed(EmbedRequest{BaseURL: api.URL, Model: "embed", Version: "v1", Confirmed: true, Budget: 100, Chunks: []string{c1, c2}})
+			res, e := a.legacyEmbed(EmbedRequest{BaseURL: api.URL, Model: "embed", Version: "v1", Confirmed: true, Budget: 100, Chunks: []string{c1, c2}})
 			must(t, e)
 			if res.Mode != "hybrid" || res.Space == "" {
 				t.Fatal(res)

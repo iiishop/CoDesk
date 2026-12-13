@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/json"
+	"github.com/iiishop/CoDesk/internal/access"
 	"slices"
 	"strings"
 	"time"
@@ -180,7 +181,7 @@ func (r AskRequest) release(v Preview) (string, error) {
 	}
 }
 
-func (s *Service) Ask(r AskRequest) (Answer, error) {
+func (s *Service) legacyAsk(r AskRequest) (Answer, error) {
 	ticket, keys := r.TicketID, r.Keys
 	s.gate.Lock()
 	t := s.turns[ticket]
@@ -305,3 +306,6 @@ func (s *Service) Ask(r AskRequest) (Answer, error) {
 	t.preview.PNG = ""
 	return Answer{Elements: elements}, nil
 }
+
+// Crops and drawing selections can span unregistered resources.
+func (s *Service) Ask(r AskRequest) (Answer, error) { return Answer{}, access.ErrRestricted }

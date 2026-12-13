@@ -1,0 +1,176 @@
+package workspace
+
+import (
+	"encoding/json"
+	"fmt"
+	"github.com/iiishop/CoDesk/internal/access"
+	"github.com/iiishop/CoDesk/internal/pi"
+	"net/http"
+	"net/http/httptest"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestAudiencePi(t *testing.T) {
+	s := testWorkspace(t)
+	_, e := s.db.Exec("INSERT INTO entity(id,revision,kind,name) VALUES ('p',1,'person','甲'),('q',1,'person','乙')")
+	must(t, e)
+	doc, e := s.SaveDocument(DocumentDraft{Title: "HIDDEN_TITLE", Markdown: "COMMON_1\n\nCTO_2\n\nNO_AI_3\n\nPRIVATE_4"})
+	must(t, e)
+	root := t.TempDir()
+	node, e := exec.LookPath("node")
+	must(t, e)
+	script, e := filepath.Abs("../../sidecar/host.mjs")
+	must(t, e)
+	b, e := pi.Start(t.Context(), node, script, filepath.Join(root, "pi"))
+	must(t, e)
+	defer b.Close()
+	a, e := NewAgent(s, root, func() *pi.Bridge { return b })
+	must(t, e)
+	requests := make(chan string, 12)
+	revoke := make(chan string, 1)
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var q struct {
+			Model    string
+			Stream   bool
+			Messages []struct{ Content string }
+		}
+		if json.NewDecoder(r.Body).Decode(&q) != nil || q.Model != "fixture" || !q.Stream || len(q.Messages) != 2 || r.URL.Path != "/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer synthetic" {
+			t.Error("invalid model request")
+			w.WriteHeader(400)
+			return
+		}
+		text := q.Messages[1].Content
+		requests <- q.Messages[0].Content + text
+		if strings.Contains(q.Messages[0].Content, "建议知悉范围") {
+			text = "允许甲，排除乙"
+		}
+		select {
+		case token := <-revoke:
+			if e := a.ConfirmAccess(token); e != nil {
+				t.Error(e)
+			}
+		default:
+		}
+		raw, _ := json.Marshal(map[string]any{"id": "test", "object": "chat.completion.chunk", "model": "fixture", "created": 1, "choices": []any{map[string]any{"index": 0, "delta": map[string]string{"role": "assistant", "content": text}, "finish_reason": "stop"}}})
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", raw)
+	}))
+	defer api.Close()
+	_, e = a.SetModelConfig(ModelSettings{Provider: "openai-compatible", BaseURL: api.URL + "/v1", Model: "fixture", APIKey: "synthetic"})
+	must(t, e)
+	c, e := a.AccessCatalog()
+	must(t, e)
+	var refs []access.Ref
+	for _, i := range c.Items {
+		if i.Ref.ID == doc.Ref.ID {
+			people := []string{"p", "q"}
+			ai := "models"
+			models := []string{c.Channel}
+			switch i.Ref.Part {
+			case "2":
+				people = []string{"p"}
+			case "3":
+				ai = "deny"
+				models = nil
+			case "4":
+				people = []string{}
+			}
+			c.Draft.Bindings = append(c.Draft.Bindings, AccessBinding{Ref: i.Ref, Override: &people, AI: ai, Models: models})
+			if i.Selectable {
+				refs = append(refs, i.Ref)
+			}
+		}
+	}
+	if len(refs) != 4 {
+		t.Fatal("missing paragraph catalog", refs)
+	}
+	draft, e := a.SuggestScope("允许甲，排除乙")
+	must(t, e)
+	if len(draft.Scope.Include) != 1 || len(draft.Scope.Exclude) != 1 {
+		t.Fatal(draft)
+	}
+	preview, e := a.PreviewAccess(c.Draft)
+	must(t, e)
+	req := ReportRequest{Version: c.Draft.Version, Refs: refs, Channel: c.Channel}
+	if _, e = a.GenerateReport(req); e == nil || len(requests) != 0 {
+		t.Fatal("draft granted")
+	}
+	must(t, a.ConfirmAccess(preview.Token))
+	if a.ConfirmAccess(preview.Token) == nil {
+		t.Fatal("replay")
+	}
+	c, e = a.AccessCatalog()
+	must(t, e)
+	req.Version = c.Draft.Version
+	if _, err := a.SuggestScopeFrom(req); err == nil || len(requests) != 0 {
+		t.Fatal("unconfirmed suggestion")
+	}
+	req.Confirmed = true
+	suggestion, err := a.SuggestScopeFrom(req)
+	must(t, err)
+	if len(suggestion.Scope.Include) != 1 || len(suggestion.Refs) != 3 || len(requests) != 1 || strings.Contains(<-requests, "NO_AI_3") {
+		t.Fatal("bad suggestion", suggestion)
+	}
+	after, err := a.AccessCatalog()
+	must(t, err)
+	if after.Draft.Version != req.Version {
+		t.Fatal("suggestion wrote policy")
+	}
+	for _, aud := range [][]string{nil, {"p"}, {"q"}, {"p", "q"}} {
+		req.Audience = aud
+		req.Confirmed = len(aud) > 0
+		out, e := a.GenerateReport(req)
+		must(t, e)
+		if len(requests) != 1 {
+			t.Fatal("request count")
+		}
+		check := func(text string) {
+			t.Helper()
+			if !strings.Contains(text, "COMMON_1") || strings.Contains(text, "NO_AI_3") || strings.Contains(text, "HIDDEN_TITLE") || strings.Contains(text, "CTO_2") != (len(aud) == 0 || len(aud) == 1 && aud[0] == "p") || strings.Contains(text, "PRIVATE_4") != (len(aud) == 0) {
+				t.Fatal("wrong audience", aud, text)
+			}
+		}
+		check(<-requests)
+		check(out.Body)
+		viewed, e := a.ViewReport(out.Token)
+		must(t, e)
+		check(viewed.Body)
+		body, e := a.ExportReport(out.Token)
+		if len(aud) == 0 {
+			if e == nil || body != "" {
+				t.Fatal("relabeled")
+			}
+		} else {
+			must(t, e)
+			check(body)
+		}
+		if len(aud) == 2 {
+			req.Confirmed = false
+			if _, e = a.GenerateReport(req); e == nil {
+				t.Fatal("unconfirmed")
+			}
+			req.Confirmed = true
+			req.Channel = "other"
+			if _, e = a.GenerateReport(req); e == nil || len(requests) > 0 {
+				t.Fatal("wrong model")
+			}
+			req.Channel = c.Channel
+			c.Draft.Bindings = nil
+			v, e := a.PreviewAccess(c.Draft)
+			must(t, e)
+			revoke <- v.Token
+			if result, e := a.GenerateReport(req); e == nil || result.Body != "" || len(requests) != 1 {
+				t.Fatal("late result", e)
+			}
+			if body, e = a.ExportReport(out.Token); e == nil || body != "" {
+				t.Fatal("revoked export")
+			}
+			if _, e = a.ViewReport(out.Token); e == nil {
+				t.Fatal("revoked view")
+			}
+		}
+	}
+}

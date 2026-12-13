@@ -126,7 +126,7 @@ func TestAgentRealSidecarProposalLoop(t *testing.T) {
 
 	snap, err := agent.SyncContext(PageContext{SchemaVersion: 1, Ref: source.Ref})
 	must(t, err)
-	run, err := agent.Generate(snap.Generation, "extract")
+	run, err := agent.legacyGenerate(snap.Generation, "extract")
 	must(t, err)
 	if len(run.Proposals) != 2 {
 		t.Fatalf("proposals = %#v", run.Proposals)
@@ -185,9 +185,9 @@ func TestAgentRealSidecarProposalLoop(t *testing.T) {
 		t.Fatal("evidence changed")
 	}
 
-	staleRun, err := agent.Generate(snap.Generation, "extract")
+	staleRun, err := agent.legacyGenerate(snap.Generation, "extract")
 	must(t, err)
-	stale, err := agent.Generate(snap.Generation, "extract")
+	stale, err := agent.legacyGenerate(snap.Generation, "extract")
 	must(t, err)
 	staleRunDecision := ProposalDecision{ID: staleRun.Proposals[0].ID, Revision: 1, Decision: "accept", OperationID: "older-run"}
 	if _, err = agent.Decide(staleRunDecision); !errors.Is(err, ErrConflict) {
@@ -210,7 +210,7 @@ func TestAgentRealSidecarProposalLoop(t *testing.T) {
 
 	snap, err = agent.SyncContext(PageContext{SchemaVersion: 1, Ref: bo.Ref})
 	must(t, err)
-	brief, err := agent.Generate(snap.Generation, "meeting_brief")
+	brief, err := agent.legacyGenerate(snap.Generation, "meeting_brief")
 	must(t, err)
 	if len(brief.Proposals) != 1 {
 		t.Fatalf("brief proposals: %#v", brief.Proposals)
@@ -247,7 +247,7 @@ func TestAgentRealSidecarProposalLoop(t *testing.T) {
 	if !strings.Contains(doc.Markdown, "Send guide") {
 		t.Fatalf("brief: %#v", doc)
 	}
-	pending, err := agent.Generate(snap.Generation, "meeting_brief")
+	pending, err := agent.legacyGenerate(snap.Generation, "meeting_brief")
 	must(t, err)
 	path := workspacePath(t, s)
 	must(t, s.db.Close())

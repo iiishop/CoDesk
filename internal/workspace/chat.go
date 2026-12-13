@@ -66,7 +66,7 @@ func (a *Agent) CancelChat(task string) bool {
 // Only preflight rejections may signal that splitting and resending is safe.
 const evidenceBudgetPrefix = "evidence_budget_exceeded: "
 
-func (a *Agent) Chat(q ChatRequest) (ChatAnswer, error) {
+func (a *Agent) legacyChat(q ChatRequest) (ChatAnswer, error) {
 	if a.s.db == nil {
 		return ChatAnswer{}, ErrNotFound
 	}

@@ -39,20 +39,7 @@ func (g *Gate) with(ctx context.Context, commit bool, fn func(*snapshot) error) 
 		return err
 	}
 	defer store.ReportRollback(tx, &err)
-	var rev, epoch int64
-	var body string
-	err = tx.QueryRowContext(ctx, `SELECT version,policy,value FROM access_policy CROSS JOIN access_epoch WHERE id=1 ORDER BY version DESC LIMIT 1`).Scan(&rev, &body, &epoch)
-	if err != nil {
-		return err
-	}
-	s := &snapshot{nodes: map[Ref]Node{}, ctx: ctx, tx: tx, gate: g, now: g.now()}
-	if err = json.Unmarshal([]byte(body), &s.policy); err != nil {
-		return err
-	}
-	if err = s.index(); err != nil {
-		return err
-	}
-	s.version, err = s.fingerprint(rev, epoch, body)
+	s, err := g.snapshotAt(ctx, tx)
 	if err != nil {
 		return err
 	}
@@ -281,4 +268,38 @@ func (s *snapshot) fingerprint(rev, epoch int64, body string) (string, error) {
 		}
 	}
 	return fmt.Sprintf("%x", hash.Sum(nil)), nil
+}
+
+// RetiredRevision is only for trusted resolvers which proved supersession.
+func RetiredRevision() error { return errRetired }
+
+func (g *Gate) snapshotAt(ctx context.Context, tx *sql.Tx) (*snapshot, error) {
+	var rev, epoch int64
+	var body string
+	err := tx.QueryRowContext(ctx, `SELECT version,policy,value FROM access_policy CROSS JOIN access_epoch WHERE id=1 ORDER BY version DESC LIMIT 1`).Scan(&rev, &body, &epoch)
+	if err != nil {
+		return nil, err
+	}
+	s := &snapshot{nodes: map[Ref]Node{}, ctx: ctx, tx: tx, gate: g, now: g.now()}
+	if err = json.Unmarshal([]byte(body), &s.policy); err != nil {
+		return nil, err
+	}
+	if err = s.index(); err != nil {
+		return nil, err
+	}
+	s.version, err = s.fingerprint(rev, epoch, body)
+	if err != nil {
+		return nil, err
+	}
+
+	return s, nil
+}
+
+// CheckTx fences the write of a derived revision in the caller's transaction.
+func (g *Gate) CheckTx(ctx context.Context, tx *sql.Tx, q Request, r Ref, version string) error {
+	s, err := g.snapshotAt(ctx, tx)
+	if err != nil || s.version != version || !s.allowed(q, r) {
+		return ErrRestricted
+	}
+	return nil
 }
