@@ -3,7 +3,6 @@ package desktop
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log"
 	"runtime"
 	"sync"
@@ -309,7 +308,7 @@ func (h *Host) send(id string, count int) (code string) {
 	if count == 0 {
 		return "invalidated"
 	}
-	if err = h.native.SendNotification(notifications.NotificationOptions{ID: id, Title: "CoDesk", Body: fmt.Sprintf("你有 %d 条新提醒", count)}); err != nil {
+	if err = h.native.SendNotification(notifications.NotificationOptions{ID: id, Title: "CoDesk", Body: "打开 CoDesk 查看提醒。"}); err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			return "unconfirmed"
 		}

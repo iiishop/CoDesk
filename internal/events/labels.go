@@ -1,7 +1,7 @@
 package events
 
-var titles = map[string]string{"notification": "系统通知未能开启", "due": "一项承诺将在 24 小时内到期", "overdue": "一项承诺已过期，仍待履行", "daily": "有一条交流待整理", "change": "关联事项有了新进展"}
-var rules = map[string]string{"notification": "开启系统通知", "due": "承诺到期前一天提醒", "overdue": "提醒我跟进逾期承诺", "daily": "每天汇总待整理的交流", "change": "关注关联事项的变化"}
+var titles = map[string]string{"reminder": "交办事项提醒", "brief": "每日私人简报", "notification": "系统通知未能开启", "due": "一项承诺将在 24 小时内到期", "overdue": "一项承诺已过期，仍待履行", "daily": "有一条交流待整理", "change": "关联事项有了新进展"}
+var rules = map[string]string{"reminder": "交办事项提醒", "brief": "每日私人简报", "notification": "开启系统通知", "due": "承诺到期前一天提醒", "overdue": "提醒我跟进逾期承诺", "daily": "每天汇总待整理的交流", "change": "关注关联事项的变化"}
 var reasons = map[string]string{
 	"unconfirmed":       "系统未及时确认，通知不会重复发送。",
 	"daily_group":       "已加入今天的交流汇总，不会重复通知。",

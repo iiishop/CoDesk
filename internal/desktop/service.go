@@ -113,6 +113,7 @@ func New(ctx context.Context, root, sidecar, version string, quit func(), ready 
 		}
 	}
 	s.engine = events.New(s.db)
+	s.engine.AuthorizeReminder = workspace.ReminderAccess(s.db)
 	if s.db != nil {
 		s.connectors = connector.New(ctx, s.db, s.engine, observationOnly{multica.New(ctx)})
 	}

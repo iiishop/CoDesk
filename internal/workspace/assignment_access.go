@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"github.com/iiishop/CoDesk/internal/access"
+	"github.com/iiishop/CoDesk/internal/store"
 )
 
 // Project only a single reviewed value. Names, matching candidates, source
@@ -52,4 +53,16 @@ func assignmentSources(ctx context.Context, tx *sql.Tx, r access.Ref) ([]access.
 		e = row.Scan(&ref.Kind, &ref.ID, &ref.Revision, &ref.Part)
 		return
 	})
+}
+
+// ReminderAccess exposes only the owner's read decision. The event worker has
+// neither model capabilities nor an authority to grant or change access.
+func ReminderAccess(db *store.DB) func(*sql.Tx, string, int64, string, string) (string, error) {
+	gate := access.New(db, adapters()).Decisions()
+	return func(tx *sql.Tx, id string, rev int64, kind, part string) (string, error) {
+		return gate.AuthorizeTx(context.Background(), tx, access.Request{Action: access.Read}, []access.Ref{
+			{Kind: "work_field", ID: id, Revision: rev, Part: "title"},
+			{Kind: kind, ID: id, Revision: rev, Part: part},
+		})
+	}
 }
