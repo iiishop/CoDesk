@@ -152,7 +152,7 @@ func (a *Agent) PlanChat(q ChatRequest) (ChatPlan, error) {
 		var more []access.Ref
 		var e error
 		if requested.Scope == "project" {
-			more, plan.Incomplete, e = a.projectRecall(q, requested, candidates, cat.Draft.Bindings, o)
+			more, plan.Incomplete, e = a.projectRecall(q, requested, candidates, cat.Draft.Bindings, o, ch)
 		} else {
 			more, e = a.recallChat(q, requested.Query, candidates, o)
 			more = more[min(requested.Offset, len(more)):]

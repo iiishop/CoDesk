@@ -82,6 +82,16 @@ func checkDirection(t *testing.T, parts []string, body, from, to string) {
 
 func TestProjectOppositeRolesAndDeniedName(t *testing.T) {
 	t.Parallel()
+	checkProjectPages(t, "", 2)
+}
+
+func TestProjectLongCommitmentPages(t *testing.T) {
+	t.Parallel()
+	checkProjectPages(t, strings.Repeat("合成材料", 425), 3)
+}
+
+func checkProjectPages(t *testing.T, suffix string, pages int) {
+	t.Helper()
 	d := identityTestDesk(t, false)
 	project, e := d.s.SaveEntity(EntityDraft{Kind: "project", Name: "研究基地"})
 	must(t, e)
@@ -92,7 +102,9 @@ func TestProjectOppositeRolesAndDeniedName(t *testing.T) {
 	refs := []Ref{project.Ref, who.Ref, {"entity", d.person, 1}}
 	a, b := d.person, who.Ref.ID
 	bodies := []string{"补齐附件", "检查编号", "提交申请", "核实材料", "联系会务", "反馈日期", "落实会场", "校对文字", "签署协议"}
-	for _, body := range bodies {
+	for i := range bodies {
+		bodies[i] += suffix
+		body := bodies[i]
 		c, e := d.s.SaveCommitment(CommitmentDraft{PromisorID: a, PromiseeID: b, Body: body, Status: "agreed"})
 		must(t, e)
 		_, e = d.s.LinkObjects(LinkDraft{project.Ref, c.Ref, "evidence"})
@@ -114,11 +126,11 @@ func TestProjectOppositeRolesAndDeniedName(t *testing.T) {
 		return d.nextLookup(t, d.plan(task, "各自负责什么？"), task+"next", query)
 	}
 	seen := map[string]bool{}
-	for page := 0; page < 2; page++ {
+	for page := 0; page < pages; page++ {
 		task := fmt.Sprint("both", page)
 		p := d.nextLookup(t, d.plan(task, "各自负责什么？"), task+"next", fmt.Sprintf(`{"offset":%d,`, page*8)+query[1:])
-		if len(p.Parts) > 8 || p.Incomplete != (page == 0) {
-			t.Fatal(p)
+		if len(p.Parts) > 8 || p.Incomplete != (page+1 < pages) {
+			t.Fatalf("page %d: %d parts, incomplete=%v; expected %d pages", page, len(p.Parts), p.Incomplete, pages)
 		}
 		for i, body := range bodies {
 			if !slices.Contains(p.Parts, body) {

@@ -11,7 +11,9 @@ import (
 
 // A project relation narrows relevance. It grants no permission to process
 // either endpoint. Only already authorized fragment IDs can enter the plan.
-func (a *Agent) projectRecall(q ChatRequest, lookup modelLookup, candidates []access.Ref, bindings []AccessBinding, o *access.Owner) (out []access.Ref, incomplete bool, err error) {
+func (a *Agent) projectRecall(q ChatRequest, lookup modelLookup, candidates []access.Ref, bindings []AccessBinding, o *access.Owner, ch access.Channel) (out []access.Ref, incomplete bool, err error) {
+	var parties map[access.Ref][2]string
+	var names map[string]access.Ref
 	question := normalized(lookup.Query)
 	err = a.s.readRecall(func(read *recallRead) error {
 		tx := read.tx
@@ -74,7 +76,7 @@ func (a *Agent) projectRecall(q ChatRequest, lookup modelLookup, candidates []ac
 		if e != nil {
 			return e
 		}
-		parties := make(map[access.Ref][2]string)
+		parties = make(map[access.Ref][2]string)
 		has := func(k string) bool { return slices.Contains(lookup.Kinds, k) }
 		promises := has("commitments")
 		meetings := has("meetings")
@@ -144,59 +146,81 @@ func (a *Agent) projectRecall(q ChatRequest, lookup modelLookup, candidates []ac
 				}
 			}
 		}
-		names := map[string]access.Ref{}
+		names = map[string]access.Ref{}
 		for _, r := range allowed {
 			if r.Kind == "field" && r.Part == "name" && !slices.Contains(q.Sources, r) {
 				names[r.ID] = r
 			}
 		}
-		out, incomplete = projectPage(out, parties, names, lookup.Offset, min(8, 32-len(q.Sources)-len(q.Inputs)))
 		return nil
 	})
-	return
+	if err != nil || len(out) == 0 {
+		return
+	}
+	inputs, err := a.inputContext(q)
+	if err != nil {
+		return nil, false, err
+	}
+	return a.projectPage(q, o, ch, inputs, out, parties, names, lookup.Offset)
 }
 
-// The model advances project pages in steps of eight. Keep a commitment
-// and its authorized names on one page, even when that leaves empty slots.
-// A shared name occurs once per page, never as a detached hit on a later page.
-func projectPage(hits []access.Ref, parties map[access.Ref][2]string, names map[string]access.Ref, offset, limit int) ([]access.Ref, bool) {
-	// A partial offset starts after that many primary hits. Only
-	// complete pages can be skipped without splitting a role group.
+// Replay the same greedy packing for skipped pages. Each offset step of eight
+// consumes only the primary hits that fit, including their authorized names.
+// Measure the encoded request with fixed inputs; optional history yields first.
+func (a *Agent) projectPage(q ChatRequest, o *access.Owner, ch access.Channel, inputs []ChatExcerpt, hits []access.Ref, parties map[access.Ref][2]string, names map[string]access.Ref, offset int) ([]access.Ref, bool, error) {
 	hits = hits[min(offset%8, len(hits)):]
-	page := 0
-	var out []access.Ref
-	for _, hit := range hits {
-		group := []access.Ref{hit}
-		for _, id := range parties[hit] {
-			if name, ok := names[id]; ok && !slices.Contains(group, name) {
-				group = append(group, name)
-			}
-		}
-		appendGroup := func(dst []access.Ref) []access.Ref {
-			for _, r := range group {
-				if !slices.Contains(dst, r) {
-					dst = append(dst, r)
+	limit := min(8, 32-len(q.Sources)-len(q.Inputs))
+	for page := 0; len(hits) > 0; page++ {
+		var refs []access.Ref
+		var ends []int
+		for _, hit := range hits {
+			group := append(refs, hit)
+			for _, id := range parties[hit] {
+				if name, ok := names[id]; ok && !slices.Contains(group, name) {
+					group = append(group, name)
 				}
 			}
-			return dst
-		}
-		next := appendGroup(out)
-		if len(next) > limit {
-			if page == offset/8 {
-				return out, true
+			if len(group) > limit {
+				break
 			}
-			page++
-			next = group
-			if len(next) > limit {
-				return nil, true
-			}
+			refs = group
+			ends = append(ends, len(refs))
 		}
-		out = next
+		if len(ends) == 0 {
+			return nil, true, nil
+		}
+		// Load once per candidate page through the normal permission gate.
+		// Recompute role labels for each prefix because source indices and
+		// the set of commitments attributed to a shared name change.
+		all := append(slices.Clone(q.Sources), refs...)
+		var raw []string
+		_, err := o.ProcessAt(a.s.ctx, q.Version, q.processing(), all, ch, func(parts []string, _ func() bool) (string, error) {
+			raw = parts
+			return "", nil
+		})
+		if err != nil {
+			return nil, false, err
+		}
+		for len(ends) > 0 {
+			n := len(q.Sources) + ends[len(ends)-1]
+			parts, err := a.s.commitmentParts(all[:n], raw[:n])
+			if err != nil {
+				return nil, false, err
+			}
+			if _, err = chatInput(q.Question, parts, inputs); err == nil {
+				break
+			}
+			ends = ends[:len(ends)-1]
+		}
+		if len(ends) == 0 {
+			return nil, true, nil
+		}
+		hits = hits[len(ends):]
+		if page == offset/8 {
+			return refs[:ends[len(ends)-1]], len(hits) > 0, nil
+		}
 	}
-	if page < offset/8 {
-		return nil, false
-	}
-	return out, false
+	return nil, false, nil
 }
 
 // Link a disclosed name to its approved commitments by one-based source
