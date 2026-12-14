@@ -4,7 +4,13 @@ import type { Catalog } from "../access/catalog";
 import { refKey } from "../access/catalog";
 
 import type { ChatInput } from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
-export type FileItem = ChatInput & { key: string; selected?: boolean };
+export type FileItem = ChatInput & {
+  key: string;
+  selected?: boolean;
+  kind?: "image" | "link" | "file";
+  image?: File;
+  archived?: string;
+};
 export type SourceDraft = {
   files?: FileItem[];
   checked: Ref[];
@@ -13,6 +19,23 @@ export type SourceDraft = {
   query: string;
   expanded?: boolean;
 };
+export function invalidateLinks(d: SourceDraft): SourceDraft {
+  if (!d.files?.some((f) => f.kind === "link")) return d;
+  return {
+    ...d,
+    files: d.files.map((f) =>
+      f.kind === "link"
+        ? {
+            key: f.key,
+            kind: "link",
+            state: "expired",
+            label: "网页",
+            selected: f.selected,
+          }
+        : f,
+    ),
+  };
+}
 export const emptySources: SourceDraft = {
   checked: [],
   excluded: [],

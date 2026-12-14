@@ -276,7 +276,10 @@ export function ChatConsent({
               !v.text ||
               !v.sessionId ||
               (i < supplied.length
-                ? v.kind !== "file" ||
+                ? !["file", "image", "link"].includes(v.kind) ||
+                  (!reviewOf &&
+                    (v.kind !== (files?.[i]?.kind ?? "file") ||
+                      v.text !== files?.[i]?.preview)) ||
                   v.id !== supplied[i] ||
                   v.sessionId !== sessionId
                 : v.kind !== "user" || v.id !== memory[i - supplied.length]),
@@ -502,7 +505,14 @@ export function ChatConsent({
         {ready?.context?.map((v) => (
           <div key={v.kind + v.id} className="cd-plan-question">
             <strong>
-              {v.kind === "file" ? "临时文件" : "我的原话"} · {v.source ?? v.id}
+              {v.kind === "link"
+                ? "网页摘录"
+                : v.kind === "image"
+                  ? "识图结果（待核实）"
+                  : v.kind === "file"
+                    ? "临时文件"
+                    : "我的原话"}{" "}
+              · {v.source ?? v.id}
             </strong>
             <div>
               {stamp(v.created)} · 会话 {v.sessionId} · {v.id}

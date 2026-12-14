@@ -25,10 +25,11 @@ const answer = {
   evidence: { mode: "keyword", citations: [], objects: [] },
   truncated: false,
 };
-function setup() {
+function setup(supportsVision = false) {
+  const target = { ...model, supportsVision };
   const user = userEvent.setup();
   const { client, mockControls } = createMockWorkspaceClient({
-    modelStatus: model,
+    modelStatus: target,
     entities: [
       {
         ...emptyProfile(),
@@ -50,7 +51,7 @@ function setup() {
     <PersonalAgentDock
       workspace={client}
       canvasClient={canvas}
-      modelStatus={model}
+      modelStatus={target}
       status={createDefaultDesktopStatus({
         node: {
           state: "ready",
@@ -678,7 +679,9 @@ it("restores local day and state filters after reading a verified paragraph", as
   expect(screen.queryByText("旧摘要")).toBeNull();
   await click("返回搜索结果");
   await screen.findByText("旧摘要");
-  expect(screen.getByLabelText("业务状态")).toHaveValue("当前版本、有效，current");
+  expect(screen.getByLabelText("业务状态")).toHaveValue(
+    "当前版本、有效，current",
+  );
   expect(screen.getByRole("button", { name: /打开原文/ })).toHaveFocus();
   expect(screen.getByText(/本地向量匹配/)).toBeVisible();
   expect(client.planChat).not.toHaveBeenCalled();
@@ -745,4 +748,167 @@ it("reads another session locally without switching and purges the open body on 
   expect(screen.queryByText("旧摘要")).toBeNull();
   expect(client.switchChatSession).not.toHaveBeenCalled();
   expect(client.planChat).not.toHaveBeenCalled();
+});
+
+const until = Math.floor(Date.now() / 1000) + 300;
+const link = {
+  state: "confirm_link",
+  label: "https://one.invalid/",
+  token: "one",
+  id: "url",
+  expires: until,
+};
+it("requires a separate explicit read on every hop and drops link text on access changes", async () => {
+  const { client, user, click, input } = setup();
+  vi.mocked(client.prepareChatInput).mockResolvedValue(link);
+  const next = { ...link, token: "two", label: "https://two.invalid/" };
+  const read = vi
+    .mocked(client.readChatLink)
+    .mockResolvedValueOnce(next)
+    .mockResolvedValueOnce({
+      id: "url",
+      label: next.label,
+      state: "ready",
+      preview: "<b>合成摘录</b>",
+      expires: until,
+    });
+  await user.type(input, "保留草稿");
+  await click("临时文件");
+  await user.type(
+    screen.getByLabelText("公开 HTTPS 链接"),
+    "https://one.invalid",
+  );
+  await click("核对地址");
+  await screen.findByText(/网站可见出口 IP/);
+  expect(read).not.toHaveBeenCalled();
+  await click("确认读取本地址");
+  await screen.findByText(/https:\/\/two.invalid\/ · 待确认地址/);
+  expect(read).toHaveBeenCalledTimes(1);
+  await click("确认读取本地址");
+  expect(read.mock.calls.map(([q]) => q)).toEqual(
+    [link, next].map((h) => ({
+      id: "url",
+      token: h.token,
+      url: h.label,
+      task: vi.mocked(client.prepareChatInput).mock.calls[0][0].task,
+      sessionId: "chat_session_1",
+      confirmed: true,
+    })),
+  );
+  await user.click(await screen.findByText("核对提取内容"));
+  expect(screen.getByText("<b>合成摘录</b>")).toBeVisible();
+  act(() => {
+    window.dispatchEvent(new Event("codesk:access-changed"));
+  });
+  expect(screen.queryByText("<b>合成摘录</b>")).toBeNull();
+  await click("返回提问");
+  expect(input).toHaveValue("保留草稿");
+  expect(client.planChat).not.toHaveBeenCalled();
+  expect(client.archiveChatInput).not.toHaveBeenCalled();
+});
+it("requires per-image consent and separately confirms the archive destination", async () => {
+  const { client, user, click } = setup(true);
+  const photo = {
+    id: "photo",
+    label: "合成.png",
+    state: "pending_vision",
+    expires: until,
+  };
+  vi.mocked(client.prepareChatInput).mockResolvedValue(photo);
+  vi.mocked(client.describeChatInput).mockResolvedValue({
+    ...photo,
+    state: "ready",
+    preview: "识图结果（待核实）",
+  });
+  vi.mocked(client.archiveChatInput)
+    .mockRejectedValueOnce(Error())
+    .mockResolvedValue({
+      entry: "entry",
+      ref: { kind: "document", id: "doc", revision: 1 },
+      hash: "hash",
+      state: "ready",
+      watermark: 2,
+    });
+  await click("临时文件");
+  await user.upload(
+    screen.getByLabelText("选择临时文件"),
+    new File(["fixture"], photo.label, { type: "image/png" }),
+  );
+  await screen.findByText(/model.invalid/);
+  expect(client.describeChatInput).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: "确认发图识别" })).toBeDisabled();
+  await user.click(screen.getByLabelText("仅允许本次发送这张图"));
+  await click("确认发图识别");
+  expect(client.describeChatInput).toHaveBeenCalledWith({
+    sessionId: "chat_session_1",
+    id: "photo",
+    channel: "test-channel",
+    version: "test-version",
+    confirmed: true,
+  });
+  await screen.findByText(/识图结果（待核实）/);
+  expect(client.planChat).not.toHaveBeenCalled();
+  await click("另存到资料库");
+  await user.selectOptions(await screen.findByLabelText("归档目录"), "root");
+  expect(client.archiveChatInput).not.toHaveBeenCalled();
+  await click("确认归档原件");
+  await screen.findByText(/归档未确认/);
+  await click("确认归档原件");
+  await screen.findByText(/已归档/);
+  expect(vi.mocked(client.archiveChatInput).mock.calls).toEqual(
+    Array(2).fill(["chat_session_1", "photo", "root", true]),
+  );
+  expect(client.chat).not.toHaveBeenCalled();
+});
+
+it("discards a link during reading and rejects its late response", async () => {
+  const { client, user, click } = setup();
+  vi.mocked(client.prepareChatInput).mockResolvedValue(link);
+  let finish!: () => void;
+  vi.mocked(client.readChatLink).mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        finish = () =>
+          resolve({ ...link, state: "ready", preview: "迟到网页" });
+      }),
+  );
+  vi.mocked(client.discardChatInput).mockResolvedValue(undefined);
+  await click("临时文件");
+  await user.type(screen.getByLabelText("公开 HTTPS 链接"), link.label);
+  await click("核对地址");
+  await click("确认读取本地址");
+  await click("移除 " + link.label);
+  await act(async () => finish());
+  expect(client.discardChatInput).toHaveBeenCalledWith("url");
+  expect(screen.queryByText(/迟到网页|核对提取内容|确认读取本地址/)).toBeNull();
+  expect(client.chat).not.toHaveBeenCalled();
+});
+it("keeps scanned PDFs and unavailable vision blocked and replaces only the selected row", async () => {
+  const { client, user, click } = setup();
+  vi.mocked(client.prepareChatInput)
+    .mockResolvedValueOnce({ state: "pending_vision", label: "scan.pdf" })
+    .mockResolvedValueOnce({
+      id: "pic",
+      label: "image.jpg",
+      state: "pending_vision",
+      expires: until,
+    });
+  await click("临时文件");
+  const picker = screen.getByLabelText("选择临时文件");
+  await user.upload(picker, [
+    new File(["x"], "scan.pdf"),
+    new File(["y"], "image.jpg"),
+  ]);
+  await screen.findByText(/当前模型不可识图/);
+  expect(screen.queryByText("确认发图识别")).toBeNull();
+  await click("替换 scan.pdf");
+  await user.upload(picker, new File(["甲"], "ok.txt"));
+  await screen.findByText(/ok.txt · 已就绪/);
+  expect(screen.queryByText(/scan.pdf/)).toBeNull();
+  expect(screen.getByText(/image.jpg · 待识图/)).toBeVisible();
+  await click("返回提问");
+  await click("发送对话");
+  await screen.findByText(/临时文件未就绪/, { selector: '[role="alert"]' });
+  expect(client.planChat).not.toHaveBeenCalled();
+  expect(client.describeChatInput).not.toHaveBeenCalled();
 });

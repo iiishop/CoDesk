@@ -131,6 +131,9 @@ export interface WorkspaceClient {
   searchChat(...args: Parameters<typeof AgentApi.SearchChat>): Promise<Awaited<ReturnType<typeof AgentApi.SearchChat>>>;
   openChatHit(...args: Parameters<typeof AgentApi.OpenChatHit>): Promise<Awaited<ReturnType<typeof AgentApi.OpenChatHit>>>;
   prepareChatInput(...args: Parameters<typeof AgentApi.PrepareChatInput>): Promise<Awaited<ReturnType<typeof AgentApi.PrepareChatInput>>>;
+  describeChatInput(...args: Parameters<typeof AgentApi.DescribeChatInput>): Promise<Awaited<ReturnType<typeof AgentApi.DescribeChatInput>>>;
+  readChatLink(...args: Parameters<typeof AgentApi.ReadChatLink>): Promise<Awaited<ReturnType<typeof AgentApi.ReadChatLink>>>;
+  archiveChatInput(...args: Parameters<typeof AgentApi.ArchiveChatInput>): Promise<Awaited<ReturnType<typeof AgentApi.ArchiveChatInput>>>;
   discardChatInput(...args: Parameters<typeof AgentApi.DiscardChatInput>): Promise<Awaited<ReturnType<typeof AgentApi.DiscardChatInput>>>;
   planChat(request: ChatRequest): Promise<Awaited<ReturnType<typeof AgentApi.PlanChat>>>;
   chatReviewStatus(task: string): Promise<Awaited<ReturnType<typeof AgentApi.ChatReviewStatus>>>;
@@ -664,6 +667,9 @@ export const wailsWorkspaceClient: WorkspaceClient = {
   searchChat: AgentApi.SearchChat,
   openChatHit: AgentApi.OpenChatHit,
   prepareChatInput: AgentApi.PrepareChatInput,
+  describeChatInput: AgentApi.DescribeChatInput,
+  readChatLink: AgentApi.ReadChatLink,
+  archiveChatInput: AgentApi.ArchiveChatInput,
   discardChatInput: AgentApi.DiscardChatInput,
   planChat: AgentApi.PlanChat,
   chatReviewStatus: AgentApi.ChatReviewStatus,

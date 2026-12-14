@@ -1564,6 +1564,9 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
       }));
       return {items,incomplete:true,nextCursor:start+50<hits.length?String(start+50):undefined};
     }),
+    archiveChatInput: vi.fn(async()=>{throw Error("unavailable")}),
+    describeChatInput: vi.fn(async()=>{throw Error("unavailable")}),
+    readChatLink: vi.fn(async()=>{throw Error("unavailable")}),
     prepareChatInput: vi.fn(async({sessionId,task,name,data,url})=>{
       if(sessionId!==chatSessionId||!task||!data||!name||url||!/[.](md|txt)$/i.test(name))return {label:name??"",state:"invalid"};
       const text=new TextDecoder().decode(Uint8Array.from(atob(data),c=>c.charCodeAt(0)));

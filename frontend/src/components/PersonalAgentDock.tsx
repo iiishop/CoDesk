@@ -7,7 +7,7 @@ import { openLayer } from "./overlay";
 import { AssignmentQuery } from "../assignment/AssignmentQuery";
 import { AccessEntry } from "../access/AccessEntry";
 import type { CanvasClient } from "../services/canvasClient";
-import { emptySources } from "./chatSources";
+import { emptySources, invalidateLinks } from "./chatSources";
 import { ChatConsent } from "./ChatConsent";
 import { CaptureCard } from "./CaptureCard";
 import { ChatCapture } from "./ChatCapture";
@@ -717,7 +717,7 @@ export function PersonalAgentDock({
         activeTaskRef.current || !owner.id || pendingConsentQuestion || clearingChat) throw Error();
     preparation.current++;
     setClearingChat(true);
-    savedDrafts.current.set(owner.id,{draft,chosen,sources:sourceDraft});
+    savedDrafts.current.set(owner.id,{draft,chosen,sources:invalidateLinks(sourceDraft)});
     try {
       const id=await workspace.switchChatSession(owner.id,target);
       const history=await workspace.getChatHistory();
@@ -887,7 +887,15 @@ export function PersonalAgentDock({
     modelStatus?.provider,
     modelStatus?.baseUrl,
     modelStatus?.model,
+    modelStatus?.supportsVision,
   ]);
+  useLayoutEffect(()=>{
+    setSourceDraft(d=>{
+      const next=invalidateLinks(d);
+      return next.files?.some(f=>f.state==="reading")
+        ? {...next,files:next.files.map(f=>f.state==="reading"?{...f,state:"invalid"}:f)} : next;
+    });
+  },[currentConsentKey]);
   const historyRows = useRef(chatMessages);
   useLayoutEffect(() => {
     historyRows.current = chatMessages;
@@ -900,6 +908,7 @@ export function PersonalAgentDock({
     invalidate();
     function revoke(){
       invalidate();
+      setSourceDraft(invalidateLinks);
       for(const saved of savedDrafts.current.values())saved.chosen=saved.chosen.map(conceal);
       setReturnSearch(undefined);
       setPosition(undefined);
@@ -2788,7 +2797,7 @@ export function PersonalAgentDock({
 
       {mode === "agent" && !canvasAction && !effectiveThinking && !pendingConsentQuestion && (
         <div className="cd-dock-quick-row access-launch">
-          <ChatTools workspace={workspace} session={sessionRef.current.id} draft={sourceDraft}
+          <ChatTools key={currentConsentKey} model={modelStatus} archived={onMutated} workspace={workspace} session={sessionRef.current.id} draft={sourceDraft}
             update={setSourceDraft} change={switchSession}
             disabled={!!historySyncError || clearingChat || retryingHistorySync || !!savingAssignment || !!reconcilingMsgId} />
           {!inputText && !chatSheetOpen && proposals.length === 0 && (
