@@ -138,6 +138,137 @@ withDockPage(
         window.dispatchEvent(new Event("codesk:access-changed"));
       });
     const cdp = await page.context().newCDPSession(page);
+    for (const [width, height, legacy] of [
+      [1280, 862],
+      [420, 642],
+      [980, 720, true],
+    ]) {
+      await page.setViewportSize({ width, height });
+      await page.goto("http://localhost/documents?overlay=" + width + "#/canvas");
+      await btn("询问画布").waitFor();
+      if (legacy) {
+        await page.evaluate(() => {
+          Object.defineProperty(HTMLElement.prototype, "showPopover", { value: undefined });
+        });
+      } else {
+        // Model a WebView that isolates the canvas size container. A high
+        // z-index inside the column cannot outrank a sibling of the app root.
+        await page.addStyleTag({ content: ".cd-main-column { isolation: isolate }" });
+      }
+      await page.evaluate(() => {
+        const chat = window.workspace.chat;
+        const gate = new Promise((resolve) => { window.reply = resolve; });
+        window.workspace.chat = async (request) => {
+          await gate;
+          return chat(request);
+        };
+      });
+      const close = btn("收起对话面板");
+      await input.fill("Synthetic test");
+      await input.press("Enter");
+      await send.waitFor();
+      await layer(page, send);
+      await send.click();
+      await close.waitFor();
+      await settle();
+      await shot("waiting-" + width);
+      assert.equal(await page.locator(".cd-dock-chat-para").count(), 0);
+      await layer(page, input);
+      await layer(page, close);
+      await layer(page, page.locator(".cd-dock-stop-btn"));
+      await page.evaluate(() => window.reply());
+      await page.getByText("已回复：Synthetic test").waitFor();
+      await settle();
+      await shot("canvas-" + width);
+      await layer(page, close);
+      await input.fill("下一轮草稿");
+      await input.press("Enter");
+      await send.waitFor();
+      await layer(page, send);
+      await shot("nested-" + width);
+      await page.keyboard.press("Escape");
+      await layer(page, input);
+      assert.ok(await input.evaluate((e) => e === document.activeElement));
+      const focused = (control) => control.evaluate((el) => el === document.activeElement);
+      const collapsed = async () => {
+        assert.equal(await close.count(), 0);
+        assert.equal(await page.locator(".cd-layer-veil").count(), 0);
+        assert.ok(await focused(input), "collapsing must return focus to the draft");
+        assert.equal(await page.evaluate(() => window.chatRequests.length), 1);
+      };
+      await page.keyboard.press("Escape");
+      await collapsed();
+      await input.click();
+      assert.equal(await close.count(), 1, "clicking the focused input must reopen chat");
+      await layer(page, close);
+      assert.equal(await input.inputValue(), "下一轮草稿");
+
+      const stops = await page.locator(".cd-dock-anchor button").count();
+      for (let i = 0; i <= stops && !(await focused(close)); i++)
+        await page.keyboard.press("Shift+Tab");
+      assert.ok(await focused(close));
+      await page.keyboard.press("Enter");
+      await collapsed();
+      await page.keyboard.type("abc");
+      assert.equal(await input.inputValue(), "下一轮草稿abc");
+      await collapsed();
+      await input.click();
+      await layer(page, close);
+      await close.click();
+      await collapsed();
+      assert.equal(await input.inputValue(), "下一轮草稿abc");
+      assert.equal(await page.evaluate(() => window.chatRequests.length), 1);
+      await input.click();
+      await layer(page, close);
+      await page.keyboard.press("Escape");
+      assert.equal(await page.locator(".cd-layer-veil").count(), 0);
+      await page.locator('.cd-nav a[href="#/workspace"]').click();
+      await page.locator(".cd-canvas-stage").waitFor({ state: "detached" });
+      assert.equal(await page.locator(".cd-layer-veil").count(), 0);
+      assert.equal(await input.inputValue(), "下一轮草稿abc");
+      completed.push("canvas-" + width);
+    }
+    // Default canvas, without forced isolation. The draft keeps focus when
+    // chat closes, so typing a mention need not open the parent sheet.
+    for (const [width, height] of [[420, 642], [1280, 862]]) {
+      await page.setViewportSize({ width, height });
+      await page.goto("http://localhost/documents?mention=" + width + "#/canvas");
+      await btn("询问画布").waitFor();
+      await input.fill("QA");
+      await input.press("Enter");
+      await send.click();
+      await page.getByText("已回复：QA").waitFor();
+      await page.keyboard.press("Escape");
+      const close = btn("收起对话面板");
+      const option = page.getByRole("option", { name: /评审纪要/ });
+      const resting = async (draft) => {
+        assert.equal(await page.locator(".cd-layer-veil").count(), 0);
+        assert.equal(await close.count(), 0);
+        assert.ok(await input.evaluate((el) => el === document.activeElement));
+        assert.equal(await input.inputValue(), draft);
+        assert.equal(await page.evaluate(() => window.chatRequests.length), 1);
+      };
+      await resting("");
+      for (const choose of [false, true]) {
+        await page.keyboard.type(choose ? " @评审" : "@评审");
+        await option.waitFor();
+        await input.click({ position: { x: 100, y: 12 } });
+        await option.waitFor();
+        await settle();
+        await layer(page, input);
+        await layer(page, option);
+        assert.equal(await close.count(), 0);
+        if (choose) {
+          await option.click();
+          await page.getByRole("button", { name: /移除引用.*评审纪要/ }).waitFor();
+          await resting("@评审 ");
+        } else {
+          await page.keyboard.press("Escape");
+          await resting("@评审");
+        }
+      }
+      completed.push("mention-reopen-" + width);
+    }
     const rail = page.locator(".cd-org-rail");
     const trigger = btn("组织目录");
     // Model desktop zoom using the effective CSS viewport and DPR.

@@ -124,6 +124,8 @@ export const required = {
     (size) => [size + "-auto", size + "-manual"],
   ),
   layers: [
+    "mention-reopen-420", "mention-reopen-1280",
+    "canvas-1280", "canvas-420", "canvas-980",
     ...directory.map((id) => "consent-" + id),
     ...directory
       .filter((id) => !["1440x900-1", "1081x720-1", "1280x900-1"].includes(id))
