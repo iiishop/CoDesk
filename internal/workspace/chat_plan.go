@@ -192,6 +192,9 @@ func (a *Agent) recallChat(q ChatRequest, cat DisclosureCatalog, o *access.Owner
 		if strings.Contains(query, value) || strings.Contains(value, query) {
 			return 10000 + len(value)
 		}
+		if selfName(body) != "" && (strings.Contains(query, "我叫") || strings.Contains(query, "我的姓名") || strings.Contains(query, "我的名字")) {
+			return 1000
+		}
 		n := 0
 		for _, pair := range pairs {
 			if strings.Contains(value, pair) {

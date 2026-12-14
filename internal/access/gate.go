@@ -342,12 +342,7 @@ func (s *snapshot) privateDecision(channel string, r Ref, omit func(Ref) bool) D
 	if !s.allowed(Request{Action: Read}, r) || !s.allowed(Request{Action: Private, Channel: channel}, r) || s.nodes[r].Load == nil {
 		return d
 	}
-	var excluded func(Ref) bool
-	excluded = func(ref Ref) bool {
-		n := s.nodes[ref]
-		return omit(ref) || n.Parent != nil && excluded(*n.Parent) || slices.ContainsFunc(n.Sources, excluded)
-	}
-	if excluded(r) {
+	if s.omitted(r, omit) {
 		d.Reason = "excluded"
 		return d
 	}
@@ -407,12 +402,17 @@ func (o *Owner) MatchPrivate(ctx context.Context, version, channel string, refs 
 	return out, nil
 }
 
+func (s *snapshot) omitted(r Ref, omit func(Ref) bool) bool {
+	n := s.nodes[r]
+	return omit(r) || n.Parent != nil && s.omitted(*n.Parent, omit) || slices.ContainsFunc(n.Sources, func(source Ref) bool { return s.omitted(source, omit) })
+}
+
 // LocalReaderTx keeps owner search and all recursive source checks on one
 // snapshot. The returned predicate must not escape the transaction.
-func (g *Gate) LocalReaderTx(ctx context.Context, tx *sql.Tx) (func(Ref) bool, error) {
+func (g *Gate) LocalReaderTx(ctx context.Context, tx *sql.Tx, omit func(Ref) bool) (func(Ref) bool, error) {
 	s, err := g.snapshotAt(ctx, tx)
 	if err != nil {
 		return nil, err
 	}
-	return func(r Ref) bool { return s.allowed(Request{Action: Read}, r) }, nil
+	return func(r Ref) bool { return s.allowed(Request{Action: Read}, r) && !s.omitted(r, omit) }, nil
 }

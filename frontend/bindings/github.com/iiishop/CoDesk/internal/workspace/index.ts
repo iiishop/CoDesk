@@ -40,6 +40,7 @@ export type {
     ChatInput,
     ChatInputRequest,
     ChatMessage,
+    ChatOriginal,
     ChatPage,
     ChatPlan,
     ChatQuery,

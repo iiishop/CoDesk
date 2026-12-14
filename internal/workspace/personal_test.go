@@ -332,3 +332,63 @@ func TestAmbiguousHeading(t *testing.T) {
 		t.Fatal("unexpected creation", e)
 	}
 }
+
+const todayEmployment = "我今天入职甲公司研发办公室，岗位是技术管培生"
+const thirdQuestion = "我叫什么，在哪个部门，今天是什么岗位？"
+
+func TestTodayThirdQuestionPi(t *testing.T) {
+	runPiCorrection(t, todayEmployment, strings.ReplaceAll(secondStage, "2026-12-14", "2026-12-13"), 4)
+}
+
+func verifyThreeQuestions(t *testing.T, a *Agent, s *Service, makeReq func(string, string) ChatRequest, requests <-chan string) {
+	ask := func(task, question string, refs ...access.Ref) ChatAnswer {
+		q := makeReq(task, question)
+		q.Sources = refs
+		p, e := a.PlanChat(q)
+		must(t, e)
+		if len(p.Blocked) > 0 || p.Request.Token == "" {
+			t.Fatal(p)
+		}
+		p.Request.Confirmed = true
+		ans, e := a.Chat(p.Request)
+		must(t, e)
+		return ans
+	}
+	apply := func(ans ChatAnswer) {
+		if ans.Batch == nil {
+			t.Fatal(ans)
+		}
+		reviewCapture(t, s, *ans.Batch, "apply")
+	}
+	apply(ask("hire", todayEmployment))
+	self := personalCandidate(t, a, s)
+	grant := func() {
+		c, e := a.AccessCatalog()
+		must(t, e)
+		c.Draft.Bindings = nil
+		for _, item := range c.Items {
+			if item.Ref.Kind == "conversation_message" || item.Ref.ID == self.ID && item.Ref.Kind == "entity" {
+				c.Draft.Bindings = append(c.Draft.Bindings, AccessBinding{Ref: item.Ref, AI: "models", Models: []string{c.Channel}})
+			}
+		}
+		v, e := a.PreviewAccess(c.Draft)
+		must(t, e)
+		must(t, a.ConfirmAccess(v.Token))
+	}
+	grant()
+	ans := ask("identity", "本人为林某", self)
+	if ans.Batch == nil || ans.Batch.Items[0].Target != self.ID || len(requests) != 1 {
+		t.Fatal(ans)
+	}
+	<-requests
+	apply(ans)
+	grant()
+	answer := ask("follow", thirdQuestion)
+	if len(requests) != 1 {
+		t.Fatal(answer)
+	}
+	raw := <-requests
+	if !strings.Contains(raw, todayEmployment) || !strings.Contains(raw, "本人为林某") || answer.Batch != nil || !strings.Contains(answer.Text, "林某") {
+		t.Fatal(raw, answer)
+	}
+}

@@ -111,6 +111,14 @@ export function ListActiveProposals(): $CancellablePromise<$models.Proposal[] | 
 }
 
 /**
+ * Resolve a search result from live data. Never accept a caller-supplied text,
+ * session, label, or a document path as proof of origin.
+ */
+export function OpenChatHit(ref: access$0.Ref, locator: string): $CancellablePromise<$models.ChatOriginal> {
+    return $Call.ByID(1584943265, ref, locator);
+}
+
+/**
  * A new plan invalidates any previous token, including on partial failure.
  */
 export function PlanChat(q: $models.ChatRequest): $CancellablePromise<$models.ChatPlan> {
