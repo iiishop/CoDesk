@@ -71,7 +71,9 @@ def check():
     run("go", "test", "-count=1", "./scripts/check-cleanup")
     run("go", "run", "./scripts/check-cleanup")
     prepare(True)
-    run("go", "test", "-race", "./...")
+    # The workspace race suite can exceed Go's default 10-minute package
+    # timeout. Keep a finite bound within the existing 25-minute CI job.
+    run("go", "test", "-race", "-timeout=15m", "./...")
     run("git", "diff", "--exit-code", "--", "frontend/bindings")
     if capture("git", "ls-files", "--others", "--exclude-standard", "frontend/bindings"):
         raise ValueError("generated bindings include untracked files")
