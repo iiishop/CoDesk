@@ -15,7 +15,8 @@ withDockPage(
         });
     };
     const automatic = page.getByRole("checkbox", {
-      name: "自动补充获准的相关片段",
+      name: "允许模型自动补充已授权资料，可随时停止",
+      exact: true,
     });
     const sizes = [
       [1280, 900],
@@ -105,11 +106,12 @@ withDockPage(
       assert.equal(await automatic.isChecked(), !manualOnly);
       assert.equal(preview.question, "核对两份记录");
       assert.equal(preview.manualOnly, manualOnly);
-      assert.equal(preview.includeHistory, !manualOnly);
-      if (manualOnly) {
-        assert.deepEqual(preview.memory ?? [], []);
-        assert.deepEqual(preview.inputIds ?? [], []);
-      }
+      // Initial consent may allow a later lookup, but cannot itself import history.
+      assert.ok(!Object.hasOwn(preview, "lookupOf"));
+      if (manualOnly) assert.ok(!Object.hasOwn(preview, "includeHistory"));
+      else assert.equal(preview.includeHistory, true);
+      assert.deepEqual(preview.memory ?? [], []);
+      assert.deepEqual(preview.inputIds ?? [], []);
       assert.deepEqual(
         preview.sources,
         ["review", "report"].map((id) => ({

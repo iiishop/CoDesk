@@ -50,7 +50,8 @@ async function seed() {
     return result;
   };
   ws.chat = async (req) => ({ ...(await chat(req)), canvas: true });
-  let ticket;
+  let ticket, receipt;
+  window.focusRequests = [];
   canvas.previewChatCanvas = async (task, target) => {
     if (task !== window.chatRequests[0].task || target)
       throw Error("unexpected target");
@@ -83,7 +84,27 @@ async function seed() {
       throw Error("restricted");
     const { command } = ticket;
     ticket = null;
-    return { canvasId, revision: await apply(command), focus: heading.id };
+    const revision = await apply(command);
+    receipt = {
+      task: approval.task,
+      canvasId,
+      revision,
+      ids: command.put.map((e) => e.id),
+    };
+    return { canvasId, revision, focus: heading.id };
+  };
+  // Undo requires a fresh focus resolution against the committed edit.
+  canvas.chatCanvasFocus = async (task, id, revision) => {
+    window.focusRequests.push([task, id, revision]);
+    if (
+      !receipt ||
+      receipt.task !== task ||
+      receipt.canvasId !== id ||
+      receipt.revision !== revision ||
+      (await canvas.get(id)).canvas.revision !== revision
+    )
+      throw Error("stale_revision");
+    return [...receipt.ids];
   };
   canvas.apply = async (cmd) => {
     window.writes.push(structuredClone(cmd));
@@ -166,9 +187,15 @@ withDockPage(
       await verify(3, "研发进展");
       await page.evaluate(() => (location.hash = "#/documents"));
       await page.locator(".cd-doc-layout").waitFor();
+      assert.deepEqual(await page.evaluate(() => window.focusRequests), []);
       await btn("撤销元素").click();
       await page.getByText(/已撤销元素改动 · v4/).waitFor();
       await verify(4, "原进展");
+      assert.deepEqual(await page.evaluate(() => window.focusRequests), [
+        [task, "board", 3],
+      ]);
+      if (process.env.SHOTS && route === "workspace")
+        await page.screenshot({ path: process.env.SHOTS + "/undo.png" });
       const writes = await page.evaluate(() => window.writes);
       assert.equal(writes.length, 2);
       assert.deepEqual(writes[0], {
