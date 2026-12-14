@@ -22,12 +22,23 @@ import (
 
 // Replay two Pi turns, with no manual sources, project or documents.
 func TestRosterLookupCanvas(t *testing.T) {
-	testRosterCanvas(t, false)
+	testRosterCanvas(t, false, "")
 }
 func TestDocumentMemoryCanvas(t *testing.T) {
-	testRosterCanvas(t, true)
+	testRosterCanvas(t, true, "")
 }
-func testRosterCanvas(t *testing.T, withMemory bool) {
+
+func TestUnsupportedRosterChanges(t *testing.T) {
+	for name, change := range map[string]string{
+		"combined": `{"action":"line","label":"林甲","value":"吴乙"},{"action":"note","label":"林甲向吴乙汇报"}`,
+		"line":     `{"action":"line","label":"林甲","value":"吴乙"}`,
+		"note":     `{"action":"note","label":"林甲向吴乙汇报"}`,
+		"parent":   `{"action":"node","label":"林甲","parent":"吴乙"}`,
+	} {
+		t.Run(name, func(t *testing.T) { t.Parallel(); testRosterCanvas(t, false, change) })
+	}
+}
+func testRosterCanvas(t *testing.T, withMemory bool, unsupported string) {
 	root := t.TempDir()
 	s := open(t, root)
 	w := workspace.New(t.Context(), s.db)
@@ -92,6 +103,9 @@ func testRosterCanvas(t *testing.T, withMemory bool) {
 					}
 				}
 				item = `{"item":{"canvas":{"target":"new","title":"组织图","changes":[{"action":"heading","label":"组织图"},{"action":"group","label":"合成农场"},{"action":"node","label":"林甲","parent":"合成农场"},{"action":"node","label":"吴乙","parent":"合成农场"}]}}}`
+				if unsupported != "" {
+					item = strings.Replace(item, "]}}}", ","+unsupported+"]}}}", 1)
+				}
 			default:
 				t.Error("duplicate dispatch")
 			}
@@ -142,6 +156,12 @@ func testRosterCanvas(t *testing.T, withMemory bool) {
 		p.Request.Confirmed = true
 		ans, e := a.Chat(p.Request)
 		must(t, e)
+		if unsupported != "" && q.LookupOf != "" {
+			if ans.Canvas || ans.RetryReview || ans.Batch != nil || ans.ReviewNote == "" {
+				t.Errorf("unsupported drawing not clarified: %+v", ans)
+			}
+			return p
+		}
 		if ans.Lookup != (q.LookupOf == "") || ans.Canvas != (q.LookupOf != "") || ans.Batch != nil {
 			t.Fatal(ans)
 		}
@@ -151,11 +171,32 @@ func testRosterCanvas(t *testing.T, withMemory bool) {
 	q.Task, q.LookupOf = "draw", q.Task
 	p := send()
 	view, e := s.PreviewChatCanvas(q.Task, "")
+	if unsupported != "" {
+		if e == nil || view.Approval.Token != "" {
+			t.Error("unsupported drawing received approval")
+		}
+		boards, err := s.List()
+		must(t, err)
+		if len(boards) != 0 {
+			t.Fatal(boards)
+		}
+		return
+	}
 	must(t, e)
 	if len(view.Sources) != expected || !reflect.DeepEqual(view.Sources, p.Request.Sources) || len(view.Command.Put) != 4 {
 		t.Fatal(view)
 	}
 	s.DiscardChatCanvas(view.Approval.Token)
+	// Simulate an existing pending proposal written before source validation.
+	var original string
+	must(t, s.db.QueryRow("SELECT drawing FROM agent_chat_review WHERE task=?", q.Task).Scan(&original))
+	_, e = s.db.Exec("UPDATE agent_chat_review SET drawing=json_remove(drawing,'$.checked') WHERE task=?", q.Task)
+	must(t, e)
+	if _, e = s.PreviewChatCanvas(q.Task, ""); !errors.Is(e, access.ErrRestricted) {
+		t.Fatal("unverified legacy proposal", e)
+	}
+	_, e = s.db.Exec("UPDATE agent_chat_review SET drawing=? WHERE task=?", original, q.Task)
+	must(t, e)
 	boards, e := s.List()
 	must(t, e)
 	if len(boards) != 0 {

@@ -176,6 +176,9 @@ func (a *Agent) Chat(q ChatRequest) (out ChatAnswer, err error) {
 					}
 				case action.Canvas != nil:
 					drawing, e = parseDrawingWithSources(raw, q.Question, rawParts, q.Sources)
+					if e == nil {
+						e = c.s.checkDrawing(drawing, q, rawParts)
+					}
 				case action.Identity != nil:
 					e = c.identityProposal(*action.Identity)
 				}
@@ -316,7 +319,7 @@ func (a *Agent) Chat(q ChatRequest) (out ChatAnswer, err error) {
 			}
 			var payload any
 			if drawing != nil && c.result.ReviewNote == "" {
-				raw, e := json.Marshal(drawing)
+				raw, e := json.Marshal(storedDrawing{Drawing: *drawing, Checked: true})
 				if e != nil {
 					return e
 				}

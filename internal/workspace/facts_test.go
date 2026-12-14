@@ -90,7 +90,7 @@ func TestFactIdentityChanges(t *testing.T) {
 	t.Parallel()
 	d := identityTestDesk(t, false)
 	s := d.s
-	first, e := s.SaveEntity(EntityDraft{Kind: "organization", Name: "北岸", Aliases: []Alias{{Text: "青禾"}, {Text: "青禾中心"}, {Text: "已过期", ValidTo: "2020-01-01T00:00:00Z"}}})
+	first, e := s.SaveEntity(EntityDraft{Kind: "organization", Name: "北岸", Aliases: []Alias{{Text: "青 禾"}, {Text: "青　禾中心"}, {Text: "已过期", ValidTo: "2020-01-01T00:00:00Z"}}})
 	must(t, e)
 	second, e := s.SaveEntity(EntityDraft{Kind: "organization", Name: "青禾"})
 	must(t, e)
@@ -129,7 +129,7 @@ func TestFactIdentityChanges(t *testing.T) {
 		t.Fatal(p.Parts)
 	}
 	grant()
-	check := func() {
+	check := func(wantFullText int) {
 		list, e := s.QueryEntities("organization", "青禾")
 		must(t, e)
 		global, e := s.Search("青禾")
@@ -137,8 +137,8 @@ func TestFactIdentityChanges(t *testing.T) {
 		local, e := d.SearchChat(ChatQuery{Query: "青禾", Kinds: []string{"entity"}, States: kinds})
 		must(t, e)
 		p := query("青禾", kinds)
-		if len(list) != 2 || len(local.Hits) != 2 || len(p.Parts) != 3 {
-			t.Fatal(list, local, p.Parts)
+		if len(list) != 2 || len(global) != wantFullText || len(local.Hits) != 2 || len(p.Parts) != 3 {
+			t.Fatal(list, global, local, p.Parts)
 		}
 		for _, r := range []Ref{first.Ref, second.Ref} {
 			if !slices.ContainsFunc(list, func(x Entity) bool { return x.Ref == r }) || !slices.ContainsFunc(global, func(x SearchHit) bool { return x.Ref == r }) || !slices.ContainsFunc(local.Hits, func(x ChatHit) bool { return x.Ref.ID == r.ID && x.Ref.Revision == r.Revision }) || !slices.Contains(p.Request.Sources, nameRef(r)) {
@@ -146,7 +146,7 @@ func TestFactIdentityChanges(t *testing.T) {
 			}
 		}
 	}
-	check()
+	check(2)
 	if p := query("北岸", kinds); len(p.Parts) != 1 || p.page.Single != "organization" {
 		t.Fatal(p.Parts, p.page)
 	}
@@ -167,6 +167,20 @@ func TestFactIdentityChanges(t *testing.T) {
 	p := query("北岸", []string{"organization", "relation"})
 	if len(p.Parts) != 3 || !strings.Contains(strings.Join(p.Parts, " "), "合作社") {
 		t.Error("missing authorized edge", p.Parts)
+	}
+	// Only the directed relation on this page is a source for a line.
+	for _, tc := range []struct {
+		task, from, to string
+		valid          bool
+	}{
+		{"forward", first.Name, second.Name, true}, {"backward", second.Name, first.Name, false},
+	} {
+		plan := d.lookupTerm(t, tc.task, "绘制双方关系", `{"scope":"workspace","query":"北岸","kinds":["organization","relation"]}`)
+		item := fmt.Sprintf(`{"canvas":{"target":"new","title":"关系图","changes":[{"action":"heading","label":"关系图"},{"action":"node","label":"北岸"},{"action":"node","label":"青禾"},{"action":"line","label":%q,"value":%q}]}}`, tc.from, tc.to)
+		ans := d.model(item, plan)
+		if ans.Canvas != tc.valid || ans.RetryReview || ans.ReviewNote == "" {
+			t.Fatal(tc.task, ans)
+		}
 	}
 	p = query("北岸", nil)
 	if !strings.Contains(strings.Join(p.Parts, " "), "园艺") {
@@ -201,12 +215,43 @@ func TestFactIdentityChanges(t *testing.T) {
 		t.Fatal("stale lookup dispatched")
 	}
 	grant()
-	check()
+	// The reassigned person now mentions 青禾, but is not a third organization.
+	check(3)
 	if p = query("新北岸", nil); strings.Contains(strings.Join(p.Parts, " "), "园艺") {
 		t.Fatal(p.Parts)
 	}
 	if p = query("青禾", nil); !strings.Contains(strings.Join(p.Parts, " "), "采购") {
 		t.Fatal(p.Parts)
+	}
+}
+
+func TestIdentityAndFullText(t *testing.T) {
+	s := testWorkspace(t)
+	a, e := NewAgent(s, t.TempDir(), nil)
+	must(t, e)
+	org, e := s.SaveEntity(EntityDraft{Kind: "organization", Name: "西　岸", Aliases: []Alias{{Text: "西 岸中心"}, {Text: "东"}, {Text: "湾"}, {Text: "旧 名", ValidTo: "2020-01-01T00:00:00Z"}}})
+	must(t, e)
+	doc, e := s.SaveDocument(DocumentDraft{Title: "纪要", Markdown: "西岸的工作"})
+	must(t, e)
+	for _, q := range []string{"西岸", "东湾", "旧名"} {
+		list, e := s.QueryEntities("organization", q)
+		must(t, e)
+		hits, e := s.Search(q)
+		must(t, e)
+		page, e := a.SearchChat(ChatQuery{Query: q, Kinds: []string{"document", "entity"}})
+		must(t, e)
+		if q == "西岸" {
+			if len(list) != 1 || list[0].Ref != org.Ref || len(hits) != 2 || len(page.Hits) != 2 {
+				t.Fatalf("directory=%d search=%d global=%d", len(list), len(hits), len(page.Hits))
+			}
+			for _, ref := range []Ref{org.Ref, doc.Ref} {
+				if !slices.ContainsFunc(hits, func(h SearchHit) bool { return h.Ref == ref }) || !slices.ContainsFunc(page.Hits, func(h ChatHit) bool { return h.Ref.ID == ref.ID && h.Ref.Revision == ref.Revision }) {
+					t.Fatal("missing", ref)
+				}
+			}
+		} else if len(list)+len(hits)+len(page.Hits) != 0 {
+			t.Fatal("joined independent aliases or matched expired name", q)
+		}
 	}
 }
 

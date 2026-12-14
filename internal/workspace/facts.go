@@ -38,6 +38,16 @@ type factAccess struct {
 	allowed []access.Ref
 }
 
+// Compare one name or active alias at a time. Whitespace normalization
+// must never bridge two aliases or unrelated profile fields.
+func identityMatcher(term string, exact bool) func(string) bool {
+	term = normalized(term)
+	return func(value string) bool {
+		v := normalized(value)
+		return v == term || (!exact && strings.Contains(v, term))
+	}
+}
+
 func identities(tx *sql.Tx, term string, kinds []string, exact bool, visibility factAccess) (out []identityMatch, err error) {
 	// Restrict the input relation before matching. Never consult the owner
 	// search projection (which also contains contacts, notes and old jobs).
@@ -62,7 +72,7 @@ func identities(tx *sql.Tx, term string, kinds []string, exact bool, visibility 
 		return nil, e
 	}
 	defer func() { err = errors.Join(err, rows.Close()) }()
-	term = normalized(term)
+	matches := identityMatcher(term, exact)
 	last := ""
 	for rows.Next() {
 		var h identityMatch
@@ -74,8 +84,7 @@ func identities(tx *sql.Tx, term string, kinds []string, exact bool, visibility 
 		if last == h.entity.Ref.ID || len(kinds) > 0 && !slices.Contains(kinds, h.entity.Kind) {
 			continue
 		}
-		v := normalized(value)
-		if v != term && (exact || !strings.Contains(v, term)) {
+		if !matches(value) {
 			continue
 		}
 		h.via = nameRef(h.entity.Ref)

@@ -68,8 +68,8 @@ func (s *Service) Search(query string) ([]SearchHit, error) {
 			default:
 				continue
 			}
-			if err := p.scan(tx, can, func(h ChatHit, body string, _ bool) {
-				if !h.defaultCandidate() || !match.all(strings.ToLower(h.Title+" "+body)) {
+			if err := p.scan(tx, can, q, func(h ChatHit, body string, _ bool) {
+				if !h.defaultCandidate() || !h.identityMatch && !match.all(strings.ToLower(h.Title+" "+body)) {
 					return
 				}
 				hits = append(hits, SearchHit{Ref: Ref{Kind: h.Ref.Kind, ID: h.Ref.ID, Revision: h.Ref.Revision}, Title: h.Title, Snippet: match.snippet(body)})

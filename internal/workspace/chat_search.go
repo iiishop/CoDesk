@@ -25,14 +25,15 @@ type ChatQuery struct {
 	Cursor    string       `json:"cursor,omitempty"`
 }
 type ChatHit struct {
-	Anchor    *access.Ref `json:"anchor,omitempty"`
-	Locator   string      `json:"locator"`
-	State     string      `json:"state"`
-	At        int64       `json:"at,omitempty"`
-	Ref       access.Ref  `json:"ref"`
-	Title     string      `json:"label"`
-	Snippet   string      `json:"snippet"`
-	SessionID string      `json:"sessionId,omitempty"`
+	identityMatch bool        // Query-local only. Never part of a locator or the desktop contract.
+	Anchor        *access.Ref `json:"anchor,omitempty"`
+	Locator       string      `json:"locator"`
+	State         string      `json:"state"`
+	At            int64       `json:"at,omitempty"`
+	Ref           access.Ref  `json:"ref"`
+	Title         string      `json:"label"`
+	Snippet       string      `json:"snippet"`
+	SessionID     string      `json:"sessionId,omitempty"`
 }
 type ChatPage struct {
 	Mode       string    `json:"mode,omitempty"`
@@ -58,7 +59,7 @@ func (a *Agent) SearchChat(q ChatQuery) (ChatPage, error) {
 			return
 		}
 		text := strings.ToLower(h.Title + " " + body)
-		exact := match.all(text)
+		exact := h.identityMatch || match.all(text)
 		if vector {
 			page.Mode = "hybrid"
 		}
@@ -222,7 +223,7 @@ func (a *Agent) visitChat(q ChatQuery, partial *bool, visit chatVisitor) error {
 			if !has(p.kind) && !(p.kind == "document" && has("paragraph")) {
 				continue
 			}
-			e := p.scan(r.tx, can, func(h ChatHit, body string, _ bool) {
+			e := p.scan(r.tx, can, q.Query, func(h ChatHit, body string, _ bool) {
 				if has(p.kind) {
 					add(h, body, semantic[h.Ref.ID] && p.kind == "document")
 				}
@@ -259,9 +260,11 @@ func (a *Agent) visitChat(q ChatQuery, partial *bool, visit chatVisitor) error {
 	return encodeErr
 }
 
-func (p chatProjection) scan(tx *sql.Tx, can func(access.Ref) bool, visit chatVisitor) (err error) {
+func (p chatProjection) scan(tx *sql.Tx, can func(access.Ref) bool, query string, visit chatVisitor) (err error) {
 	var args []any
+	var matches func(string) bool
 	if p.kind == "entity" {
+		matches = identityMatcher(query, false)
 		args = []any{now()}
 	}
 	rows, err := tx.Query("SELECT * FROM ("+p.query+") ORDER BY 1,3,7", args...)
@@ -277,11 +280,16 @@ func (p chatProjection) scan(tx *sql.Tx, can func(access.Ref) bool, visit chatVi
 		var h ChatHit
 		h.Ref.Kind = p.kind
 		var body, state sql.NullString
+		var aliases string
 		var at sql.NullInt64
 		cols := []any{&h.Ref.ID, &h.Ref.Revision, &h.Ref.Part, &h.Title, &body, &at, &state}
 		switch len(columns) {
 		case 8:
-			cols = append(cols, &h.SessionID)
+			if p.kind == "entity" {
+				cols = append(cols, &aliases)
+			} else {
+				cols = append(cols, &h.SessionID)
+			}
 		case 10:
 			h.Anchor = &access.Ref{}
 			cols = append(cols, &h.Anchor.Kind, &h.Anchor.ID, &h.Anchor.Revision)
@@ -301,6 +309,14 @@ func (p chatProjection) scan(tx *sql.Tx, can func(access.Ref) bool, visit chatVi
 			if !can(key) {
 				continue
 			}
+		}
+		if p.kind == "entity" {
+			var names []string
+			if err := json.Unmarshal([]byte(aliases), &names); err != nil {
+				return err
+			}
+			h.identityMatch = matches(h.Title) || slices.ContainsFunc(names, matches)
+			body.String += "\n" + strings.Join(names, "\n")
 		}
 		h.At, h.State = at.Int64, state.String
 		visit(h, body.String, false)
