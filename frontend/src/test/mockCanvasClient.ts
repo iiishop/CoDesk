@@ -1778,6 +1778,7 @@ export function createMockCanvasClient(
   }
 
   const client: CanvasClient = {
+    chatCanvasFocus: vi.fn(async () => null),
     previewChatCanvas: vi.fn(async () => { throw Error("unavailable"); }),
     confirmChatCanvas: vi.fn(async () => { throw Error("unavailable"); }),
     discardChatCanvas: vi.fn(async () => {}),

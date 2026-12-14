@@ -2502,7 +2502,10 @@ export function PersonalAgentDock({
                     update={next=>patch({review:next})} onMutated={onMutated} />}
                   {review?.canvas && canvasClient && <ChatDrawing client={canvasClient}
                     workspace={workspace} task={review.task} proposalNote={review.note} state={msg.drawing} update={drawing=>patch({drawing})}
-                    open={(id,focus)=>{setChatSheetOpen(false);onNavigate("canvas",{params:{id,focus}})}} />}
+                    open={(id, focus, revision) => {
+                      setChatSheetOpen(false);
+                      onNavigate("canvas", { params: { id, focus, chatTask: review.task, chatRevision: String(revision) } });
+                    }} />}
                   {msg.task && (batch?.items?.some(it=>it.source) || (msg.review?.batchId && !batch) || (!msg.answer && msg.text && !msg.reconcileTaskId && !msg.reconciledBatches?.length)) && (
                     <ChatCapture task={review?.task ?? msg.task} knownId={review?.batchId ?? batch?.batchId} workspace={workspace}
                       dock refreshTick={refreshTick} onMutated={onMutated}

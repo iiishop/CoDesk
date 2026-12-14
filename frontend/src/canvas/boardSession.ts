@@ -212,13 +212,19 @@ export class BoardSessionController {
   /**
    * Initial mount / route param load.
    */
-  async initialize(paramBoardId: string): Promise<Board | null> {
+  async initialize(
+    paramBoardId: string,
+    verifyTarget?: (board: Board) => Promise<void>,
+  ): Promise<Board | null> {
     const token = ++this.switchToken;
     this.loading = true;
     this.recoveryError = null;
     this.emit();
     try {
       let list = await this.client.list();
+      // A receipt must never fall back to another board or create a default.
+      if (verifyTarget && !list.some(b => b.id === paramBoardId))
+        throw Error("画布已变化或当前不可用，请重新核对。");
       if (list.length === 0) {
         const newId = createCanvasKey("board");
         await this.client.apply({
@@ -237,6 +243,8 @@ export class BoardSessionController {
           ? paramBoardId
           : list[0].id;
       const loaded = await this.client.get(targetId);
+      if (token !== this.switchToken) return null;
+      if (verifyTarget) await verifyTarget(loaded);
       if (token !== this.switchToken) return null;
       const epoch = ++this.nextEpoch;
       this.visible = {
