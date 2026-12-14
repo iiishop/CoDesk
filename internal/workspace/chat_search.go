@@ -3,6 +3,7 @@ package workspace
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -64,7 +65,7 @@ func (a *Agent) SearchChat(q ChatQuery) (ChatPage, error) {
 		h.Snippet = string(runes[start:min(len(runes), start+120)])
 		hits = append(hits, h)
 	}
-	err := a.s.readRecall(func(r *recallRead) error {
+	err := a.s.readRecall(func(r *recallRead) (err error) {
 		if q.SessionID != "" {
 			if e := checkChatSession(r.tx, q.SessionID); e != nil {
 				return e
@@ -74,12 +75,12 @@ func (a *Agent) SearchChat(q ChatQuery) (ChatPage, error) {
 		if err != nil {
 			return err
 		}
-		scan := func(sqlText string, local bool) error {
+		scan := func(sqlText string, local bool) (err error) {
 			rows, e := r.tx.Query(sqlText)
 			if e != nil {
 				return e
 			}
-			defer rows.Close()
+			defer func() { err = errors.Join(err, rows.Close()) }()
 			for rows.Next() {
 				var h ChatHit
 				var value sql.NullString
@@ -122,7 +123,7 @@ func (a *Agent) SearchChat(q ChatQuery) (ChatPage, error) {
 			if e != nil {
 				return e
 			}
-			defer rows.Close()
+			defer func() { err = errors.Join(err, rows.Close()) }()
 			for rows.Next() {
 				var subject access.Ref
 				var h ChatHit

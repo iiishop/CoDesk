@@ -3,6 +3,7 @@ package workspace
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 
@@ -34,7 +35,7 @@ func (a *Agent) chatContext(tx *sql.Tx, q ChatRequest, o *access.Owner, auto boo
 	return a.s.memoryTx(tx, q, o, auto, out)
 }
 
-func (s *Service) memoryTx(tx *sql.Tx, q ChatRequest, o *access.Owner, auto bool, out []ChatExcerpt) ([]ChatExcerpt, error) {
+func (s *Service) memoryTx(tx *sql.Tx, q ChatRequest, o *access.Owner, auto bool, out []ChatExcerpt) (result []ChatExcerpt, err error) {
 	type match struct {
 		v    ChatExcerpt
 		rank int
@@ -50,7 +51,7 @@ func (s *Service) memoryTx(tx *sql.Tx, q ChatRequest, o *access.Owner, auto bool
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { err = errors.Join(err, rows.Close()) }()
 	seen := map[string]bool{}
 	pairs := strings.Fields(store.HanPairs(normalized(q.Question)))
 	terms := strings.Fields(strings.ToLower(q.Question))
