@@ -182,7 +182,10 @@ func (a *Agent) Chat(q ChatRequest) (out ChatAnswer, err error) {
 		}
 		return out, err
 	}
-	if planned && len(q.Inputs) == 0 && selfName(q.Question) != "" {
+	if planned && len(q.Inputs) == 0 && ambiguousIntroduction(q.Question) {
+		c.reviewFailure(errClarify)
+		c.result.ReviewNote = "这句话是在介绍姓名吗？如需更新本人档案，请明确说“我的姓名是……”。"
+	} else if planned && len(q.Inputs) == 0 && selfName(q.Question) != "" {
 		if e := c.proposeName(); e != nil {
 			c.reviewFailure(e)
 		}

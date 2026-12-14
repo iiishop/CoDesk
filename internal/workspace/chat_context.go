@@ -41,7 +41,11 @@ func (s *Service) memoryTx(tx *sql.Tx, q ChatRequest, o *access.Owner, auto bool
 		rank int
 	}
 	var matches []match
-	rows, err := tx.Query(`SELECT m.id,m.session,m.created,m.body,v.question_hash,r.sources
+	names, err := nameEvidenceTx(tx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(`SELECT m.id,m.session,m.created,m.body,v.question_hash,r.sources,r.task
  FROM agent_chat_message m JOIN agent_chat_receipt r ON r.session=m.session AND r.task=m.task
  JOIN agent_chat_review v ON v.task=r.task LEFT JOIN agent_memory g ON m.id=g.message
  WHERE m.sender='user' AND r.state='completed' AND r.channel=? AND v.previous IS NULL
@@ -57,11 +61,15 @@ func (s *Service) memoryTx(tx *sql.Tx, q ChatRequest, o *access.Owner, auto bool
 	terms := strings.Fields(strings.ToLower(q.Question))
 	for rows.Next() {
 		var v ChatExcerpt
-		var hash, raw string
-		if err := rows.Scan(&v.ID, &v.SessionID, &v.Created, &v.Text, &hash, &raw); err != nil {
+		var hash, raw, task string
+		if err := rows.Scan(&v.ID, &v.SessionID, &v.Created, &v.Text, &hash, &raw, &task); err != nil {
 			return nil, err
 		}
 		if !auto && !slices.Contains(q.Memory, v.ID) || excluded(q.Excluded, access.Ref{Kind: "chat", ID: v.ID}) || hash != sum([]byte(v.Text)) || seen[hash] {
+			continue
+		}
+		name := selfName(v.Text)
+		if ambiguousIntroduction(v.Text) || name != "" && names.current[task] != name {
 			continue
 		}
 		var refs []access.Ref
@@ -83,6 +91,9 @@ func (s *Service) memoryTx(tx *sql.Tx, q ChatRequest, o *access.Owner, auto bool
 		score := 0
 		if v.SessionID == q.SessionID {
 			score = 1
+		}
+		if name != "" && asksName(q.Question) {
+			score += 1000
 		}
 		body := normalized(v.Text)
 		for _, pair := range pairs {

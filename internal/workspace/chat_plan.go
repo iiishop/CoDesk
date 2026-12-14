@@ -71,6 +71,11 @@ func (a *Agent) PlanChat(q ChatRequest) (ChatPlan, error) {
 		}
 		originalExclusions = q.Excluded
 		q.Excluded = mirrorExclusions(q.Excluded, pairs)
+		names, e := nameEvidenceTx(r.tx)
+		if e != nil {
+			return e
+		}
+		q.Excluded = append(q.Excluded, names.obsolete...)
 		decisions, e = a.privateDecisions(r.tx, q, o)
 		return e
 	})
@@ -222,7 +227,7 @@ func (a *Agent) recallChat(q ChatRequest, candidates []access.Ref, o *access.Own
 		if strings.Contains(query, value) || strings.Contains(value, query) {
 			return 10000 + len(value)
 		}
-		if selfName(body) != "" && (strings.Contains(query, "我叫") || strings.Contains(query, "我的姓名") || strings.Contains(query, "我的名字")) {
+		if selfName(body) != "" && asksName(query) {
 			return 1000
 		}
 		n := 0

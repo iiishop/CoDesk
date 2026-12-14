@@ -3,8 +3,13 @@ package workspace
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"github.com/iiishop/CoDesk/internal/access"
 	"github.com/iiishop/CoDesk/internal/pi"
+	"net/http"
+	"net/http/httptest"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -50,7 +55,7 @@ func personalCandidate(t *testing.T, a *Agent, s *Service) access.Ref {
 }
 
 func TestPersonalNoSelfBinding(t *testing.T) {
-	for _, q := range []string{"他叫林某", "本人不是林某", "我叫林某吗？", "我叫他过来", "我叫什么", "请问我叫林某吗", "本人为公司工作", "我叫林某，另一个人叫许某"} {
+	for _, q := range []string{"我叫小王帮忙", "我叫个外卖", "我叫辆出租车", "我叫王帮忙", "我叫李过来", "我叫一辆车", "我叫人送货", "我叫小周开会", "我叫外卖", "我叫了车", "我叫谁", "他叫林某", "本人不是林某", "我叫林某吗？", "我叫他过来", "我叫什么", "请问我叫林某吗", "本人为公司工作", "我叫林某，另一个人叫许某"} {
 		if name := selfName(q); name != "" {
 			t.Errorf("unsafe %s -> %s", q, name)
 		}
@@ -390,5 +395,148 @@ func verifyThreeQuestions(t *testing.T, a *Agent, s *Service, makeReq func(strin
 	raw := <-requests
 	if !strings.Contains(raw, todayEmployment) || !strings.Contains(raw, "本人为林某") || answer.Batch != nil || !strings.Contains(answer.Text, "林某") {
 		t.Fatal(raw, answer)
+	}
+}
+
+func TestIdentityMemoryPi(t *testing.T) {
+	s := testWorkspace(t)
+	me, e := s.SaveEntity(EntityDraft{Kind: "person", Name: "本人"})
+	must(t, e)
+	node, e := exec.LookPath("node")
+	must(t, e)
+	script, e := filepath.Abs("../../sidecar/host.mjs")
+	must(t, e)
+	bridge, e := pi.Start(t.Context(), node, script, t.TempDir())
+	must(t, e)
+	defer bridge.Close()
+	wire := make(chan string, 16)
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Messages []struct{ Content json.RawMessage }
+		}
+		if json.NewDecoder(r.Body).Decode(&req) != nil || len(req.Messages) != 2 || r.URL.Path != "/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer synthetic" {
+			t.Error("unexpected request")
+			w.WriteHeader(400)
+			return
+		}
+		var parts []struct{ Type, Text string }
+		if json.Unmarshal(req.Messages[1].Content, &parts) != nil || len(parts) != 1 || parts[0].Type != "text" {
+			t.Error("unexpected content")
+			w.WriteHeader(400)
+			return
+		}
+		wire <- parts[0].Text
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: "+`{"id":"a","choices":[{"index":0,"delta":{"role":"assistant","content":"收到。"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}`+"\n\ndata: [DONE]\n\n")
+	}))
+	defer api.Close()
+	a, e := NewAgent(s, t.TempDir(), func() *pi.Bridge { return bridge })
+	must(t, e)
+	cfg := ModelSettings{Provider: "openai-compatible", Model: "fixture", BaseURL: api.URL + "/v1", APIKey: "synthetic"}
+	_, e = a.SetModelConfig(cfg)
+	must(t, e)
+	h, e := a.GetChatHistory()
+	must(t, e)
+	session := h.SessionID
+	plan := func(task, text string) ChatPlan {
+		t.Helper()
+		cat, e := a.AccessCatalog()
+		must(t, e)
+		p, e := a.PlanChat(ChatRequest{Task: task, Question: text, Scope: "private", SessionID: session, Channel: cat.Channel, Version: cat.Draft.Version, Model: cfg.Model, BaseURL: cfg.BaseURL, IncludeHistory: true})
+		must(t, e)
+		if len(wire) != 0 || p.Request.Token == "" {
+			t.Fatal("unexpected preview", p)
+		}
+		return p
+	}
+	send := func(p ChatPlan) ChatAnswer {
+		t.Helper()
+		q := p.Request
+		must(t, a.AppendChatMessage(session, ChatMessage{Sender: "user", Task: q.Task, ID: "m" + q.Task, Text: q.Question}))
+		q.Confirmed = true
+		ans, e := a.Chat(q)
+		must(t, e)
+		want, e := chatInput(q.Question, p.Parts, p.Context)
+		must(t, e)
+		if len(wire) != 1 || <-wire != want {
+			t.Fatal("preview and model input differ")
+		}
+		return ans
+	}
+	for i, text := range []string{"我叫小王帮忙", "我叫个外卖", "我叫辆出租车"} {
+		ans := send(plan(fmt.Sprint("action", i), text))
+		if ans.Batch != nil || ans.Text != "收到。" || !strings.Contains(ans.ReviewNote, "姓名") || ans.RetryReview {
+			t.Errorf("action became a proposal: %s %+v", text, ans.Batch)
+		}
+	}
+	apply := func(task, text string) Batch {
+		ans := send(plan(task, text))
+		if ans.Batch == nil {
+			t.Fatal("missing proposal", ans)
+		}
+		return reviewCapture(t, s, *ans.Batch, "apply")
+	}
+	apply("first", "我叫林甲")
+	fix := apply("fix", "我的姓名更正为林乙")
+	check := func(p ChatPlan, want, absent string) {
+		t.Helper()
+		input, e := chatInput(p.Request.Question, p.Parts, p.Context)
+		must(t, e)
+		if !strings.Contains(input, want) || strings.Contains(input, absent) {
+			t.Errorf("want %q without %q, got %s", want, absent, input)
+		}
+	}
+	old := plan("before", "现在叫什么？")
+	check(old, "林乙", "林甲")
+	reviewCapture(t, s, fix, "revert")
+	current, e := s.ResolveEntity(me.Ref.ID)
+	must(t, e)
+	if len(current.Aliases) != 1 || current.Aliases[0].Text != "林甲" {
+		t.Fatal(current.Aliases)
+	}
+	old.Request.Confirmed = true
+	if _, e = a.Chat(old.Request); e == nil || len(wire) != 0 {
+		t.Fatal("stale preview dispatched", e)
+	}
+	after := plan("after", "现在叫什么？")
+	check(after, "林甲", "林乙")
+	send(after)
+	for _, id := range []string{"mfirst", "mfix"} {
+		must(t, a.SetChatMemory(id, after.Request.Channel, "allow"))
+	}
+	session, e = a.SwitchChatSession(session, "")
+	must(t, e)
+	across := plan("across", "我的姓名现在是什么？")
+	check(across, "林甲", "林乙")
+	send(across)
+	// A second grant on the capture must not bypass undo through raw recall.
+	cat, e := a.AccessCatalog()
+	must(t, e)
+	for _, item := range cat.Items {
+		if item.Ref.Kind == "conversation_message" && item.Selectable {
+			cat.Draft.Bindings = append(cat.Draft.Bindings, AccessBinding{Ref: item.Ref, AI: "models", Models: []string{cat.Channel}})
+		}
+	}
+	if len(cat.Draft.Bindings) < 2 {
+		t.Fatal("missing captured statements")
+	}
+	grant, e := a.PreviewAccess(cat.Draft)
+	must(t, e)
+	must(t, a.ConfirmAccess(grant.Token))
+	raw := plan("raw", "我的姓名现在是什么？")
+	check(raw, "林甲", "林乙")
+	if !strings.Contains(strings.Join(raw.Parts, ""), "林甲") {
+		t.Fatal("missing current raw source", raw)
+	}
+	send(raw)
+	must(t, a.SetChatMemory("mfirst", across.Request.Channel, "forget"))
+	forgot := plan("forgot", "我的姓名现在是什么？")
+	check(forgot, "我的姓名", "林甲")
+	check(forgot, "我的姓名", "林乙")
+	send(forgot)
+	page, e := a.SearchChat(ChatQuery{Query: "林乙", Kinds: []string{"chat"}, States: []string{"user"}})
+	must(t, e)
+	if len(page.Hits) != 1 || page.Hits[0].Ref.ID != "mfix" {
+		t.Fatal("history lost", page)
 	}
 }

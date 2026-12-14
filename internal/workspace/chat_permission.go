@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/iiishop/CoDesk/internal/access"
@@ -106,6 +107,13 @@ func (a *Agent) checkTurn(tx *sql.Tx, q ChatRequest, o *access.Owner) error {
 	}
 	if _, err := a.chatContext(tx, q, o, false); err != nil {
 		return err
+	}
+	if len(q.Sources) > 0 {
+		names, e := nameEvidenceTx(tx)
+		if e != nil {
+			return e
+		}
+		q.Excluded = append(slices.Clone(q.Excluded), names.obsolete...)
 	}
 	decisions, err := a.privateDecisions(tx, q, o)
 	for _, d := range decisions {
