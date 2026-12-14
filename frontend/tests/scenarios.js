@@ -60,7 +60,7 @@ export const required = {
     "1440x960-inline", "820x760-paste", "820x760-reopen", "820x760-replace",
     ...matrix(["1440x960", "820x760"], sidebar, modes),
     "diagram-error", "save", "history", "download", "canvas", "batch",
-    "anchor", "source-link", "rich-link",
+    "anchor", "source-link", "rich-link", "archive-recovery",
   ],
   "document-visibility": [
     ...matrix(["820x760", "640x660"], sidebar, modes, ["canvas", "menu"]),

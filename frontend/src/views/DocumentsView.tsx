@@ -31,7 +31,8 @@ import { MarkdownEditor } from "../editor/MarkdownEditor";
 import { archiveImage } from "../editor/archive";
 import { MarkdownCodeMirror } from "../components/MarkdownCodeMirror";
 import { SendToCanvasPopover } from "../components/SendToCanvasPopover";
-import { bytesToBase64, wailsCanvasClient, type CanvasClient } from "../services/canvasClient";
+import { applyReceipt, planArchive, prepareArchive, type ArchiveItem } from "./documentArchive";
+import { wailsCanvasClient, type CanvasClient } from "../services/canvasClient";
 import {
   labelWorkItemStatus,
   workItemStatusBadgeClass,
@@ -162,14 +163,9 @@ export function DocumentsView({
   const [recordHistoryList, setRecordHistoryList] = useState<string[]>([]);
   const [recordHistoryOpen, setRecordHistoryOpen] = useState(false);
 
-  interface ArchiveProgressItem {
-    name: string;
-    ext: string;
-    status: "pending" | "ready" | "low_confidence" | "pending_vision" | "error";
-    docId?: string;
-    error?: string;
-  }
-  const [archiveItems, setArchiveItems] = useState<ArchiveProgressItem[]>([]);
+  const [archiveItems, setArchiveItems] = useState<ArchiveItem[]>([]);
+  const archivedCount = archiveItems.filter(item => item.docId).length;
+  const attentionCount = archiveItems.filter(item => item.status !== "ready").length;
   const [archiveRunning, setArchiveRunning] = useState(false);
   const [archiveExpanded, setArchiveExpanded] = useState(false);
   const [synthesizing, setSynthesizing] = useState(false);
@@ -594,82 +590,46 @@ export function DocumentsView({
     });
   };
 
-  const handleImportFiles = async (fileList: FileList | File[]) => {
-    const files = Array.from(fileList);
-    if (files.length === 0) return;
-
-    const myBatchToken = archiveBatchTokenRef.current + 1;
-    resetArchiveSynthesisState(myBatchToken);
-
-    const initial: ArchiveProgressItem[] = files.map((f) => ({
-      name: f.name,
-      ext: (f.name.split(".").pop() || "FILE").toUpperCase(),
-      status: "pending",
-    }));
-    setArchiveItems(initial);
+  const runArchive = async (items: ArchiveItem[], files?: File[]) => {
+    const token = archiveBatchTokenRef.current + 1;
+    resetArchiveSynthesisState(token);
+    setArchiveItems(items);
     setArchiveRunning(true);
-    setArchiveExpanded(files.length > 1);
+    setArchiveExpanded(items.length > 1 || !files);
 
     try {
-      const payloads = await Promise.all(
-        files.map(async (f) => {
-          const buf = new Uint8Array(await f.arrayBuffer());
-          return {
-            operationId: createOperationId("arch"),
-            folder: activeFolderId || "root",
-            name: f.name,
-            data: bytesToBase64(buf),
-            base: emptyRef(),
-          };
-        }),
-      );
-      if (archiveBatchTokenRef.current !== myBatchToken) return;
-      const outcomes = await workspace.archiveBatch(payloads);
-      if (archiveBatchTokenRef.current !== myBatchToken) return;
-      const updated: ArchiveProgressItem[] = files.map((f, idx) => {
-        const out = outcomes[idx];
-        const ext = (f.name.split(".").pop() || "FILE").toUpperCase();
-        if (!out || out.error || !out.result) {
-          return {
-            name: f.name,
-            ext,
-            status: "error",
-            error: out?.error || "归档失败",
-          };
-        }
-        const st = out.result.state;
-        return {
-          name: f.name,
-          ext,
-          status:
-            st === "pending_vision"
-              ? "pending_vision"
-              : st === "low_confidence"
-                ? "low_confidence"
-                : "ready",
-          docId: out.result.ref.id,
-        };
-      });
+      const prepared = files
+        ? await Promise.all(items.map((item, i) => prepareArchive(item, files[i], activeFolderId || "root")))
+        : items;
+      if (archiveBatchTokenRef.current !== token) return;
+      const requests = prepared.flatMap(item => item.status === "pending" && item.retry ? [item.retry] : []);
+      // A rejected call may already have committed. Reconcile with the same bytes and operation ID.
+      const outcomes = requests.length ? await workspace.archiveBatch(requests).catch(() => []) : [];
+      if (archiveBatchTokenRef.current !== token) return;
+      const updated = prepared.map(item => applyReceipt(item, outcomes));
       setArchiveItems(updated);
-      const firstReady = updated.find((u) => u.docId);
+      if (updated.some(item => item.status !== "ready")) setArchiveExpanded(true);
+      const firstReady = updated.find((item, i) => item.docId && items[i].status === "pending");
       if (firstReady?.docId) {
         onNavigate("documents", { params: { doc: firstReady.docId } });
         setRailTab("docs");
+        onMutated();
       }
-      onMutated();
-    } catch (err) {
-      if (archiveBatchTokenRef.current !== myBatchToken) return;
-      onToast?.({
-        title: "批量归档资料失败",
-        detail: errorMessage(err),
-        tone: "error",
-      });
     } finally {
-      if (archiveBatchTokenRef.current === myBatchToken) {
-        setArchiveRunning(false);
-      }
+      if (archiveBatchTokenRef.current === token) setArchiveRunning(false);
     }
   };
+
+  const handleImportFiles = (fileList: FileList | File[]) => {
+    const files = Array.from(fileList);
+    if (!files.length) return;
+    if (drawerOpen) dismissDrawer();
+    return runArchive(planArchive(files), files);
+  };
+
+  const retryArchive = (target: ArchiveItem) => runArchive(archiveItems.map(item =>
+    item === target ? { ...item, status: "pending", error: undefined } : item,
+  ));
 
   const collectDroppedFiles = async (dt: DataTransfer): Promise<File[]> => {
     const out: File[] = [];
@@ -1597,19 +1557,15 @@ export function DocumentsView({
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
               <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
                 <span
-                  className={`cd-dot ${archiveRunning ? "cd-dot--warn cd-dot--pulse" : "cd-dot--ok"}`}
+                  className={`cd-dot ${archiveRunning ? "cd-dot--warn cd-dot--pulse" : attentionCount ? "cd-dot--warn" : "cd-dot--ok"}`}
                   aria-hidden="true"
                 />
                 <strong className="cd-tabular" style={{ fontSize: 13.5 }}>
                   {archiveRunning
                     ? `正在归档与解析资料 · ${archiveItems.filter((i) => i.status !== "pending").length}/${archiveItems.length}`
-                    : (() => {
-                        const readyCount = archiveItems.filter((i) => i.status === "ready").length;
-                        const warnCount = archiveItems.length - readyCount;
-                        return warnCount > 0
-                          ? `已归档 ${readyCount}/${archiveItems.length} 份 · ${warnCount} 份需关注`
-                          : `已归档 ${archiveItems.length} 份资料`;
-                      })()}
+                    : attentionCount
+                      ? `已归档 ${archivedCount}/${archiveItems.length} 份 · ${attentionCount} 份需关注`
+                      : `已归档 ${archiveItems.length} 份资料`}
                 </strong>
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
@@ -1668,12 +1624,7 @@ export function DocumentsView({
               <div
                 className="cd-archive-fill"
                 style={{
-                  transform: `scaleX(${
-                    archiveItems.length > 0
-                      ? archiveItems.filter((i) => i.status !== "pending").length /
-                        archiveItems.length
-                      : 0
-                  })`,
+                  transform: `scaleX(${archivedCount / archiveItems.length})`,
                 }}
               />
             </div>
@@ -1756,14 +1707,20 @@ export function DocumentsView({
 
             {archiveExpanded && (
               <div className="cd-archive-detail-list">
-                {archiveItems.map((it, idx) => (
-                  <div key={`${it.name}-${idx}`} className="cd-archive-detail-row">
-                    <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, flex: 1 }}>
+                {archiveItems.map((it) => (
+                  <div key={it.operationId} className="cd-archive-detail-row" style={{ flexShrink: 0, flexWrap: "wrap" }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, flex: "1 1 180px" }}>
                       <span className="cd-badge cd-badge--neutral" style={{ fontFamily: "var(--cd-font-mono)", fontSize: 11 }}>
                         {it.ext}
                       </span>
                       <div style={{ minWidth: 0 }}>
-                        <div style={{ fontSize: 13, fontWeight: 540, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        <div style={{
+                          fontSize: 13,
+                          fontWeight: 540,
+                          ...(it.error
+                            ? { overflowWrap: "anywhere" }
+                            : { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }),
+                        }}>
                           {it.name}
                         </div>
                         {it.status === "low_confidence" && (
@@ -1776,7 +1733,7 @@ export function DocumentsView({
                             原件已保存，启用支持看图的模型或本地 OCR 后可补解析
                           </div>
                         )}
-                        {it.status === "error" && it.error && (
+                        {it.error && (
                           <div style={{ fontSize: 11.5, color: "var(--cd-error-text)" }}>
                             {it.error}
                           </div>
@@ -1804,6 +1761,20 @@ export function DocumentsView({
                       )}
                       {it.status === "error" && (
                         <span className="cd-badge cd-badge--error">未归档</span>
+                      )}
+                      {it.status === "unknown" && (
+                        <span className="cd-badge cd-badge--warn">待核对</span>
+                      )}
+                      {it.retry && it.status !== "pending" && (
+                        <button
+                          type="button"
+                          className="cd-btn cd-btn--ghost cd-btn--sm"
+                          aria-label={`${it.status === "unknown" ? "重试核对" : "重试"} ${it.name}`}
+                          disabled={archiveRunning || synthesizing || synthConsentOpen || !!pausedWindows}
+                          onClick={() => void retryArchive(it)}
+                        >
+                          {it.status === "unknown" ? "重试核对" : "重试"}
+                        </button>
                       )}
                       {it.status === "pending" && (
                         <span className="cd-badge cd-badge--neutral">解析中…</span>
