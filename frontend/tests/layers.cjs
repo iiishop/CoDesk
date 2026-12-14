@@ -138,6 +138,71 @@ withDockPage(
         window.dispatchEvent(new Event("codesk:access-changed"));
       });
     const cdp = await page.context().newCDPSession(page);
+    for (const [width, height, legacy] of [
+      [1280, 862],
+      [420, 642],
+      [980, 720, true],
+    ]) {
+      await page.setViewportSize({ width, height });
+      await page.goto("http://localhost/documents?overlay=" + width + "#/canvas");
+      await btn("询问画布").waitFor();
+      if (legacy) {
+        await page.evaluate(() => {
+          Object.defineProperty(HTMLElement.prototype, "showPopover", { value: undefined });
+        });
+      } else {
+        // Model a WebView that isolates the canvas size container. A high
+        // z-index inside the column cannot outrank a sibling of the app root.
+        await page.addStyleTag({ content: ".cd-main-column { isolation: isolate }" });
+      }
+      await page.evaluate(() => {
+        const chat = window.workspace.chat;
+        const gate = new Promise((resolve) => { window.reply = resolve; });
+        window.workspace.chat = async (request) => {
+          await gate;
+          return chat(request);
+        };
+      });
+      const close = btn("收起对话面板");
+      await input.fill("Synthetic test");
+      await input.press("Enter");
+      await send.waitFor();
+      await layer(page, send);
+      await send.click();
+      await close.waitFor();
+      await settle();
+      await shot("waiting-" + width);
+      assert.equal(await page.locator(".cd-dock-chat-para").count(), 0);
+      await layer(page, input);
+      await layer(page, close);
+      await layer(page, page.locator(".cd-dock-stop-btn"));
+      await page.evaluate(() => window.reply());
+      await page.getByText("已回复：Synthetic test").waitFor();
+      await settle();
+      await shot("canvas-" + width);
+      await layer(page, close);
+      await input.fill("下一轮草稿");
+      await input.press("Enter");
+      await send.waitFor();
+      await layer(page, send);
+      await shot("nested-" + width);
+      await page.keyboard.press("Escape");
+      await layer(page, input);
+      assert.ok(await input.evaluate((e) => e === document.activeElement));
+      await close.click();
+      assert.equal(await page.locator(".cd-layer-veil").count(), 0);
+      assert.equal(await input.inputValue(), "下一轮草稿");
+      assert.equal(await page.evaluate(() => window.chatRequests.length), 1);
+      await input.click();
+      await layer(page, close);
+      await page.keyboard.press("Escape");
+      assert.equal(await page.locator(".cd-layer-veil").count(), 0);
+      await page.locator('.cd-nav a[href="#/workspace"]').click();
+      await page.locator(".cd-canvas-stage").waitFor({ state: "detached" });
+      assert.equal(await page.locator(".cd-layer-veil").count(), 0);
+      assert.equal(await input.inputValue(), "下一轮草稿");
+      completed.push("canvas-" + width);
+    }
     const rail = page.locator(".cd-org-rail");
     const trigger = btn("组织目录");
     // Model desktop zoom using the effective CSS viewport and DPR.

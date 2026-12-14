@@ -67,7 +67,8 @@ function release(node: HTMLElement) {
 }
 
 // The top layer escapes transformed and clipped ancestors without moving
-// React-owned nodes. The dock already has a shell stacking context.
+// React-owned nodes. Always promote the pair, including the canvas dock:
+// its column can form a stacking context below a body-level veil.
 export function openLayer(panel: HTMLElement, existingVeil?: HTMLElement, trigger?: HTMLElement | null) {
   const dock = panel.matches(".cd-dock-anchor");
   const composer = panel.matches(".cd-composer");
@@ -81,10 +82,8 @@ export function openLayer(panel: HTMLElement, existingVeil?: HTMLElement, trigge
   veil.classList.add("cd-layer-veil");
   panel.classList.add("cd-layer");
   syncStack();
-  if (!dock) {
-    elevate(veil);
-    elevate(panel);
-  }
+  elevate(veil);
+  elevate(panel);
   const column = panel.closest(".cd-main-column");
   const align = () => {
     if (!column) return;
@@ -94,12 +93,16 @@ export function openLayer(panel: HTMLElement, existingVeil?: HTMLElement, trigge
       rect.left + rect.width / 2 + "px",
     );
     panel.style.setProperty("--column-width", rect.width + "px");
+    if (dock) {
+      panel.style.setProperty("--column-height", rect.height + "px");
+      panel.style.setProperty("--column-bottom", window.innerHeight - rect.bottom + "px");
+    }
   };
   const observer =
-    composer && column && typeof ResizeObserver !== "undefined"
+    (dock || composer) && column && typeof ResizeObserver !== "undefined"
       ? new ResizeObserver(align)
       : null;
-  if (composer && column) {
+  if ((dock || composer) && column) {
     align();
     observer?.observe(column);
   }
