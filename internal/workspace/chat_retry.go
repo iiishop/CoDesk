@@ -10,6 +10,7 @@ import (
 )
 
 type reviewEvidence struct {
+	chatSelection
 	sources, excluded []access.Ref
 	inputHash         string
 }
@@ -18,21 +19,21 @@ type reviewEvidence struct {
 // exclusion list cannot attest a safe retry, even with an empty selection.
 func loadReview(tx *sql.Tx, q ChatRequest) (reviewEvidence, error) {
 	var frozen reviewEvidence
-	var sources, omitted string
-	err := tx.QueryRow(`SELECT r.sources,t.excluded,t.input_hash
+	var sources, omitted, ids string
+	err := tx.QueryRow(`SELECT r.sources,t.excluded,t.input_hash,coalesce((SELECT ids FROM agent_context WHERE task=r.task),'{}')
  FROM agent_chat_review v JOIN agent_chat_receipt r ON r.task=v.task
  JOIN agent_chat_retry t ON t.task=r.task
  WHERE r.task=? AND r.session=? AND v.question_hash=? AND r.state='completed' AND r.batch IS NULL
  AND v.outcome='retry' AND NOT EXISTS(SELECT 1 FROM agent_chat_review x WHERE x.previous=r.task)
  AND NOT EXISTS(SELECT 1 FROM proposal_batch b WHERE b.task=r.task)`,
-		q.ReviewOf, q.SessionID, sum([]byte(q.Question))).Scan(&sources, &omitted, &frozen.inputHash)
+		q.ReviewOf, q.SessionID, sum([]byte(q.Question))).Scan(&sources, &omitted, &frozen.inputHash, &ids)
 	if errors.Is(err, sql.ErrNoRows) {
 		return frozen, ErrConflict
 	}
 	if err != nil {
 		return frozen, err
 	}
-	if json.Unmarshal([]byte(sources), &frozen.sources) != nil || json.Unmarshal([]byte(omitted), &frozen.excluded) != nil ||
+	if json.Unmarshal([]byte(ids), &frozen.chatSelection) != nil || len(q.Inputs) > 0 && !slices.Equal(q.Inputs, frozen.Inputs) || json.Unmarshal([]byte(sources), &frozen.sources) != nil || json.Unmarshal([]byte(omitted), &frozen.excluded) != nil ||
 		len(q.Sources) > 0 && !slices.Equal(q.Sources, frozen.sources) || len(q.Excluded) > 0 && !slices.Equal(q.Excluded, frozen.excluded) {
 		return frozen, ErrConflict
 	}
@@ -47,7 +48,7 @@ func reviewRetry(tx *sql.Tx, q ChatRequest) error {
 	if err != nil {
 		return err
 	}
-	if !q.ManualOnly || !slices.Equal(q.Sources, frozen.sources) || !slices.Equal(q.Excluded, frozen.excluded) {
+	if !slices.Equal(q.Memory, frozen.Memory) || !slices.Equal(q.Inputs, frozen.Inputs) || !q.ManualOnly || !slices.Equal(q.Sources, frozen.sources) || !slices.Equal(q.Excluded, frozen.excluded) {
 		return ErrConflict
 	}
 	return nil

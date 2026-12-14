@@ -13,6 +13,7 @@ import (
 )
 
 type Agent struct {
+	inputs     chatInputs
 	chatClock  func() time.Time
 	disclosure disclosureState
 	chats      sync.Map

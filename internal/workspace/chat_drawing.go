@@ -125,6 +125,9 @@ func ChatDrawingTx(ctx context.Context, db *store.DB, tx *sql.Tx, task string) (
 	if err != nil || current != version {
 		return Drawing{}, "", nil, access.ErrRestricted
 	}
+	if err = New(ctx, db).checkMemoryTx(tx, task, owner); err != nil {
+		return Drawing{}, "", nil, err
+	}
 	return d, session, refs, nil
 }
 

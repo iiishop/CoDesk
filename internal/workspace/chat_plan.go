@@ -13,18 +13,20 @@ import (
 // Blocked contains zero-based positions, never labels or data for rejected refs.
 // A plan with blocked sources has neither a token nor any model payload.
 type ChatPlan struct {
-	Request    ChatRequest `json:"request"`
-	Parts      []string    `json:"parts"`
-	Reasons    []string    `json:"reasons"`
-	Blocked    []int       `json:"blocked"`
-	Incomplete bool        `json:"incomplete"`
+	Context    []ChatExcerpt `json:"context,omitempty"`
+	Request    ChatRequest   `json:"request"`
+	Parts      []string      `json:"parts"`
+	Reasons    []string      `json:"reasons"`
+	Blocked    []int         `json:"blocked"`
+	Incomplete bool          `json:"incomplete"`
 }
 
-func chatInput(question string, parts []string) (string, error) {
+func chatInput(question string, parts []string, excerpts []ChatExcerpt) (string, error) {
 	raw, e := json.Marshal(struct {
-		Question string   `json:"question"`
-		Sources  []string `json:"sources,omitempty"`
-	}{question, parts})
+		Question string        `json:"question"`
+		Sources  []string      `json:"sources,omitempty"`
+		Context  []ChatExcerpt `json:"context,omitempty"`
+	}{question, parts, excerpts})
 	if e != nil || len(raw) > 20000 {
 		return "", errors.New(evidenceBudgetPrefix + "selected fragments exceed limit")
 	}
@@ -37,7 +39,7 @@ func (a *Agent) PlanChat(q ChatRequest) (ChatPlan, error) {
 	defer a.mu.Unlock()
 	a.disclosure.chat = chatPreview{}
 	var plan ChatPlan
-	if !a.validChat(q) || len(q.Excluded) > 128 {
+	if len(q.Memory) > 0 || !a.validChat(q) || len(q.Excluded) > 128 {
 		return plan, access.ErrRestricted
 	}
 	o, ch, _, err := a.disclosureOwner()
@@ -57,6 +59,7 @@ func (a *Agent) PlanChat(q ChatRequest) (ChatPlan, error) {
 				return e
 			}
 			q.Sources, q.Excluded, q.ManualOnly = frozen.sources, frozen.excluded, true
+			q.Memory, q.Inputs = frozen.Memory, frozen.Inputs
 			retryHash = frozen.inputHash
 		}
 		var e error
@@ -88,7 +91,7 @@ func (a *Agent) PlanChat(q ChatRequest) (ChatPlan, error) {
 		if e != nil {
 			return ChatPlan{}, e
 		}
-		take := min(len(more), 32-manual, 8)
+		take := min(len(more), 32-manual-len(q.Inputs), 8)
 		plan.Incomplete = take < len(more)
 		q.Sources = append(slices.Clone(q.Sources), more[:take]...)
 	}
@@ -101,12 +104,30 @@ func (a *Agent) PlanChat(q ChatRequest) (ChatPlan, error) {
 			return ChatPlan{}, err
 		}
 	}
-	input, err := chatInput(q.Question, plan.Parts)
+	err = a.s.readRecall(func(r *recallRead) error {
+		var e error
+		plan.Context, e = a.chatContext(r.tx, q, o, q.IncludeHistory && !q.ManualOnly)
+		return e
+	})
+	if err != nil {
+		return ChatPlan{}, err
+	}
+	input, err := chatInput(q.Question, plan.Parts, plan.Context)
+	for err != nil && !q.ManualOnly && len(plan.Context) > len(q.Inputs) {
+		plan.Context = plan.Context[:len(plan.Context)-1]
+		plan.Incomplete = true
+		input, err = chatInput(q.Question, plan.Parts, plan.Context)
+	}
+	if !q.ManualOnly {
+		for _, v := range plan.Context[len(q.Inputs):] {
+			q.Memory = append(q.Memory, v.ID)
+		}
+	}
 	for err != nil && len(q.Sources) > manual {
 		q.Sources = q.Sources[:len(q.Sources)-1]
 		plan.Parts = plan.Parts[:len(q.Sources)]
 		plan.Incomplete = true
-		input, err = chatInput(q.Question, plan.Parts)
+		input, err = chatInput(q.Question, plan.Parts, plan.Context)
 	}
 	if err != nil {
 		return ChatPlan{}, err
@@ -118,6 +139,7 @@ func (a *Agent) PlanChat(q ChatRequest) (ChatPlan, error) {
 	if err != nil {
 		return ChatPlan{}, err
 	}
+	a.disclosure.chat.context = slices.Clone(plan.Context)
 	a.disclosure.chat.inputHash = sum([]byte(input))
 	q.Token = token
 	plan.Request = q
