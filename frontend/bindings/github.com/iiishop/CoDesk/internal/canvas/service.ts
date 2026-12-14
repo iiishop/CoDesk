@@ -32,8 +32,20 @@ export function Ask(r: $models.AskRequest): $CancellablePromise<$models.Answer> 
     return $Call.ByID(1380826260, r);
 }
 
+/**
+ * ChatCanvasFocus resolves a receipt at open time. The original single focus
+ * remains a compatibility hint only. Never project a cached historical scene.
+ */
+export function ChatCanvasFocus(task: string, canvasID: string, revision: number): $CancellablePromise<string[] | null> {
+    return $Call.ByID(317491743, task, canvasID, revision);
+}
+
 export function ConfirmAction(ticket: string, confirmed: boolean): $CancellablePromise<void> {
     return $Call.ByID(4083610983, ticket, confirmed);
+}
+
+export function ConfirmChatCanvas(a: $models.ChatApproval): $CancellablePromise<$models.ChatReceipt> {
+    return $Call.ByID(604162879, a);
 }
 
 export function Design(): $CancellablePromise<string> {
@@ -42,6 +54,10 @@ export function Design(): $CancellablePromise<string> {
 
 export function Discard(ticket: string): $CancellablePromise<void> {
     return $Call.ByID(488127831, ticket);
+}
+
+export function DiscardChatCanvas(token: string): $CancellablePromise<void> {
+    return $Call.ByID(10080709, token);
 }
 
 export function Get(id: string): $CancellablePromise<$models.Board> {
@@ -58,6 +74,10 @@ export function PlaceWidget(p: $models.Placement): $CancellablePromise<number> {
 
 export function Prepare(q: $models.Selection): $CancellablePromise<$models.Preview> {
     return $Call.ByID(1020035454, q);
+}
+
+export function PreviewChatCanvas(task: string, targetID: string): $CancellablePromise<$models.ChatPreview> {
+    return $Call.ByID(4148541663, task, targetID);
 }
 
 export function ProposeAction(a: $models.Action): $CancellablePromise<$models.Difference> {

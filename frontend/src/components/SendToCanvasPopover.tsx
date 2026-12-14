@@ -12,6 +12,7 @@ import {
   type Summary,
 } from "../services/canvasClient";
 import type { AppRoute, NavigateOptions, SystemSectionId } from "../state/router";
+import { menuLayer, dismissOnEscape } from "./overlay";
 import { CanvasIcon } from "./Icons";
 import type { ToastMessage } from "./ToastStack";
 
@@ -32,6 +33,12 @@ export interface SendToCanvasPopoverProps {
 
 // The document toolbar can wrap while the picker is open. Measure from
 // the trigger so the picker's entrance transform never affects its height.
+function pickerLayer(panel: HTMLDivElement | null) {
+  const measure = fitDocumentPicker(panel);
+  const close = menuLayer(panel);
+  return () => { measure?.(); close?.(); };
+}
+
 function fitDocumentPicker(panel: HTMLDivElement | null) {
   const island = panel?.closest<HTMLElement>(".cd-doc-editor-island");
   const toolbar = panel?.closest(".cd-doc-topbar");
@@ -278,7 +285,7 @@ export function SendToCanvasPopover({
 
       {open && (
         <div
-          ref={fitDocumentPicker}
+          ref={pickerLayer} onKeyDown={dismissOnEscape(() => setOpen(false))}
           className="cd-send-canvas-popover"
           role="dialog"
           aria-label="选择目标画布"

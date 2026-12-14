@@ -387,6 +387,7 @@ export function App({
         connectorHasWarning={connectorHasWarning}
         bottomDock={
           <PersonalAgentDock
+            canvasClient={canvasClient}
             refreshTick={refreshTick + eventsTick}
             workspace={workspaceClient}
             status={controller.status}

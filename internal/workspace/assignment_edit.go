@@ -135,6 +135,7 @@ func (s *Service) prepareAssignment(tx *sql.Tx, b Batch, rows []AssignmentRow, r
 			if e = resolveRole(tx, &w.Person, *src, first); e != nil {
 				return nil, e
 			}
+			match := first && (w.Link || src.Intent == "promise") || !first && j < len(prior.Waits) && prior.Waits[j].Promise != nil
 			if first {
 				w.Expected = assignmentDay(at, w.Expected, w.Quote, src.Body)
 				w.Status = "waiting"
@@ -143,7 +144,10 @@ func (s *Service) prepareAssignment(tx *sql.Tx, b Batch, rows []AssignmentRow, r
 			if w.Status != "waiting" || !validDay(w.Expected) {
 				return nil, ErrConflict
 			}
-			w.Promise, e = matchPromise(tx, *src, *w, loc)
+			w.Promise = nil
+			if match {
+				w.Promise, e = matchPromise(tx, *src, *w, loc)
+			}
 			if e != nil {
 				return nil, e
 			}
@@ -294,16 +298,7 @@ func sameWait(a, b AssignmentWait) bool {
 }
 
 func matchPromise(tx *sql.Tx, src AssignmentSource, w AssignmentWait, loc *time.Location) (*Ref, error) {
-	if w.Person.Entity == nil || !strings.Contains(w.Quote, w.Body) || uncertain.MatchString(src.Body) || inquiry.MatchString(src.Body) || src.Intent == "discussion" {
-		return nil, nil
-	}
-	supported := false
-	for _, part := range classifyCapture(src.Body).assertions {
-		if strings.Contains(part, w.Quote) && matchesPromise(part, w.Person.Name, "我", w.Quote) {
-			supported = true
-		}
-	}
-	if !supported {
+	if w.Person.Entity == nil || !strings.Contains(w.Quote, w.Body) || (src.Intent != "promise" && src.Intent != "assignment") || !strings.Contains(w.Quote, w.Person.Name) {
 		return nil, nil
 	}
 	rows, e := tx.Query(`SELECT c.id,c.revision,c.due_at FROM commitment c JOIN entity p ON p.id=c.promisee_id

@@ -37,6 +37,18 @@ var resourceSpecs = append([]resourceSpec{
 	{"summary", "", `SELECT id,revision,'','生成草稿 · '||id,NULL FROM agent_proposal WHERE state='pending'`},
 }, assignmentSpecs...)
 
+// The literal self marker is established by the original approved private
+// turn. Its source remains mandatory even when only the marker is sent.
+// Older generated data without a verifiable origin stays non-selectable.
+const selfOrigin = `SELECT m.id FROM object_version v
+ JOIN proposal_batch b ON b.id=v.batch AND b.state='applied'
+ JOIN agent_chat_receipt r ON r.batch=b.id AND r.state='completed' AND r.sources IN ('null','[]')
+ JOIN proposal_item p ON p.batch=v.batch AND p.id=v.item
+ JOIN conversation_message m ON m.session_id=v.batch
+ WHERE v.kind='entity' AND v.actor='desktop' AND v.rev=1
+ AND json_extract(p.payload,'$.title')='本人'
+ AND json_extract(p.payload,'$.profile.kind')='person'`
+
 func (spec resourceSpec) rows() string {
 	root := spec.kind
 	if spec.parent != "" {
@@ -45,6 +57,9 @@ func (spec resourceSpec) rows() string {
 	// Legacy generated records have no complete fragment lineage. They
 	// remain editable in policy, but cannot supply report text.
 	known := ""
+	if spec.kind == "field" {
+		known = " OR (i.part='name' AND i.payload='本人' AND EXISTS(" + selfOrigin + " AND v.object=i.id))"
+	}
 	if root == "work_item" {
 		known = " OR EXISTS(SELECT 1 FROM assignment_live WHERE work=i.id)"
 	}
@@ -110,6 +125,11 @@ func (spec resourceSpec) resolve(ctx context.Context, tx *sql.Tx, r access.Ref) 
 	}
 	var query string
 	switch r.Kind {
+	case "field":
+		if !available || r.Part != "name" {
+			return n, nil
+		}
+		query = "SELECT 'conversation_message',id,1 FROM (" + selfOrigin + " AND v.object=?1)"
 	case "work_item", "work_role", "work_wait", "work_parent", "work_dependency":
 		n.Sources, e = assignmentSources(ctx, tx, r)
 		return n, e

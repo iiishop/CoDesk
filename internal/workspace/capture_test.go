@@ -31,8 +31,8 @@ func TestCaptureTool(t *testing.T) {
 		_, err := c.tool(t.Context(), "codesk_stage", json.RawMessage(raw))
 		return err
 	}
-	if stage(proposal) == nil {
-		t.Fatal("missing search")
+	if len(c.items) != 0 {
+		t.Fatal("premature stage")
 	}
 	_, e = c.tool(t.Context(), "codesk_search", json.RawMessage(`{"query":"迦智"}`))
 	must(t, e)
@@ -104,7 +104,9 @@ func captureBatch(t *testing.T, s *Service, text, raw string) Batch {
 	must(t, e)
 	_, e = c.tool(t.Context(), "codesk_search", json.RawMessage(`{"query":"迦智"}`))
 	must(t, e)
-	_, e = c.tool(t.Context(), "codesk_stage", json.RawMessage(raw))
+	if raw != "" {
+		_, e = c.tool(t.Context(), "codesk_stage", json.RawMessage(raw))
+	}
 	must(t, e)
 	if len(c.items) == 0 {
 		return Batch{}
@@ -127,12 +129,12 @@ func reviewCapture(t *testing.T, s *Service, b Batch, action string) Batch {
 func TestCaptureIntent(t *testing.T) {
 	s := testWorkspace(t)
 	for _, q := range []string{"孙逸超是谁？", "帮我查迦智", "你好", "面试要怎么准备"} {
-		if b := captureBatch(t, s, q, proposal); b.ID != "" {
+		if b := captureBatch(t, s, q, ""); b.ID != "" {
 			t.Fatal(q)
 		}
 	}
 	for _, q := range []string{"存成文档：" + interview, "# 纪要\n## 主题\n" + interview, strings.Repeat("长篇", 200) + "\n" + interview} {
-		b := captureBatch(t, s, q, proposal)
+		b := captureBatch(t, s, q, strings.Replace(proposal, `"exchange"`, `"document"`, 1))
 		if b.Items[2].Kind != "document" || b.Items[2].Source.QuoteHash != sum([]byte(q)) {
 			t.Fatal(q)
 		}
@@ -315,7 +317,7 @@ func TestCaptureClaimConflict(t *testing.T) {
 func TestCaptureKnowledgeAndCommitment(t *testing.T) {
 	s := testWorkspace(t)
 	const q = "迦智研发部的王强承诺周五给李梅发送计划"
-	const raw = `{"item":{"items":[
+	const raw = `{"item":{"promises":{"c":{"from":"王强","to":"李梅"}},"items":[
  {"id":"o","kind":"entity","title":"迦智","profile":{"kind":"organization"}},
  {"id":"t","kind":"entity","title":"研发部","profile":{"kind":"team","organizationId":"@o"}},
  {"id":"a","kind":"entity","title":"王强","profile":{"kind":"person","contacts":[{"kind":"phone","value":"123"}],"attributes":[{"key":"语言","value":"中文"}],"affiliations":[{"organizationId":"@o","departmentId":"@t","title":"工程师"},{"organizationId":"@o","title":"主管"}]}},

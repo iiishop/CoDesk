@@ -197,7 +197,9 @@ withDockPage(async (page) => {
     assert.equal((await input.inputValue()).trim(), "核对这段记录");
     await input.press("Enter");
     await visible(hint);
-    assert.equal(await send.count(), 0);
+    await visible(send);
+    assert.ok(await send.isDisabled());
+    assert.deepEqual(await page.evaluate(() => window.chatRequests), []);
     const choice = page.getByRole("checkbox", { name: /评审纪要 · 段落 1/ });
     await choice.check();
     await send.waitFor();

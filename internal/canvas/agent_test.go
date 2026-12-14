@@ -230,6 +230,13 @@ func TestFreeAndVisionTurns(t *testing.T) {
 		}
 		if n == 3 {
 			q.Path = nil
+			q.Question = "进度"
+			q.Search = "  "
+			blank, err := s.Prepare(q)
+			must(t, err)
+			if blank.Evidence != nil {
+				t.Fatal("blank search used the question as a workspace query")
+			}
 			q.Search = "进度"
 			q.Placement = &Box{100, 200, 500, 400}
 		}

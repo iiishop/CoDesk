@@ -1,0 +1,155 @@
+import type {
+  ChatRequest,
+  ChatPlan,
+} from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
+import { refKey } from "../access/catalog";
+import { validateSources } from "./chatSources";
+import {
+  createOperationId,
+  type WorkspaceClient,
+} from "../services/workspaceClient";
+
+export function sameAudience(left?: string[] | null, right?: string[] | null) {
+  const a = left ?? [],
+    b = right ?? [];
+  return (
+    a.length === b.length &&
+    new Set(a).size === a.length &&
+    a.every((id) => id && b.includes(id))
+  );
+}
+
+// The model decides whether and where to look. Carry only the user's choices
+// across calls. In particular never promote the last automatic results to pins.
+export function nextLookup(
+  previous: ChatRequest,
+  manual: ChatRequest["sources"],
+): ChatRequest {
+  const {
+    sessionId,
+    model,
+    baseUrl,
+    question,
+    version,
+    channel,
+    excluded,
+    manualOnly,
+    audience,
+  } = previous;
+  return {
+    task: previous.task.split("_retry_")[0] + "_" + createOperationId("retry"),
+    sessionId,
+    model,
+    baseUrl,
+    version,
+    channel,
+    question,
+    scope: "private",
+    confirmed: false,
+    lookupOf: previous.task,
+    ...(previous.includeHistory ? { includeHistory: true } : {}),
+    sources: manual ?? [],
+    excluded: excluded ?? [],
+    manualOnly: !!manualOnly,
+    ...(audience?.length ? { audience } : {}),
+  };
+}
+
+export async function currentPermission(ws: WorkspaceClient, q: ChatRequest) {
+  const c = await ws.disclosure.AccessCatalog();
+  if (
+    !q.channel ||
+    !q.version ||
+    c.channel !== q.channel ||
+    c.draft.version !== q.version ||
+    q.audience?.some(
+      (id) =>
+        !c.identities?.some(
+          (i) => i.selector.kind === "person" && i.selector.id === id,
+        ),
+    )
+  )
+    throw Error("restricted");
+  return c;
+}
+
+export function verifyPlan(
+  req: ChatRequest,
+  next: ChatPlan,
+  files?: { kind?: string; preview?: string }[],
+) {
+  const { question, task, sessionId, lookupOf, reviewOf } = req;
+  const inputIds = req.inputIds ?? [],
+    manual = req.sources ?? [],
+    excluded = req.excluded ?? [],
+    manualOnly = !!req.manualOnly;
+  const q = next.request;
+  if (next.blocked?.length || !sameAudience(q.audience, req.audience))
+    throw Error("restricted");
+  const context = next.context ?? [];
+  const supplied = q.inputIds ?? [],
+    memory = q.memory ?? [];
+  if (
+    (q.audience?.length && memory.length) ||
+    context.length !== supplied.length + memory.length ||
+    context.length + (q.sources?.length ?? 0) > 32 ||
+    (!reviewOf &&
+      (JSON.stringify(supplied) !== JSON.stringify(inputIds) ||
+        ((!lookupOf || !req.includeHistory || manualOnly) && memory.length > 0) ||
+        memory.some((id) =>
+          excluded.some((r) => r.kind === "chat" && r.id === id),
+        ))) ||
+    context.some(
+      (v, i) =>
+        !v.text?.trim() ||
+        !v.sessionId ||
+        (i < supplied.length
+          ? !["file", "image", "link"].includes(v.kind) ||
+            (!reviewOf &&
+              (v.kind !== (files?.[i]?.kind ?? "file") ||
+                v.text !== files?.[i]?.preview)) ||
+            v.id !== supplied[i] ||
+            v.sessionId !== sessionId
+          : v.kind !== "user" || v.id !== memory[i - supplied.length]),
+    )
+  )
+    throw Error();
+  if (
+    !q.token?.trim() ||
+    q.confirmed ||
+    q.question !== question ||
+    q.task !== task ||
+    q.sessionId !== sessionId ||
+    q.version !== req.version ||
+    q.channel !== req.channel ||
+    q.scope !== "private" ||
+    q.baseUrl !== req.baseUrl ||
+    q.model !== req.model ||
+    q.reviewOf !== reviewOf ||
+    q.lookupOf !== lookupOf ||
+    (q.includeHistory ?? false) !== (req.includeHistory ?? false) ||
+    q.references?.length ||
+    q.chunks?.length ||
+    (q.sources?.length ?? 0) !== (next.parts?.length ?? 0) ||
+    (reviewOf && next.parts?.some((part) => !part.trim())) ||
+    (reviewOf
+      ? !q.manualOnly
+      : !!q.manualOnly !== manualOnly ||
+        (!lookupOf &&
+          JSON.stringify((q.excluded ?? []).map(refKey)) !==
+            JSON.stringify(excluded.map(refKey))) ||
+        excluded.some(
+          (r) => !q.excluded?.some((x) => refKey(x) === refKey(r)),
+        ) ||
+        memory.some((id) =>
+          q.excluded?.some((r) => r.kind === "chat" && r.id === id),
+        ) ||
+        !validateSources(
+          manual,
+          q.sources ?? [],
+          q.excluded ?? [],
+          !lookupOf || manualOnly,
+        ))
+  )
+    throw Error();
+}

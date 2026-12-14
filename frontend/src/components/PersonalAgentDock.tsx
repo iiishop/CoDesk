@@ -1,5 +1,15 @@
+import {nextLookup,verifyPlan,currentPermission,sameAudience} from "./chatLookup";
+import {ChatSourcesUsed,usedSources,type Trace} from "./ChatSourcesUsed";
+import {ChatSearch,type SearchPosition,type SearchKeys} from "./ChatSearch";
+import {conceal} from "./useChatReferences";
+import { ChatMemory, ChatTools } from "./ChatTools";
+import { ChatReview, reviewFromAnswer, type ReviewState } from "./ChatReview";
+import { ChatDrawing, type DrawingState } from "./ChatDrawing";
+import { openLayer, modalLayer, dismissOnEscape } from "./overlay";
 import { AssignmentQuery } from "../assignment/AssignmentQuery";
 import { AccessEntry } from "../access/AccessEntry";
+import type { CanvasClient } from "../services/canvasClient";
+import { emptySources, invalidateLinks, manualSources, removeSource } from "./chatSources";
 import { ChatConsent } from "./ChatConsent";
 import { CaptureCard } from "./CaptureCard";
 import { ChatCapture } from "./ChatCapture";
@@ -18,6 +28,7 @@ import type {
   Batch,
   BatchSummary,
   ChatAnswer,
+  ChatPlan,
   ChatRequest,
   ChatMessage as PersistedChatMessage,
   Citation,
@@ -26,7 +37,6 @@ import type {
   ModelStatus,
   Proposal,
   ProposalContent,
-  SearchHit,
 } from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
 import type { FrameSelectionItem } from "../canvas/SelectionComposer";
 import {
@@ -44,11 +54,10 @@ import type {
 import {
   labelClaimLayer,
   labelCommitmentStatus,
-  labelEntityKind,
   labelPredicate,
 } from "../views/organization/orgLabels";
 import { CloseIcon, SearchIcon, SendIcon } from "./Icons";
-import { scopeFor, useChatReferences, type ReferenceChoice } from "./useChatReferences";
+import { scopeFor, useChatReferences } from "./useChatReferences";
 import { ThinkingPixelPill } from "./ThinkingPixelPill";
 
 export interface AgentTriggerRequest {
@@ -69,6 +78,7 @@ export interface CanvasDockOutcome {
 export interface CanvasDockBridge {
   canvasId: string;
   canvasTitle: string;
+  revision?: number;
   selectionItems: FrameSelectionItem[];
   selectionNonce: number;
   includeMargin: boolean;
@@ -122,6 +132,12 @@ interface ChatMessage {
   task?: string;
   scopeLabel?: string;
   answer?: ChatAnswer;
+  trace?: Trace[];
+  hiddenTemporary?: boolean;
+  audience?:string[];
+  requestSources?: Pick<ChatRequest, "sources" | "excluded" | "manualOnly">;
+  review?: ReviewState;
+  drawing?: DrawingState;
   statusNote?: string;
   canRetry?: boolean;
   retryQuestion?: string;
@@ -190,10 +206,6 @@ function mapPersistedMessages(
     });
 }
 
-function detectCanvasIntent(question: string): "annotate" | "widget" {
-  return /(联动控件|实时控件|widget)/i.test(question) ? "widget" : "annotate";
-}
-
 function summarizeBatchCounts(batch: Batch): string {
   const items = batch.items ?? [];
   let mounts = 0;
@@ -256,6 +268,7 @@ function renderSafeChatText(
 }
 
 interface PersonalAgentDockProps {
+  canvasClient?: CanvasClient;
   refreshTick?: number;
   workspace: WorkspaceClient;
   status: Status;
@@ -284,44 +297,6 @@ interface PersonalAgentDockProps {
 }
 
 const ENTITY_LINK_RE = /\[([^\]]+)\]\(codesk:\/\/entity\/([A-Za-z0-9_-]+)\)/g;
-
-function groupSearchHits(hits: SearchHit[]) {
-  return {
-    work_item: hits.filter((h) => h.ref.kind === "work_item").slice(0, 5),
-    entity: hits.filter((h) => h.ref.kind === "entity").slice(0, 5),
-    document: hits.filter((h) => h.ref.kind === "document").slice(0, 5),
-    exchange: hits.filter((h) => h.ref.kind === "exchange").slice(0, 5),
-    commitment: hits.filter((h) => h.ref.kind === "commitment").slice(0, 5),
-  };
-}
-
-/** P1-8: Safe keyword highlight without dangerouslySetInnerHTML */
-function highlightMatches(text: string, query: string): ReactNode {
-  const q = query.trim();
-  if (!q || !text) return text;
-  const lowerText = text.toLowerCase();
-  const lowerQ = q.toLowerCase();
-  const parts: ReactNode[] = [];
-  let cursor = 0;
-  let matchIdx = lowerText.indexOf(lowerQ, cursor);
-  let key = 0;
-  while (matchIdx !== -1) {
-    if (matchIdx > cursor) {
-      parts.push(text.slice(cursor, matchIdx));
-    }
-    parts.push(
-      <mark key={key++} className="cd-search-mark">
-        {text.slice(matchIdx, matchIdx + q.length)}
-      </mark>,
-    );
-    cursor = matchIdx + q.length;
-    matchIdx = lowerText.indexOf(lowerQ, cursor);
-  }
-  if (cursor < text.length) {
-    parts.push(text.slice(cursor));
-  }
-  return parts.length > 0 ? parts : text;
-}
 
 /** P0-4: Parse briefing sections & strip redundant top H1 if it duplicates sheet title */
 function parseBriefing(
@@ -495,6 +470,7 @@ function renderBriefingBody(
 }
 
 export function PersonalAgentDock({
+  canvasClient,
   refreshTick,
   workspace,
   status,
@@ -518,8 +494,22 @@ export function PersonalAgentDock({
   const inputText = canvasAction ? canvasText : draft;
   const setInputText = canvasAction ? setCanvasText : setDraft;
   const [searchQuery, setSearchQuery] = useState("");
-  const [searchHits, setSearchHits] = useState<SearchHit[]>([]);
-  const [searchActiveIdx, setSearchActiveIdx] = useState(0);
+  const searchKeys=useRef<SearchKeys>(null);
+  const [position,setPosition]=useState<SearchPosition>();
+  const [returnSearch,setReturnSearch]=useState<SearchPosition>();
+  const resumeSearch=useCallback((saved:SearchPosition)=>{
+    setPosition(saved);
+    setSearchQuery(saved.query);
+    setReturnSearch(undefined);
+    setMode("search");
+    setChatSheetOpen(false);
+  },[]);
+  useEffect(()=>{
+    if(!returnSearch)return;
+    const back=()=>{if(window.location.hash===returnSearch.origin)resumeSearch(returnSearch)};
+    window.addEventListener("hashchange",back);
+    return ()=>window.removeEventListener("hashchange",back);
+  },[returnSearch,resumeSearch]);
 
   const [thinking, setThinking] = useState(false);
   const [thinkingLabel, setThinkingLabel] = useState("");
@@ -545,6 +535,9 @@ export function PersonalAgentDock({
   const [staleChunkIds, setStaleChunkIds] = useState<Record<string, boolean>>({});
   const [retryRoot, setRetryRoot] = useState("");
   const [retryWarning, setRetryWarning] = useState("");
+  const [audience,setAudience]=useState<string[]>([]);
+  const [lookup, setLookup] = useState<{task:string; question:string; message:string}>();
+  const [lookupDraft,setLookupDraft] = useState(emptySources);
   const [pendingConsentQuestion, setPendingConsentQuestion] = useState<string>("");
   useEffect(() => {
     const body = chatBody.current;
@@ -552,7 +545,7 @@ export function PersonalAgentDock({
     body.scrollTop = body.scrollHeight;
     const frame = requestAnimationFrame(() => { body.scrollTop = body.scrollHeight; });
     return () => cancelAnimationFrame(frame);
-  }, [chatMessages, chatSheetOpen, pendingConsentQuestion, mode, thinking]);
+  }, [chatMessages, chatSheetOpen, mode, thinking]);
   useEffect(() => {
     function locate(event: Event) {
       const id = (event as CustomEvent<string>).detail;
@@ -577,14 +570,35 @@ export function PersonalAgentDock({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const references = useChatReferences(workspace, inputRef, inputText, setInputText,
     mode === "agent" && !canvasAction, thinking || !!reconcilingMsgId);
-  const { chosen, setChosen, expired } = references;
+  const { chosen, setChosen, sourceDraft, setSourceDraft } = references;
   const abortFlagRef = useRef(false);
-  const activeTaskRef = useRef<{ taskId: string; owner: ChatSession } | null>(null);
-  const pendingCanvasRef = useRef<ChatSession | null>(null);
+  const activeTaskRef = useRef<{
+    taskId: string;
+    owner: ChatSession;
+    question: string;
+    lookupOf?: string;
+    requestSources: ChatMessage["requestSources"];
+  } | null>(null);
+  const pendingCanvasRef = useRef<{owner:ChatSession; intent:"annotate"|"widget"} | null>(null);
+  const [canvasConsent,setCanvasConsent] = useState<{question:string; intent:"annotate"|"widget"; fingerprint:string; id:string; revision?:number}>();
+  function previewCanvas(question:string, intent:"annotate"|"widget"="annotate") {
+    if (audience.length) {
+      setNetworkError("专用画布提问只支持私人处理。请用普通对话核对共同版受众。");
+      return;
+    }
+    if(!canvasBridge || !nodeReady || !hasModelKey || canvasBridge.offline) {
+      setOfflineGuideOpen(true);
+      return;
+    }
+    setCanvasConsent({question,intent,fingerprint:computeCanvasSelectionFingerprint(canvasBridge),
+      id:canvasBridge.canvasId,revision:canvasBridge.revision});
+  }
   const lastTriggerNonceRef = useRef<number>(0);
   const lastSelectionNonceRef = useRef<number>(0);
   const lastCanvasOutcomeNonceRef = useRef<number>(0);
   const sessionRef = useRef(createChatSession());
+  const savedDrafts = useRef(new Map<string, {draft:string; chosen:typeof chosen; sources:typeof sourceDraft}>());
+  const hasFiles = !canvasAction && !!sourceDraft.files?.some(f=>f.selected!==false);
   const preparation = useRef(0);
   const historyLoadPromiseRef = useRef<Promise<void> | null>(null);
   const pendingOpRef = useRef<
@@ -638,15 +652,25 @@ export function PersonalAgentDock({
       if (owner.id && owner.id !== id) {
         sessionRef.current = createChatSession(id);
         pendingCanvasRef.current = null;
+        setLookup(undefined);
+        setLookupDraft(emptySources);
+        setAudience([]);
+        setCanvasConsent(undefined);
         owner.pending = [];
         if (activeTaskRef.current) {
           activeTaskRef.current = null;
           setThinking(false);
         }
         setQueue([]);
+        setSearchQuery("");
+        setReturnSearch(undefined);
+        setPosition(undefined);
         setPendingConsentQuestion("");
-        setDraft("");
-        setChosen([]);
+        const saved = savedDrafts.current.get(id);
+        savedDrafts.current.delete(id);
+        setDraft(saved?.draft ?? "");
+        setChosen(saved?.chosen ?? []);
+        setSourceDraft(saved?.sources ?? emptySources);
         setRetryId("");
         setReconcilingMsgId(null);
         setHistorySyncError("");
@@ -716,6 +740,26 @@ export function PersonalAgentDock({
     }
   }, [clearingChat, drainPersistQueue, readHistory, retryingHistorySync]);
 
+  async function switchSession(target:string) {
+    const owner=sessionRef.current;
+    await historyLoadPromiseRef.current;
+    if (owner!==sessionRef.current || owner.draining || owner.paused || owner.pending.length ||
+        activeTaskRef.current || !owner.id || pendingConsentQuestion || clearingChat) throw Error();
+    preparation.current++;
+    setClearingChat(true);
+    savedDrafts.current.set(owner.id,{draft,chosen,sources:invalidateLinks(sourceDraft)});
+    try {
+      const id=await workspace.switchChatSession(owner.id,target);
+      const history=await workspace.getChatHistory();
+      if(history.sessionId!==id)throw Error();
+      reconcileHistory(owner,id,history.messages);
+    } catch {
+      try { await readHistory(owner); }
+      catch { owner.paused=true; setHistorySyncError("无法读取本地对话历史，请重试同步。"); }
+      throw Error();
+    } finally {setClearingChat(false)}
+  }
+
   const handleClearChatHistory = useCallback(async () => {
     if (clearingChat || retryingHistorySync) return;
     preparation.current++;
@@ -729,6 +773,7 @@ export function PersonalAgentDock({
       if (owner !== sessionRef.current) return;
       owner.paused = true;
       const next = await workspace.clearChatHistory(owner.id);
+      savedDrafts.current.delete(owner.id);
       reconcileHistory(owner, next, []);
     } catch {
       try {
@@ -773,11 +818,14 @@ export function PersonalAgentDock({
     const outcome = canvasBridge?.lastOutcome;
     if (!outcome || outcome.nonce === lastCanvasOutcomeNonceRef.current) return;
     lastCanvasOutcomeNonceRef.current = outcome.nonce;
-    const owner = pendingCanvasRef.current;
+    const pending = pendingCanvasRef.current;
+    if (!pending) return;
+    const owner = pending.owner;
     pendingCanvasRef.current = null;
     if (owner !== sessionRef.current) return;
     const msgId = createOperationId("a");
     if (outcome.status === "ok" && outcome.summary) {
+      setCanvasText("");
       const nextMsg: ChatMessage = {
         id: msgId,
         sender: "assistant",
@@ -804,7 +852,7 @@ export function PersonalAgentDock({
         retryMode: "canvas",
         retryCanvasId: canvasBridge?.canvasId,
         retrySelectionFingerprint: computeCanvasSelectionFingerprint(canvasBridge),
-        retryIntent: detectCanvasIntent(outcome.retryQuestion ?? ""),
+        retryIntent: pending.intent,
         showSettings: classified.showSettings,
       };
       setChatMessages((prev) => [...prev, nextMsg]);
@@ -838,6 +886,7 @@ export function PersonalAgentDock({
   // Global Cmd+K / Ctrl+K shortcut for instant #21 search morph
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (document.querySelector("dialog[open]")) return;
       if (inputRef.current?.closest("[inert]")) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
@@ -852,6 +901,8 @@ export function PersonalAgentDock({
           setSearchQuery("");
         } else if (offlineGuideOpen) {
           setOfflineGuideOpen(false);
+        } else if (networkError) {
+          setNetworkError("");
         } else if (chatSheetOpen) {
           setChatSheetOpen(false);
         } else if (proposals.length > 0) {
@@ -862,36 +913,34 @@ export function PersonalAgentDock({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [mode, offlineGuideOpen, chatSheetOpen, proposals.length, pendingConsentQuestion]);
-
-  // Offline FTS5 search in search mode (150ms debounce)
-  useEffect(() => {
-    if (mode !== "search") return;
-    const q = searchQuery.trim();
-    if (!q) {
-      setSearchHits([]);
-      setSearchActiveIdx(0);
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      workspace
-        .search(q)
-        .then((hits) => {
-          setSearchHits(hits);
-          setSearchActiveIdx(0);
-        })
-        .catch(() => setSearchHits([]));
-    }, 150);
-    return () => window.clearTimeout(timer);
-  }, [workspace, mode, searchQuery, refreshTick]);
+  }, [mode, offlineGuideOpen, chatSheetOpen, proposals.length, pendingConsentQuestion, networkError]);
 
   const scopeLabel = scopeFor(chosen);
   const currentConsentKey = JSON.stringify([
     modelStatus?.provider,
     modelStatus?.baseUrl,
     modelStatus?.model,
-    chosen.map(({ ref }) => [ref.kind, ref.id, ref.revision]),
+    modelStatus?.supportsVision,
   ]);
+  useLayoutEffect(()=>{
+    setSourceDraft(d=>{
+      const next=invalidateLinks(d);
+      return next.files?.some(f=>f.state==="reading")
+        ? {...next,files:next.files.map(f=>f.state==="reading"?{...f,state:"invalid"}:f)} : next;
+    });
+  },[currentConsentKey]);
+  const priorModel = useRef(currentConsentKey);
+  useLayoutEffect(()=>{
+    if(priorModel.current===currentConsentKey)return;
+    priorModel.current=currentConsentKey;
+    const task=activeTaskRef.current;
+    if(task){
+      activeTaskRef.current=null;
+      setThinking(false);
+      void workspace.cancelChat(task.taskId).catch(()=>{});
+    }
+    setChatMessages(rows=>rows.filter(m=>!m.trace));
+  },[workspace,currentConsentKey]);
   const historyRows = useRef(chatMessages);
   useLayoutEffect(() => {
     historyRows.current = chatMessages;
@@ -900,19 +949,27 @@ export function PersonalAgentDock({
     function invalidate() {
       preparation.current++;
       setPendingConsentQuestion("");
+      setLookup(undefined);
+      setCanvasConsent(undefined);
     }
     invalidate();
-    window.addEventListener("codesk:access-changed", invalidate);
-    return () => window.removeEventListener("codesk:access-changed", invalidate);
-  }, [draft, currentConsentKey, canvasAction, mode, hasModelKey, nodeReady]);
-
-  const expireReferences = useCallback(
-    (stale: ReferenceChoice[]) => {
-      setPendingConsentQuestion("");
-      setChosen((prev) => prev.map((r) => (stale.includes(r) ? { ...r, expired: true } : r)));
-    },
-    [setChosen],
-  );
+    function revoke(){
+      invalidate();
+      const task=activeTaskRef.current;
+      if(task) {
+        activeTaskRef.current=null;
+        setThinking(false);
+        void workspace.cancelChat(task.taskId).catch(()=>{});
+      }
+      setChatMessages(rows=>rows.filter(row=>row.sender==="user"));
+      setSourceDraft(invalidateLinks);
+      for(const saved of savedDrafts.current.values())saved.chosen=saved.chosen.map(conceal);
+      setReturnSearch(undefined);
+      setPosition(undefined);
+    }
+    window.addEventListener("codesk:access-changed", revoke);
+    return () => window.removeEventListener("codesk:access-changed", revoke);
+  }, [draft, currentConsentKey, canvasAction, mode, hasModelKey, nodeReady,workspace]);
 
   const handleReconcileTask = useCallback(
     async (msgId: string, taskId: string) => {
@@ -948,6 +1005,7 @@ export function PersonalAgentDock({
             statusNote: "本轮已完成，请查看对话记录。",
             canRetry: false,
             reconcileTaskId: undefined,
+            review: {task:taskId, pending:true},
           });
           return;
         }
@@ -962,7 +1020,11 @@ export function PersonalAgentDock({
         if (!["failed", "missing", "unknown"].includes(state)) throw Error();
         const warning =
           state === "unknown" ? "上次请求可能已发送，本地未提交。确认后将再次发送。" : "";
-        update({ statusNote: warning || "未查到关联批次，可重新核对并授权。", canRetry: true });
+        const prior = historyRows.current.find(m=>m.id===msgId);
+        update({ statusNote: warning || "未查到关联批次，可重新核对并授权。",
+          canRetry: !prior?.review,
+          reconcileTaskId: undefined,
+        });
         return { warning };
       } catch {
         update({
@@ -1009,11 +1071,10 @@ export function PersonalAgentDock({
         text: "",
         task: taskId,
         statusNote: cancelNote,
-        canRetry: true,
-        retryQuestion:
-          [...prev].reverse().find((m) => m.sender === "user" && m.task === taskId)?.text ??
-          [...prev].reverse().find((m) => m.sender === "user")?.text ??
-          "",
+        canRetry: !task.lookupOf,
+        retryQuestion: task.question,
+        requestSources: task.requestSources,
+        review: task.lookupOf ? {task:task.lookupOf, pending:true} : undefined,
         retryMode: "global",
         ...(confirmedCancelled ? {} : { reconcileTaskId: taskId }),
       },
@@ -1031,10 +1092,9 @@ export function PersonalAgentDock({
   async function prepareChat(question: string) {
     const trimmed = question.trim();
     if (
-      !trimmed ||
+      (!trimmed && !hasFiles) ||
       activeTaskRef.current ||
       thinking ||
-      expired ||
       reconcilingMsgId ||
       clearingChat ||
       pendingConsentQuestion
@@ -1052,7 +1112,7 @@ export function PersonalAgentDock({
     if (attempt !== preparation.current) return;
     if (owner !== sessionRef.current || !owner.id || (owner.paused && !owner.pending.length))
       return;
-    const user = [...historyRows.current]
+    const user = hasFiles ? undefined : [...historyRows.current]
       .reverse()
       .find((m) => m.sender === "user" && m.task?.startsWith("chat_") && m.text === trimmed);
     const root = user?.task ?? "";
@@ -1068,26 +1128,32 @@ export function PersonalAgentDock({
       );
       return;
     }
-    if (prior?.task) {
+    // A completed answer is not an unresolved delivery. The same wording
+    // can start a fresh turn for another audience and must reach the picker.
+    if (prior?.task && !prior.text) {
       const result = await handleReconcileTask(prior.id, prior.task);
       if (!result || owner !== sessionRef.current || attempt !== preparation.current) return;
       warning = result.warning;
     }
     setRetryWarning(warning);
     setRetryRoot(prior && !prior.text ? root : "");
-    setPendingConsentQuestion(trimmed);
+    // A file-only turn opens the panel with an empty model question.
+    setPendingConsentQuestion(trimmed || " ");
   }
 
   const runGlobalChat = useCallback(
-    async (request: ChatRequest) => {
-      const { task: taskId, question: trimmed } = request;
+    async (request: ChatRequest,firstPlan:ChatPlan) => {
+      let taskId=request.task;
+      const trimmed=request.question;
+      const recovery=!!request.lookupOf;
+      const trace:Trace[]=[usedSources(firstPlan)];
       const owner = sessionRef.current;
       if (
         activeTaskRef.current ||
         thinking ||
-        expired ||
         owner.id !== request.sessionId ||
-        trimmed !== draft.trim() ||
+        !sameAudience(request.audience,audience) ||
+        (request.lookupOf ? request.lookupOf !== lookup?.task || trimmed !== lookup.question : trimmed !== draft.trim()) ||
         !nodeReady ||
         !hasModelKey ||
         clearingChat
@@ -1095,9 +1161,18 @@ export function PersonalAgentDock({
         return;
       setRetryId("");
       const userMsgId = createOperationId("u");
+      const root = request.lookupOf ? turnId(request.lookupOf) : retryRoot;
+      const selected = request.lookupOf ? lookupDraft.checked : manualSources(chosen,sourceDraft.checked);
+      const scopeLabel = request.lookupOf
+        ? `已确认取材 · ${request.sources?.length ?? 0} 项资料 · ${request.memory?.length ?? 0} 条原话`
+        : scopeFor(chosen);
+      setLookup(undefined);
 
       abortFlagRef.current = false;
-      const task = { taskId, owner };
+      const task = {
+        taskId, owner, question: trimmed, lookupOf: request.lookupOf,
+        requestSources: {sources:selected, excluded:request.excluded, manualOnly:request.manualOnly},
+      };
       activeTaskRef.current = task;
       setPendingConsentQuestion("");
       setOfflineGuideOpen(false);
@@ -1107,11 +1182,11 @@ export function PersonalAgentDock({
       setThinkingLabel("正在处理本次提问…");
 
       try {
-        if (!retryRoot) {
+        if (!root) {
           const userMessage = {
             id: userMsgId,
             sender: "user" as const,
-            text: trimmed,
+            text: trimmed || "仅临时文件",
             task: taskId,
             scopeLabel,
           };
@@ -1128,18 +1203,59 @@ export function PersonalAgentDock({
           persistDisplayMessage(owner, pending);
           setChatMessages((prev) =>
             prev.filter(
-              (m) => !(m.sender === "assistant" && m.task && turnId(m.task) === retryRoot),
+              (m) => !(m.sender === "assistant" && m.task && turnId(m.task) === root),
             ),
           );
         }
-        const answer = await workspace.chat(request);
+        const active=()=>!abortFlagRef.current && activeTaskRef.current===task && sessionRef.current===owner;
+        let answer = await workspace.chat(request);
+        while (active() && answer.lookup===true) {
+          // A lookup is not permission to execute a second, conflicting action.
+          if(answer.batch || answer.assignment || answer.canvas || answer.temporary || request.manualOnly || request.inputIds?.length)
+            throw Error("invalid_reference");
+          setThinkingLabel("正在按模型申请核对资料…");
+          const next=nextLookup(request,selected);
+          let plan:ChatPlan;
+          try {
+            await currentPermission(workspace,next);
+            if(!active())return;
+            plan=await workspace.planChat(next);
+            if(!active())return;
+            verifyPlan(next,plan);
+            if(plan.parts?.some(part=>!part.trim()))throw Error();
+            await currentPermission(workspace,next);
+          } catch {
+            // An expired ticket, a missing pin or a changed permission requires
+            // explicit recovery. Never fall through to a question-only replay.
+            answer={...answer,reviewNote:"自动取材已停止。请核对许可与来源。"};
+            break;
+          }
+          if(!active())return;
+          request={...plan.request,confirmed:true};
+          trace.push(usedSources(plan));
+          taskId=task.taskId=request.task;
+          task.lookupOf=request.lookupOf;
+          task.requestSources.excluded=request.excluded;
+          answer=await workspace.chat(request);
+        }
+        if(!active())return;
+        if(answer.temporary && (audience.length || answer.batch || answer.assignment || answer.retryReview ||
+          !(answer.temporary==="draft" && !answer.canvas || answer.temporary==="canvas" && answer.canvas===true)))
+          throw Error("invalid_reference");
+        if(audience.length || request.lookupOf || answer.temporary || answer.lookup || request.sources?.length)
+          await currentPermission(workspace,request);
         // Strict taskId & clear-epoch isolation: drop stale responses after cancel, clear, or newer request B
-        if (activeTaskRef.current !== task || sessionRef.current !== owner) {
+        if (!active()) {
           return;
         }
-        const assistantMsgId = createOperationId("a");
-        setDraft("");
-        setChosen([]);
+        const assistantMsgId = createOperationId(answer.temporary?"temporary":"a");
+        if (!recovery) {
+          setDraft("");
+          setChosen([]);
+          setSourceDraft(d => d.files?.length
+            ? {...emptySources, files:d.files.map(f=>({...f,selected:false}))}
+            : emptySources);
+        }
         const truncatedNote = answer.truncated
           ? "已达到单次检索上限，以上结论基于已查到的部分资料"
           : undefined;
@@ -1151,7 +1267,8 @@ export function PersonalAgentDock({
             text: answer.text,
             task: taskId,
             scopeLabel,
-            answer,
+            answer,trace,audience,
+            requestSources: task.requestSources,
             statusNote: truncatedNote,
             canRetry: false,
             retryQuestion: trimmed,
@@ -1161,7 +1278,7 @@ export function PersonalAgentDock({
         persistDisplayMessage(owner, {
           id: assistantMsgId,
           sender: "assistant",
-          text: answer.text,
+          text: answer.temporary ? "私人临时内容未保存。" : answer.text,
           task: taskId,
           scopeLabel,
           statusNote: truncatedNote,
@@ -1171,7 +1288,7 @@ export function PersonalAgentDock({
         }
       } catch (err) {
         // Strict taskId & clear-epoch isolation: never leak late rejection from task A into task B or post-clear session
-        if (activeTaskRef.current !== task || sessionRef.current !== owner) {
+        if (abortFlagRef.current || activeTaskRef.current !== task || sessionRef.current !== owner) {
           return;
         }
         const classified = classifyAgentError(err);
@@ -1190,7 +1307,9 @@ export function PersonalAgentDock({
             task: taskId,
             scopeLabel,
             statusNote,
-            canRetry: !groupError,
+            canRetry: !groupError && !request.lookupOf,
+            requestSources: task.requestSources,
+            review: request.lookupOf ? {task:request.lookupOf, pending:true} : undefined,
             retryQuestion: trimmed,
             retryMode: "global",
             showSettings: classified.showSettings,
@@ -1206,7 +1325,7 @@ export function PersonalAgentDock({
           statusNote,
         });
       } finally {
-        if (activeTaskRef.current === task) {
+        if (activeTaskRef.current === task && !abortFlagRef.current) {
           activeTaskRef.current = null;
           setThinking(false);
         }
@@ -1218,8 +1337,13 @@ export function PersonalAgentDock({
       thinking,
       draft,
       retryRoot,
+      audience,
+      lookup,
+      lookupDraft.checked,
+      sourceDraft.checked,
+      chosen,
       clearingChat,
-      expired,
+      setSourceDraft,
       scopeLabel,
       setChosen,
       workspace,
@@ -1317,11 +1441,11 @@ export function PersonalAgentDock({
   }, [externalTrigger, thinking, runAgentGeneration, contextSnapshot?.generation]);
 
   const runCanvasPrompt = useCallback(
-    async (question: string, explicitIntent?: "annotate" | "widget") => {
+    async (question: string, intent: "annotate" | "widget") => {
       if (!canvasBridge) return;
       const trimmed = question.trim();
       if (!trimmed) return;
-      const intent = explicitIntent ?? detectCanvasIntent(trimmed);
+      setCanvasConsent(undefined);
       const owner = sessionRef.current;
       const targetCanvasId = canvasBridge.canvasId;
       const selectionFingerprint = computeCanvasSelectionFingerprint(canvasBridge);
@@ -1342,15 +1466,19 @@ export function PersonalAgentDock({
         scopeLabel,
       });
 
-      const res = await canvasBridge.onSubmitPrompt(trimmed, intent);
+      const res = await canvasBridge.onSubmitPrompt(trimmed, intent).catch(
+        (reason):Awaited<ReturnType<CanvasDockBridge["onSubmitPrompt"]>>=>({status:"error",error:errorMessage(reason)}),
+      );
       if (owner !== sessionRef.current) return;
       if (res.status === "pending_confirm") {
-        pendingCanvasRef.current = owner;
+        pendingCanvasRef.current = {owner,intent};
         return;
       }
       if (res.status === "cancelled") return;
       const assistantMsgId = createOperationId("a");
       if (res.status === "ok" && res.summary) {
+        setCanvasText(value=>value.trim()===trimmed?"":value);
+        setWholeCanvas("");
         setChatMessages((prev) => [
           ...prev,
           {
@@ -1399,6 +1527,9 @@ export function PersonalAgentDock({
   );
 
   function prepareAssignment(text: string) {
+    // SuggestAssignment currently accepts only a private, single-message
+    // source. Never silently strip a shared audience to satisfy that API.
+    if (audience.length) return;
     const owner = sessionRef.current;
     if (!text.trim() || savingAssignment || references.composing.current || chosen.length || clearingChat || historySyncError) return;
     const message = {
@@ -1421,7 +1552,7 @@ export function PersonalAgentDock({
       setOfflineGuideOpen(true);
       return;
     }
-    if (!trimmed || thinking || references.composing.current || reconcilingMsgId) return;
+    if ((!trimmed && !hasFiles) || thinking || references.composing.current || reconcilingMsgId) return;
     references.close();
     if (canvasBridge && canvasAction) {
       const missingSelection = canvasBridge.selectionItems.some(
@@ -1433,9 +1564,7 @@ export function PersonalAgentDock({
       if (missingSelection || canvasBridge.submitting || canvasBridge.offline) {
         return;
       }
-      setCanvasText("");
-      setWholeCanvas("");
-      void runCanvasPrompt(trimmed);
+      previewCanvas(trimmed);
       return;
     }
     void prepareChat(trimmed);
@@ -1582,36 +1711,6 @@ export function PersonalAgentDock({
     [workspace, onNavigate],
   );
 
-  const handleNavigateHit = async (hit: SearchHit) => {
-    setMode("agent");
-    setSearchQuery("");
-    if (hit.ref.kind === "work_item") {
-      onNavigate("workitems", { params: { item: hit.ref.id } });
-    } else if (hit.ref.kind === "entity") {
-      await handleOpenEntityChip(hit.ref.id);
-    } else if (hit.ref.kind === "document") {
-      onNavigate("documents", { params: { doc: hit.ref.id } });
-    } else if (hit.ref.kind === "exchange") {
-      onNavigate("organization", {
-        params: { tab: "exchanges", exchange: hit.ref.id },
-      });
-    } else if (hit.ref.kind === "commitment") {
-      onNavigate("organization", { params: { tab: "commitments" } });
-    }
-  };
-
-  const groupedHits = useMemo(() => groupSearchHits(searchHits), [searchHits]);
-  const flatVisibleHits = useMemo(
-    () => [
-      ...groupedHits.work_item,
-      ...groupedHits.entity,
-      ...groupedHits.document,
-      ...groupedHits.exchange,
-      ...groupedHits.commitment,
-    ],
-    [groupedHits],
-  );
-
   const pendingCount = proposals.filter((p) => p.state === "pending").length;
   const acceptedCount = proposals.filter((p) => p.state === "accepted").length;
   const isBriefingSheet =
@@ -1652,17 +1751,41 @@ export function PersonalAgentDock({
     ? "正在分析画布内容…"
     : thinkingLabel;
 
-  const isExpanded =
-    mode === "search" ||
-    chatSheetOpen ||
-    Boolean(pendingConsentQuestion) ||
-    proposals.length > 0 ||
-    offlineGuideOpen ||
-    Boolean(networkError) ||
-    hasCanvasSelection;
+  const anchor = useRef<HTMLDivElement>(null);
+  const composer = useRef<HTMLDivElement>(null);
+  const mentioning = Boolean(references.popup);
+  const covering = mode === "search" || (chatSheetOpen && chatMessages.length > 0) ||
+    proposals.length > 0 || offlineGuideOpen || Boolean(networkError);
+  useLayoutEffect(() => {
+    if (covering && anchor.current) return openLayer(anchor.current);
+  }, [covering]);
+  useLayoutEffect(() => {
+    if (mentioning && composer.current) return openLayer(composer.current);
+  }, [mentioning]);
+
+  // Only the resting controls reserve page space. Transient sheets overlay it.
+  useLayoutEffect(() => {
+    const dock = anchor.current;
+    const column = dock?.closest<HTMLElement>(".cd-main-column");
+    if (!dock || !column || covering || mentioning || pendingConsentQuestion) return;
+    const measure = () => {
+      const space = column.getBoundingClientRect().bottom - dock.getBoundingClientRect().top;
+      if (space > 0) column.style.setProperty("--cd-rest-dock", Math.ceil(space + 8) + "px");
+    };
+    measure();
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    observer?.observe(dock);
+    window.addEventListener("resize", measure);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [covering, mentioning, pendingConsentQuestion]);
+  const isExpanded = covering || Boolean(pendingConsentQuestion) || hasCanvasSelection;
 
   return (
     <div
+      ref={anchor}
       className={`cd-dock-anchor ${isExpanded ? "cd-dock-anchor--expanded" : ""}`}
       aria-label="Personal Agent 融合底座"
     >
@@ -1726,95 +1849,22 @@ export function PersonalAgentDock({
           aria-label="本地搜索结果"
         >
           <div className="cd-dock-sheet-body">
-            {!searchQuery.trim() ? (
-              <p className="cd-hint" style={{ margin: 0 }}>
-                支持离线全文搜索人物、别名、交流、双向承诺与本地文档。
-              </p>
-            ) : flatVisibleHits.length === 0 ? (
-              <div style={{ padding: "6px 4px" }}>
-                <p style={{ margin: 0, fontWeight: 580, fontSize: 13.5 }}>
-                  未找到与「{searchQuery.trim()}」相关的本地记录
-                </p>
-                <p className="cd-hint" style={{ margin: "4px 0 0" }}>
-                  试试人物别名、项目名称或更短的关键词
-                </p>
-              </div>
-            ) : (
-              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                {(
-                  [
-                    ["work_item", "工作事项", groupedHits.work_item],
-                    ["entity", "人物与别名", groupedHits.entity],
-                    ["document", "文档", groupedHits.document],
-                    ["exchange", "交流记录", groupedHits.exchange],
-                    ["commitment", "双向承诺", groupedHits.commitment],
-                  ] as const
-                ).map(([groupKey, groupTitle, items]) =>
-                  items.length === 0 ? null : (
-                    <div key={groupKey}>
-                      <div className="cd-search-group-title">{groupTitle}</div>
-                      {items.map((hit) => {
-                        const flatIdx = flatVisibleHits.indexOf(hit);
-                        const ent =
-                          hit.ref.kind === "entity"
-                            ? entityMap.get(hit.ref.id)
-                            : undefined;
-                        // P1-8: Avoid repeating entity name in alias snippet
-                        const cleanTitle = hit.title || hit.ref.id;
-                        const isRedundantAlias =
-                          ent &&
-                          hit.snippet &&
-                          (hit.snippet.trim() === cleanTitle ||
-                            hit.snippet.trim() === `别名命中：${cleanTitle}` ||
-                            hit.snippet.trim() === `别名/名称命中：${cleanTitle}`);
-
-                        return (
-                          <button
-                            key={`${hit.ref.kind}-${hit.ref.id}`}
-                            type="button"
-                            className={`cd-search-hit ${
-                              flatIdx === searchActiveIdx ? "is-active" : ""
-                            }`}
-                            onMouseEnter={() => setSearchActiveIdx(flatIdx)}
-                            onClick={() => void handleNavigateHit(hit)}
-                          >
-                            <span
-                              style={{
-                                display: "flex",
-                                alignItems: "center",
-                                gap: 8,
-                                fontSize: 13.5,
-                                fontWeight: 580,
-                                color: "var(--cd-text)",
-                              }}
-                            >
-                              <span>
-                                {highlightMatches(cleanTitle, searchQuery)}
-                              </span>
-                              {ent && (
-                                <span className="cd-badge cd-badge--neutral">
-                                  {labelEntityKind(ent.kind)}
-                                </span>
-                              )}
-                            </span>
-                            {hit.snippet && !isRedundantAlias && (
-                              <span
-                                style={{
-                                  fontSize: 12,
-                                  color: "var(--cd-text-muted)",
-                                }}
-                              >
-                                {highlightMatches(hit.snippet, searchQuery)}
-                              </span>
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  ),
-                )}
-              </div>
-            )}
+            {searchQuery.trim() ? <ChatSearch key={searchQuery} ref={searchKeys} workspace={workspace}
+              canvas={canvasClient} session={sessionRef.current.id} query={searchQuery.trim()}
+              initial={position} excluded={sourceDraft.excluded} refresh={refreshTick}
+              visit={(target,saved)=>{
+                setReturnSearch(saved);
+                setPosition(undefined);
+                setMode("agent");
+                setSearchQuery("");
+                setChatSheetOpen("message" in target);
+                if("route" in target)onNavigate(target.route,{params:target.params});
+                else window.requestAnimationFrame(()=>{
+                  const row=document.getElementById("chat-source-"+target.message);
+                  row?.focus({preventScroll:true});
+                  row?.scrollIntoView?.({block:"center"});
+                });
+              }}/> : <p className="cd-hint">输入关键词搜索本地资料。多个词用空格隔开。</p>}
           </div>
         </div>
       )}
@@ -2411,23 +2461,66 @@ export function PersonalAgentDock({
         </div>
       )}
 
+      {canvasConsent && canvasBridge && modelStatus && mode === "agent" && (
+        <div ref={modalLayer} role="dialog" aria-label="确认画布提问" aria-modal="true"
+          className="cd-dock-sheet cd-chat-consent cd-plan cd-send-plan"
+          onKeyDown={dismissOnEscape(() => setCanvasConsent(undefined))}>
+          <div className="cd-dock-sheet-head"><strong tabIndex={-1}>确认画布提问</strong></div>
+          <div className="cd-dock-sheet-body">
+            <div>{modelStatus.model} · {modelStatus.baseUrl}</div>
+            <p className="cd-plan-question">{canvasConsent.question}</p>
+            <p>{canvasBridge.canvasTitle} · {canvasConsent.intent === "widget" ? "联动控件" : "标注建议"}</p>
+            {canvasBridge.selectionItems.map(it=><div key={it.frameId || it.frameLabel}>
+              {it.frameLabel}
+              {it.preview.candidates?.filter(c=>it.selectedKeys.includes(c.elementKey)).map(c=><p key={c.elementKey}>{c.excerpt}</p>)}
+              {it.frameKind==="image" && " · 裁片另行确认"}
+            </div>)}
+            {!hasCanvasSelection && canvasConsent.intent==="annotate" &&
+              <button className="cd-chat-action" onClick={()=>setCanvasConsent({...canvasConsent,intent:"widget"})}>改为生成联动控件</button>}
+          </div>
+          <div className="cd-dock-sheet-foot">
+            <button className="cd-btn" onClick={()=>setCanvasConsent(undefined)}>取消</button>
+            <button className="cd-btn cd-btn--primary"
+              disabled={!nodeReady || !hasModelKey || canvasBridge.submitting || canvasBridge.offline ||
+                canvasConsent.id!==canvasBridge.canvasId || canvasConsent.revision!==canvasBridge.revision ||
+                canvasConsent.fingerprint!==computeCanvasSelectionFingerprint(canvasBridge)}
+              onClick={()=>void runCanvasPrompt(canvasConsent.question,canvasConsent.intent)}>确认画布授权</button>
+          </div>
+        </div>
+      )}
+      {mode === "agent" && lookup && modelStatus && (
+        <ChatConsent key={lookup.task} workspace={workspace} model={modelStatus}
+          sessionId={sessionRef.current.id} question={lookup.question}
+          chosen={[]} setChosen={() => {}} draft={lookupDraft} update={setLookupDraft}
+          audience={audience} retryRoot={turnId(lookup.task)} lookupOf={lookup.task}
+          cancel={() => {
+            setChatMessages(rows=>rows.map(row=>row.id === lookup.message
+              ? {...row,requestSources:{sources:lookupDraft.checked,excluded:lookupDraft.excluded,manualOnly:lookupDraft.manualOnly}}
+              : row));
+            setLookup(undefined);
+          }} send={runGlobalChat} />
+      )}
       {mode === "agent" && pendingConsentQuestion && modelStatus && (
         <ChatConsent key={currentConsentKey} workspace={workspace} model={modelStatus}
-          sessionId={sessionRef.current.id} question={pendingConsentQuestion}
-          removeReference={(item) => {
-            setChosen((prev) => prev.filter((c) => c !== item));
-            setPendingConsentQuestion("");
-            inputRef.current?.focus();
+          sessionId={sessionRef.current.id} question={pendingConsentQuestion.trim()}
+          chosen={chosen} setChosen={setChosen} draft={sourceDraft} update={setSourceDraft}
+          audience={audience} changeAudience={ids=>{
+            setAudience(ids);
+            setChatMessages([]);
+            setChosen([]);
+            setSourceDraft(d=>({...emptySources,excluded:d.excluded,manualOnly:d.manualOnly, files:d.files?.map(f=>({...f,selected:false}))}));
+            setRetryId("");setRetryRoot("");setRetryWarning("");
+            setPosition(undefined);setReturnSearch(undefined);
           }}
-          chosen={chosen} expire={expireReferences} retryRoot={retryRoot} warning={retryWarning}
+          retryRoot={retryRoot} warning={retryWarning}
           cancel={() => { setPendingConsentQuestion(""); inputRef.current?.focus(); }}
-          save={!chosen.length && !savingAssignment && !clearingChat && !historySyncError
+          save={!hasFiles && !chosen.length && !savingAssignment && !clearingChat && !historySyncError
             ? () => prepareAssignment(pendingConsentQuestion) : undefined}
           send={runGlobalChat} />
       )}
 
       {/* Global Free-Chat Sheet (v0.1.2) */}
-      {mode === "agent" && !pendingConsentQuestion && chatSheetOpen && chatMessages.length > 0 && (
+      {mode === "agent" && chatSheetOpen && chatMessages.length > 0 && (
         <div
           className="cd-dock-sheet"
           role="region"
@@ -2494,9 +2587,17 @@ export function PersonalAgentDock({
               }
               if (msg.sender === "user") {
                 return (
-                  <div key={msg.id} className="cd-dock-chat-user">
-                    {msg.scopeLabel?.startsWith("参考：") && <small>{msg.scopeLabel}<br /></small>}
-                    {msg.text}
+                  <div key={msg.id} className="cd-chat-turn" tabIndex={-1} id={"chat-source-"+msg.id}>
+                    <div className="cd-dock-chat-user">
+                      {msg.scopeLabel?.startsWith("参考：") && <small>{msg.scopeLabel}<br /></small>}
+                      {msg.text}
+                    </div>
+                    {msg.task?.startsWith("chat_") && <ChatMemory workspace={workspace} id={msg.id}
+                      correct={!draft && !canvasAction && !thinking && !hasFiles && !chosen.length ? ()=>{
+                        setDraft(msg.text);
+                        inputRef.current?.focus();
+                        inputRef.current?.select();
+                      }:undefined}/>}
                   </div>
                 );
               }
@@ -2504,9 +2605,24 @@ export function PersonalAgentDock({
               const expanded = Boolean(expandedCiteMsgIds[msg.id]);
               const visibleCites = expanded ? citations : citations.slice(0, 3);
               const batch = msg.answer?.batch ?? null;
+              const review = msg.review ?? (msg.task && msg.answer
+                ? reviewFromAnswer(msg.task, msg.answer)
+                : !msg.id.startsWith("temporary_") && msg.task?.startsWith("chat_") && msg.text
+                  ? { task: msg.task, pending: true } : undefined);
+              const patch = (next: Partial<ChatMessage>) => setChatMessages(rows =>
+                rows.map(row => row.id === msg.id ? {...row,...next} : row));
+              const original = msg.retryQuestion ?? chatMessages.find(row =>
+                row.sender === "user" && msg.task && row.task === turnId(msg.task))?.text;
               return (
                 <article key={msg.id} className="cd-dock-chat-card">
-                  {msg.text && (
+                  {!!msg.audience?.length && <small>共同版 · {msg.audience.length} 人 · 未对外发送</small>}
+                  {msg.answer?.temporary && !msg.drawing?.receipt && !msg.drawing?.unknown && <div>
+                    <strong>私人临时{msg.answer.temporary==="draft"?"草稿":"画布"} · 未写入正式记录</strong>
+                    <button className="cd-chat-action" onClick={()=>patch({hiddenTemporary:!msg.hiddenTemporary})}>
+                      {msg.hiddenTemporary?"恢复临时内容":"撤销临时内容"}</button>
+                    <button className="cd-chat-action" onClick={()=>patch({hiddenTemporary:false,text:"已丢弃临时内容。",answer:undefined,review:{task:msg.task!},drawing:undefined,trace:undefined})}>丢弃临时内容</button>
+                  </div>}
+                  {!msg.hiddenTemporary && msg.text && (
                     <div className="cd-dock-chat-text">
                       {renderSafeChatText(msg.text, citations, (c) => {
                         void handleLocateCitation(c);
@@ -2514,7 +2630,9 @@ export function PersonalAgentDock({
                     </div>
                   )}
 
-                  {citations.length > 0 && (
+                  {!msg.hiddenTemporary && msg.trace && <ChatSourcesUsed workspace={workspace} trace={msg.trace}
+                    exclude={ref=>setSourceDraft(d=>removeSource(d,ref))} />}
+                  {!msg.hiddenTemporary && citations.length > 0 && (
                     <div className="cd-dock-cite-list" aria-label="原文引文锚点">
                       {visibleCites.map((c, idx) => {
                         const isStale = Boolean(staleChunkIds[c.chunkId]);
@@ -2564,8 +2682,29 @@ export function PersonalAgentDock({
                     </div>
                   )}
 
-                  {msg.task && (batch?.items?.some(it=>it.source) || (!msg.answer && msg.text && !msg.reconcileTaskId && !msg.reconciledBatches?.length)) && (
-                    <ChatCapture task={msg.task} knownId={batch?.batchId} workspace={workspace}
+                  {review?.lookup && (!nodeReady || !hasModelKey) && <p role="status">模型不可用，原问题已保留。</p>}
+                  {review?.lookup && original && <button className="cd-chat-action"
+                    disabled={thinking || clearingChat || !nodeReady || !hasModelKey || !!pendingConsentQuestion}
+                    onClick={() => {
+                      setLookupDraft({...emptySources, checked:msg.requestSources?.sources ?? [],
+                        excluded:msg.requestSources?.excluded ?? [], manualOnly:!!msg.requestSources?.manualOnly});
+                      setLookup({task:review.task,question:original,message:msg.id});
+                    }}>预览模型申请的资料</button>}
+                  {review?.assignment && !!audience.length && <p role="status">交办整理仅支持私人原话，共同版未转交。</p>}
+                  {review?.assignment && !audience.length && original && <button className="cd-chat-action"
+                    disabled={thinking || clearingChat || !!savingAssignment || !!historySyncError || !!draft || !!chosen.length || hasFiles}
+                    onClick={() => prepareAssignment(original)}>按原话整理交办</button>}
+                  {!msg.hiddenTemporary && review && !(review.canvas && canvasClient) && <ChatReview audience={audience} workspace={workspace} model={modelStatus} sessionId={sessionRef.current.id}
+                    state={review} question={original} disabled={thinking || clearingChat || !!pendingConsentQuestion}
+                    update={next=>patch({review:next})} onMutated={onMutated} />}
+                  {!msg.hiddenTemporary && review?.canvas && canvasClient && <ChatDrawing temporary={msg.answer?.temporary==="canvas"} client={canvasClient}
+                    workspace={workspace} task={review.task} proposalNote={review.note} state={msg.drawing} update={drawing=>patch({drawing})}
+                    open={(id, focus, revision) => {
+                      setChatSheetOpen(false);
+                      onNavigate("canvas", { params: { id, focus, chatTask: review.task, chatRevision: String(revision) } });
+                    }} />}
+                  {!msg.id.startsWith("temporary_") && msg.task && (batch?.items?.some(it=>it.source) || (msg.review?.batchId && !batch) || (!msg.answer && msg.text && !msg.reconcileTaskId && !msg.reconciledBatches?.length)) && (
+                    <ChatCapture task={review?.task ?? msg.task} knownId={review?.batchId ?? batch?.batchId} workspace={workspace}
                       dock refreshTick={refreshTick} onMutated={onMutated}
                       onNavigate={(route, options) => {
                         setChatSheetOpen(false);
@@ -2597,7 +2736,7 @@ export function PersonalAgentDock({
                     </div>
                   )}
 
-                  {msg.statusNote && (
+                  {msg.statusNote && !(pendingConsentQuestion && msg.statusNote === retryWarning) && (
                     <div className="cd-notice cd-notice--warn" role="status" style={{ flexWrap: "wrap" }}>
                       <span>{msg.statusNote}</span>
                       <div style={{ display: "flex", gap: 6, flexShrink: 0, flexWrap: "wrap" }}>
@@ -2660,10 +2799,7 @@ export function PersonalAgentDock({
                                   onToast?.({ title: expiredMsg, tone: "warn" });
                                   return;
                                 }
-                                void runCanvasPrompt(
-                                  msg.retryQuestion!,
-                                  msg.retryIntent ?? detectCanvasIntent(msg.retryQuestion!),
-                                );
+                                if (msg.retryIntent) previewCanvas(msg.retryQuestion!, msg.retryIntent);
                                 return;
                               }
                               void prepareChat(draft);
@@ -2876,13 +3012,17 @@ export function PersonalAgentDock({
 
       {mode === "agent" && !canvasAction && !effectiveThinking && !pendingConsentQuestion && (
         <div className="cd-dock-quick-row access-launch">
+          {returnSearch && <button className="cd-dock-quick-chip cd-search-return" onClick={()=>resumeSearch(returnSearch)}>返回搜索结果</button>}
+          <ChatTools key={currentConsentKey} model={modelStatus} archived={onMutated} workspace={workspace} session={sessionRef.current.id} draft={sourceDraft}
+            update={setSourceDraft} change={switchSession}
+            disabled={!!historySyncError || clearingChat || retryingHistorySync || !!savingAssignment || !!reconcilingMsgId} />
           {!inputText && !chatSheetOpen && proposals.length === 0 && (
             <>
               {hasCanvasContext && !hasCanvasSelection && isAgentReady && (
                 <button
                   type="button"
                   className="cd-dock-quick-chip"
-                  onClick={() => void runCanvasPrompt("根据工作空间资料生成实时联动控件", "widget")}
+                  onClick={() => previewCanvas("生成实时联动控件", "widget")}
                 >
                   生成联动控件
                 </button>
@@ -2898,17 +3038,17 @@ export function PersonalAgentDock({
               )}
             </>
           )}
-          {inputText.trim() && !chosen.length && <button type="button" className="cd-dock-quick-chip assignment-start"
+          {!audience.length && inputText.trim() && !hasFiles && !chosen.length && <button type="button" className="cd-dock-quick-chip assignment-start"
             disabled={!!savingAssignment || clearingChat || !!historySyncError}
             onClick={() => prepareAssignment(inputText)}>整理交办</button>}
-          {inputText.trim() && !chosen.length && <AssignmentQuery workspace={workspace} query={inputText.trim()} tick={refreshTick}
+          {inputText.trim() && !hasFiles && !chosen.length && <AssignmentQuery workspace={workspace} query={inputText.trim()} tick={refreshTick}
             onNavigate={(route, options) => { setChatSheetOpen(false); onNavigate(route, options); }} />}
           <AccessEntry api={workspace.disclosure} />
           <AccessEntry key={refreshTick} api={workspace.disclosure} report />
         </div>
       )}
       {references.chips}
-      <div className="cd-composer">
+      <div ref={composer} className="cd-composer">
       {references.popup}
       {/* Floating Bottom Bar (#21 Agent <-> FTS5 Search In-Place Morph) */}
       <div className="cd-dock-bar">
@@ -2950,7 +3090,7 @@ export function PersonalAgentDock({
                 }
               }}
               onKeyDown={(e) => {
-                if (references.handleKey(e)) return;
+                if (references.handleKey(e) || e.repeat) return;
                 if (e.key === "Enter") {
                   e.preventDefault();
                   handleSubmitAgent();
@@ -3001,7 +3141,7 @@ export function PersonalAgentDock({
                 className="cd-dock-send-btn"
                 aria-label="发送对话"
                 title="发送对话 (Enter)"
-                disabled={!inputText.trim() || (!canvasAction && expired)}
+                disabled={(!inputText.trim() && !hasFiles) || !!pendingConsentQuestion || clearingChat}
                 onClick={handleSubmitAgent}
               >
                 <SendIcon size={15} />
@@ -3020,23 +3160,11 @@ export function PersonalAgentDock({
               aria-label="本地全文搜索"
               className="cd-dock-input"
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              onChange={(e) => {setPosition(undefined);setReturnSearch(undefined);setSearchQuery(e.target.value)}}
               onKeyDown={(e) => {
-                if (e.key === "ArrowDown" && flatVisibleHits.length > 0) {
-                  e.preventDefault();
-                  setSearchActiveIdx((i) => (i + 1) % flatVisibleHits.length);
-                } else if (e.key === "ArrowUp" && flatVisibleHits.length > 0) {
-                  e.preventDefault();
-                  setSearchActiveIdx(
-                    (i) =>
-                      (i - 1 + flatVisibleHits.length) % flatVisibleHits.length,
-                  );
-                } else if (e.key === "Enter" && flatVisibleHits.length > 0) {
-                  e.preventDefault();
-                  void handleNavigateHit(
-                    flatVisibleHits[searchActiveIdx] ?? flatVisibleHits[0],
-                  );
-                } else if (e.key === "Escape") {
+                if(e.nativeEvent.isComposing)return;
+                if(searchKeys.current?.handle(e.key))e.preventDefault();
+                else if(e.key==="Escape"){
                   e.preventDefault();
                   setMode("agent");
                   setSearchQuery("");

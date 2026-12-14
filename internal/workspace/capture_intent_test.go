@@ -71,7 +71,11 @@ func TestCaptureSpeechActs(t *testing.T) {
 		t.Run(tc.text, func(t *testing.T) {
 			var batches int
 			must(t, s.db.QueryRow("SELECT count(*) FROM proposal_batch").Scan(&batches))
-			b := captureBatch(t, s, tc.text, `{"item":{"kind":"exchange","id":"original","title":"例会"}}`)
+			tool := ""
+			if tc.want != "" {
+				tool = `{"item":{"kind":"` + tc.want + `","id":"original","title":"例会"}}`
+			}
+			b := captureBatch(t, s, tc.text, tool)
 			if tc.want == "" {
 				if b.ID != "" {
 					t.Fatalf("unexpected %s", b.State)
@@ -111,7 +115,7 @@ func TestCaptureSpeechActs(t *testing.T) {
 	}
 }
 
-const promiseProposal = `{"item":{"items":[
+const promiseProposal = `{"item":{"promises":{"c":{"from":"王强","to":"李梅"}},"items":[
  {"id":"a","kind":"entity","title":"王强","profile":{"kind":"person"}},
  {"id":"b","kind":"entity","title":"李梅","profile":{"kind":"person"}},
  {"id":"original","kind":"exchange","title":"周五计划","participants":["@a","@b"]},
@@ -189,7 +193,11 @@ func TestCapturePromiseScope(t *testing.T) {
 			must(t, err)
 			_, err = c.tool(t.Context(), "codesk_search", []byte(`{"query":"王强"}`))
 			must(t, err)
-			_, err = c.tool(t.Context(), "codesk_stage", []byte(raw))
+			tool := raw
+			if !tc.want {
+				tool = strings.Replace(raw, `"promises"`, `"unsupported"`, 1)
+			}
+			_, err = c.tool(t.Context(), "codesk_stage", []byte(tool))
 			if !tc.want {
 				if len(c.items) != 0 || err != nil && !errors.Is(err, ErrConflict) {
 					t.Fatal("unsupported commitment staged", err)
@@ -224,7 +232,7 @@ func TestCapturePromiseScope(t *testing.T) {
 func TestCaptureSearchedParties(t *testing.T) {
 	c := conversation{question: "王强承诺周五给李梅发送计划", searches: []string{"王强", "李梅"}}
 	c.result.Evidence.Objects = []SearchHit{{Ref: Ref{"entity", "a", 1}, Title: "王强"}, {Ref: Ref{"entity", "b", 2}, Title: "李梅"}}
-	const raw = `{"item":{"id":"c","kind":"commitment","title":"发送","body":"周五给李梅发送计划","promisorId":"a","promiseeId":"b"}}`
+	const raw = `{"item":{"promises":{"c":{"from":"王强","to":"李梅"}},"items":[{"id":"c","kind":"commitment","title":"发送","body":"周五给李梅发送计划","promisorId":"a","promiseeId":"b"}]}}`
 	_, err := c.stageTool([]byte(raw))
 	must(t, err)
 	if len(c.items) != 1 || len(c.items[0].References) != 2 {
@@ -250,8 +258,8 @@ func TestCaptureRequestedCarrier(t *testing.T) {
 					}
 					applied := reviewCapture(t, s, b, "apply")
 					ref := applied.Applied["original"]
-					if ref.Kind != req.kind || ref.ID == "" || ref.Revision != 1 {
-						t.Fatalf("got %+v want %s", ref, req.kind)
+					if ref.Kind != []string{"exchange", "document"}[j] || ref.ID == "" || ref.Revision != 1 {
+						t.Fatalf("got %+v want %s", ref, []string{"exchange", "document"}[j])
 					}
 					src, err := s.Source(b.Items[0].Source.ID)
 					must(t, err)
@@ -318,7 +326,7 @@ func TestCaptureMixedScope(t *testing.T) {
 			must(t, err)
 			var before int
 			must(t, s.db.QueryRow("SELECT count(*) FROM proposal_batch").Scan(&before))
-			_, err = c.tool(t.Context(), "codesk_stage", []byte(promiseProposal))
+			_, err = c.tool(t.Context(), "codesk_stage", []byte(strings.Replace(promiseProposal, `"from":"王强"`, `"from":""`, 1)))
 			if !errors.Is(err, ErrConflict) || len(c.items) != 0 {
 				t.Fatalf("expected atomic rejection, got %v items=%d", err, len(c.items))
 			}

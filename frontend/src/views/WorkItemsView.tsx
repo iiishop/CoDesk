@@ -1,3 +1,4 @@
+import { dockOrDialogActive, modalLayer, menuLayer } from "../components/overlay";
 import { useDrawerTrigger, useRailDrawer } from "../components/useRailDrawer";
 import { ReminderPanel } from "../reminders/ReminderPanel";
 import { AssignmentFilter, useAssignments } from "../assignment/AssignmentQuery";
@@ -469,6 +470,18 @@ export function WorkItemsView({
 
   const selectedItem = creating ? null : (itemMap.get(selectedId) ?? null);
 
+  const sourceField=params.get("field");
+  useEffect(()=>{
+    if (!selectedItem || selectedItem.ref.id !== paramItem ||
+        Number(params.get("revision")) !== selectedItem.ref.revision) return;
+    const field=sourceField==="title"?document.querySelector(".cd-wi-title-textarea"):
+      sourceField==="goal"||sourceField==="acceptance"?document.getElementById("wi-"+sourceField+"-input"):null;
+    if(field instanceof HTMLTextAreaElement){
+      field.focus({preventScroll:true});
+      field.scrollIntoView?.({block:"center"});
+    }
+  },[paramItem,sourceField,params,selectedItem?.ref.id,selectedItem?.ref.revision]);
+
   // Keep activeItemIdRef aligned synchronously with selectedItem
   const currentSelectedId = selectedItem?.ref.id ?? "";
   activeItemIdRef.current = currentSelectedId;
@@ -572,6 +585,7 @@ export function WorkItemsView({
   // Keyboard Escape handler for menus, modals, create form, drawer
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (dockOrDialogActive()) return;
       if (e.key !== "Escape") return;
       if (deleteModalOpen) setDeleteModalOpen(false);
       else if (menuOpen) setMenuOpen(false);
@@ -1407,7 +1421,7 @@ export function WorkItemsView({
                     <MoreIcon size={15} />
                   </button>
                   {menuOpen && (
-                    <div className="cd-popover-menu" role="menu">
+                    <div ref={menuLayer} className="cd-popover-menu" role="menu">
                       <button
                         type="button"
                         role="menuitem"
@@ -2137,7 +2151,7 @@ export function WorkItemsView({
       {/* Delete Confirmation Modal */}
       {deleteModalOpen && selectedItem && (
         <div
-          className="cd-modal-backdrop"
+          ref={modalLayer} className="cd-modal-backdrop"
           role="dialog"
           aria-modal="true"
           aria-labelledby="wi-delete-modal-title"

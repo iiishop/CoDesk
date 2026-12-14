@@ -13,6 +13,9 @@ class Collection(unittest.TestCase):
             for path in gate.BROWSERS.values():
                 (root / path).parent.mkdir(parents=True, exist_ok=True)
                 (root / path).touch()
+            (root / "src/test/agentFrame.mjs").touch()
+            for name in ("agentViewport", "agentLookup", "agentVeil"):
+                self.assertEqual(gate.BROWSERS[name], f"src/test/{name}.mjs")
             gate.inventory(root)
             extra = root / "tests/nested/extra.cjs"
             extra.parent.mkdir()

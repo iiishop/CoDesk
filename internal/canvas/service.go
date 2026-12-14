@@ -16,6 +16,7 @@ import (
 )
 
 type Service struct {
+	chat *chatTicket
 	liveState
 	db       *store.DB
 	root     string
@@ -189,16 +190,16 @@ func (s *Service) apply(c Command, identity any, guard func(*sql.Tx, *Command) e
 
 func mutate(tx *sql.Tx, c Command) error {
 	id := c.CanvasID
-	titled := c.Action == "create" || c.Action == "rename"
+	titled := c.Action == "create" || c.Action == "rename" || c.Action == "edit" && c.Title != ""
 	if titled && !text(c.Title, 512) || !titled && c.Title != "" {
 		return invalid
 	}
 	change := c.Action == "edit" || c.Action == "refresh" || c.Action == "freeze"
-	if change != (len(c.Put)+len(c.Remove) > 0) {
+	if c.Action != "create" && change != (len(c.Put)+len(c.Remove) > 0) {
 		return invalid
 	}
 	if c.Action == "create" {
-		if c.BaseRevision != 0 {
+		if c.BaseRevision != 0 || len(c.Remove) > 0 {
 			return invalid
 		}
 		var used bool
@@ -209,6 +210,15 @@ func mutate(tx *sql.Tx, c Command) error {
 			return workspace.ErrConflict
 		}
 		_, err := tx.Exec("INSERT INTO canvas VALUES(?,?,1,0)", id, strings.TrimSpace(c.Title))
+		if err != nil || len(c.Put) == 0 {
+			return err
+		}
+		c.Action, c.Title = "edit", ""
+		cursor, err := step(tx, c, 0, nil)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec("UPDATE canvas SET cursor=? WHERE id=?", cursor, id)
 		return err
 	}
 	var cursor int
@@ -227,7 +237,7 @@ func mutate(tx *sql.Tx, c Command) error {
 	case "rename":
 		title = strings.TrimSpace(c.Title)
 	case "edit", "refresh", "freeze", "undo", "redo":
-		next, err := step(tx, c, cursor)
+		next, err := step(tx, c, cursor, &title)
 		if err != nil {
 			return err
 		}
@@ -242,12 +252,13 @@ func mutate(tx *sql.Tx, c Command) error {
 type patch struct {
 	Put    []Element
 	Remove []string
+	Title  string `json:",omitempty"`
 }
 
-func step(tx *sql.Tx, c Command, cursor int) (int, error) {
+func step(tx *sql.Tx, c Command, cursor int, title *string) (int, error) {
 	id := c.CanvasID
 	n, next := cursor+1, cursor+1
-	p := patch{c.Put, c.Remove}
+	p := patch{c.Put, c.Remove, strings.TrimSpace(c.Title)}
 	replay := c.Action == "undo" || c.Action == "redo"
 	if replay {
 		if c.Action == "undo" {
@@ -268,6 +279,12 @@ func step(tx *sql.Tx, c Command, cursor int) (int, error) {
 	inverse, err := p.swap(tx, all, c.Action, replay)
 	if err != nil {
 		return 0, err
+	}
+	if p.Title != "" {
+		if title == nil || !text(p.Title, 512) {
+			return 0, invalid
+		}
+		inverse.Title, *title = *title, p.Title
 	}
 	// A new edit cuts the future. Replay only replaces the traversed step.
 	last := n

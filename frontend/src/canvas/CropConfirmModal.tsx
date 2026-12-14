@@ -1,3 +1,4 @@
+import { modalLayer } from "../components/overlay";
 import { useEffect, useState } from "react";
 import type { FrameSelectionItem } from "./SelectionComposer";
 
@@ -77,7 +78,7 @@ export function CropConfirmModal({
   return (
     <div
       data-canvas-ui="true"
-      className="cd-modal-backdrop"
+      ref={modalLayer} className="cd-modal-backdrop"
       role="dialog"
       aria-modal="true"
       aria-labelledby="cd-m2b-crop-modal-title"

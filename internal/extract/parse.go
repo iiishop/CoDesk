@@ -2,19 +2,22 @@ package extract
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/binary"
 	"fmt"
 	"github.com/ledongthuc/pdf"
 	_ "golang.org/x/image/webp"
 	"image"
 	_ "image/jpeg"
-	_ "image/png"
+	"image/png"
 	"strings"
 	"unicode/utf8"
 )
 
 func parse(ext string, data []byte) (r result, err error) {
 	r.State = "ready"
+	render := strings.HasPrefix(ext, "preview:")
+	ext = strings.TrimPrefix(ext, "preview:")
 	switch ext {
 	case ".txt", ".md":
 		if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
@@ -42,6 +45,15 @@ func parse(ext string, data []byte) (r result, err error) {
 		decoded, format, e := image.Decode(bytes.NewReader(data))
 		if e != nil || format != want || decoded.Bounds().Dx() != cfg.Width || decoded.Bounds().Dy() != cfg.Height {
 			return r, invalid
+		}
+		if render {
+			var buf bytes.Buffer
+			if e := png.Encode(&buf, decoded); e != nil {
+				return r, e
+			}
+			if buf.Len() <= 1<<20 {
+				r.Text = base64.StdEncoding.EncodeToString(buf.Bytes())
+			}
 		}
 		r.State = "pending_vision"
 	case ".pdf":

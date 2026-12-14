@@ -259,15 +259,67 @@ export interface BatchSummary {
 }
 
 export interface ChatAnswer {
+    "temporary"?: string;
+    "lookup"?: boolean;
+    "assignment"?: boolean;
+    "canvas"?: boolean;
+    "reviewNote"?: string;
+    "retryReview"?: boolean;
     "text": string;
     "evidence": AgentEvidence;
     "batch"?: Batch | null;
     "truncated": boolean;
 }
 
+export interface ChatExcerpt {
+    "kind": string;
+    "id": string;
+    "sessionId": string;
+    "created": number;
+    "text": string;
+    "source"?: string;
+}
+
 export interface ChatHistory {
     "sessionId": string;
     "messages": ChatMessage[] | null;
+}
+
+export interface ChatHit {
+    "anchor"?: access$0.Ref | null;
+    "locator": string;
+    "state": string;
+    "at"?: number;
+    "ref": access$0.Ref;
+    "label": string;
+    "snippet": string;
+    "sessionId"?: string;
+}
+
+export interface ChatInput {
+    "id"?: string;
+    "token"?: string;
+    "state": string;
+    "label": string;
+    "preview"?: string;
+    "expires"?: number;
+}
+
+export interface ChatInputRequest {
+    "sessionId": string;
+    "task": string;
+    "name"?: string;
+    "data"?: string;
+    "url"?: string;
+}
+
+export interface ChatLinkConsent {
+    "sessionId": string;
+    "task": string;
+    "id": string;
+    "token": string;
+    "url": string;
+    "confirmed": boolean;
 }
 
 /**
@@ -283,7 +335,54 @@ export interface ChatMessage {
     "statusNote"?: string;
 }
 
+export interface ChatOriginal {
+    "hit": ChatHit;
+    "body": string;
+}
+
+export interface ChatPage {
+    "mode"?: string;
+    "items": ChatHit[] | null;
+    "nextCursor"?: string;
+    "incomplete": boolean;
+}
+
+/**
+ * Blocked contains zero-based positions, never labels or data for rejected refs.
+ * A plan with blocked sources has neither a token nor any model payload.
+ */
+export interface ChatPlan {
+    "context"?: ChatExcerpt[] | null;
+    "request": ChatRequest;
+    "parts": string[] | null;
+    "reasons": string[] | null;
+    "blocked": number[] | null;
+    "incomplete": boolean;
+}
+
+export interface ChatQuery {
+    "from"?: number;
+    "until"?: number;
+    "states"?: string[] | null;
+    "semantic"?: boolean;
+    "query": string;
+    "sessionId"?: string;
+    "excluded"?: access$0.Ref[] | null;
+    "channel"?: string;
+    "version"?: string;
+    "kinds"?: string[] | null;
+    "cursor"?: string;
+}
+
 export interface ChatRequest {
+    "audience"?: string[] | null;
+    "lookupOf"?: string;
+    "includeHistory"?: boolean;
+    "memory"?: string[] | null;
+    "inputIds"?: string[] | null;
+    "manualOnly"?: boolean;
+    "excluded"?: access$0.Ref[] | null;
+    "reviewOf"?: string;
     "sessionId"?: string;
     "version"?: string;
     "channel"?: string;
@@ -297,6 +396,20 @@ export interface ChatRequest {
     "scope": string;
     "baseUrl": string;
     "model": string;
+}
+
+export interface ChatSession {
+    "id": string;
+    "created": number;
+    "active": boolean;
+}
+
+export interface ChatVisionConsent {
+    "sessionId": string;
+    "id": string;
+    "channel": string;
+    "version": string;
+    "confirmed": boolean;
 }
 
 export interface Citation {
@@ -708,6 +821,11 @@ export interface Review {
     "digest": string;
     "action": string;
     "skip": string[] | null;
+}
+
+export interface ReviewReceipt {
+    "state": string;
+    "nextTask"?: string;
 }
 
 export interface ScopeSuggestion {

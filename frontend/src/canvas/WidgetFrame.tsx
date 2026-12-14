@@ -1,3 +1,4 @@
+import { modalLayer, menuLayer, dismissOnEscape } from "../components/overlay";
 import {
   useEffect,
   useMemo,
@@ -478,6 +479,16 @@ export function WidgetFrame({
   return (
     <div
       data-canvas-ui="true"
+      ref={previewMode ? modalLayer : undefined}
+      role={previewMode ? "dialog" : undefined}
+      aria-label={previewMode ? "控件放置预览" : undefined}
+      aria-modal={previewMode || undefined}
+      onKeyDown={previewMode ? (event) => {
+        if (event.key === "Escape") {
+          event.stopPropagation();
+          onDiscardPreview?.();
+        }
+      } : undefined}
       data-widget-id={widgetId}
       data-widget-rev={widgetRev}
       className={`cd-widget-frame ${selected ? "cd-widget-frame--selected" : ""} ${previewMode ? "cd-widget-frame--preview" : ""}`}
@@ -546,7 +557,7 @@ export function WidgetFrame({
 
       {/* Overflow Menu */}
       {menuOpen && !previewMode && (
-        <div className="cd-widget-menu" role="menu">
+        <div ref={menuLayer} onKeyDown={dismissOnEscape(() => setMenuOpen(false))} className="cd-widget-menu" role="menu" aria-label="控件操作">
           <button
             type="button"
             role="menuitem"

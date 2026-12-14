@@ -8,6 +8,7 @@ import "./styles/m2b.css";
 import "./styles/m3.css";
 import "./styles/m4.css";
 import "./styles/profiles.css";
+import "./styles/layers.css";
 import { App } from "./App";
 
 createRoot(document.getElementById("root")!).render(

@@ -1,3 +1,4 @@
+import { dismissOnEscape, dockOrDialogActive, modalLayer, menuLayer, historyLayer } from "../components/overlay";
 import { useDrawerTrigger, useRailDrawer } from "../components/useRailDrawer";
 import { AccessEntry } from "../access/AccessEntry";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -259,6 +260,7 @@ export function DocumentsView({
   // Keyboard shortcuts: Cmd+\ toggle rail, Escape close menu/modal/preview
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (dockOrDialogActive()) return;
       if ((e.metaKey || e.ctrlKey) && e.key === "\\") {
         e.preventDefault();
         if (window.innerWidth > 1080) setRailVisible(prev => !prev);
@@ -267,13 +269,14 @@ export function DocumentsView({
       } else if (e.key === "Escape") {
         if (menuOpen) setMenuOpen(false);
         else if (deleteModalOpen) setDeleteModalOpen(false);
+        else if (historyOpen && window.innerWidth <= 1160) setHistoryOpen(false);
         else if (previewDoc) { setHighlight(undefined); setPreviewDoc(null); }
         else if (drawerOpen) dismissDrawer();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [menuOpen, deleteModalOpen, previewDoc, drawerOpen]);
+  }, [menuOpen, deleteModalOpen, previewDoc, drawerOpen, historyOpen]);
 
   // Sync URL params (only when URL params change)
   const docParam = params.get("doc");
@@ -332,6 +335,7 @@ export function DocumentsView({
 
   const recordParam = params.get("record");
   const typeParam = params.get("type");
+  const recordOffset = Number(params.get("offset"));
   useEffect(() => {
     if (!recordParam && !typeParam) return;
     setRailTab("knowledge");
@@ -395,7 +399,8 @@ export function DocumentsView({
           query: "",
           key: attrFilterKey,
           value: attrFilterVal,
-          offset: 0,
+          offset: recordParam && !selectedTypeId && !attrFilterKey && !attrFilterVal &&
+            Number.isSafeInteger(recordOffset) && recordOffset>0 && recordOffset%50===0 ? recordOffset : 0,
         })
         .catch(() => []),
     ]).then(([docList, entList, folderList, entryList, typeList, recList]) => {
@@ -1052,6 +1057,14 @@ export function DocumentsView({
     () => knowledgeRecords.find((r) => r.id === selectedRecordId) ?? null,
     [knowledgeRecords, selectedRecordId],
   );
+  useEffect(() => {
+    if (!selectedRecord || recordParam!==selectedRecord.id || Number(params.get("revision"))!==selectedRecord.baseRev) return;
+    const field=params.get("field");
+    const target=field ? Array.from(document.querySelectorAll<HTMLElement>("[data-record-field]")).find(el=>el.dataset.recordField===field)
+      : document.querySelector<HTMLElement>(".cd-knowledge-detail");
+    target?.focus({preventScroll:true});
+    target?.scrollIntoView?.({block:"nearest"});
+  },[recordParam, params, selectedRecord?.id, selectedRecord?.baseRev]);
   const typeTitleById = useMemo(() => {
     const m = new Map<string, string>();
     for (const t of knowledgeTypes) m.set(t.id, t.title);
@@ -1666,7 +1679,7 @@ export function DocumentsView({
             </div>
 
             {synthConsentOpen && (
-              <div className="cd-tint-box" role="dialog" aria-label="确认跨文档整理与向量化授权" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              <div ref={modalLayer} onKeyDown={dismissOnEscape(() => setSynthConsentOpen(false))} className="cd-tint-box" role="dialog" aria-label="确认跨文档整理与向量化授权" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                 <div style={{ fontSize: 13, fontWeight: 600 }}>
                   确认授权远端模型整理已归档资料
                 </div>
@@ -1823,7 +1836,7 @@ export function DocumentsView({
               </div>
             </div>
           ) : (
-            <div className="cd-knowledge-detail">
+            <div className="cd-knowledge-detail" tabIndex={-1}>
               <header className="cd-doc-topbar">
                 <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, flex: 1 }}>
                   <h2 style={{ margin: 0, fontSize: 17, fontWeight: 640, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
@@ -1876,7 +1889,7 @@ export function DocumentsView({
                         if (!val) return null;
                         const isInference = val.layer === "inference";
                         return (
-                          <div key={k} style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
+                          <div key={k} tabIndex={-1} data-record-field={k} style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
                             <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                               <span style={{ fontSize: 12, color: "var(--cd-text-muted)" }}>{k}</span>
                               <span className={`cd-badge ${isInference ? "cd-badge--review" : "cd-badge--ok"}`}>
@@ -2066,7 +2079,7 @@ export function DocumentsView({
                     <MoreIcon size={16} />
                   </button>
                   {menuOpen && (
-                    <div className="cd-popover-menu" role="menu">
+                    <div ref={menuLayer} className="cd-popover-menu" role="menu">
                       <AccessEntry api={workspace.disclosure} focusId={selectedId} />
                       <button
                         type="button"
@@ -2198,7 +2211,7 @@ export function DocumentsView({
 
       {/* Right Version History & Linked Work Items Drawer */}
       {historyOpen && currentDoc && (
-        <aside className="cd-doc-drawer" aria-label="文档版本历史">
+        <aside ref={historyLayer} className="cd-doc-drawer" aria-label="文档版本历史">
           <div className="cd-island-header">
             <strong style={{ fontSize: 14 }}>版本历史</strong>
             <button
@@ -2281,7 +2294,7 @@ export function DocumentsView({
       {/* Delete Document Modal (Zero-Leakage) */}
       {deleteModalOpen && currentDoc && (
         <div
-          className="cd-modal-backdrop"
+          ref={modalLayer} className="cd-modal-backdrop"
           role="dialog"
           aria-modal="true"
           aria-labelledby="del-doc-title"

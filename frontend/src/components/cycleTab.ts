@@ -3,9 +3,15 @@ export function cycleTab(panel: HTMLElement, event: KeyboardEvent) {
   if (event.key !== "Tab" && event.code !== "Tab") return;
   const stops = Array.from(
     panel.querySelectorAll<HTMLElement>(
-      "button:enabled, input:enabled, select:enabled, summary, a[href], [tabindex]",
+      "button:enabled, input:enabled, textarea:enabled, select:enabled, [contenteditable=true], summary, a[href], [tabindex]",
     ),
-  ).filter((el) => el.tabIndex >= 0 && el.getClientRects().length);
+  ).filter(
+    (el) =>
+      el.tabIndex >= 0 &&
+      !el.closest("[inert]") &&
+      el.getClientRects().length &&
+      getComputedStyle(el).visibility === "visible",
+  );
   const first = stops[0];
   const last = stops.at(-1);
   if (

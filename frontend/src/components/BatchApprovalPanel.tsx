@@ -1,3 +1,4 @@
+import { modalLayer } from "./overlay";
 import { computeBatchSelection, type ConflictChoice } from "./batchSelection";
 import { AssignmentCard } from "../assignment/AssignmentCard";
 import { CaptureCard } from "./CaptureCard";
@@ -1289,7 +1290,13 @@ export function BatchApprovalPanel({
       {/* Revert Confirmation Modal */}
       {revertConfirmBatch && (
         <div
-          className="cd-modal-backdrop"
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              event.stopPropagation();
+              if (!busyBatchId) setRevertConfirmBatch(null);
+            }
+          }}
+          ref={modalLayer} className="cd-modal-backdrop"
           role="dialog"
           aria-modal="true"
           aria-labelledby="cd-revert-batch-title"

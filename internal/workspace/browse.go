@@ -165,8 +165,8 @@ func (s *Service) EditBatch(q BatchEdit) (Batch, error) {
 					return b, ErrConflict
 				}
 				if i.Predicate == "position" {
-					original, ok := captureSource(b)
-					if !ok || applicantRole(original.Source.Body, q.Body) {
+					_, ok := captureSource(b)
+					if !ok {
 						return b, ErrConflict
 					}
 					// Keep the denormalized profile title and its fact in one reviewed digest.

@@ -12,7 +12,8 @@ CJS = """document-visibility document-dock layers chat-routes chat-recovery veil
 access access-duplicates access-inheritance assignment canvas-dock capture-dock
 chat-consent directory editor followup reminders""".split()
 BROWSERS = {name: f"tests/{name}.cjs" for name in CJS}
-BROWSERS["agentViewport"] = "src/test/agentViewport.mjs"
+ESM = ("agentViewport", "agentLookup", "agentVeil")
+BROWSERS.update({name: f"src/test/{name}.mjs" for name in ESM})
 
 # Package-qualified names from go test -json. Reuse #25's real Pi and canvas
 # tests in place, so selecting a parent while filtering out a child fails.
@@ -35,7 +36,9 @@ def inventory(root=FRONT):
     found = {path.relative_to(root).as_posix()
              for folder in ("tests", "src/test") for ext in ("cjs", "mjs")
              for path in (root / folder).rglob(f"*.{ext}")}
-    expected = set(BROWSERS.values())
+    # agentFrame exports assertions for callers with a live page and board.
+    # It has no standalone scenario or completion receipt.
+    expected = set(BROWSERS.values()) | {"src/test/agentFrame.mjs"}
     if found != expected:
         raise ValueError(f"browser missing={expected-found} unregistered={found-expected}")
 
@@ -65,7 +68,7 @@ def browsers():
         results = [pool.submit(browser, name) for name in BROWSERS]
     for result in results:
         result.result()
-    print(f"L3 {len(CJS)} CJS + agentViewport passed", flush=True)
+    print(f"L3 {len(CJS)} CJS + {len(ESM)} ESM passed", flush=True)
 
 
 def scenarios(passed):
@@ -83,7 +86,7 @@ def print_scenarios():
 def service():
     passed = set()
     skipped = []
-    with subprocess.Popen(["go", "test", "-count=1", "-json", ".", "./internal/..."],
+    with subprocess.Popen(["go", "test", "-parallel=4", "-count=1", "-json", ".", "./internal/..."],
                           cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8") as process:
         for line in process.stdout:
             event = json.loads(line)
