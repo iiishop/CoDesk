@@ -9,32 +9,60 @@ import (
 	"github.com/iiishop/CoDesk/internal/access"
 )
 
-// Only a complete, affirmative self introduction is eligible for a local
-// identity suggestion. Quoted names, questions and mixed actors stay unbound.
-var introduction = regexp.MustCompile(`^(?:本人(?:为|叫|姓名[是为：:]?)|我叫|我的?(?:名字|姓名)(?:是|为|更正为|改为)|姓名更正为)\s*([\p{Han}]{2,4}|[a-zA-Z]{2,32})[。！!]?$`)
+// A name field has an explicit boundary. In contrast, 叫 can take both
+// an object and a predicate. Never split an unmarked phrase to guess where
+// the person ends and the action begins. Ask for a field declaration instead.
+var introduction = regexp.MustCompile(`^(本人(?:为|叫|姓名[是为：:]?)|我叫|我的?(?:名字|姓名)(?:是|为|更正为|改为)|姓名更正为)\s*([\p{Han}]{2,4}|[a-zA-Z]{2,32})[。！!]?$`)
 
-// Bare 叫 also means summon or order. Accept only a conservative name
-// shape here. Explicit 姓名/名字 declarations need no surname heuristic.
-var shortIntroduction = regexp.MustCompile(`^(?:[王李张刘陈杨黄赵吴周徐孙马朱胡郭何林高罗郑梁谢宋唐许韩冯邓曹彭曾肖田董潘袁蔡蒋余于杜叶程魏苏吕丁任沈姚卢姜崔钟谭陆汪范金石廖贾夏韦付方白邹孟熊秦邱江尹薛闫段雷侯龙史陶黎贺顾毛郝龚邵万钱严赖覃洪武莫孔汤向常温康施文牛樊葛邢安齐易乔伍庞颜倪庄聂章鲁岳翟殷詹申欧梅祝楚傅萧阮柳蓝柯洛凌季禹解单尉迟舒成盛穆花艾伊燕简卓景全宁关][\p{Han}]{1,2}|(?:欧阳|司马|上官|诸葛|慕容|司徒|夏侯|东方|令狐)[\p{Han}]{1,2}|[a-zA-Z]{2,32})$`)
+// Only the minimal unmarked form is eligible. Longer or unfamiliar
+// spellings require an explicit 姓名/名字 field, which has no surname gate.
+var compactName = regexp.MustCompile(`^(?:[王李张刘陈杨黄赵吴周徐孙马朱胡郭何林高罗郑梁谢宋唐许韩冯邓曹彭曾肖田董潘袁蔡蒋余于杜叶程魏苏吕丁任沈姚卢姜崔钟谭陆汪范金石廖贾夏韦付方白邹孟熊秦邱江尹薛闫段雷侯龙史陶黎贺顾毛郝龚邵万钱严赖覃洪武莫孔汤向常温康施文牛樊葛邢安齐易乔伍庞颜倪庄聂章鲁岳翟殷詹申欧梅祝楚傅萧阮柳蓝柯洛凌季禹解单尉迟舒成盛穆花艾伊燕简卓景全宁关][\p{Han}]|[a-zA-Z]{2,32})$`)
+var formOfAddress = regexp.MustCompile(`(?:总|董|哥|姐|叔|姨|爷|嫂|老师|师傅|先生|女士|经理|主任|医生|教授|同学|老板|总监|主管|队长|师父)$`)
 
-// A surname can also identify the person being asked to act.
-var actionAfterName = regexp.MustCompile(`(?:帮忙|开会|送货|过来|回去|接人|回来|出发|打车|下单)$`)
+var withoutSaving = regexp.MustCompile(`[，,。；;\s]+(?:暂时|暂|先)?不(?:要|用)?(?:保存|记住|入档|存档|写入)(?:[。！!])?$`)
 
-func ambiguousIntroduction(text string) bool {
-	text = strings.TrimSpace(text)
-	if !strings.HasPrefix(text, "我叫") && !strings.HasPrefix(text, "本人叫") {
-		return false
-	}
-	m := introduction.FindStringSubmatch(text)
-	return m != nil && !uncertain.MatchString(text) && !strings.ContainsAny(m[1], "谁吗呢") && !strings.Contains(m[1], "什么") && (!shortIntroduction.MatchString(m[1]) || actionAfterName.MatchString(m[1]))
+type introductionIntent struct {
+	statementOnly bool
+	name          string
+	clarify       bool
 }
 
-func selfName(text string) string {
-	m := introduction.FindStringSubmatch(strings.TrimSpace(text))
-	if m == nil || ambiguousIntroduction(text) || uncertain.MatchString(text) || strings.ContainsAny(m[1], "不没非吗呢谁叫做为是的了在和与或把让去来请他她") || strings.Contains(m[1], "公司") || strings.Contains(m[1], "工作") || m[1] == "本人" || m[1] == "什么" {
-		return ""
+func parseIntroduction(text string) introductionIntent {
+	text = strings.TrimSpace(text)
+	if suffix := withoutSaving.FindStringIndex(text); suffix != nil {
+		if m := introduction.FindStringSubmatch(strings.TrimSpace(text[:suffix[0]])); m != nil {
+			return introductionIntent{statementOnly: true}
+		}
 	}
-	return m[1]
+	if inquiry.MatchString(text) || uncertain.MatchString(text) {
+		return introductionIntent{}
+	}
+	m := introduction.FindStringSubmatch(text)
+	bare := strings.HasPrefix(text, "我叫") || strings.HasPrefix(text, "本人叫")
+	if m == nil {
+		return introductionIntent{clarify: bare}
+	}
+	name := m[2]
+	bare = bare || m[1] == "本人为"
+	if strings.ContainsAny(name, "不没非吗呢谁叫做为是的了在和与或把让去来请他她") || strings.Contains(name, "公司") || strings.Contains(name, "工作") || name == "本人" ||
+		formOfAddress.MatchString(name) || bare && !compactName.MatchString(name) {
+		return introductionIntent{clarify: true}
+	}
+	return introductionIntent{name: name}
+}
+
+func selfName(text string) string { return parseIntroduction(text).name }
+
+// A quotation request never authorizes a profile update. A question
+// about the current name must not be satisfied with a pending suggestion.
+var quoteRequest = regexp.MustCompile(`(?:复述|重复|原话)|我(?:刚才|刚刚|刚|之前|先前|上次)(?:说|自报|提到|告诉|报过)|我说过`)
+var nameTopic = regexp.MustCompile(`姓名|名字|我叫|本人叫|自报`)
+var originalQuestion = regexp.MustCompile(`说(?:了|过|的|的是)?什么|原话`)
+var currentQuestion = regexp.MustCompile(`(?:现在|目前|当前|档案|生效|已确认).*(?:叫什么|姓名|名字)|(?:姓名|名字).*(?:现在|目前|当前|生效)`)
+
+func asksQuotation(text string) bool {
+	return strings.Contains(text, "我") && quoteRequest.MatchString(text) && !currentQuestion.MatchString(text) &&
+		(nameTopic.MatchString(text) || originalQuestion.MatchString(text))
 }
 
 const selfAlias = "self_name"
@@ -102,10 +130,11 @@ func nameEvidenceTx(tx *sql.Tx) (out nameEvidence, err error) {
 		if err := rows.Scan(&task, &id, &body, &alias); err != nil {
 			return out, err
 		}
-		name := selfName(body)
+		intent := parseIntroduction(body)
+		name := intent.name
 		if name != "" && name == alias {
 			out.current[task] = name
-		} else if name != "" || ambiguousIntroduction(body) {
+		} else if name != "" || intent.clarify || intent.statementOnly {
 			out.obsolete = append(out.obsolete, access.Ref{Kind: "conversation_message", ID: id, Revision: 1})
 		}
 	}
@@ -127,4 +156,28 @@ func employmentStatement(text string) bool {
 	return (strings.HasPrefix(t, "我") || strings.HasPrefix(t, "本人")) &&
 		!inquiry.MatchString(t) && !uncertain.MatchString(t) && !DrawingRequested(t) &&
 		(strings.Contains(t, "入职") || strings.Contains(t, "任职") || strings.Contains(t, "岗位是") || strings.Contains(t, "担任"))
+}
+
+// Re-parse the immutable source before applying an old pending card. The
+// digest pins the card but cannot attest that its original interpretation
+// still meets the current identity policy.
+func checkNameReview(tx *sql.Tx, b Batch) error {
+	for _, item := range b.Items {
+		if item.Profile == nil {
+			continue
+		}
+		for _, alias := range item.Profile.Aliases {
+			if alias.Scope != selfAlias {
+				continue
+			}
+			var body string
+			if err := tx.QueryRow("SELECT body FROM conversation_message WHERE session_id=?", b.ID).Scan(&body); err != nil {
+				return err
+			}
+			if item.Title != "本人" || item.Profile.Kind != "person" || alias.Source != "chat" || alias.Text == "" || selfName(body) != alias.Text {
+				return ErrConflict
+			}
+		}
+	}
+	return nil
 }

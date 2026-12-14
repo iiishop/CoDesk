@@ -25,6 +25,9 @@ var monthDay = regexp.MustCompile(`([0-9]{1,2})月([0-9]{1,2})[日号]`)
 // Build the proposed graph first. A missing language match must never switch
 // off validation of a fact that would be written on approval.
 func (c *conversation) validatePrivate() error {
+	if intent := parseIntroduction(c.question); intent.statementOnly || intent.clarify || asksQuotation(c.question) {
+		return errClarify
+	}
 	entities := map[string]*EntityDraft{}
 	var carrier, employee *BatchItem
 	var claims []*BatchItem

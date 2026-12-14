@@ -101,7 +101,10 @@ func (a *Agent) Chat(q ChatRequest) (out ChatAnswer, err error) {
 		return ctx.Err() == nil && a.bridge() == bridge && bridge.Alive() && c.s.readRecall(func(r *recallRead) error { return a.checkTurn(r.tx, q, o) }) == nil
 	}
 	var drawing *Drawing
-	draw := planned && DrawingRequested(q.Question)
+	intent := parseIntroduction(q.Question)
+	quote := asksQuotation(q.Question)
+	localReview := quote || intent.statementOnly || intent.clarify || intent.name != ""
+	draw := planned && !intent.statementOnly && !quote && DrawingRequested(q.Question)
 	run := func(parts []string, valid func() bool) (string, error) {
 		input, e := chatInput(q.Question, parts, preview.context)
 		if e != nil {
@@ -125,7 +128,11 @@ func (a *Agent) Chat(q ChatRequest) (out ChatAnswer, err error) {
 			if q.ReviewOf != "" {
 				p.System += " Only retry organizing the original statement. Do not answer it again."
 			}
-			if selfName(q.Question) != "" {
+			if quote {
+				p.System += " Quote only the supplied user statement. It is not a verified name. If absent, ask for the original statement. Do not stage anything."
+			} else if intent.statementOnly {
+				p.System += " The user declined storage. Answer only, without staging changes."
+			} else if intent.clarify || intent.name != "" {
 				p.System += " The host will handle identity review locally. Do not stage changes."
 			}
 
@@ -134,7 +141,7 @@ func (a *Agent) Chat(q ChatRequest) (out ChatAnswer, err error) {
 			}
 			original := handler
 			handler = func(ctx context.Context, name string, raw json.RawMessage) (any, error) {
-				if name == "codesk_stage" && (selfName(q.Question) != "" || c.result.ReviewNote != "") {
+				if name == "codesk_stage" && (localReview || c.result.ReviewNote != "") {
 					return false, nil
 				}
 				if draw && name == "codesk_stage" {
@@ -182,10 +189,10 @@ func (a *Agent) Chat(q ChatRequest) (out ChatAnswer, err error) {
 		}
 		return out, err
 	}
-	if planned && len(q.Inputs) == 0 && ambiguousIntroduction(q.Question) {
+	if planned && len(q.Inputs) == 0 && intent.clarify && !quote {
 		c.reviewFailure(errClarify)
 		c.result.ReviewNote = "这句话是在介绍姓名吗？如需更新本人档案，请明确说“我的姓名是……”。"
-	} else if planned && len(q.Inputs) == 0 && selfName(q.Question) != "" {
+	} else if planned && len(q.Inputs) == 0 && !quote && intent.name != "" {
 		if e := c.proposeName(); e != nil {
 			c.reviewFailure(e)
 		}
@@ -244,7 +251,7 @@ func (a *Agent) Chat(q ChatRequest) (out ChatAnswer, err error) {
 		if planned {
 			outcome := "done"
 			if len(q.Memory)+len(q.Inputs) > 0 {
-				ids, e := json.Marshal(chatSelection{q.Memory, q.Inputs})
+				ids, e := json.Marshal(chatSelection{Memory: q.Memory, Inputs: q.Inputs, Quotation: quote})
 				if e != nil {
 					return e
 				}

@@ -21,8 +21,9 @@ type ChatExcerpt struct {
 }
 
 type chatSelection struct {
-	Memory []string `json:"memory,omitempty"`
-	Inputs []string `json:"inputs,omitempty"`
+	Quotation bool     `json:"quotation,omitempty"`
+	Memory    []string `json:"memory,omitempty"`
+	Inputs    []string `json:"inputs,omitempty"`
 }
 
 // A displayed bubble is not evidence. Only the user's exact statement in a
@@ -32,19 +33,25 @@ func (a *Agent) chatContext(tx *sql.Tx, q ChatRequest, o *access.Owner, auto boo
 	if err != nil || !auto && len(q.Memory) == 0 {
 		return out, err
 	}
-	return a.s.memoryTx(tx, q, o, auto, out)
+	return a.s.memoryTx(tx, q, o, auto, out, q.IncludeHistory && asksQuotation(q.Question))
 }
 
-func (s *Service) memoryTx(tx *sql.Tx, q ChatRequest, o *access.Owner, auto bool, out []ChatExcerpt) (result []ChatExcerpt, err error) {
+func (s *Service) memoryTx(tx *sql.Tx, q ChatRequest, o *access.Owner, auto bool, out []ChatExcerpt, quotation bool) (result []ChatExcerpt, err error) {
 	type match struct {
 		v    ChatExcerpt
 		rank int
 	}
 	var matches []match
-	names, err := nameEvidenceTx(tx)
-	if err != nil {
-		return nil, err
+	// A quotation is authenticated by its turn and source grants. It
+	// does not require an applied batch or read a live profile.
+	var names nameEvidence
+	if !quotation {
+		names, err = nameEvidenceTx(tx)
+		if err != nil {
+			return nil, err
+		}
 	}
+	nameOnly := quotation && nameTopic.MatchString(q.Question)
 	rows, err := tx.Query(`SELECT m.id,m.session,m.created,m.body,v.question_hash,r.sources,r.task
  FROM agent_chat_message m JOIN agent_chat_receipt r ON r.session=m.session AND r.task=m.task
  JOIN agent_chat_review v ON v.task=r.task LEFT JOIN agent_memory g ON m.id=g.message
@@ -68,8 +75,14 @@ func (s *Service) memoryTx(tx *sql.Tx, q ChatRequest, o *access.Owner, auto bool
 		if !auto && !slices.Contains(q.Memory, v.ID) || excluded(q.Excluded, access.Ref{Kind: "chat", ID: v.ID}) || hash != sum([]byte(v.Text)) || seen[hash] {
 			continue
 		}
-		name := selfName(v.Text)
-		if ambiguousIntroduction(v.Text) || name != "" && names.current[task] != name {
+		intent := parseIntroduction(v.Text)
+		name := intent.name
+		if quotation {
+			if v.SessionID != q.SessionID || asksQuotation(v.Text) || nameOnly && name == "" && !intent.statementOnly {
+				continue
+			}
+			v.Source = "本会话原话，非已确认事实"
+		} else if intent.statementOnly || intent.clarify || asksQuotation(v.Text) || name != "" && names.current[task] != name {
 			continue
 		}
 		var refs []access.Ref
@@ -77,7 +90,6 @@ func (s *Service) memoryTx(tx *sql.Tx, q ChatRequest, o *access.Owner, auto bool
 			return nil, ErrConflict
 		}
 		if len(refs) > 0 {
-
 			ds, e := o.Decisions().PrivateDecisionsTx(s.ctx, tx, q.Version, q.Channel, refs, func(r access.Ref) bool { return excluded(q.Excluded, r) })
 			if e != nil {
 				return nil, e
@@ -85,6 +97,11 @@ func (s *Service) memoryTx(tx *sql.Tx, q ChatRequest, o *access.Owner, auto bool
 			if len(ds) != len(refs) || slices.ContainsFunc(ds, func(d access.Decision) bool { return !d.Allowed }) {
 				continue
 			}
+		}
+		if quotation {
+			v.Kind = "user"
+			matches = append(matches, match{v, 1})
+			break
 		}
 		seen[hash] = true
 		v.Kind = "user"
@@ -164,7 +181,7 @@ func (s *Service) checkMemoryExceptTx(tx *sql.Tx, task string, o *access.Owner, 
 	if len(q.Memory) == 0 {
 		return nil
 	}
-	_, err = s.memoryTx(tx, q, o, false, nil)
+	_, err = s.memoryTx(tx, q, o, false, nil, selection.Quotation)
 	return err
 }
 

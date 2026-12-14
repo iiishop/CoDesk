@@ -402,7 +402,15 @@ func verifyThreeQuestions(t *testing.T, a *Agent, s *Service, makeReq func(strin
 	}
 }
 
-func TestIdentityMemoryPi(t *testing.T) {
+type identityDesk struct {
+	*Agent
+	person, session string
+	plan            func(string, string) ChatPlan
+	send            func(ChatPlan) ChatAnswer
+	wire            chan string
+}
+
+func identityTestDesk(t *testing.T, stage bool) *identityDesk {
 	s := testWorkspace(t)
 	me, e := s.SaveEntity(EntityDraft{Kind: "person", Name: "本人"})
 	must(t, e)
@@ -412,13 +420,13 @@ func TestIdentityMemoryPi(t *testing.T) {
 	must(t, e)
 	bridge, e := pi.Start(t.Context(), node, script, t.TempDir())
 	must(t, e)
-	defer bridge.Close()
+	t.Cleanup(func() { bridge.Close() })
 	wire := make(chan string, 16)
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Messages []struct{ Content json.RawMessage }
 		}
-		if json.NewDecoder(r.Body).Decode(&req) != nil || len(req.Messages) != 2 || r.URL.Path != "/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer synthetic" {
+		if json.NewDecoder(r.Body).Decode(&req) != nil || len(req.Messages) != 2 && (!stage || len(req.Messages) != 4) || r.URL.Path != "/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer synthetic" {
 			t.Error("unexpected request")
 			w.WriteHeader(400)
 			return
@@ -429,11 +437,23 @@ func TestIdentityMemoryPi(t *testing.T) {
 			w.WriteHeader(400)
 			return
 		}
-		wire <- parts[0].Text
+		if len(req.Messages) == 2 {
+			wire <- parts[0].Text
+		}
 		w.Header().Set("Content-Type", "text/event-stream")
+		if stage && len(req.Messages) == 2 {
+			args, err := json.Marshal(standaloneEvent("姓名", ""))
+			if err != nil {
+				t.Error(err)
+				w.WriteHeader(500)
+				return
+			}
+			fmt.Fprintf(w, "data: "+`{"id":"a","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"spoof","type":"function","function":{"name":"codesk_stage","arguments":%s}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}`+"\n\ndata: [DONE]\n\n", args)
+			return
+		}
 		fmt.Fprint(w, "data: "+`{"id":"a","choices":[{"index":0,"delta":{"role":"assistant","content":"收到。"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}`+"\n\ndata: [DONE]\n\n")
 	}))
-	defer api.Close()
+	t.Cleanup(api.Close)
 	a, e := NewAgent(s, t.TempDir(), func() *pi.Bridge { return bridge })
 	must(t, e)
 	cfg := ModelSettings{Provider: "openai-compatible", Model: "fixture", BaseURL: api.URL + "/v1", APIKey: "synthetic"}
@@ -441,22 +461,23 @@ func TestIdentityMemoryPi(t *testing.T) {
 	must(t, e)
 	h, e := a.GetChatHistory()
 	must(t, e)
-	session := h.SessionID
-	plan := func(task, text string) ChatPlan {
+	d := &identityDesk{Agent: a, session: h.SessionID, person: me.Ref.ID, wire: wire}
+
+	d.plan = func(task, text string) ChatPlan {
 		t.Helper()
 		cat, e := a.AccessCatalog()
 		must(t, e)
-		p, e := a.PlanChat(ChatRequest{Task: task, Question: text, Scope: "private", SessionID: session, Channel: cat.Channel, Version: cat.Draft.Version, Model: cfg.Model, BaseURL: cfg.BaseURL, IncludeHistory: true})
+		p, e := a.PlanChat(ChatRequest{Task: task, Question: text, Scope: "private", SessionID: d.session, Channel: cat.Channel, Version: cat.Draft.Version, Model: cfg.Model, BaseURL: cfg.BaseURL, IncludeHistory: true})
 		must(t, e)
 		if len(wire) != 0 || p.Request.Token == "" {
 			t.Fatal("unexpected preview", p)
 		}
 		return p
 	}
-	send := func(p ChatPlan) ChatAnswer {
+	d.send = func(p ChatPlan) ChatAnswer {
 		t.Helper()
 		q := p.Request
-		must(t, a.AppendChatMessage(session, ChatMessage{Sender: "user", Task: q.Task, ID: "m" + q.Task, Text: q.Question}))
+		must(t, a.AppendChatMessage(q.SessionID, ChatMessage{Sender: "user", Task: q.Task, ID: "m" + q.Task, Text: q.Question}))
 		q.Confirmed = true
 		ans, e := a.Chat(q)
 		must(t, e)
@@ -467,6 +488,12 @@ func TestIdentityMemoryPi(t *testing.T) {
 		}
 		return ans
 	}
+	return d
+}
+
+func TestIdentityMemoryPi(t *testing.T) {
+	d := identityTestDesk(t, false)
+	a, s, plan, send, wire := d.Agent, d.s, d.plan, d.send, d.wire
 	for i, text := range []string{"我叫小王帮忙", "我叫个外卖", "我叫辆出租车"} {
 		ans := send(plan(fmt.Sprint("action", i), text))
 		if ans.Batch != nil || ans.Text != "收到。" || !strings.Contains(ans.ReviewNote, "姓名") || ans.RetryReview {
@@ -493,7 +520,7 @@ func TestIdentityMemoryPi(t *testing.T) {
 	old := plan("before", "现在叫什么？")
 	check(old, "林乙", "林甲")
 	reviewCapture(t, s, fix, "revert")
-	current, e := s.ResolveEntity(me.Ref.ID)
+	current, e := s.ResolveEntity(d.person)
 	must(t, e)
 	if len(current.Aliases) != 1 || current.Aliases[0].Text != "林甲" {
 		t.Fatal(current.Aliases)
@@ -508,7 +535,7 @@ func TestIdentityMemoryPi(t *testing.T) {
 	for _, id := range []string{"mfirst", "mfix"} {
 		must(t, a.SetChatMemory(id, after.Request.Channel, "allow"))
 	}
-	session, e = a.SwitchChatSession(session, "")
+	d.session, e = a.SwitchChatSession(d.session, "")
 	must(t, e)
 	across := plan("across", "我的姓名现在是什么？")
 	check(across, "林甲", "林乙")

@@ -104,7 +104,7 @@ func (a *Agent) PlanChat(q ChatRequest) (ChatPlan, error) {
 		return plan, nil
 	}
 	manual := len(q.Sources)
-	if !q.ManualOnly {
+	if !q.ManualOnly && !asksQuotation(q.Question) {
 		for _, pair := range pairs {
 			if pair.forgotten {
 				q.Excluded = append(q.Excluded, pair.source)
