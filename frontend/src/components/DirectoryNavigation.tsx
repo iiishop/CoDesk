@@ -1,3 +1,4 @@
+import { menuLayer } from "./overlay";
 import { useEffect, useRef, useState } from "react";
 import {
   categories,
@@ -105,6 +106,7 @@ export function DirectoryNavigation({
       {open && (
         <div
           id={id}
+          ref={popup ? menuLayer : undefined}
           className={"pf-options " + (popup ? "pf-popup" : "")}
           role="group"
           aria-label="档案库分类"

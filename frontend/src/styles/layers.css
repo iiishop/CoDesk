@@ -1,0 +1,262 @@
+/* Focus ring extends 4px beyond the control. Keep 2px of breathing room. */
+.cd-mobile-rail-bar {
+  min-height: 42px;
+  padding: 6px;
+}
+.cd-mobile-rail-bar button {
+  min-height: 30px;
+  padding-inline: 12px;
+  border-radius: 999px;
+}
+.cd-shell
+  :is(.cd-org-rail-list, .cd-doc-list-wrap, .cd-wi-rail-list, .pf-options) {
+  padding: 6px;
+  min-height: 0;
+  padding-bottom: 8px;
+  scroll-padding: 6px;
+}
+.cd-shell :is(button, input, select, summary, [tabindex]) {
+  scroll-margin: 6px;
+}
+.cd-shell
+  :is(
+    .cd-mobile-rail-bar,
+    .cd-org-rail-list,
+    .cd-doc-list-wrap,
+    .cd-wi-rail-list,
+    .pf-options,
+    .cd-dock-anchor,
+    .cd-layer
+  )
+  :is(button, summary):focus-visible,
+.cd-shell .pf-trigger:focus-visible {
+  box-shadow: var(--cd-focus-ring);
+}
+@media (forced-colors: active) {
+  .cd-shell :focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+}
+
+.cd-layer-veil,
+.cd-wi-mobile-drawer-backdrop.cd-layer-veil,
+html body dialog[open]::backdrop {
+  position: fixed;
+  inset: 0;
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  padding: 0;
+  border-radius: 0;
+  background: rgba(0, 0, 0, 0.18);
+  -webkit-backdrop-filter: blur(3px);
+  backdrop-filter: blur(3px);
+  touch-action: none;
+  overscroll-behavior: none;
+  z-index: 110;
+}
+.cd-layer-veil[hidden],
+body:has(dialog[open]) .cd-layer-veil {
+  display: none;
+}
+.cd-layer-veil::backdrop,
+.cd-layer::backdrop {
+  background: transparent;
+  pointer-events: none;
+}
+.cd-layer {
+  color: inherit;
+  margin: 0;
+  overscroll-behavior: contain;
+}
+.cd-layer[data-active-layer] {
+  z-index: 120;
+}
+.cd-layer:not(.cd-dock-anchor) {
+  position: fixed;
+  box-shadow: 0 12px 36px rgba(40, 51, 84, 0.13);
+}
+.cd-layer.cd-modal-backdrop {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  backdrop-filter: none;
+  box-shadow: none;
+  border: none;
+  overflow: hidden;
+}
+.cd-modal-card {
+  max-height: 100%;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.cd-layer.cd-menu-layer {
+  inset: clamp(8px, var(--menu-y), calc(100dvh - var(--menu-height) - 8px)) auto
+    auto clamp(8px, var(--menu-x), calc(100vw - var(--menu-width) - 8px)) !important;
+  width: var(--menu-width);
+  max-height: calc(100dvh - 16px);
+  max-width: calc(100vw - 16px);
+  overflow: auto;
+}
+.cd-layer:is(.pf-popup, .cd-popover-menu) {
+  max-height: min(212px, calc(100dvh - 16px));
+  max-width: calc(100vw - 16px);
+  overflow: auto;
+  padding: 6px;
+  border: 0;
+}
+.cd-shell {
+  --layer-gap: 12px;
+}
+@media (max-width: 420px) {
+  .cd-shell {
+    --layer-gap: 8px;
+  }
+}
+.cd-layer:is(.cd-org-rail, .cd-doc-rail, .cd-wi-rail, .cd-doc-drawer) {
+  inset: var(--layer-gap) auto var(--layer-gap) var(--layer-gap);
+  width: min(320px, 100vw - 2 * var(--layer-gap));
+  height: calc(100dvh - 2 * var(--layer-gap));
+  border: none;
+  background: var(--cd-surface-solid);
+  overflow: hidden;
+}
+.cd-layer.cd-doc-drawer {
+  left: auto;
+  right: var(--layer-gap);
+  overflow: auto;
+}
+@media (max-height: 420px) {
+  .cd-shell :is(.cd-org-rail, .cd-doc-rail, .cd-wi-rail) {
+    overflow-y: auto;
+  }
+  .cd-shell :is(.cd-org-rail-list, .cd-doc-list-wrap, .cd-wi-rail-list) {
+    flex: none;
+    overflow: visible;
+  }
+}
+.cd-dock-anchor {
+  bottom: calc(24px + env(safe-area-inset-bottom));
+}
+.cd-dock-anchor .cd-dock-sheet {
+  max-height: min(620px, calc(100dvh - 160px - var(--cd-reference-space, 0px)));
+}
+.cd-dock-anchor .cd-layer.cd-chat-consent {
+  inset: auto 0 calc(96px + env(safe-area-inset-bottom));
+  margin-inline: auto;
+  width: min(720px, 100vw - 2 * var(--layer-gap));
+  max-height: min(660px, 100dvh - 112px - env(safe-area-inset-bottom));
+}
+.cd-chat-consent :is(.cd-dock-sheet-head, .cd-dock-sheet-foot) {
+  flex: none;
+  padding: 12px 18px;
+}
+.cd-chat-consent .cd-dock-sheet-body {
+  scroll-padding: 6px;
+}
+.cd-chat-consent .cd-dock-sheet-foot {
+  flex-wrap: wrap;
+}
+@media (max-width: 536px) {
+  .cd-chat-consent :is(.cd-dock-sheet-head, .cd-dock-sheet-foot) {
+    padding: 8px 12px;
+  }
+  .cd-chat-consent .cd-dock-sheet-body {
+    padding: 12px;
+  }
+}
+@media (max-height: 520px) {
+  .cd-chat-consent :is(.cd-dock-sheet-head, .cd-dock-sheet-foot) {
+    padding-block: 5px;
+  }
+}
+.cd-widget-frame--preview.cd-layer {
+  inset: 0 !important;
+  margin: auto;
+  transform: none !important;
+  max-width: calc(100vw - 2 * var(--layer-gap));
+  max-height: calc(100dvh - 2 * var(--layer-gap));
+  padding: 0;
+  pointer-events: auto;
+}
+.cd-widget-frame--preview .cd-widget-body {
+  min-height: 0;
+  overflow: auto;
+}
+.cd-widget-frame--preview
+  :is(.cd-widget-preview-footer, .cd-widget-header, .cd-widget-preview-banner) {
+  flex: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .cd-layer-veil {
+    animation: veil-in 160ms var(--cd-ease-out);
+  }
+  @keyframes veil-in {
+    from {
+      opacity: 0;
+    }
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cd-layer,
+  .cd-layer .cd-dock-sheet,
+  .cd-layer .cd-modal-card {
+    transition: none;
+    animation: none;
+  }
+}
+.cd-layer.cd-tint-box {
+  inset: 0;
+  margin: auto;
+  padding: 16px;
+  width: min(460px, 100vw - 24px);
+  max-height: calc(100dvh - 24px);
+  background: var(--cd-surface-solid);
+  border: none;
+}
+.cd-chat-consent .cd-actions .cd-btn {
+  min-height: 32px;
+}
+.cd-chat-consent .cd-actions .cd-btn--primary {
+  min-height: 36px;
+  padding-inline: 16px;
+}
+.cd-layer.cd-m2b-widget-popover > * {
+  flex-shrink: 0;
+}
+.cd-layer.cd-composer {
+  inset: auto auto calc(24px + env(safe-area-inset-bottom)) var(--column-center);
+  transform: translateX(-50%);
+  width: min(600px, var(--column-width) - 32px);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  overflow: visible;
+  box-shadow: none;
+}
+@media (min-width: 1280px) {
+  .cd-layer.cd-composer {
+    width: min(660px, var(--column-width) - 32px);
+  }
+}
+.cd-dock-anchor--expanded .cd-layer.cd-composer {
+  width: min(720px, var(--column-width) - 32px);
+}
+.cd-dock-anchor:has(.cd-composer.cd-layer)::after {
+  content: "";
+  height: 52px;
+}
+/* Wrapped navigation shortens the column independently of viewport height. */
+.cd-main-column .cd-dock-anchor--expanded {
+  max-height: calc(100% - 36px - env(safe-area-inset-bottom));
+}
+.cd-dock-anchor--expanded > :not(.cd-dock-sheet),
+.cd-dock-anchor--expanded::after {
+  flex-shrink: 0;
+}
+.cd-dock-anchor--expanded > .cd-dock-sheet {
+  min-height: 0;
+}

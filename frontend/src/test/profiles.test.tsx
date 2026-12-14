@@ -1201,3 +1201,22 @@ it("DEA-763 keeps the question on cancel and reopens with a fresh preview", asyn
   await confirm(false, false);
   expect(client.previewChat).toHaveBeenCalledTimes(2);
 });
+
+it("DEA-763 isolates authorization and restores the draft through repeated Escape", async () => {
+  const { user, dock, client } = await openChat();
+  await user.type(dock, question);
+  const sidebar = document.querySelector<HTMLElement>(".cd-sidebar")!;
+  for (let i = 0; i < 2; i++) {
+    await user.keyboard("{Enter}");
+    const panel = await screen.findByRole("dialog", consent);
+    expect(sidebar.inert).toBe(true);
+    expect(panel).toContainElement(document.activeElement as HTMLElement);
+    expect(document.querySelectorAll(".cd-layer-veil:not([hidden])")).toHaveLength(1);
+    await user.keyboard("{Escape}");
+    expect(sidebar.inert).toBeFalsy();
+    expect(document.querySelector(".cd-layer-veil")).toBeNull();
+    expect(dock).toHaveFocus();
+    expect(dock).toHaveValue(question);
+  }
+  expect(client.chat).not.toHaveBeenCalled();
+});

@@ -1,3 +1,4 @@
+import { dockOrDialogActive, modalLayer, menuLayer } from "../components/overlay";
 import { useDrawerTrigger } from "../components/useRailDrawer";
 import { AccessEntry } from "../access/AccessEntry";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -366,6 +367,7 @@ export function OrganizationView({
   // Escape closes modals / menus / drawer
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (dockOrDialogActive()) return;
       if (e.key === "Escape" && !e.isComposing) {
         if (pending) {
           setPending(undefined);
@@ -793,7 +795,7 @@ export function OrganizationView({
                         <MoreIcon size={16} />
                       </button>
                       {menuOpen && (
-                        <div className="cd-popover-menu" role="menu">
+                        <div ref={menuLayer} className="cd-popover-menu" role="menu">
                       <AccessEntry api={workspace.disclosure} focusId={selectedId} />
                           <button
                             type="button"
@@ -1112,7 +1114,7 @@ export function OrganizationView({
       {/* Merge Entity Modal */}
       {mergeModalOpen && resolvedEntity && (
         <div
-          className="cd-modal-backdrop"
+          ref={modalLayer} className="cd-modal-backdrop"
           role="dialog"
           aria-modal="true"
           aria-labelledby="merge-modal-title"
@@ -1182,7 +1184,7 @@ export function OrganizationView({
       {/* Delete Entity Modal */}
       {deleteModalOpen && resolvedEntity && (
         <div
-          className="cd-modal-backdrop"
+          ref={modalLayer} className="cd-modal-backdrop"
           role="dialog"
           aria-modal="true"
           aria-labelledby="del-entity-title"

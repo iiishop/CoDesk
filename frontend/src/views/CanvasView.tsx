@@ -1,3 +1,4 @@
+import { modalLayer, menuLayer, dismissOnEscape } from "../components/overlay";
 import {
   useCallback,
   useEffect,
@@ -1210,6 +1211,7 @@ export function CanvasView({
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
+      if (document.querySelector("[data-active-layer], dialog[open]")) return;
       if (
         editingTextId ||
         renamingBoardId ||
@@ -4177,6 +4179,7 @@ export function CanvasView({
 
               {frameMenuId === el.id && (
                 <div
+                  ref={menuLayer} onKeyDown={dismissOnEscape(() => setFrameMenuId(null))}
                   className="cd-canvas-popover"
                   style={{
                     top: 38,
@@ -4643,6 +4646,7 @@ export function CanvasView({
       {boardMenuOpen && (
         <div
           data-canvas-ui="true"
+          ref={menuLayer} onKeyDown={dismissOnEscape(() => setBoardMenuOpen(false))}
           className="cd-canvas-popover cd-canvas-board-popover"
           role="dialog"
           aria-label="画布列表"
@@ -4832,6 +4836,7 @@ export function CanvasView({
       {zoomMenuOpen && (
         <div
           data-canvas-ui="true"
+          ref={menuLayer} onKeyDown={dismissOnEscape(() => setZoomMenuOpen(false))}
           className="cd-canvas-popover cd-canvas-zoom-menu"
           role="menu"
           aria-label="视角缩放菜单"
@@ -5265,6 +5270,7 @@ export function CanvasView({
         {tool === "shape" && (
           <div className="cd-canvas-subbar-anchor">
             <div
+              ref={menuLayer} onKeyDown={dismissOnEscape(() => setTool("select"))}
               className="cd-shape-palette"
               role="dialog"
               aria-label="图形与泳道面板"
@@ -5345,6 +5351,7 @@ export function CanvasView({
         {tool === "insert" && (
           <div className="cd-canvas-subbar-anchor">
             <div
+              ref={menuLayer} onKeyDown={dismissOnEscape(() => setTool("select"))}
               className="cd-shape-palette"
               style={{ width: 340 }}
               role="dialog"
@@ -5693,7 +5700,8 @@ export function CanvasView({
       {deleteTarget && (
         <div
           data-canvas-ui="true"
-          className="cd-modal-backdrop"
+          onKeyDown={dismissOnEscape(() => setDeleteTarget(null))}
+          ref={modalLayer} className="cd-modal-backdrop"
           role="dialog"
           aria-modal="true"
           aria-label={`删除画布「${deleteTarget.title}」`}
@@ -5785,7 +5793,8 @@ export function CanvasView({
       {widgetInfoElement && (
         <div
           data-canvas-ui="true"
-          className="cd-modal-backdrop"
+          onKeyDown={dismissOnEscape(() => setWidgetInfoElement(null))}
+          ref={modalLayer} className="cd-modal-backdrop"
           role="dialog"
           aria-modal="true"
           aria-label="控件信息"
@@ -5822,7 +5831,8 @@ export function CanvasView({
       {sourceInfoElement?.frame && (
         <div
           data-canvas-ui="true"
-          className="cd-modal-backdrop"
+          onKeyDown={dismissOnEscape(() => setSourceInfoElement(null))}
+          ref={modalLayer} className="cd-modal-backdrop"
           role="dialog"
           aria-modal="true"
           aria-label="帧来源信息"

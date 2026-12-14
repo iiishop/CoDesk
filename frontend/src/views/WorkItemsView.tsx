@@ -1,3 +1,4 @@
+import { dockOrDialogActive, modalLayer, menuLayer } from "../components/overlay";
 import { useDrawerTrigger, useRailDrawer } from "../components/useRailDrawer";
 import { ReminderPanel } from "../reminders/ReminderPanel";
 import { AssignmentFilter, useAssignments } from "../assignment/AssignmentQuery";
@@ -572,6 +573,7 @@ export function WorkItemsView({
   // Keyboard Escape handler for menus, modals, create form, drawer
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (dockOrDialogActive()) return;
       if (e.key !== "Escape") return;
       if (deleteModalOpen) setDeleteModalOpen(false);
       else if (menuOpen) setMenuOpen(false);
@@ -1407,7 +1409,7 @@ export function WorkItemsView({
                     <MoreIcon size={15} />
                   </button>
                   {menuOpen && (
-                    <div className="cd-popover-menu" role="menu">
+                    <div ref={menuLayer} className="cd-popover-menu" role="menu">
                       <button
                         type="button"
                         role="menuitem"
@@ -2137,7 +2139,7 @@ export function WorkItemsView({
       {/* Delete Confirmation Modal */}
       {deleteModalOpen && selectedItem && (
         <div
-          className="cd-modal-backdrop"
+          ref={modalLayer} className="cd-modal-backdrop"
           role="dialog"
           aria-modal="true"
           aria-labelledby="wi-delete-modal-title"

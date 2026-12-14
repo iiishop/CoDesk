@@ -1100,6 +1100,9 @@ describe("M2b CanvasView End-to-End Flows", () => {
       screen.getByText("当前展示样例数据，确认放置后将接入本地真实工作数据"),
     ).toBeInTheDocument();
 
+    const preview = screen.getByRole("dialog", { name: "控件放置预览" });
+    expect(preview).toContainElement(document.activeElement as HTMLElement);
+    expect(document.querySelectorAll(".cd-layer-veil:not([hidden])")).toHaveLength(1);
     await user.click(screen.getByRole("button", { name: "确认放置并连接数据" }));
 
     await waitFor(() => {

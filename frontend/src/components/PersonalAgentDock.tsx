@@ -1,3 +1,4 @@
+import { openLayer } from "./overlay";
 import { AssignmentQuery } from "../assignment/AssignmentQuery";
 import { AccessEntry } from "../access/AccessEntry";
 import { ChatConsent } from "./ChatConsent";
@@ -552,7 +553,7 @@ export function PersonalAgentDock({
     body.scrollTop = body.scrollHeight;
     const frame = requestAnimationFrame(() => { body.scrollTop = body.scrollHeight; });
     return () => cancelAnimationFrame(frame);
-  }, [chatMessages, chatSheetOpen, pendingConsentQuestion, mode, thinking]);
+  }, [chatMessages, chatSheetOpen, mode, thinking]);
   useEffect(() => {
     function locate(event: Event) {
       const id = (event as CustomEvent<string>).detail;
@@ -838,6 +839,7 @@ export function PersonalAgentDock({
   // Global Cmd+K / Ctrl+K shortcut for instant #21 search morph
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (document.querySelector("dialog[open]")) return;
       if (inputRef.current?.closest("[inert]")) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
@@ -852,6 +854,8 @@ export function PersonalAgentDock({
           setSearchQuery("");
         } else if (offlineGuideOpen) {
           setOfflineGuideOpen(false);
+        } else if (networkError) {
+          setNetworkError("");
         } else if (chatSheetOpen) {
           setChatSheetOpen(false);
         } else if (proposals.length > 0) {
@@ -862,7 +866,7 @@ export function PersonalAgentDock({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [mode, offlineGuideOpen, chatSheetOpen, proposals.length, pendingConsentQuestion]);
+  }, [mode, offlineGuideOpen, chatSheetOpen, proposals.length, pendingConsentQuestion, networkError]);
 
   // Offline FTS5 search in search mode (150ms debounce)
   useEffect(() => {
@@ -1652,17 +1656,23 @@ export function PersonalAgentDock({
     ? "正在分析画布内容…"
     : thinkingLabel;
 
-  const isExpanded =
-    mode === "search" ||
-    chatSheetOpen ||
-    Boolean(pendingConsentQuestion) ||
-    proposals.length > 0 ||
-    offlineGuideOpen ||
-    Boolean(networkError) ||
-    hasCanvasSelection;
+  const anchor = useRef<HTMLDivElement>(null);
+  const composer = useRef<HTMLDivElement>(null);
+  const mentioning = Boolean(references.popup);
+  const covering = mode === "search" || (chatSheetOpen && chatMessages.length > 0) ||
+    proposals.length > 0 || offlineGuideOpen || Boolean(networkError);
+  useLayoutEffect(() => {
+    if (covering && anchor.current) return openLayer(anchor.current);
+  }, [covering]);
+  useLayoutEffect(() => {
+    if (mentioning && composer.current) return openLayer(composer.current);
+  }, [mentioning]);
+
+  const isExpanded = covering || Boolean(pendingConsentQuestion) || hasCanvasSelection;
 
   return (
     <div
+      ref={anchor}
       className={`cd-dock-anchor ${isExpanded ? "cd-dock-anchor--expanded" : ""}`}
       aria-label="Personal Agent 融合底座"
     >
@@ -2427,7 +2437,7 @@ export function PersonalAgentDock({
       )}
 
       {/* Global Free-Chat Sheet (v0.1.2) */}
-      {mode === "agent" && !pendingConsentQuestion && chatSheetOpen && chatMessages.length > 0 && (
+      {mode === "agent" && chatSheetOpen && chatMessages.length > 0 && (
         <div
           className="cd-dock-sheet"
           role="region"
@@ -2908,7 +2918,7 @@ export function PersonalAgentDock({
         </div>
       )}
       {references.chips}
-      <div className="cd-composer">
+      <div ref={composer} className="cd-composer">
       {references.popup}
       {/* Floating Bottom Bar (#21 Agent <-> FTS5 Search In-Place Morph) */}
       <div className="cd-dock-bar">

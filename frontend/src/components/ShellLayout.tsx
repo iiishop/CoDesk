@@ -185,6 +185,7 @@ export function ShellLayout({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (document.querySelector("[data-active-layer], dialog[open]")) return;
       if (!(event.metaKey || event.ctrlKey) || event.altKey) {
         return;
       }

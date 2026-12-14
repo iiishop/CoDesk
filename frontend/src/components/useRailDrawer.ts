@@ -1,4 +1,4 @@
-import { cycleTab } from "./cycleTab";
+import { openLayer } from "./overlay";
 import {
   useCallback,
   useState,
@@ -66,24 +66,12 @@ export function useRailDrawer(
   useLayoutEffect(() => {
     const panel = rail.current;
     if (!open || !panel) return;
-    const shell = panel.closest(".cd-shell");
-    const background = Array.from(
-      shell?.querySelectorAll<HTMLElement>(
-        ":scope > .cd-sidebar, :scope > .cd-skip-link, .cd-main-column > header, .cd-dock-anchor",
-      ) ?? [],
-    ).filter((el) => !el.inert);
-    background.forEach((el) => {
-      el.inert = true;
-    });
+    const veil = panel.parentElement?.querySelector<HTMLElement>(
+      ":scope > .cd-rail-veil, :scope > .cd-wi-mobile-drawer-backdrop",
+    );
+    const close = openLayer(panel, veil ?? undefined);
     panel.querySelector<HTMLInputElement>("input[type=search]")?.focus();
-    const trap = (event: KeyboardEvent) => cycleTab(panel, event);
-    panel.addEventListener("keydown", trap);
-    return () => {
-      panel.removeEventListener("keydown", trap);
-      background.forEach((el) => {
-        el.inert = false;
-      });
-    };
+    return close;
   }, [open]);
   return rail;
 }

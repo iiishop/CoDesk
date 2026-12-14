@@ -1,3 +1,4 @@
+import { modalLayer, menuLayer, dismissOnEscape } from "../components/overlay";
 import { useEffect, useState, type KeyboardEvent } from "react";
 import { CloseIcon } from "../components/Icons";
 import { ThinkingPixelPill } from "../components/ThinkingPixelPill";
@@ -53,6 +54,7 @@ export function WidgetCreatePopover({
   return (
     <div
       data-canvas-ui="true"
+      ref={menuLayer} onKeyDown={dismissOnEscape(onClose)}
       className="cd-m2b-widget-popover"
       role="region"
       aria-label="添加实时联动控件"
@@ -187,7 +189,7 @@ export function ActionConfirmModal({
   return (
     <div
       data-canvas-ui="true"
-      className="cd-modal-backdrop"
+      ref={modalLayer} className="cd-modal-backdrop"
       role="dialog"
       aria-modal="true"
       aria-labelledby="cd-m2b-action-modal-title"
@@ -308,7 +310,7 @@ export function WidgetHistoryModal({
   return (
     <div
       data-canvas-ui="true"
-      className="cd-modal-backdrop"
+      ref={modalLayer} className="cd-modal-backdrop"
       role="dialog"
       aria-modal="true"
       aria-labelledby="cd-m2b-history-modal-title"

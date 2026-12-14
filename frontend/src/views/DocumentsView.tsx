@@ -1,3 +1,4 @@
+import { dismissOnEscape, dockOrDialogActive, modalLayer, menuLayer, historyLayer } from "../components/overlay";
 import { useDrawerTrigger, useRailDrawer } from "../components/useRailDrawer";
 import { AccessEntry } from "../access/AccessEntry";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -259,6 +260,7 @@ export function DocumentsView({
   // Keyboard shortcuts: Cmd+\ toggle rail, Escape close menu/modal/preview
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (dockOrDialogActive()) return;
       if ((e.metaKey || e.ctrlKey) && e.key === "\\") {
         e.preventDefault();
         if (window.innerWidth > 1080) setRailVisible(prev => !prev);
@@ -267,13 +269,14 @@ export function DocumentsView({
       } else if (e.key === "Escape") {
         if (menuOpen) setMenuOpen(false);
         else if (deleteModalOpen) setDeleteModalOpen(false);
+        else if (historyOpen && window.innerWidth <= 1160) setHistoryOpen(false);
         else if (previewDoc) { setHighlight(undefined); setPreviewDoc(null); }
         else if (drawerOpen) dismissDrawer();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [menuOpen, deleteModalOpen, previewDoc, drawerOpen]);
+  }, [menuOpen, deleteModalOpen, previewDoc, drawerOpen, historyOpen]);
 
   // Sync URL params (only when URL params change)
   const docParam = params.get("doc");
@@ -1666,7 +1669,7 @@ export function DocumentsView({
             </div>
 
             {synthConsentOpen && (
-              <div className="cd-tint-box" role="dialog" aria-label="确认跨文档整理与向量化授权" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              <div ref={modalLayer} onKeyDown={dismissOnEscape(() => setSynthConsentOpen(false))} className="cd-tint-box" role="dialog" aria-label="确认跨文档整理与向量化授权" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                 <div style={{ fontSize: 13, fontWeight: 600 }}>
                   确认授权远端模型整理已归档资料
                 </div>
@@ -2066,7 +2069,7 @@ export function DocumentsView({
                     <MoreIcon size={16} />
                   </button>
                   {menuOpen && (
-                    <div className="cd-popover-menu" role="menu">
+                    <div ref={menuLayer} className="cd-popover-menu" role="menu">
                       <AccessEntry api={workspace.disclosure} focusId={selectedId} />
                       <button
                         type="button"
@@ -2198,7 +2201,7 @@ export function DocumentsView({
 
       {/* Right Version History & Linked Work Items Drawer */}
       {historyOpen && currentDoc && (
-        <aside className="cd-doc-drawer" aria-label="文档版本历史">
+        <aside ref={historyLayer} className="cd-doc-drawer" aria-label="文档版本历史">
           <div className="cd-island-header">
             <strong style={{ fontSize: 14 }}>版本历史</strong>
             <button
@@ -2281,7 +2284,7 @@ export function DocumentsView({
       {/* Delete Document Modal (Zero-Leakage) */}
       {deleteModalOpen && currentDoc && (
         <div
-          className="cd-modal-backdrop"
+          ref={modalLayer} className="cd-modal-backdrop"
           role="dialog"
           aria-modal="true"
           aria-labelledby="del-doc-title"

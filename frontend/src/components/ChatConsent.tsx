@@ -1,10 +1,11 @@
+import { modalLayer, dismissOnEscape } from "./overlay";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type {
   ChatRequest,
   ModelStatus,
 } from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
 import { catalog, type Catalog } from "../access/catalog";
-import { cycleTab } from "./cycleTab";
+
 import { Choices, filterOptions } from "../access/Choices";
 import {
   createOperationId,
@@ -186,8 +187,8 @@ export function ChatConsent({
   }
   return (
     <div
-      className="cd-dock-sheet cd-chat-consent"
-      onKeyDown={(event) => cycleTab(event.currentTarget, event.nativeEvent)}
+      ref={modalLayer} aria-modal="true" className="cd-dock-sheet cd-chat-consent"
+      onKeyDown={dismissOnEscape(cancel)}
       role="dialog"
       aria-label="确认远端模型与检索范围授权"
     >
