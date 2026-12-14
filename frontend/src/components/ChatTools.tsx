@@ -5,19 +5,13 @@ import {
   type Dispatch,
   type SetStateAction,
 } from "react";
-import type {
-  ChatSession,
-  ChatHit,
-  ChatPage,
-  SearchHit,
-} from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
+import type { ChatSession } from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
 import {
   createOperationId,
   type WorkspaceClient,
 } from "../services/workspaceClient";
 import type { SourceDraft, FileItem } from "./chatSources";
 import { dismissOnEscape, modalLayer } from "./overlay";
-import { refKey } from "../access/catalog";
 
 type Props = {
   workspace: WorkspaceClient;
@@ -407,171 +401,5 @@ export function ChatMemory({
         忘记这条原话
       </button>
     </details>
-  );
-}
-
-export function ChatSearch({
-  workspace,
-  session,
-  query,
-  draft,
-  navigate,
-}: {
-  workspace: WorkspaceClient;
-  session: string;
-  query: string;
-  draft: SourceDraft;
-  navigate: (hit: SearchHit) => void;
-}) {
-  const top = useRef<HTMLElement>(null);
-  const [page, setPage] = useState<ChatPage>();
-  const [busy, setBusy] = useState(false);
-  const [cursor, setCursor] = useState("");
-  const [retry, setRetry] = useState(0);
-  const [error, setError] = useState("");
-  const [previous, setPrevious] = useState<string[]>([]);
-  const version = useRef(0);
-  const params = {
-    sessionId: session,
-    query,
-    excluded: draft.excluded,
-    cursor,
-  };
-  useEffect(() => {
-    const n = ++version.current;
-    setBusy(true);
-    setPage(undefined);
-    setError("");
-    const timer = setTimeout(
-      () =>
-        void workspace
-          .searchChat(params)
-          .then((p) => {
-            if (n === version.current) {
-              setPage(p);
-              top.current?.scrollIntoView?.({ block: "nearest" });
-            }
-          })
-          .catch(() => {
-            if (n === version.current) setError("搜索未完成，请从第一页重查。");
-          })
-          .finally(() => {
-            if (n === version.current) setBusy(false);
-          }),
-      150,
-    );
-    const revoke = () => {
-      version.current++;
-      setBusy(false);
-      setPage(undefined);
-      setError("许可已变化，请重新查询。");
-    };
-    window.addEventListener("codesk:access-changed", revoke);
-    return () => {
-      clearTimeout(timer);
-      version.current++;
-      window.removeEventListener("codesk:access-changed", revoke);
-    };
-  }, [session, query, cursor, retry, draft.excluded, workspace]);
-  async function open(hit: ChatHit) {
-    const n = ++version.current;
-    setBusy(true);
-    try {
-      const p = await workspace.searchChat(params);
-      if (n !== version.current) return;
-      const same = p.items?.find(
-        (v) => refKey(v.ref) === refKey(hit.ref) && v.locator === hit.locator,
-      );
-      if (!same) throw Error();
-      navigate({ ref: same.ref, title: same.label, snippet: same.snippet });
-    } catch {
-      if (n === version.current) {
-        setPage(undefined);
-        setError("内容已变化，请重新查询。");
-      }
-    } finally {
-      if (n === version.current) setBusy(false);
-    }
-  }
-  return (
-    <section ref={top} style={{ flexShrink: 0 }}>
-      <strong>本地资料 · 仅关键词检索</strong>
-      {busy && <div role="status">正在查询…</div>}
-      {error && (
-        <div role="alert">
-          {error}
-          <button
-            onClick={() => {
-              setPrevious([]);
-              setCursor("");
-              setRetry((n) => n + 1);
-            }}
-          >
-            重新查询
-          </button>
-        </div>
-      )}
-      {page && (
-        <>
-          {page.items?.map((h) => (
-            <div key={refKey(h.ref)} className="cd-plan-question">
-              <strong>{h.label}</strong> · 仅本地{" "}
-              {!h.sessionId && h.at ? stamp(h.at) : ""}
-              {h.sessionId && (
-                <div>
-                  会话 {h.sessionId} · {stamp(h.at)}
-                </div>
-              )}
-              <div>{h.snippet}</div>
-              {[
-                "canvas_element",
-                "work_item",
-                "entity",
-                "document",
-                "exchange",
-                "commitment",
-              ].includes(h.ref.kind) && (
-                <button
-                  disabled={busy}
-                  className="cd-chat-action"
-                  onClick={() => void open(h)}
-                >
-                  打开原文
-                </button>
-              )}
-            </div>
-          ))}
-          {page.incomplete ? (
-            <p>搜索未完成</p>
-          ) : (
-            !page.items?.length && !cursor && <p>未找到匹配内容</p>
-          )}
-          {!!previous.length && (
-            <button
-              className="cd-chat-action"
-              disabled={busy}
-              onClick={() => {
-                setCursor(previous.at(-1)!);
-                setPrevious(previous.slice(0, -1));
-              }}
-            >
-              上一页
-            </button>
-          )}
-          {page.nextCursor && (
-            <button
-              className="cd-chat-action"
-              disabled={busy}
-              onClick={() => {
-                setPrevious([...previous, cursor]);
-                setCursor(page.nextCursor!);
-              }}
-            >
-              下一页
-            </button>
-          )}
-        </>
-      )}
-    </section>
   );
 }

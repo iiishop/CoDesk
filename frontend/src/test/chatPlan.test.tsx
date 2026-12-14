@@ -1,4 +1,5 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { canOpen, readSource } from "../components/searchSource";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, vi, it } from "vitest";
 import { createMockWorkspaceClient } from "./mockWorkspaceClient";
@@ -428,4 +429,214 @@ it("follows the search cursor, marks incomplete local results and never plans a 
     cursor: "opaque",
   });
   expect(client.planChat).not.toHaveBeenCalled();
+});
+
+const documentHit = {
+  ref: { kind: "document", id: "doc42", revision: 3 },
+  label: "定位文档",
+  state: "local",
+  locator: "document/doc42",
+  snippet: "旧摘要",
+};
+const sourceDoc = {
+  ref: documentHit.ref,
+  title: "定位文档",
+  markdown: "甲乙定位正文",
+  recordedAt: "",
+};
+it("restores the source filter, cursor and original result focus after a verified keyboard jump", async () => {
+  const { client, user, click, nav } = setup();
+  const search = vi.mocked(client.searchChat);
+  search.mockImplementation(async (q) =>
+    q.cursor
+      ? { items: [documentHit], incomplete: false }
+      : { items: [], nextCursor: "opaque", incomplete: true },
+  );
+  vi.mocked(client.getDocument).mockResolvedValue(sourceDoc);
+  await click("快捷搜索 (⌘K)");
+  const input = screen.getByLabelText("本地全文搜索");
+  await user.type(input, "定位");
+  await user.selectOptions(screen.getByLabelText("筛选来源类型"), "文档");
+  await click("下一页");
+  await screen.findByText("旧摘要");
+  await user.click(input);
+  await user.keyboard("{Enter}");
+  await waitFor(() =>
+    expect(nav).toHaveBeenCalledWith("documents", {
+      params: { doc: "doc42", revision: "3", startByte: "6", endByte: "12" },
+    }),
+  );
+  expect(client.getDocument).toHaveBeenCalledWith("doc42", 0);
+  await click("返回搜索结果");
+  const row = await screen.findByRole("button", { name: /打开原文/ });
+  expect(row).toHaveFocus();
+  expect(screen.getByLabelText("筛选来源类型")).toHaveValue("文档");
+  expect(search.mock.calls.at(-1)![0]).toMatchObject({
+    query: "定位",
+    kinds: ["document"],
+    cursor: "opaque",
+  });
+  expect(client.planChat).not.toHaveBeenCalled();
+});
+
+it("does not reopen a revoked result when a late document read finishes", async () => {
+  const { client, user, click, nav } = setup();
+  vi.mocked(client.searchChat).mockResolvedValue({
+    items: [documentHit],
+    incomplete: false,
+  });
+  let finish!: (doc: typeof sourceDoc) => void;
+  vi.mocked(client.getDocument).mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  await click("快捷搜索 (⌘K)");
+  await user.type(screen.getByLabelText("本地全文搜索"), "定位");
+  await user.click(await screen.findByRole("button", { name: /打开原文/ }));
+  await waitFor(() => expect(client.getDocument).toHaveBeenCalledTimes(1));
+  await act(async () => {
+    window.dispatchEvent(new Event("codesk:access-changed"));
+    finish(sourceDoc);
+  });
+  expect(screen.queryByText("旧摘要")).toBeNull();
+  expect(screen.getByRole("alert")).toHaveTextContent("许可已变化");
+  expect(nav).not.toHaveBeenCalled();
+  expect(client.chat).not.toHaveBeenCalled();
+});
+
+it.each(["revision", "removed", "part"])(
+  "clears stale snippets and blocks navigation on %s",
+  async (cause) => {
+    const { client, user, click, nav } = setup();
+    vi.mocked(client.searchChat)
+      .mockResolvedValueOnce({ items: [documentHit], incomplete: true })
+      .mockResolvedValueOnce({
+        items:
+          cause === "removed"
+            ? []
+            : [
+                cause === "part"
+                  ? {
+                      ...documentHit,
+                      ref: { ...documentHit.ref, part: "other" },
+                    }
+                  : documentHit,
+              ],
+        incomplete: true,
+      });
+    vi.mocked(client.getDocument).mockResolvedValue({
+      ...sourceDoc,
+      ref: { ...sourceDoc.ref, revision: 4 },
+    });
+    await click("快捷搜索 (⌘K)");
+    await user.type(screen.getByLabelText("本地全文搜索"), "定位");
+    await user.click(await screen.findByRole("button", { name: /打开原文/ }));
+    await screen.findByText(/原文已变化/);
+    expect(screen.queryByText("旧摘要")).toBeNull();
+    expect(client.getDocument).toHaveBeenCalledTimes(
+      cause === "revision" ? 1 : 0,
+    );
+    expect(nav).not.toHaveBeenCalled();
+    expect(client.search).not.toHaveBeenCalled();
+  },
+);
+
+it("rejects a hidden canvas element and a source from another session", async () => {
+  const { client, canvas } = setup();
+  const hit = {
+    ...documentHit,
+    ref: { kind: "canvas_element", id: "board", revision: 3, part: "node" },
+  };
+  vi.mocked(canvas.get).mockResolvedValue({
+    canvas: { id: "board", title: "合成图", revision: 3 },
+    elements: [
+      {
+        id: "node",
+        kind: "text",
+        bounds: { x: 0, y: 0, w: 10, h: 20 },
+        z: 1,
+        hidden: true,
+      },
+    ],
+    canUndo: false,
+    canRedo: false,
+  });
+  await expect(readSource(client, canvas, hit, "s", "定位")).rejects.toThrow(
+    "source_changed",
+  );
+  expect(
+    canOpen(
+      {
+        ...hit,
+        sessionId: "other",
+        ref: { kind: "chat", id: "u", revision: 1 },
+      },
+      "s",
+    ),
+  ).toBe(false);
+  expect(
+    canOpen({ ...hit, ref: { kind: "report", id: "r", revision: 1 } }, "s"),
+  ).toBe(false);
+  expect(client.switchChatSession).not.toHaveBeenCalled();
+});
+
+it("rechecks a commitment and includes its owner and exact record in navigation", async () => {
+  const { client } = setup();
+  const ref = { kind: "commitment", id: "p", revision: 2 };
+  vi.mocked(client.getCommitment).mockResolvedValue({
+    ref,
+    promisorId: "who",
+    promiseeId: "other",
+    body: "合成承诺",
+    status: "agreed",
+    exchangeId: "x",
+    dueAt: "",
+    evidence: null,
+    completion: null,
+    evidenceId: "",
+    completionEvidenceId: "",
+  });
+  await expect(
+    readSource(client, undefined, { ...documentHit, ref }, "s", "承诺"),
+  ).resolves.toEqual({
+    route: "organization",
+    params: { entity: "who", tab: "commitments", commitment: "p" },
+  });
+});
+
+it("locates a verified knowledge field past the first ListRecords page", async () => {
+  const { client } = setup();
+  const record = {
+    id: "k",
+    kind: "knowledge_record",
+    baseRev: 3,
+    title: "合成记录",
+    body: "",
+    values: {
+      field: { text: "合成", layer: "fact", chunkId: "", quoteHash: "" },
+    },
+  };
+  vi.mocked(client.listRecords)
+    .mockResolvedValueOnce(
+      Array.from({ length: 50 }, (_, i) => ({ ...record, id: String(i) })),
+    )
+    .mockResolvedValueOnce([record]);
+  const ref = { kind: "knowledge_field", id: "k", revision: 3, part: "field" };
+  await expect(
+    readSource(client, undefined, { ...documentHit, ref }, "s", "合成"),
+  ).resolves.toEqual({
+    route: "documents",
+    params: {
+      tab: "knowledge",
+      record: "k",
+      revision: "3",
+      offset: "50",
+      field: "field",
+    },
+  });
+  expect(
+    vi.mocked(client.listRecords).mock.calls.map(([q]) => q.offset),
+  ).toEqual([0, 50]);
 });

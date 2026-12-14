@@ -335,6 +335,7 @@ export function DocumentsView({
 
   const recordParam = params.get("record");
   const typeParam = params.get("type");
+  const recordOffset = Number(params.get("offset"));
   useEffect(() => {
     if (!recordParam && !typeParam) return;
     setRailTab("knowledge");
@@ -398,7 +399,8 @@ export function DocumentsView({
           query: "",
           key: attrFilterKey,
           value: attrFilterVal,
-          offset: 0,
+          offset: recordParam && !selectedTypeId && !attrFilterKey && !attrFilterVal &&
+            Number.isSafeInteger(recordOffset) && recordOffset>0 && recordOffset%50===0 ? recordOffset : 0,
         })
         .catch(() => []),
     ]).then(([docList, entList, folderList, entryList, typeList, recList]) => {
@@ -1055,6 +1057,14 @@ export function DocumentsView({
     () => knowledgeRecords.find((r) => r.id === selectedRecordId) ?? null,
     [knowledgeRecords, selectedRecordId],
   );
+  useEffect(() => {
+    if (!selectedRecord || recordParam!==selectedRecord.id || Number(params.get("revision"))!==selectedRecord.baseRev) return;
+    const field=params.get("field");
+    const target=field ? Array.from(document.querySelectorAll<HTMLElement>("[data-record-field]")).find(el=>el.dataset.recordField===field)
+      : document.querySelector<HTMLElement>(".cd-knowledge-detail");
+    target?.focus({preventScroll:true});
+    target?.scrollIntoView?.({block:"nearest"});
+  },[recordParam, params, selectedRecord?.id, selectedRecord?.baseRev]);
   const typeTitleById = useMemo(() => {
     const m = new Map<string, string>();
     for (const t of knowledgeTypes) m.set(t.id, t.title);
@@ -1826,7 +1836,7 @@ export function DocumentsView({
               </div>
             </div>
           ) : (
-            <div className="cd-knowledge-detail">
+            <div className="cd-knowledge-detail" tabIndex={-1}>
               <header className="cd-doc-topbar">
                 <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, flex: 1 }}>
                   <h2 style={{ margin: 0, fontSize: 17, fontWeight: 640, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
@@ -1879,7 +1889,7 @@ export function DocumentsView({
                         if (!val) return null;
                         const isInference = val.layer === "inference";
                         return (
-                          <div key={k} style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
+                          <div key={k} tabIndex={-1} data-record-field={k} style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
                             <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                               <span style={{ fontSize: 12, color: "var(--cd-text-muted)" }}>{k}</span>
                               <span className={`cd-badge ${isInference ? "cd-badge--review" : "cd-badge--ok"}`}>

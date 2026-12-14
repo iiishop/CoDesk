@@ -130,6 +130,16 @@ export function OrganizationView({
     () => params.get("entity") ?? "",
   );
   const [resolvedEntity, setResolvedEntity] = useState<Entity | null>(null);
+  useEffect(()=>{
+    if(!resolvedEntity || params.get("entity")!==resolvedEntity.ref.id ||
+       Number(params.get("revision"))!==resolvedEntity.ref.revision)return;
+    const key=params.get("field");
+    const fields:Record<string,string>={bio:"bio",alias:"aliases",contact:"contacts",affiliation:"affiliations",attribute:"attributes"};
+    const target=key&&Object.hasOwn(fields,key)?document.querySelector<HTMLElement>('[data-source-field="'+fields[key]+'"]'):
+      document.querySelector<HTMLElement>(".cd-profile-name");
+    target?.focus({preventScroll:true});
+    target?.scrollIntoView?.({block:"nearest"});
+  },[params,resolvedEntity?.ref.id,resolvedEntity?.ref.revision]);
   const [redirectBanner, setRedirectBanner] = useState<string>("");
   const [tab, setTab] = useState<OrgTab>(() => {
     const t = params.get("tab");

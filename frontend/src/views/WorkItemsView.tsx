@@ -470,6 +470,18 @@ export function WorkItemsView({
 
   const selectedItem = creating ? null : (itemMap.get(selectedId) ?? null);
 
+  const sourceField=params.get("field");
+  useEffect(()=>{
+    if (!selectedItem || selectedItem.ref.id !== paramItem ||
+        Number(params.get("revision")) !== selectedItem.ref.revision) return;
+    const field=sourceField==="title"?document.querySelector(".cd-wi-title-textarea"):
+      sourceField==="goal"||sourceField==="acceptance"?document.getElementById("wi-"+sourceField+"-input"):null;
+    if(field instanceof HTMLTextAreaElement){
+      field.focus({preventScroll:true});
+      field.scrollIntoView?.({block:"center"});
+    }
+  },[paramItem,sourceField,params,selectedItem?.ref.id,selectedItem?.ref.revision]);
+
   // Keep activeItemIdRef aligned synchronously with selectedItem
   const currentSelectedId = selectedItem?.ref.id ?? "";
   activeItemIdRef.current = currentSelectedId;

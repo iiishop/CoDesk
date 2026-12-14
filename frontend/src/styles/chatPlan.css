@@ -102,3 +102,22 @@
   cursor: pointer;
   padding: 4px 0;
 }
+.cd-local-search {
+  flex: none;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  line-height: 1.55;
+}
+.cd-local-search select {
+  margin-bottom: 8px;
+}
+.cd-local-search .cd-search-hit {
+  color: inherit;
+  font: inherit;
+}
+.cd-local-search small {
+  color: var(--cd-text-secondary);
+}
+.cd-chat-turn:focus {
+  outline: 2px solid var(--cd-accent);
+}

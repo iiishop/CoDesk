@@ -220,7 +220,7 @@ export function ProfileDetails({
                 {e.kind === "team" ? "编辑常用资料" : "编辑简介和标签"}
               </button>
             </div>
-            {e.bio && <p>{e.bio}</p>}
+            {e.bio && <p tabIndex={-1} data-source-field="bio">{e.bio}</p>}
           </>
         )}
       </section>
@@ -236,7 +236,7 @@ export function ProfileDetails({
           );
         const has = e[k]?.length;
         return (
-          <section key={k}>
+          <section key={k} tabIndex={-1} data-source-field={k}>
             <div className="pf-pair">
               <h3>{groups[k]}</h3>
               <button

@@ -1547,7 +1547,17 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
       permissions.set(id,mode==="forget"?"":channel);
       preview=undefined;
     }),
-    searchChat: vi.fn(async()=>({items:[],incomplete:true})),
+    searchChat: vi.fn(async({query,kinds,excluded,cursor}:Parameters<WorkspaceClient["searchChat"]>[0])=>{
+      const hits=(await client.search(query)).filter(h=>
+        (!kinds?.length||kinds.includes(h.ref.kind))&&
+        !excluded?.some(r=>r.id===h.ref.id&&r.kind===h.ref.kind&&!r.part));
+      const start=Number(cursor||0);
+      if(!Number.isInteger(start)||start<0||start%50||start>hits.length)throw Error("revision_conflict");
+      const items=hits.slice(start,start+50).map(({ref,title,snippet})=>({
+        ref,label:title,snippet,state:"local",locator:ref.kind+"/"+ref.id
+      }));
+      return {items,incomplete:true,nextCursor:start+50<hits.length?String(start+50):undefined};
+    }),
     prepareChatInput: vi.fn(async({sessionId,task,name,data,url})=>{
       if(sessionId!==chatSessionId||!task||!data||!name||url||!/[.](md|txt)$/i.test(name))return {label:name??"",state:"invalid"};
       const text=new TextDecoder().decode(Uint8Array.from(atob(data),c=>c.charCodeAt(0)));
