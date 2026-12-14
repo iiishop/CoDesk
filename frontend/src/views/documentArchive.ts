@@ -32,12 +32,25 @@ const environmentErrors = new Set([
   "文档解析进程异常，请重试或重启应用",
 ]);
 
+// Match workspace.logical before reading bytes or reserving a place in the batch.
+function fileProblem(file: File): string | undefined {
+  const { name } = file;
+  if (/^\p{White_Space}*$/u.test(name) || name === "." || name === ".." ||
+      /[/\\\r\n]/.test(name) || name.includes("\0")) {
+    return "文件名无效，请重命名后重新选择文件，避免使用斜杠、反斜杠或换行符";
+  }
+  if (new TextEncoder().encode(name).length > 255) {
+    return "文件名超过 255 个 UTF-8 字节，请缩短文件名后重新选择文件";
+  }
+  if (file.size > limit) return tooLarge;
+}
+
 export function planArchive(files: File[]): ArchiveItem[] {
-  const eligible = files.filter(f => f.size <= limit);
+  const problems = files.map(fileProblem);
+  const eligible = files.filter((_, index) => !problems[index]);
   const overBatch = eligible.length > 64 || eligible.reduce((sum, f) => sum + f.size, 0) > limit;
-  return files.map(file => {
-    const error = file.size > limit ? tooLarge : overBatch
-      ? "每批最多 64 份、合计 100 MiB，请分批导入" : undefined;
+  return files.map((file, index) => {
+    const error = problems[index] ?? (overBatch ? "每批最多 64 份、合计 100 MiB，请分批导入" : undefined);
     return {
       operationId: createOperationId("arch"),
       name: file.name,
@@ -65,6 +78,9 @@ export function applyReceipt(item: ArchiveItem, outcomes: FileOutcome[]): Archiv
   const result = outcome?.result;
   if (outcome?.error && !result) {
     const error = outcome.error;
+    if (error === "invalid import") {
+      return { ...item, status: "error", retry: undefined, error: "导入信息无效，请检查文件名和目标目录后重新选择文件" };
+    }
     if (fileErrors.has(error)) return { ...item, status: "error", retry: undefined, error };
     return {
       ...item, status: "error",

@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 import { createMockWorkspaceClient } from "../test/mockWorkspaceClient";
 import { DocumentsView } from "./DocumentsView";
+import { planArchive } from "./documentArchive";
 
 function setup() {
   const { client } = createMockWorkspaceClient();
@@ -122,4 +123,65 @@ it("enforces the batch limits before reading any files", async () => {
   await upload(...Array.from({length: 65}, (_, i) => markdown(String(i))));
   expect(await screen.findAllByText(/每批最多/)).toHaveLength(65);
   expect(client.archiveBatch).not.toHaveBeenCalled();
+});
+
+it("rejects a bad filename before reading it and archives only the valid sibling", async () => {
+  const { client, upload, navigate, fill } = setup();
+  const invalid = new File(["中文"], "项目\\计划.md");
+  const read = vi.spyOn(invalid, "arrayBuffer");
+  await upload(invalid, markdown("正常"));
+  await screen.findByText(/已归档 1\/2/);
+  expect(screen.getByText(/文件名.*重命名/)).toBeVisible();
+  expect(document.body).not.toHaveTextContent(/存储空间|写入权限/);
+  expect(screen.queryByRole("button", { name: /^重试/ })).toBeNull();
+  expect(fill[0]).toHaveStyle({ transform: "scaleX(0.5)" });
+  expect(read).not.toHaveBeenCalled();
+  expect(navigate).toHaveBeenCalledTimes(1);
+  const archive = vi.mocked(client.archiveBatch);
+  expect(archive.mock.calls[0][0].map(f => f.name)).toEqual(["正常.md"]);
+  await upload(new File(["中文"], "项目计划.md"));
+  await screen.findByText("已归档 1 份资料");
+  expect(archive.mock.calls[1][0].map(f => f.name)).toEqual(["项目计划.md"]);
+  expect(navigate).toHaveBeenCalledTimes(2);
+});
+
+it("does not diagnose storage problems for a generic invalid import receipt", async () => {
+  const { client, upload, navigate, fill } = setup();
+  vi.mocked(client.archiveBatch).mockImplementationOnce(async ([file]) => [
+    { operationId: file.operationId, error: "invalid import" },
+  ]);
+  await upload(markdown("计划"));
+  await screen.findByText("未归档");
+  expect(screen.getByText(/文件名.*目录/)).toBeVisible();
+  expect(document.body).not.toHaveTextContent(/存储空间|写入权限|invalid import/);
+  expect(screen.queryByRole("button", { name: /^重试/ })).toBeNull();
+  expect(fill[0]).toHaveStyle({ transform: "scaleX(0)" });
+  expect(navigate).not.toHaveBeenCalled();
+});
+
+it("applies the Go logical name rules before counting the batch, using UTF-8 bytes", () => {
+  const valid = "中".repeat(84) + ".md";
+  const invalid = ["", ".", "..", " \u0085", "x/y", "x\\y", "x\0y", "x\ry", "x\ny", "a" + valid];
+  const planned = planArchive([...invalid, ...Array(64).fill(valid)].map(name => new File(["中"], name)));
+  for (const item of planned.slice(0, invalid.length)) {
+    expect(item.status).toBe("error");
+    expect(item.error).toMatch(/文件名/);
+  }
+  expect(planned.filter(item => item.status === "pending")).toHaveLength(64);
+});
+
+it("keeps a rejected filename at zero progress until the user selects the renamed file", async () => {
+  const { client, upload, navigate, fill } = setup();
+  await upload(new File(["中文"], "项目\\计划.md"));
+  await screen.findByText(/已归档 0\/1/);
+  expect(screen.getByText("未归档")).toBeVisible();
+  expect(screen.getByText(/文件名.*重命名/)).toBeVisible();
+  expect(document.body).not.toHaveTextContent(/存储空间|写入权限/);
+  expect(screen.queryByRole("button", { name: /^重试/ })).toBeNull();
+  expect(fill[0]).toHaveStyle({ transform: "scaleX(0)" });
+  expect(client.archiveBatch).not.toHaveBeenCalled();
+  expect(navigate).not.toHaveBeenCalled();
+  await upload(new File(["中文"], "项目计划.md"));
+  await screen.findByText("已归档 1 份资料");
+  expect(navigate).toHaveBeenCalledTimes(1);
 });
