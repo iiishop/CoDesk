@@ -48,7 +48,7 @@ withDockPage(
             .waitFor();
           for (const [kind, label, selector, gap, count] of [
             ["canvas", "放入画布", ".cd-send-canvas-popover", 8, 3],
-            ["menu", "更多文档操作", ".cd-doc-topbar .cd-popover-menu", 6, 4],
+            ["menu", "更多文档操作", ".cd-doc-topbar .cd-popover-menu", 6, 5],
           ]) {
             await click(label);
             const panel = page.locator(selector);
@@ -96,6 +96,11 @@ withDockPage(
             console.log(JSON.stringify({ name, ...metrics }));
             await shot(name);
             const [left, right, bottom] = metrics.edges;
+            if (kind === "menu") {
+              assert.deepEqual(metrics.items.map((item) => item.label), [
+                "知悉范围", "导出为 .md", "插入实体引用 (@)", "复制文档稳定 ID", "删除文档",
+              ]);
+            }
             if (
               left < 12 ||
               right < 12 ||

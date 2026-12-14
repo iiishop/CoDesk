@@ -1,5 +1,4 @@
-// Run after npm ci with PW pointing to a local Playwright installation:
-// PW=/path/to/playwright node frontend/tests/canvas-dock.cjs
+// Run from frontend after npm ci and npx playwright install chromium.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -146,6 +145,14 @@ async function checkNarrowCanvas(page, failures) {
   assert.deepEqual(await page.evaluate(() => window.intents), selectionIntents);
 }
 
+// An ESM entry has no require.main and can assert more after withDockPage.
+function reportSuccess(code) {
+  if (code === 0) {
+    const id = path.parse(process.argv[1]).name;
+    fs.writeSync(1, `BROWSER_PASS ${id}\n`);
+  }
+}
+
 async function withDockPage(check, { offline = false, external = [] } = {}) {
   const src = path.resolve(__dirname, "../src");
   const styles = fs
@@ -240,7 +247,10 @@ async function withDockPage(check, { offline = false, external = [] } = {}) {
         os: "linux", architecture: "amd64", version: "${fs.readFileSync(path.join(src, "..", "..", "VERSION"), "utf8").trim()}",
       }));
       const eventMock = createMockEventClient();
-      if (documents) window.eventMock = eventMock;
+      if (documents) {
+        window.eventMock = eventMock;
+        window.canvasClient = canvasClient;
+      }
       createRoot(document.getElementById("root")).render(
         <App client={desktop.client} workspaceClient={workspaceClient}
           canvasClient={canvasClient} eventClient={eventMock.client} />
@@ -291,10 +301,16 @@ async function withDockPage(check, { offline = false, external = [] } = {}) {
             body: '<meta charset="utf-8"><link rel="stylesheet" href="/stdin.css"><div id="root"></div><script type="module" src="/stdin.js"></script>',
           });
     });
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
     await check(page);
+    assert.deepEqual(errors, []);
+    assert.deepEqual(external, []);
   } finally {
     await browser.close();
   }
+  process.off("exit", reportSuccess);
+  process.once("exit", reportSuccess);
 }
 
 module.exports = { withDockPage };

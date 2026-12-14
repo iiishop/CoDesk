@@ -102,14 +102,14 @@ async function check() {
       browser.version(),
       "offline, external requests",
       external.length,
-      "last draft",
-      edits.at(-1),
     );
   } finally {
     await browser.close();
     await rm(outDir, { recursive: true, force: true });
   }
+  console.log("BROWSER_PASS editor");
 }
+
 check().catch((e) => {
   console.error(e);
   process.exitCode = 1;
