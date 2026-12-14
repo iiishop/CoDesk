@@ -663,7 +663,7 @@ it("restores local day and state filters after reading a verified paragraph", as
   await user.type(screen.getByLabelText("本地全文搜索"), "定位");
   await user.type(screen.getByLabelText("开始日期"), "2026-01-01");
   await user.type(screen.getByLabelText("结束日期"), "2026-01-02");
-  await user.type(screen.getByLabelText("业务状态"), "current，active");
+  await user.type(screen.getByLabelText("业务状态"), "当前版本、有效，current");
   await user.click(screen.getByLabelText("语义近似"));
   await screen.findByText("旧摘要");
   expect(search.mock.calls.at(-1)![0]).toMatchObject({
@@ -678,7 +678,7 @@ it("restores local day and state filters after reading a verified paragraph", as
   expect(screen.queryByText("旧摘要")).toBeNull();
   await click("返回搜索结果");
   await screen.findByText("旧摘要");
-  expect(screen.getByLabelText("业务状态")).toHaveValue("current，active");
+  expect(screen.getByLabelText("业务状态")).toHaveValue("当前版本、有效，current");
   expect(screen.getByRole("button", { name: /打开原文/ })).toHaveFocus();
   expect(screen.getByText(/本地向量匹配/)).toBeVisible();
   expect(client.planChat).not.toHaveBeenCalled();

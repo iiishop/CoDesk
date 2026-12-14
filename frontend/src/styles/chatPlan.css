@@ -109,7 +109,7 @@
   line-height: 1.55;
 }
 .cd-local-search select {
-  margin-bottom: 8px;
+  margin: 0 0 8px 8px;
 }
 .cd-local-search .cd-search-hit {
   color: inherit;
@@ -127,6 +127,16 @@
   align-items: center;
   gap: 6px 10px;
   margin-bottom: 8px;
+}
+.cd-local-search select,
+.cd-search-filters input:not([type="checkbox"]) {
+  border: 1px solid #cdd7ef;
+  color: inherit;
+  border-radius: 9px;
+  padding: 5px 8px;
+  background: #f4f7ff;
+  min-height: 34px;
+  font: inherit;
 }
 .cd-search-filters input:not([type="checkbox"]) {
   box-sizing: border-box;

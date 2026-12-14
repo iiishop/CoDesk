@@ -14,6 +14,15 @@ import type {
 import type { CanvasClient } from "../services/canvasClient";
 import type { WorkspaceClient } from "../services/workspaceClient";
 import { refKey } from "../access/catalog";
+import {
+  labelWorkItemStatus,
+  WORK_ITEM_STATUSES,
+} from "../services/workItemContract";
+import {
+  labelEntityKind,
+  labelClaimStatus,
+  labelCommitmentStatus,
+} from "../views/organization/orgLabels";
 import { stamp } from "./ChatTools";
 import type { SourceDraft } from "./chatSources";
 import {
@@ -53,6 +62,28 @@ function highlightMatches(text: string, query: string): ReactNode {
   return parts.length > 0 ? parts : text;
 }
 
+const labels = new Map<string, string>([
+  ...WORK_ITEM_STATUSES.map(
+    (code) => [code, labelWorkItemStatus(code)] as const,
+  ),
+  ...["person", "organization", "team", "project", "topic"].map(
+    (code) => [code, labelEntityKind(code)] as const,
+  ),
+  ...["confirmed", "pending", "rejected", "superseded"].map(
+    (code) => [code, labelClaimStatus(code)] as const,
+  ),
+  ...["tentative", "agreed", "fulfilled"].map(
+    (code) => [code, labelCommitmentStatus(code)] as const,
+  ),
+  ["current", "当前版本"],
+  ["active", "有效"],
+  ["recorded", "已记录"],
+  ["user", "我的原话"],
+  ["generated", "已生成"],
+  ["quote", "引文"],
+  ["waiting", "等回复"],
+]);
+const codes = new Map(Array.from(labels, ([code, label]) => [label, code]));
 type Filters = { from: string; end: string; states: string; semantic: boolean };
 function day(value: string, next = false) {
   const d = new Date(value + "T00:00:00");
@@ -123,7 +154,14 @@ export function ChatSearch({
     setTrail([""]);
   }
   const cursor = trail.at(-1) ?? "";
-  const states = [...new Set(filters.states.split(/[,，\s]+/).filter(Boolean))];
+  const states = [
+    ...new Set(
+      filters.states
+        .split(/[,，、\s]+/)
+        .filter(Boolean)
+        .map((v) => codes.get(v) ?? v),
+    ),
+  ];
   function change(update: Partial<Filters>) {
     setFilters({ ...filters, ...update });
     restart();
@@ -290,7 +328,8 @@ export function ChatSearch({
         </button>
         <h3>{original.hit.label}</h3>
         <small>
-          {sourceGroup(original.hit.ref.kind)} · {original.hit.state}{" "}
+          {sourceGroup(original.hit.ref.kind)} ·{" "}
+          {labels.get(original.hit.state) ?? original.hit.state}{" "}
           {original.hit.anchor?.id} · 版本 {original.hit.ref.revision}{" "}
           {original.hit.ref.part} {original.hit.sessionId}{" "}
           {stamp(original.hit.at)}
@@ -338,7 +377,8 @@ export function ChatSearch({
         <label>
           业务状态
           <input
-            placeholder="多项用逗号分隔"
+            placeholder="例如 进行中、已阻塞"
+            list="cd-search-states"
             value={filters.states}
             onChange={(e) => change({ states: e.target.value })}
           />
@@ -352,6 +392,11 @@ export function ChatSearch({
           语义近似
         </label>
       </div>
+      <datalist id="cd-search-states">
+        {Array.from(codes.keys(), (label) => (
+          <option key={label} value={label} />
+        ))}
+      </datalist>
       {busy && <div role="status">正在核对…</div>}
       {error && (
         <div role="alert">
@@ -395,7 +440,7 @@ export function ChatSearch({
                     {sourceGroup(h.ref.kind) ?? "本地记录"} ·{" "}
                     {h.sessionId && "会话 " + h.sessionId + " · "}
                     {h.at ? stamp(h.at) + " · " : ""}
-                    {h.state && h.state + " · "}
+                    {h.state && (labels.get(h.state) ?? h.state) + " · "}
                     {h.ref.kind === "project_link" &&
                       "项目 " + h.anchor?.id + " · "}
                     打开原文
