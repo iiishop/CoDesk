@@ -52,6 +52,8 @@ func (a *Agent) PlanChat(q ChatRequest) (ChatPlan, error) {
 	}
 	var decisions []access.Decision
 	var retryHash string
+	var pairs []capturedMessage
+	var originalExclusions []access.Ref
 	err = a.s.readRecall(func(r *recallRead) error {
 		if q.ReviewOf != "" {
 			frozen, e := loadReview(r.tx, q)
@@ -63,6 +65,12 @@ func (a *Agent) PlanChat(q ChatRequest) (ChatPlan, error) {
 			retryHash = frozen.inputHash
 		}
 		var e error
+		pairs, e = capturedMessages(r.tx, q.Channel)
+		if e != nil {
+			return e
+		}
+		originalExclusions = q.Excluded
+		q.Excluded = mirrorExclusions(q.Excluded, pairs)
 		decisions, e = a.privateDecisions(r.tx, q, o)
 		return e
 	})
@@ -87,12 +95,30 @@ func (a *Agent) PlanChat(q ChatRequest) (ChatPlan, error) {
 	}
 	manual := len(q.Sources)
 	if !q.ManualOnly {
-		more, e := a.recallChat(q, cat, o)
+		for _, pair := range pairs {
+			if pair.forgotten {
+				q.Excluded = append(q.Excluded, pair.source)
+			}
+		}
+		var candidates []access.Ref
+		for _, item := range cat.Items {
+			if item.Selectable && !slices.Contains(q.Sources, item.Ref) {
+				candidates = append(candidates, item.Ref)
+			}
+		}
+		more, scoped, ambiguous, e := a.projectRecall(q, candidates, cat.Draft.Bindings, o)
+		if e == nil && !scoped {
+			more, e = a.recallChat(q, candidates, o)
+		}
+		if ambiguous {
+			q.ManualOnly = true
+			plan.Incomplete = true
+		}
 		if e != nil {
 			return ChatPlan{}, e
 		}
 		take := min(len(more), 32-manual-len(q.Inputs), 8)
-		plan.Incomplete = take < len(more)
+		plan.Incomplete = plan.Incomplete || take < len(more)
 		q.Sources = append(slices.Clone(q.Sources), more[:take]...)
 	}
 	if len(q.Sources) > 0 {
@@ -106,12 +132,22 @@ func (a *Agent) PlanChat(q ChatRequest) (ChatPlan, error) {
 	}
 	err = a.s.readRecall(func(r *recallRead) error {
 		var e error
-		plan.Context, e = a.chatContext(r.tx, q, o, q.IncludeHistory && !q.ManualOnly)
+		contextQuery := q
+		if !q.ManualOnly {
+			contextQuery.Excluded = slices.Clone(q.Excluded)
+			for _, pair := range pairs {
+				if slices.Contains(q.Sources, pair.source) {
+					contextQuery.Excluded = append(contextQuery.Excluded, pair.message)
+				}
+			}
+		}
+		plan.Context, e = a.chatContext(r.tx, contextQuery, o, q.IncludeHistory && !q.ManualOnly)
 		return e
 	})
 	if err != nil {
 		return ChatPlan{}, err
 	}
+	q.Excluded = originalExclusions
 	input, err := chatInput(q.Question, plan.Parts, plan.Context)
 	for err != nil && !q.ManualOnly && len(plan.Context) > len(q.Inputs) {
 		plan.Context = plan.Context[:len(plan.Context)-1]
@@ -175,13 +211,7 @@ func blockedReason(items []AccessItem, r access.Ref) string {
 	return reason
 }
 
-func (a *Agent) recallChat(q ChatRequest, cat DisclosureCatalog, o *access.Owner) ([]access.Ref, error) {
-	var candidates []access.Ref
-	for _, item := range cat.Items {
-		if item.Selectable && !slices.Contains(q.Sources, item.Ref) {
-			candidates = append(candidates, item.Ref)
-		}
-	}
+func (a *Agent) recallChat(q ChatRequest, candidates []access.Ref, o *access.Owner) ([]access.Ref, error) {
 	query := normalized(q.Question)
 	pairs := strings.Fields(store.HanPairs(query))
 	return o.MatchPrivate(a.s.ctx, q.Version, q.Channel, candidates, func(r access.Ref) bool { return excluded(q.Excluded, r) }, func(body string) int {

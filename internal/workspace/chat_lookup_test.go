@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -228,12 +229,14 @@ func TestChatDepartmentReportPi(t *testing.T) {
 		must(t, e)
 		members = append(members, person.Ref.ID)
 	}
-	var chosen Ref
+	var chosen, other Ref
 	for j, title := range []string{"等回复样机", "NEVER_OTHER"} {
 		p, e := s.SaveEntity(EntityDraft{Kind: "project", Name: "甲项目"})
 		must(t, e)
 		if j == 0 {
 			chosen = p.Ref
+		} else {
+			other = p.Ref
 		}
 		id := fmt.Sprint("task", j)
 		_, e = s.db.Exec("INSERT INTO work_item VALUES(?,1,?,'跟进','',NULL,'blocked','high','2026-11-03T10:00:00Z','2026-11-04T10:00:00Z',0)", id, title)
@@ -243,12 +246,12 @@ func TestChatDepartmentReportPi(t *testing.T) {
 	}
 	meeting, e := s.SaveExchange(ExchangeDraft{Title: "项目会议", Body: "甲项目会上林某答应寄件", Participants: members, OccurredAt: "2026-11-03T10:00:00Z"})
 	must(t, e)
-	promise, e := s.SaveCommitment(CommitmentDraft{PromisorID: members[0], PromiseeID: members[1], Body: "承诺寄出样件", Status: "tentative"})
+	promise, e := s.SaveCommitment(CommitmentDraft{PromisorID: members[0], PromiseeID: members[1], Body: "承诺寄出样件", Status: "agreed", ExchangeID: meeting.Ref.ID})
 	must(t, e)
 	doc, e := s.SaveDocument(DocumentDraft{Title: "会议附件", Markdown: "核实物流\n\nNEVER_LOCAL"})
 	must(t, e)
 	for _, ref := range []Ref{doc.Ref, meeting.Ref, promise.Ref} {
-		_, e = s.LinkObjects(LinkDraft{chosen, ref, "related"})
+		_, e = s.LinkObjects(LinkDraft{chosen, ref, "evidence"})
 		must(t, e)
 	}
 	page, e := a.SearchChat(ChatQuery{Kinds: []string{"project_link"}, Query: "甲项目"})
@@ -289,6 +292,31 @@ func TestChatDepartmentReportPi(t *testing.T) {
 	c, e = a.AccessCatalog()
 	must(t, e)
 	req := ReportRequest{Version: c.Draft.Version, Channel: c.Channel, Audience: members, Confirmed: true, Refs: refs}
+	history, e := a.GetChatHistory()
+	must(t, e)
+	opts, _, _, e := a.config.Target(t.Context())
+	must(t, e)
+	chat := ChatRequest{Task: "project", Scope: "private", Question: "查甲项目上次会上谁答应了什么、哪些事项还等回复，给部门整理一版", SessionID: history.SessionID, Model: opts.Model, BaseURL: opts.BaseURL, Channel: c.Channel, Version: c.Draft.Version}
+	plan, e := a.PlanChat(chat)
+	must(t, e)
+	for _, ref := range refs {
+		if !slices.Contains(plan.Request.Sources, ref) {
+			t.Errorf("missing %v in %v", ref, plan.Parts)
+		}
+	}
+	if strings.Contains(strings.Join(plan.Parts, " "), "NEVER_") || len(requests) > 0 {
+		t.Fatal("unsafe preview")
+	}
+	without := chat
+	without.Excluded = []access.Ref{{Kind: "exchange", ID: meeting.Ref.ID, Revision: 1}}
+	reduced, e := a.PlanChat(without)
+	must(t, e)
+	for _, r := range reduced.Request.Sources {
+		if r.ID == meeting.Ref.ID || r.ID == promise.Ref.ID {
+			t.Fatal("excluded evidence returned", r)
+		}
+	}
+	req.Refs = plan.Request.Sources
 	result, e := a.GenerateReport(req)
 	must(t, e)
 	if len(requests) != 1 {
@@ -310,6 +338,24 @@ func TestChatDepartmentReportPi(t *testing.T) {
 	must(t, e)
 	if original.Body != result.Body {
 		t.Fatal(original)
+	}
+	c.Draft.Bindings = append(c.Draft.Bindings, AccessBinding{Ref: access.Ref{Kind: "entity", ID: other.ID, Revision: 1}, AI: "models", Models: []string{c.Channel}, Override: &members})
+	v, e = a.PreviewAccess(c.Draft)
+	must(t, e)
+	must(t, a.ConfirmAccess(v.Token))
+	c, e = a.AccessCatalog()
+	must(t, e)
+	chat.Version = c.Draft.Version
+	uncertain, e := a.PlanChat(chat)
+	must(t, e)
+	if !uncertain.Incomplete || len(uncertain.Request.Sources) > 0 || len(uncertain.Context) > 0 || len(requests) > 0 {
+		t.Fatal("guessed project", uncertain)
+	}
+	chat.Sources = []access.Ref{{Kind: "field", ID: chosen.ID, Revision: 1, Part: "name"}}
+	resolved, e := a.PlanChat(chat)
+	must(t, e)
+	if !slices.Equal(resolved.Parts, plan.Parts) {
+		t.Fatal("changed project", resolved.Parts)
 	}
 	c.Draft.Bindings = nil
 	v, e = a.PreviewAccess(c.Draft)

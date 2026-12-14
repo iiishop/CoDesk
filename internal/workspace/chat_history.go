@@ -3,7 +3,10 @@ package workspace
 import (
 	"crypto/rand"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"github.com/iiishop/CoDesk/internal/access"
+	"github.com/iiishop/CoDesk/internal/modelconfig"
 	"strings"
 
 	"github.com/iiishop/CoDesk/internal/pi"
@@ -63,16 +66,57 @@ func (a *Agent) GetChatHistory() (history ChatHistory, err error) {
 	if err = tx.QueryRow("SELECT id FROM agent_chat_session WHERE singleton=1").Scan(&history.SessionID); err != nil {
 		return history, err
 	}
-	rows, err := tx.Query("SELECT id,sender,body,task,scope_label,status_note FROM agent_chat_message WHERE session=? ORDER BY seq", history.SessionID)
+	rows, err := tx.Query(`SELECT m.id,m.sender,m.body,m.task,m.scope_label,m.status_note,r.channel,r.sources,c.ids
+ FROM agent_chat_message m
+ LEFT JOIN agent_chat_receipt r ON r.task=m.task AND r.session=m.session
+ LEFT JOIN agent_context c ON c.task=r.task
+ WHERE m.session=? ORDER BY m.seq`, history.SessionID)
 	if err != nil {
 		return history, err
 	}
 	defer func() { err = errors.Join(err, rows.Close()) }()
 	history.Messages = []ChatMessage{}
+	var owner *access.Owner
+	var current access.Channel
+	var readable func([]access.Ref) bool
+	visibility := map[string]bool{}
 	for rows.Next() {
+		var channel, raw, ids sql.NullString
 		var m ChatMessage
-		if err = rows.Scan(&m.ID, &m.Sender, &m.Text, &m.Task, &m.ScopeLabel, &m.StatusNote); err != nil {
+		if err = rows.Scan(&m.ID, &m.Sender, &m.Text, &m.Task, &m.ScopeLabel, &m.StatusNote, &channel, &raw, &ids); err != nil {
 			return ChatHistory{}, err
+		}
+		var refs []access.Ref
+		if raw.Valid && json.Unmarshal([]byte(raw.String), &refs) != nil {
+			return ChatHistory{}, ErrConflict
+		}
+		if len(refs) > 0 || ids.Valid {
+			if owner == nil {
+				opts, has, key, e := modelconfig.TargetTx(tx)
+				if e != nil {
+					return ChatHistory{}, e
+				}
+				if has {
+					current.ID = channelID(opts, key)
+				}
+				owner = access.New(a.s.db, adapters(), current)
+				readable, e = owner.Decisions().HistoryReaderTx(a.s.ctx, tx, current.ID)
+				if e != nil {
+					return ChatHistory{}, e
+				}
+			}
+			visible, known := visibility[m.Task]
+			if !known {
+				visible = channel.String != "" && channel.String == current.ID && readable(refs) && (!ids.Valid || a.s.checkMemoryTx(tx, m.Task, owner) == nil)
+				visibility[m.Task] = visible
+			}
+			if !visible {
+				m.ScopeLabel = ""
+				m.StatusNote = ""
+				if m.Sender == "assistant" {
+					m.Text = "来源已失效，无法显示这条答复。"
+				}
+			}
 		}
 		history.Messages = append(history.Messages, m)
 	}

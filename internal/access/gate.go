@@ -416,3 +416,20 @@ func (g *Gate) LocalReaderTx(ctx context.Context, tx *sql.Tx, omit func(Ref) boo
 	}
 	return func(r Ref) bool { return s.allowed(Request{Action: Read}, r) && !s.omitted(r, omit) }, nil
 }
+
+// HistoryReaderTx verifies each original fragment on one live policy snapshot.
+// A retired or currently unselectable fragment invalidates its derived answer.
+func (g *Gate) HistoryReaderTx(ctx context.Context, tx *sql.Tx, channel string) (func([]Ref) bool, error) {
+	s, e := g.snapshotAt(ctx, tx)
+	if e != nil {
+		return nil, e
+	}
+	return func(refs []Ref) bool {
+		for _, r := range refs {
+			if !s.privateDecision(channel, r, func(Ref) bool { return false }).Allowed {
+				return false
+			}
+		}
+		return true
+	}, nil
+}

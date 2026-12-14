@@ -1,7 +1,9 @@
 package workspace
 
 import (
+	"database/sql"
 	"encoding/base64"
+	"encoding/json"
 	"github.com/iiishop/CoDesk/internal/access"
 	"github.com/iiishop/CoDesk/internal/pi"
 	"strings"
@@ -70,7 +72,23 @@ func TestChatContextBoundary(t *testing.T) {
 	}
 	must(t, a.SetChatMemory(m.ID, q.Channel, "allow"))
 	p := check(1)
+	_, e = s.db.Exec("INSERT INTO agent_chat_receipt VALUES('next','completed',?,?,?,'[]',NULL)", next, q.Channel, q.Version)
+	must(t, e)
+	_, e = s.db.Exec("INSERT INTO agent_chat_review VALUES('next',?,NULL,'answer',NULL)", sum([]byte(q.Question)))
+	must(t, e)
+	_, e = s.db.Exec(`INSERT INTO agent_context VALUES('next','{"memory":["original"]}')`)
+	must(t, e)
+	must(t, a.AppendChatMessage(next, ChatMessage{ID: "derived", Sender: "assistant", Text: "合成项目甲派生", Task: "next"}))
+	assertVisible := func(want bool) {
+		h, e := a.GetChatHistory()
+		must(t, e)
+		if len(h.Messages) != 1 || strings.Contains(h.Messages[0].Text, "项目甲") != want {
+			t.Fatal("derived history", h)
+		}
+	}
+	assertVisible(true)
 	must(t, a.SetChatMemory(m.ID, q.Channel, "forget"))
+	assertVisible(false)
 	if a.disclosure.chat.token == p.Request.Token {
 		t.Fatal("live stale token")
 	}
@@ -209,5 +227,108 @@ func TestChatLegacySessionMigration(t *testing.T) {
 	must(t, s.db.QueryRow("SELECT count(*) FROM pragma_foreign_key_check").Scan(&n))
 	if n != 0 {
 		t.Fatal("broken FK")
+	}
+}
+
+func TestHistoryMasksRevokedAnswer(t *testing.T) {
+	s := testWorkspace(t)
+	a, e := NewAgent(s, t.TempDir(), func() *pi.Bridge { return nil })
+	must(t, e)
+	_, e = a.SetModelConfig(ModelSettings{Provider: "openai-compatible", BaseURL: "http://127.0.0.1:19100", Model: "fixture", APIKey: "fixture-key"})
+	must(t, e)
+	h, e := a.GetChatHistory()
+	must(t, e)
+	d, e := s.SaveDocument(DocumentDraft{Title: "私有", Markdown: "撤权后隐藏"})
+	must(t, e)
+	grant := func(allowed bool) DisclosureCatalog {
+		c, e := a.AccessCatalog()
+		must(t, e)
+		c.Draft.Bindings = nil
+		if allowed {
+			c.Draft.Bindings = []AccessBinding{{Ref: access.Ref{Kind: "document", ID: d.Ref.ID, Revision: 1}, AI: "models", Models: []string{c.Channel}}}
+		}
+		v, e := a.PreviewAccess(c.Draft)
+		must(t, e)
+		must(t, a.ConfirmAccess(v.Token))
+		c, e = a.AccessCatalog()
+		must(t, e)
+		return c
+	}
+	c := grant(true)
+	raw, e := json.Marshal([]access.Ref{{Kind: "paragraph", ID: d.Ref.ID, Part: "1", Revision: 1}})
+	must(t, e)
+	_, e = s.db.Exec("INSERT INTO agent_chat_receipt VALUES(?,?,?,?,?,?,NULL)", "test", "completed", h.SessionID, c.Channel, c.Draft.Version, string(raw))
+	must(t, e)
+	must(t, a.AppendChatMessage(h.SessionID, ChatMessage{ID: "user", Task: "test", Sender: "user", Text: "问题"}))
+	must(t, a.AppendChatMessage(h.SessionID, ChatMessage{ID: "answer", Task: "test", Sender: "assistant", Text: d.Markdown, StatusNote: d.Markdown, ScopeLabel: d.Title}))
+	check := func(visible bool) {
+		h, e := a.GetChatHistory()
+		must(t, e)
+		if len(h.Messages) != 2 || h.Messages[0].Text != "问题" {
+			t.Fatal(h)
+		}
+		m := h.Messages[1]
+		if (m.Text == d.Markdown) != visible || !visible && (m.ScopeLabel != "" || strings.Contains(m.StatusNote, d.Markdown)) {
+			t.Fatal("stale answer", m)
+		}
+	}
+	check(true)
+	grant(false)
+	check(false)
+}
+
+func TestHistoryCaptureExclusion(t *testing.T) {
+	s := testWorkspace(t)
+	a, e := NewAgent(s, t.TempDir(), func() *pi.Bridge { return nil })
+	must(t, e)
+	cfg := ModelSettings{Provider: "openai-compatible", BaseURL: "http://127.0.0.1:19100", Model: "fixture", APIKey: "fixture-key"}
+	_, e = a.SetModelConfig(cfg)
+	must(t, e)
+	h, e := a.GetChatHistory()
+	must(t, e)
+	const text = "本人为林某"
+	must(t, a.AppendChatMessage(h.SessionID, ChatMessage{Sender: "user", ID: "original", Task: "capture", Text: text}))
+	conv := conversation{s: s, question: text, stamp: "2026-12-13T12:00:00+08:00"}
+	tool := conv.privateTool(nil)
+	_, e = tool(t.Context(), "codesk_search", json.RawMessage(`{"query":"本人"}`))
+	must(t, e)
+	_, e = tool(t.Context(), "codesk_stage", json.RawMessage(standaloneEvent("姓名", "")))
+	must(t, e)
+	must(t, conv.validatePrivate())
+	must(t, s.transaction(func(tx *sql.Tx) error { return conv.submit(tx, "capture") }))
+	reviewCapture(t, s, *conv.result.Batch, "apply")
+	c, e := a.AccessCatalog()
+	must(t, e)
+	var source access.Ref
+	for _, item := range c.Items {
+		if item.Ref.Kind == "conversation_message" {
+			source = item.Ref
+		}
+	}
+	c.Draft.Bindings = []AccessBinding{{Ref: source, AI: "models", Models: []string{c.Channel}}}
+	v, e := a.PreviewAccess(c.Draft)
+	must(t, e)
+	must(t, a.ConfirmAccess(v.Token))
+	c, e = a.AccessCatalog()
+	must(t, e)
+	_, e = s.db.Exec("INSERT INTO agent_chat_receipt VALUES('capture','completed',?,?,?,'[]',?)", h.SessionID, c.Channel, c.Draft.Version, conv.result.Batch.ID)
+	must(t, e)
+	_, e = s.db.Exec("INSERT INTO agent_chat_review VALUES('capture',?,NULL,'answer',NULL)", sum([]byte(text)))
+	must(t, e)
+	q := ChatRequest{SessionID: h.SessionID, Channel: c.Channel, Version: c.Draft.Version, Model: cfg.Model, BaseURL: cfg.BaseURL, IncludeHistory: true, Task: "next", Question: "我叫什么", Scope: "private"}
+	for _, exclude := range [][]access.Ref{nil, {source}, {{Kind: "chat", ID: "original"}}} {
+		q.Excluded = exclude
+		p, e := a.PlanChat(q)
+		must(t, e)
+		if len(p.Parts)+len(p.Context) != 1-len(exclude) {
+			t.Errorf("origin replay %v %v %v", exclude, p.Parts, p.Context)
+		}
+	}
+	q.Excluded = nil
+	must(t, a.SetChatMemory("original", c.Channel, "forget"))
+	p, e := a.PlanChat(q)
+	must(t, e)
+	if len(p.Parts)+len(p.Context) != 0 {
+		t.Error("forgotten original returned")
 	}
 }

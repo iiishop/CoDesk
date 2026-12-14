@@ -179,6 +179,13 @@ func (a *Agent) visitChat(q ChatQuery, visit chatVisitor) error {
 		if e := r.tx.QueryRow("SELECT value,(SELECT max(version) FROM access_policy) FROM access_epoch WHERE id=1").Scan(&epoch, &policy); e != nil {
 			return e
 		}
+		if len(q.Excluded) > 0 {
+			pairs, e := capturedMessages(r.tx, q.Channel)
+			if e != nil {
+				return e
+			}
+			q.Excluded = mirrorExclusions(q.Excluded, pairs)
+		}
 		can, e := access.New(a.s.db, adapters()).Decisions().LocalReaderTx(a.s.ctx, r.tx, func(ref access.Ref) bool { return excluded(q.Excluded, ref) })
 		if e != nil {
 			return e

@@ -147,3 +147,43 @@ func (s *Service) checkMemoryTx(tx *sql.Tx, task string, o *access.Owner) error 
 	_, err = s.memoryTx(tx, q, o, false, nil)
 	return err
 }
+
+// A captured utterance and the displayed user message have different IDs.
+// Pair only exact copies made by a completed receipt in the same session,
+// including review-only retries. Never infer identity from text globally.
+type capturedMessage struct {
+	message, source access.Ref
+	forgotten       bool
+}
+
+func capturedMessages(tx *sql.Tx, channel string) ([]capturedMessage, error) {
+	rows, e := tx.Query(`SELECT DISTINCT m.id,c.id,g.channel IS NOT NULL AND g.channel<>?
+ FROM agent_chat_receipt r JOIN conversation_message c ON c.session_id=r.batch
+ JOIN agent_chat_message m ON m.session=r.session AND m.sender='user' AND m.body=c.body
+ LEFT JOIN agent_memory g ON g.message=m.id
+ WHERE r.state='completed'`, channel)
+	if e != nil {
+		return nil, e
+	}
+	return collect(rows, func(row *sql.Rows) (v capturedMessage, err error) {
+		v.message.Kind = "chat"
+		v.message.Revision = 1
+		v.source.Kind = "conversation_message"
+		v.source.Revision = 1
+		err = row.Scan(&v.message.ID, &v.source.ID, &v.forgotten)
+		return
+	})
+}
+
+func mirrorExclusions(excludedRefs []access.Ref, pairs []capturedMessage) []access.Ref {
+	out := slices.Clone(excludedRefs)
+	for _, pair := range pairs {
+		if excluded(excludedRefs, pair.message) {
+			out = append(out, pair.source)
+		}
+		if excluded(excludedRefs, pair.source) {
+			out = append(out, pair.message)
+		}
+	}
+	return out
+}
