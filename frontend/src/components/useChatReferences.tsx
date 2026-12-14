@@ -6,6 +6,7 @@ import {
   inspect,
   same,
 } from "./chatSources";
+import { lookupEntities } from "../services/entityLookup";
 import { catalog } from "../access/catalog";
 import {
   useEffect,
@@ -58,20 +59,15 @@ export function scopeFor(refs: ReferenceChoice[]) {
 
 async function candidates(ws: WorkspaceClient, q: string) {
   const [entities, hits] = await Promise.all([
-    ws.listEntities(""),
+    lookupEntities(ws, q),
     q ? ws.search(q) : [],
   ]);
-  const choices: ReferenceChoice[] = entities
-    .filter(
-      (e) => !e.redirectTo && e.name.toLowerCase().includes(q.toLowerCase()),
-    )
-    .map((e) => ({
-      ref: e.ref,
-      title: e.name,
-      type: labelEntityKind(e.kind),
-      parent:
-        e.kind === "team" ? e.organizationName || "未归属部门" : undefined,
-    }));
+  const choices: ReferenceChoice[] = entities.map((e) => ({
+    ref: e.ref,
+    title: e.name,
+    type: labelEntityKind(e.kind),
+    parent: e.kind === "team" ? e.organizationName || "未归属部门" : undefined,
+  }));
   const seen = new Set(choices.map(key));
   for (const { ref, title } of hits) {
     const item = { ref, title, type: otherTypes[ref.kind] };
@@ -244,7 +240,11 @@ export function useChatReferences(
       .then((data) => mark(inspect(data, ref).reason))
       .catch(() => mark("unavailable"));
     setChosen((prev) =>
-      prev.some((c) => key(c) === key(r)) ? prev : [...prev, r],
+      prev.some((c) => key(c) === key(r))
+        ? prev.map((c) =>
+            r.ref.kind === "entity" && key(c) === key(r) ? r : c,
+          )
+        : [...prev, r],
     );
     caret.current = token.start;
     setText(text.slice(0, token.start) + text.slice(token.end));

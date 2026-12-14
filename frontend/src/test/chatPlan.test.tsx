@@ -1571,3 +1571,18 @@ it("rejects unsolicited memory even when the first turn permits later recall", a
   expect(screen.getByRole("button", {name:"确认授权并发送"})).toBeDisabled();
   expect(client.chat).not.toHaveBeenCalled();
 });
+
+it("selects a project by alias and previews only the current name field", async () => {
+  const { client, user, input, click } = setup();
+  const project = await client.resolveEntity(ref.id);
+  const saved = await client.saveEntity({
+    ...project, aliases: [{ text: "育苗", scope: "简称", source: "测试", validFrom: "", validTo: "" }],
+  });
+  await user.type(input, "核实 @育苗");
+  await user.click(await screen.findByRole("option", { name: /甲项目/ }));
+  await user.keyboard("{Enter}");
+  await click("确认授权并发送");
+  const sources = [{ ...source, revision: saved.ref.revision }];
+  expect(client.planChat).toHaveBeenCalledWith(expect.objectContaining({ sources }));
+  expect(client.chat).toHaveBeenCalledWith(expect.objectContaining({ sources }));
+});

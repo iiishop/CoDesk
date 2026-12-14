@@ -83,7 +83,9 @@ withDockPage(async (page, completed) => {
             el.clientWidth >= 75,
         ),
       );
-      completed.push(`${kind}-${page.viewportSize().width}-${await select.getAttribute("aria-label")}`);
+      completed.push(
+        `${kind}-${page.viewportSize().width}-${await select.getAttribute("aria-label")}`,
+      );
     }
     await search.focus();
     for (let i = 0; i < 4; i++) {
@@ -245,7 +247,9 @@ withDockPage(async (page, completed) => {
     await select.press("ArrowDown");
     await select.press("Enter");
     assert.ok(await select.inputValue());
-    completed.push(`${page.viewportSize().width}-${select === org ? "org" : select === team ? "team" : "tag"}`);
+    completed.push(
+      `${page.viewportSize().width}-${select === org ? "org" : select === team ? "team" : "tag"}`,
+    );
   }
   await rail.getByText("25 份档案").waitFor();
   await shot("filters");
@@ -290,6 +294,104 @@ withDockPage(async (page, completed) => {
   );
   await shot("narrow");
   completed.push(`${page.viewportSize().width}-narrow`);
+  await resize(1280);
+  await page.goto("http://localhost/documents?facts#/workspace");
+  await page.locator(".cd-workbench").waitFor();
+  const last = await page.evaluate(async () => {
+    const ws = window.workspace;
+    const [sample] = await ws.listEntities("person");
+    const alias = {
+      text: "松林",
+      scope: "简称",
+      source: "合成",
+      validFrom: "",
+      validTo: "",
+    };
+    const draft = {
+      ...sample,
+      ref: { id: "", kind: "", revision: 0 },
+      aliases: [alias, { ...alias, text: "松林试点" }],
+    };
+    await ws.saveEntity({ ...draft, name: "同名项目", kind: "project" });
+    let org;
+    for (let i = 0; i < 51; i++)
+      org = await ws.saveEntity({
+        ...draft,
+        name: "机构" + i,
+        kind: "organization",
+      });
+    location.hash = "#/organization?category=organization";
+    return org;
+  });
+  const search = rail.getByRole("searchbox");
+  await search.fill("松林");
+  await rail.getByText("全部分类 · 52 项").waitFor();
+  await rail.getByText("机构50", { exact: true }).waitFor();
+  const input = page.getByLabel("Personal Agent 指令输入");
+  const choose = async (name) => {
+    await input.fill("核实 @松林");
+    const options = page.getByRole("listbox", { name: "参考对象" });
+    const option = options.getByRole("option").filter({ hasText: name });
+    await option.waitFor();
+    assert.equal(await options.getByRole("option").count(), 52);
+    await option.click();
+  };
+  await choose("机构50");
+  const updated = await page.evaluate(async (org) => {
+    const ws = window.workspace;
+    const saved = await ws.saveEntity({ ...org, name: "新机构" });
+    window.factQueries = [];
+    const run = ws.searchChat;
+    ws.searchChat = async (q) => {
+      const page = await run(q);
+      window.factQueries.push({ q, page });
+      return page;
+    };
+    return saved.ref;
+  }, last);
+  assert.deepEqual(updated, { ...last.ref, revision: last.ref.revision + 1 });
+  await choose("新机构");
+  const chip = page.locator(".cd-ref-chips button");
+  assert.equal(await chip.count(), 1);
+  assert.match(await chip.innerText(), /新机构/);
+  await chip.click();
+  await input.fill("");
+  await input.press("Escape");
+  await search.fill("松林试点");
+  await rail.getByText("新机构", { exact: true }).waitFor();
+  assert.equal(await rail.locator(".cd-entity-row").count(), 52);
+  await shot("facts-directory");
+  await button("快捷搜索 (⌘K)").click();
+  await page.getByLabel("本地全文搜索").fill("松林");
+  await page.getByLabel("筛选来源类型").selectOption("档案与字段");
+  await page.getByLabel("业务状态").fill("组织");
+  await page.waitForFunction(
+    () => window.factQueries.at(-1)?.q.states?.[0] === "organization",
+  );
+  await button("下一页").click();
+  await button("上一页").waitFor();
+  const pages = await page.evaluate(() => window.factQueries.slice(-2));
+  assert.deepEqual(pages[0].q.kinds, ["entity"]);
+  assert.deepEqual(pages[1].q, {
+    ...pages[0].q,
+    cursor: pages[0].page.nextCursor,
+  });
+  assert.equal(
+    new Set(pages.flatMap(({ page }) => page.items.map((h) => h.ref.id))).size,
+    51,
+  );
+  assert.deepEqual(
+    pages[1].page.items.map((h) => h.ref),
+    [updated],
+  );
+  await shot("facts-second");
+  await page.locator(".cd-search-hit").filter({ hasText: "新机构" }).click();
+  await page.getByRole("heading", { name: "新机构" }).waitFor();
+  const params = new URLSearchParams(page.url().split("#/organization?")[1]);
+  assert.equal(params.get("entity"), updated.id);
+  assert.equal(params.get("revision"), String(updated.revision));
+  assert.deepEqual(await page.evaluate(() => window.chatRequests), []);
+  completed.push("identity-pages");
 }).catch((err) => {
   console.error(err);
   process.exitCode = 1;

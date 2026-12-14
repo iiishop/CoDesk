@@ -1,9 +1,7 @@
+import { lookupEntities } from "../../services/entityLookup";
 import { useRailDrawer } from "../../components/useRailDrawer";
 import { useEffect, useState, type RefObject } from "react";
-import type {
-  Entity,
-  SearchHit,
-} from "../../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
+import type { Entity } from "../../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
 import {
   PlusIcon,
   ChevronDownIcon,
@@ -70,38 +68,42 @@ export function Directory({
 }: Props) {
   const [filters, setFilters] = useState(noFilters);
   const [search, setSearch] = useState("");
-  const [hits, setHits] = useState<SearchHit[]>([]);
-  const [searchError, setSearchError] = useState(false);
+  const [result, setResult] = useState<{
+    query: string;
+    snapshot: Entity[];
+    hits?: Entity[];
+  }>();
   const query = search.trim();
   useEffect(() => {
+    setResult(undefined);
+    if (!query || loadingList || listError) return;
     let active = true;
-    setHits([]);
-    setSearchError(false);
-    if (!query) return;
     const timer = setTimeout(() => {
-      workspace
-        .search(query)
-        .then((result) => {
-          if (active) setHits(result.filter((h) => h.ref.kind === "entity"));
-        })
-        .catch(() => {
-          if (active) setSearchError(true);
-        });
+      lookupEntities(workspace, query).then(
+        (hits) => {
+          if (active) setResult({ query, snapshot: entities, hits });
+        },
+        () => {
+          if (active) setResult({ query, snapshot: entities });
+        },
+      );
     }, 180);
     return () => {
       active = false;
       clearTimeout(timer);
     };
-  }, [workspace, query, entities]);
-  const matching = new Set(hits.map((h) => h.ref.id));
-  const lower = query.toLowerCase();
+  }, [workspace, query, entities, loadingList, listError]);
+  const current =
+    !loadingList &&
+    !listError &&
+    result?.query === query &&
+    result.snapshot === entities
+      ? result
+      : undefined;
+  const searchError = current && !current.hits;
+  const searching = query && !current;
   const rows = query
-    ? entities.filter(
-        (e) =>
-          matching.has(e.ref.id) ||
-          e.name.toLowerCase().includes(lower) ||
-          e.aliases?.some((a) => a.text.toLowerCase().includes(lower)),
-      )
+    ? (current?.hits ?? [])
     : directoryRows(entities, category, filters);
   const rail = useRailDrawer(drawerOpen, setDrawerOpen, drawerButton);
   const [closed, setClosed] = useState(new Set<string>());
@@ -163,7 +165,13 @@ export function Directory({
   function row(e: Entity, tree = false) {
     const count = agreedCountByEntity.get(e.ref.id);
     const match =
-      query && e.aliases?.find((a) => a.text.toLowerCase().includes(lower));
+      query &&
+      e.aliases?.find(
+        (a) =>
+          (!a.validFrom || Date.parse(a.validFrom) <= Date.now()) &&
+          (!a.validTo || Date.parse(a.validTo) > Date.now()) &&
+          a.text.toLowerCase().includes(query.toLowerCase()),
+      );
     const role = e.affiliations?.find(
       (a) =>
         a.isCurrent &&
@@ -324,7 +332,7 @@ export function Directory({
           placeholder="搜索所有分类…"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          onKeyDown={e => {
+          onKeyDown={(e) => {
             if (e.key === "Escape" && search && !e.nativeEvent.isComposing) {
               e.preventDefault();
               e.stopPropagation();
@@ -397,7 +405,13 @@ export function Directory({
         )}
         <div className="cd-rail-meta">
           <span aria-live="polite">
-            {query ? "全部分类 · " + total + " 项" : total + " 份档案"}
+            {listError || searchError
+              ? "未能核实档案"
+              : searching
+                ? "搜索中…"
+                : query
+                  ? "全部分类 · " + total + " 项"
+                  : total + " 份档案"}
           </span>
           {(query || active) && (
             <button
@@ -417,7 +431,8 @@ export function Directory({
           </div>
         )}
         <div className="cd-org-rail-list">
-          {loadingList && !entities.length ? (
+          {listError || searchError ? null : searching ||
+            (loadingList && !entities.length) ? (
             <>
               <div className="cd-skeleton" />
               <div className="cd-skeleton" />
