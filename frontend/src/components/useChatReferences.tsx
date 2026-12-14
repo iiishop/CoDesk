@@ -68,17 +68,24 @@ async function candidates(ws: WorkspaceClient, q: string) {
     type: labelEntityKind(e.kind),
     parent: e.kind === "team" ? e.organizationName || "未归属部门" : undefined,
   }));
-  const seen = new Set(choices.map(key));
+  // Search already matched the local body or title. Never turn a full-text
+  // entity mention into a profile choice or attach the snippet to a choice.
+  const seen = new Map<string, number>();
   for (const { ref, title } of hits) {
+    if (!Object.hasOwn(otherTypes, ref.kind)) continue;
     const item = { ref, title, type: otherTypes[ref.kind] };
+    const id = key(item);
+    const prior = seen.get(id);
     if (
-      !item.type ||
-      seen.has(key(item)) ||
-      !title.toLowerCase().includes(q.toLowerCase())
+      !ref.id ||
+      !Number.isSafeInteger(ref.revision) ||
+      ref.revision < 1 ||
+      (prior !== undefined && prior !== ref.revision)
     )
-      continue;
+      throw Error("revision_conflict");
+    if (prior !== undefined) continue;
     choices.push(item);
-    seen.add(key(item));
+    seen.set(id, ref.revision);
   }
   return choices;
 }
@@ -220,7 +227,17 @@ export function useChatReferences(
     setSourceDraft((d) => ({
       ...d,
       excluded: d.excluded.filter((x) => !excludes(x, ref)),
-      checked: d.checked.filter((x) => !same(x, ref)),
+      // A paragraph selection is valid only for its original document revision.
+      checked: d.checked.filter(
+        (x) =>
+          !same(x, ref) &&
+          !(
+            ref.kind === "document" &&
+            x.kind === "paragraph" &&
+            x.id === ref.id &&
+            x.revision !== ref.revision
+          ),
+      ),
     }));
     function mark(reason: string) {
       if (!reason) return;
@@ -241,9 +258,7 @@ export function useChatReferences(
       .catch(() => mark("unavailable"));
     setChosen((prev) =>
       prev.some((c) => key(c) === key(r))
-        ? prev.map((c) =>
-            r.ref.kind === "entity" && key(c) === key(r) ? r : c,
-          )
+        ? prev.map((c) => (key(c) === key(r) ? r : c))
         : [...prev, r],
     );
     caret.current = token.start;

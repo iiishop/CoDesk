@@ -68,6 +68,7 @@ export const required = {
     ...matrix(["640x660", "820x660", "820x760"], sidebar, modes, ["full"]),
   ],
   "chat-consent": [
+    "1280x720-body-revision",
     "390x720-unconfigured", "390x720-retry",
     "390x720-ready-initial", "390x720-delayed-initial",
     "390x720-delayed-escape", "390x720-delayed-cancel",

@@ -1586,3 +1586,76 @@ it("selects a project by alias and previews only the current name field", async 
   expect(client.planChat).toHaveBeenCalledWith(expect.objectContaining({ sources }));
   expect(client.chat).toHaveBeenCalledWith(expect.objectContaining({ sources }));
 });
+
+it("keeps body-only @ hits distinct by kind and ID without selecting any text", async () => {
+  const { client, user, input } = setup();
+  const hits = ["document", "exchange", "commitment", "work_item"].map(
+    (kind) => ({
+      ref: { kind, id: "shared", revision: 1 },
+      title: "同名记录",
+      snippet: "谷雨仅在正文",
+    }),
+  );
+  vi.mocked(client.search).mockResolvedValue([
+    ...hits,
+    hits[0],
+    { ...hits[0], ref: { ...hits[0].ref, id: "other" } },
+    { ...hits[0], ref },
+  ]);
+  await user.type(input, "核对 @谷雨");
+  const options = await screen.findAllByRole("option", { name: /同名记录/ });
+  expect(options).toHaveLength(5);
+  expect(screen.queryByText("谷雨仅在正文")).toBeNull();
+  expect(client.planChat).not.toHaveBeenCalled();
+  expect(client.chat).not.toHaveBeenCalled();
+});
+
+it("requires a fresh paragraph after explicitly reselecting a revised document", async () => {
+  const { client, user, input, click } = setup(false, [sourceDoc]);
+  await user.type(input, "核对 @定位");
+  await user.click(await screen.findByRole("option", { name: /定位文档/ }));
+  await user.keyboard("{Enter}");
+  await user.click(
+    await screen.findByRole("checkbox", { name: /定位文档 · 段落 1/ }),
+  );
+  await waitFor(() =>
+    expect(
+      screen.getByRole("button", { name: "确认授权并发送" }),
+    ).toBeEnabled(),
+  );
+  await click("取消");
+  const saved = await client.saveDocument({
+    ...sourceDoc,
+    title: "定位新版",
+    markdown: "新的正文",
+  });
+  await user.type(input, " @定位");
+  await user.click(await screen.findByRole("option", { name: /定位新版/ }));
+  await user.keyboard("{Enter}");
+  await screen.findByText("请先选择《定位新版》的段落");
+  expect(screen.getByRole("button", { name: "确认授权并发送" })).toBeDisabled();
+  expect(client.chat).not.toHaveBeenCalled();
+  await user.click(
+    await screen.findByRole("checkbox", { name: /定位新版 · 段落 1/ }),
+  );
+  await click("确认授权并发送");
+  expect(client.chat).toHaveBeenCalledTimes(1);
+  expect(vi.mocked(client.chat).mock.calls[0][0].sources).toEqual([
+    { ...saved.ref, kind: "paragraph", part: "1" },
+  ]);
+});
+
+it("blocks mixed revisions of one @ hit and allows retry with a single current head", async () => {
+  const { client, input, user, click } = setup(false, [sourceDoc]);
+  const hit = { ref: sourceDoc.ref, title: sourceDoc.title, snippet: "正文" };
+  vi.mocked(client.search).mockResolvedValueOnce([
+    hit,
+    { ...hit, ref: { ...hit.ref, revision: hit.ref.revision - 1 } },
+  ]);
+  await user.type(input, "核对 @正文");
+  await screen.findByText(/搜索失败/);
+  expect(screen.queryByRole("option")).toBeNull();
+  await click("重试搜索");
+  await screen.findByRole("option", { name: /定位文档/ });
+  expect(client.chat).not.toHaveBeenCalled();
+});

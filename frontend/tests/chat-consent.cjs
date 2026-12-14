@@ -267,6 +267,58 @@ withDockPage(async (page, completed, size) => {
   }
   assert.notEqual(requests[0].token, requests[1].token);
   completed.push(`${size()}-resend`);
+
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.goto("http://localhost/documents?body-hits#/workspace");
+  await page.locator(".cd-workbench").waitFor();
+  const target = await page.evaluate(async () => {
+    const ws = window.workspace;
+    let first;
+    for (let i = 0; i < 53; i++) {
+      const saved = await ws.saveDocument({
+        ref: { kind: "", id: "", revision: 0 },
+        title: "同名纪要",
+        markdown: "谷雨仅在正文 " + i,
+      });
+      first ??= saved;
+    }
+    return first.ref;
+  });
+  await input.fill("核对 @谷");
+  const options = page.getByRole("listbox", { name: "参考对象" });
+  const rows = options.getByRole("option", { name: /同名纪要/ });
+  await rows.nth(52).waitFor();
+  assert.equal(await rows.count(), 53);
+  const ids = await rows.locator("bdi").allTextContents();
+  assert.equal(new Set(ids).size, 53);
+  assert.equal(ids[52], target.id);
+  assert.equal(await options.getByText(/仅在正文/).count(), 0);
+  await rows.nth(52).scrollIntoViewIfNeeded();
+  await shot("body-53");
+  await rows.nth(52).click();
+  await input.press("Enter");
+  await dialog.getByText("请先选择《同名纪要》的段落").waitFor();
+  assert.ok(await send.isDisabled());
+  await page.keyboard.press("Escape");
+  await page.evaluate(
+    (ref) =>
+      window.workspace.saveDocument({
+        ref,
+        title: "同名纪要",
+        markdown: "不再匹配",
+      }),
+    target,
+  );
+  await input.press("Enter");
+  await dialog.getByText("替换为新版 v1 → v2").waitFor();
+  assert.ok(await send.isDisabled());
+  await page.keyboard.press("Escape");
+  await input.fill("核对 @谷雨");
+  await rows.nth(51).waitFor();
+  assert.equal(await rows.count(), 52);
+  assert.ok(!(await rows.locator("bdi").allTextContents()).includes(target.id));
+  assert.deepEqual(await page.evaluate(() => window.chatRequests), []);
+  completed.push(size() + "-body-revision");
 }).catch((err) => {
   console.error(err);
   process.exitCode = 1;
