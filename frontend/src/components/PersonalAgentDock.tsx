@@ -1211,7 +1211,7 @@ export function PersonalAgentDock({
         let answer = await workspace.chat(request);
         while (active() && answer.lookup===true) {
           // A lookup is not permission to execute a second, conflicting action.
-          if(answer.batch || answer.assignment || answer.canvas || answer.temporary || request.inputIds?.length)
+          if(answer.batch || answer.assignment || answer.canvas || answer.temporary || request.manualOnly || request.inputIds?.length)
             throw Error("invalid_reference");
           setThinkingLabel("正在按模型申请核对资料…");
           const next=nextLookup(request,selected);
@@ -2620,7 +2620,7 @@ export function PersonalAgentDock({
                     <strong>私人临时{msg.answer.temporary==="draft"?"草稿":"画布"} · 未写入正式记录</strong>
                     <button className="cd-chat-action" onClick={()=>patch({hiddenTemporary:!msg.hiddenTemporary})}>
                       {msg.hiddenTemporary?"恢复临时内容":"撤销临时内容"}</button>
-                    <button className="cd-chat-action" onClick={()=>patch({text:"已丢弃临时内容。",answer:undefined,review:{task:msg.task!},drawing:undefined,trace:undefined})}>丢弃临时内容</button>
+                    <button className="cd-chat-action" onClick={()=>patch({hiddenTemporary:false,text:"已丢弃临时内容。",answer:undefined,review:{task:msg.task!},drawing:undefined,trace:undefined})}>丢弃临时内容</button>
                   </div>}
                   {!msg.hiddenTemporary && msg.text && (
                     <div className="cd-dock-chat-text">

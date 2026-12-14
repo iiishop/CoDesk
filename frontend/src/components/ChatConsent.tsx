@@ -235,7 +235,12 @@ export function ChatConsent({
             sources: manual,
             excluded,
             manualOnly,
-            ...(lookupOf ? { lookupOf, includeHistory: true } : {}),
+            ...(lookupOf ? { lookupOf } : {}),
+            // Enables retention for this private question. Only a subsequent
+            // model lookup may return history, never the initial plan.
+            ...(!manualOnly && !audience?.length && !inputIds.length
+              ? { includeHistory: true }
+              : {}),
             ...(inputIds.length ? { inputIds } : {}),
           }),
     };
@@ -600,6 +605,9 @@ export function ChatConsent({
                 ? "按模型申请自动补充获准的相关片段"
                 : "允许模型自动补充已授权资料，可随时停止"}
             </label>
+            {!lookupOf && !manualOnly && !audience?.length && !inputIds.length && (
+              <small>本次原话可供该模型跨会话召回。可在记忆设置中忘记。</small>
+            )}
             {!!excluded.length && (
               <div>本轮已排除 {excluded.length} 项，自动查找不会补回。</div>
             )}
