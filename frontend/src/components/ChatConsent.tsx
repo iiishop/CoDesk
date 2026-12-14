@@ -57,6 +57,7 @@ const reasons: Record<string, string> = {
   unsupported: "此片段暂不能交给模型。请移除或重选。",
   stale: "引用已失效。请移除后重新选择。",
   unavailable: "无法核对，请重新选择或移除。",
+  empty: "片段内容为空，请移除或重新选择。",
   duplicate: "同一片段已选，请移除重复项。",
   excluded: "来源或其依据已排除。请移除此项或明确恢复原来源。",
 };
@@ -301,6 +302,7 @@ export function ChatConsent({
           q.references?.length ||
           q.chunks?.length ||
           (q.sources?.length ?? 0) !== (next.parts?.length ?? 0) ||
+          (reviewOf && next.parts?.some((part) => !part.trim())) ||
           (reviewOf
             ? !q.manualOnly
             : !!q.manualOnly !== manualOnly ||
@@ -342,10 +344,15 @@ export function ChatConsent({
   plan?.blocked?.forEach(
     (i, n) => (issues[i] = plan.reasons?.[n] || "unavailable"),
   );
+  // Check the actual authorized text, including automatic picks. Never
+  // filter a signed request in place: removal must obtain another plan.
+  const refs = plan?.request.sources ?? manual;
+  plan?.parts?.forEach((part, i) => {
+    if (!part.trim()) issues[i] = "empty";
+  });
   const pending = issues.filter(Boolean).length + missing.length;
   const ready =
     !pending && !limit && !error && plan?.request.token ? plan : undefined;
-  const refs = ready?.request.sources ?? manual;
   const count =
     refs.length - issues.filter(Boolean).length + (ready?.context?.length ?? 0);
   const options = (data?.items ?? []).filter(
@@ -475,9 +482,7 @@ export function ChatConsent({
           <div role="alert" tabIndex={-1} ref={issueRef}>
             {error || limit}
             {data &&
-              issues.map(
-                (reason, i) => reason && problem(manual[i], i, reason),
-              )}
+              issues.map((reason, i) => reason && problem(refs[i], i, reason))}
             {data &&
               missing.map((c, i) => {
                 const r = fragment(c),

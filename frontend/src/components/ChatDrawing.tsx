@@ -23,6 +23,7 @@ type Props = {
   client: CanvasClient;
   workspace: WorkspaceClient;
   task: string;
+  proposalNote?: string;
   state?: DrawingState;
   update: (s: DrawingState) => void;
   open: (id: string, focus: string) => void;
@@ -46,6 +47,7 @@ export function ChatDrawing({
   client,
   workspace,
   task,
+  proposalNote,
   state,
   update,
   open,
@@ -207,12 +209,10 @@ export function ChatDrawing({
       )
         throw Error();
       if (!action) {
-        if (
-          receipt.focus &&
-          !board.elements?.some((e) => e.id === receipt.focus)
-        )
+        const focus = state?.undone ? "" : receipt.focus;
+        if (focus && !board.elements?.some((e) => e.id === focus))
           throw Error();
-        open(receipt.canvasId, receipt.focus);
+        open(receipt.canvasId, focus);
         return;
       }
       if (!(action === "undo" ? board.canUndo : board.canRedo)) throw Error();
@@ -222,8 +222,9 @@ export function ChatDrawing({
         action,
         baseRevision: receipt.revision,
       });
+      if (revision !== receipt.revision + 1) throw Error();
       update({
-        receipt: { ...receipt, focus: "", revision },
+        receipt: { ...receipt, revision },
         undone: action === "undo",
       });
     } catch {
@@ -242,9 +243,18 @@ export function ChatDrawing({
   return (
     <div>
       {note && <div role="status">{note}</div>}
+      {!receipt && !note && (
+        <p role="status">
+          {state?.unknown
+            ? busy
+              ? "正在核对写入结果…"
+              : "请核对写入结果。"
+            : proposalNote || "历史画布建议，写入状态待核对。"}
+        </p>
+      )}
       {receipt ? (
         <>
-          <div>
+          <div role="status">
             {state?.undone ? "已撤销元素改动" : "画布已更新"} · v
             {receipt.revision}
           </div>
