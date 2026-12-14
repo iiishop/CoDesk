@@ -125,6 +125,8 @@ export interface WorkspaceClient {
   generate(generation: number, kind: string): Promise<AgentRun>;
   listActiveProposals(): Promise<Proposal[]>;
   decide(decision: ProposalDecision): Promise<Proposal>;
+  planChat(request: ChatRequest): Promise<Awaited<ReturnType<typeof AgentApi.PlanChat>>>;
+  chatReviewStatus(task: string): Promise<Awaited<ReturnType<typeof AgentApi.ChatReviewStatus>>>;
   previewChat(request: ChatRequest): Promise<string>;
   chatStatus(task: string): Promise<string>;
   chat(request: ChatRequest): Promise<ChatAnswer>;
@@ -649,6 +651,8 @@ export const wailsWorkspaceClient: WorkspaceClient = {
   generate: (generation, kind) => AgentApi.Generate(generation, kind),
   listActiveProposals: async () => (await AgentApi.ListActiveProposals()) ?? [],
   decide: (decision) => AgentApi.Decide(decision),
+  planChat: AgentApi.PlanChat,
+  chatReviewStatus: AgentApi.ChatReviewStatus,
   previewChat: AgentApi.PreviewChat,
   chatStatus: AgentApi.ChatStatus,
   chat: async (request) => {

@@ -1,0 +1,278 @@
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { expect, vi, it } from "vitest";
+import { createMockWorkspaceClient } from "./mockWorkspaceClient";
+import { createDefaultDesktopStatus } from "./mockDesktopClient";
+import { createMockCanvasClient } from "./mockCanvasClient";
+import { PersonalAgentDock } from "../components/PersonalAgentDock";
+import { readReview } from "../components/ChatReview";
+import { emptyProfile } from "./profileFixture";
+import type { ChatPreview } from "../../bindings/github.com/iiishop/CoDesk/internal/canvas/models";
+
+const model = {
+  provider: "openai-compatible",
+  baseUrl: "https://model.invalid",
+  model: "synthetic",
+  hasKey: true,
+  supportsVision: false,
+  state: "ready",
+};
+const ref = { kind: "entity", id: "demo", revision: 1 };
+const source = { ...ref, kind: "field", part: "name" };
+const answer = {
+  text: "保留原答复",
+  evidence: { mode: "keyword", citations: [], objects: [] },
+  truncated: false,
+};
+function setup() {
+  const user = userEvent.setup();
+  const { client, mockControls } = createMockWorkspaceClient({
+    modelStatus: model,
+    entities: [
+      {
+        ...emptyProfile(),
+        ref,
+        name: "甲项目",
+        kind: "project",
+        aliases: [],
+        redirectTo: "",
+      },
+    ],
+  });
+  const { client: canvas } = createMockCanvasClient();
+  const nav = vi.fn();
+  render(
+    <PersonalAgentDock
+      workspace={client}
+      canvasClient={canvas}
+      modelStatus={model}
+      status={createDefaultDesktopStatus({
+        node: {
+          state: "ready",
+          path: "node",
+          version: "26",
+          source: "managed",
+        },
+        piState: "ready",
+      })}
+      contextSnapshot={null}
+      entities={[]}
+      onNavigate={nav}
+      onLocateSource={vi.fn()}
+      onMutated={vi.fn()}
+    />,
+  );
+  const input = screen.getByLabelText("Personal Agent 指令输入");
+  async function click(name: string) {
+    const button = await screen.findByRole("button", { name });
+    await waitFor(() => expect(button).toBeEnabled());
+    await user.click(button);
+  }
+  return { client, canvas, user, input, click, nav, mockControls };
+}
+it("maps blocked indices, discards forbidden contents, and preserves exclusion on reopening", async () => {
+  const { client, user, input, click } = setup();
+  vi.mocked(client.planChat).mockImplementationOnce(async (q) => ({
+    request: q,
+    blocked: [0],
+    reasons: ["excluded"],
+    parts: null,
+    incomplete: false,
+  }));
+  await user.type(input, "核实 @甲");
+  await user.click(await screen.findByRole("option", { name: /甲项目/ }));
+  await user.keyboard("{Enter}");
+  await screen.findByText(/来源或其依据已排除/);
+  expect(screen.getByRole("button", { name: "确认授权并发送" })).toBeDisabled();
+  await click("移除 甲项目");
+  await click("取消");
+  await user.click(input);
+  await user.keyboard("{Enter}");
+  await click("确认授权并发送");
+  expect(client.chat).toHaveBeenCalledTimes(1);
+  expect(client.chat).toHaveBeenCalledWith(
+    expect.objectContaining({
+      sources: [],
+      excluded: [source],
+      question: "核实",
+    }),
+  );
+});
+
+it("removes a proposed fragment, rejects reintroduction and ignores a superseded plan", async () => {
+  const { client, user, input, click } = setup();
+  const plan = vi.mocked(client.planChat);
+  plan.mockImplementationOnce(async (q) => ({
+    request: { ...q, sources: [source], token: "auto" },
+    blocked: null,
+    reasons: null,
+    parts: ["原始依据"],
+    incomplete: true,
+  }));
+  await user.type(input, "依据{Enter}");
+  await user.click(await screen.findByText(/查看原片段/));
+  expect(screen.getByText("原始依据")).toBeVisible();
+  let late!: () => void;
+  plan.mockImplementationOnce(
+    (q) =>
+      new Promise((resolve) => {
+        late = () =>
+          resolve({
+            request: { ...q, token: "late" },
+            blocked: null,
+            reasons: null,
+            parts: null,
+            incomplete: false,
+          });
+      }),
+  );
+  await click("移除 甲项目");
+  expect(screen.queryByText("原始依据")).toBeNull();
+  expect(plan.mock.calls.map(([q])=>q.excluded)).toEqual([[],[source]]);
+  expect(screen.getByRole("button", { name: "确认授权并发送" })).toBeDisabled();
+  plan.mockImplementationOnce(async (q) => ({
+    request: { ...q, sources: [source], token: "wrong" },
+    blocked: null,
+    reasons: null,
+    parts: ["禁止回流"],
+    incomplete: false,
+  }));
+  await user.click(screen.getByRole("checkbox", { name: /自动补充/ }));
+  await screen.findByRole("alert");
+  late();
+  await click("重新预览");
+  await click("确认授权并发送");
+  expect(client.chat).toHaveBeenCalledTimes(1);
+  expect(client.chat).toHaveBeenCalledWith(
+    expect.objectContaining({
+      manualOnly: true,
+      sources: [],
+      excluded: [source],
+      token: expect.stringMatching(/^preview-/),
+    }),
+  );
+});
+
+it("reconciles a retry chain, sends only a separately approved review, never appends a second reply", async () => {
+  const { client, user, input, click, mockControls } = setup();
+  mockControls.onChat = (q) =>
+    q.reviewOf
+      ? { ...answer, text: "不可追加", reviewNote: "整理已完成。" }
+      : { ...answer, retryReview: true, reviewNote: "整理未完成" };
+  await user.type(input, "核对材料{Enter}");
+  await click("确认授权并发送");
+  await screen.findByText("保留原答复");
+  const first = vi.mocked(client.chat).mock.calls[0][0];
+  await click("核对整理结果");
+  await click("仅重试整理");
+  const req = vi.mocked(client.planChat).mock.calls.at(-1)![0];
+  expect(req).toMatchObject({
+    question: first.question,
+    sessionId: first.sessionId,
+    reviewOf: first.task,
+    confirmed: false,
+  });
+  expect(req.task).not.toBe(first.task);
+  expect(req).not.toHaveProperty("sources");
+  expect(req).not.toHaveProperty("excluded");
+  expect(client.chat).toHaveBeenCalledTimes(1);
+  await click("确认仅整理");
+  await screen.findByText("整理已完成。");
+  expect(client.chat).toHaveBeenCalledTimes(2);
+  expect(client.appendChatMessage).toHaveBeenCalledTimes(2);
+  expect(screen.queryByText("不可追加")).toBeNull();
+  expect(screen.getAllByText("保留原答复")).toHaveLength(1);
+  expect((await readReview(client, first.task)).task).toBe(req.task);
+});
+
+it.each(["running", "unknown", "missing", "failed"])(
+  "does not retry review when ChatStatus is %s",
+  async (state) => {
+    const { client } = createMockWorkspaceClient();
+    vi.mocked(client.chatStatus).mockResolvedValue(state);
+    vi.mocked(client.chatReviewStatus).mockResolvedValue({ state: "retry" });
+    expect((await readReview(client, "chat_test")).retry).not.toBe(true);
+    expect(client.planChat).not.toHaveBeenCalled();
+  },
+);
+
+it("keeps board name, previews a same-ID text edit, discards then recovers the exact approval", async () => {
+  const { client, user, input, click, mockControls, canvas, nav } = setup();
+  mockControls.onChat = () => ({ ...answer, canvas: true });
+  await user.type(input, "更新图内标题{Enter}");
+  await click("确认授权并发送");
+  await screen.findByText("保留原答复");
+  const task = vi.mocked(client.chat).mock.calls[0][0].task;
+  const title = {
+    id: "heading",
+    label: "旧标题",
+    kind: "text",
+    bounds: { x: 10, y: 20, w: 40, h: 30 },
+    z: 1,
+  };
+  const approval = {
+    task,
+    canvasId: "board",
+    baseRevision: 2,
+    token: "signed",
+    focus: title.id,
+  };
+  const put = [{ ...title, label: "新版标题" }];
+  const preview: ChatPreview = {
+    approval,
+    previousTitle: "保留板名",
+    command: {
+      action: "edit",
+      opId: "op",
+      canvasId: "board",
+      baseRevision: 2,
+      put,
+    },
+    before: [title],
+    sources: [],
+    choices: null,
+  };
+  vi.mocked(canvas.previewChatCanvas).mockResolvedValueOnce({
+    ...preview,
+    approval: { ...approval, token: "" },
+  }).mockResolvedValue(preview);
+  await click("预览画布改动");
+  expect(await screen.findByText(/请说明目标画布/)).toBeVisible();
+  expect(screen.queryByRole("button", { name: "确认写入画布" })).toBeNull();
+  expect(canvas.confirmChatCanvas).not.toHaveBeenCalled();
+  await click("预览画布改动");
+  const dialog = within(
+    await screen.findByRole("dialog", { name: "画布改动" }),
+  );
+  expect(dialog.getByText(/保留板名/)).toBeVisible();
+  expect(dialog.getByText(/旧标题.*新版标题/)).toBeVisible();
+  await user.keyboard("{Escape}");
+  expect(canvas.discardChatCanvas).toHaveBeenCalledWith("signed");
+  expect(canvas.confirmChatCanvas).not.toHaveBeenCalled();
+  expect(canvas.apply).not.toHaveBeenCalled();
+  vi.mocked(canvas.previewChatCanvas).mockResolvedValue({
+    ...preview,
+    approval: { ...approval, token: "fresh" },
+  });
+  vi.mocked(canvas.confirmChatCanvas)
+    .mockRejectedValueOnce(Error("timeout"))
+    .mockResolvedValue({ canvasId: "board", revision: 3, focus: title.id });
+  await click("预览画布改动");
+  await click("确认写入画布");
+  await click("核对写入结果");
+  expect(vi.mocked(canvas.confirmChatCanvas).mock.calls).toEqual([
+    [{ ...approval, token: "fresh" }],
+    [{ ...approval, token: "fresh" }],
+  ]);
+  vi.mocked(canvas.get).mockResolvedValue({
+    canvas: { id: "board", title: "保留板名", revision: 3 },
+    elements: put,
+    canUndo: true,
+    canRedo: false,
+  });
+  await click("打开并定位");
+  expect(nav).toHaveBeenCalledWith("canvas", {
+    params: { id: "board", focus: "heading" },
+  });
+  expect(canvas.apply).not.toHaveBeenCalled();
+});

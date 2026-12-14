@@ -562,6 +562,15 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
   const receipts = new Map<string, string>();
   let preview: { request: string; token: string } | undefined;
   let previewSeq = 0;
+  const reviewInputs = new Map<string,ChatRequest>();
+  const successors = new Map<string,string>();
+  function issuePreview(req:ChatRequest) {
+    preview = undefined;
+    if (req.confirmed || req.token || (req.sources?.length ?? 0)>32 || (req.excluded?.length ?? 0)>128) throw Error("restricted");
+    validatePrivate(req);
+    preview = {request:JSON.stringify(req), token:"preview-"+(++previewSeq)};
+    return preview.token;
+  }
   function privateCatalog() {
     return {
       channel: "test-channel",
@@ -1514,12 +1523,32 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
     ),
 
     // v0.1.2 Personal Agent global chat, archive batch, folders, open schema & batch review
+    chatReviewStatus: vi.fn(async (task:string) => {
+      const nextTask=successors.get(task);
+      if(nextTask)return {state:"continued",nextTask};
+      return {state:reviewInputs.has(task)?"retry":"unavailable"};
+    }),
+    planChat: vi.fn(async (input: ChatRequest) => {
+      preview=undefined;
+      let request=input;
+      if(input.reviewOf){
+        const frozen=reviewInputs.get(input.reviewOf);
+        if(!frozen||successors.has(input.reviewOf)||input.sources||input.excluded||
+          input.question!==frozen.question||input.task===input.reviewOf||
+          input.sessionId!==frozen.sessionId||input.channel!==frozen.channel||input.version!==frozen.version)throw Error("restricted");
+        request={...input,sources:frozen.sources,excluded:frozen.excluded,manualOnly:true};
+      }
+      const sources = request.sources ?? [];
+      if (sources.some(r => request.excluded?.some(x =>
+        x.id === r.id && (!x.part || (x.part === r.part && x.kind === r.kind))))) throw Error("restricted");
+      const token = issuePreview(request);
+      const items = privateCatalog().items;
+      const parts = sources.map(ref => items.find(i => refKey(i.ref) === refKey(ref))!.label);
+      return {request: {...request, token}, blocked: [], reasons: [], parts, incomplete: false};
+    }),
     previewChat: vi.fn(async (req:ChatRequest) => {
-      preview = undefined;
-      if (req.confirmed || req.token) throw Error("restricted");
-      validatePrivate(req);
-      preview = {request:JSON.stringify(req), token:"preview-"+(++previewSeq)};
-      return preview.token;
+      if(req.reviewOf||req.excluded?.length)throw Error("restricted");
+      return issuePreview(req);
     }),
     chatStatus: vi.fn(async (task:string) => activeChatTasks.has(task) ? "running" : receipts.get(task) ?? "missing"),
     chat: vi.fn(async (req: ChatRequest): Promise<ChatAnswer> => {
@@ -1547,6 +1576,8 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
             else batches.unshift(structuredClone(custom.batch));
           }
           receipts.set(req.task,"completed");
+          if (custom.retryReview&&!custom.batch) reviewInputs.set(req.task,structuredClone(req));
+          if (req.reviewOf) successors.set(req.reviewOf,req.task);
           return structuredClone(custom);
         }
         receipts.set(req.task,"completed");

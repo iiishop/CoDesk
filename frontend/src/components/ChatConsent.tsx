@@ -1,11 +1,20 @@
 import { modalLayer, dismissOnEscape } from "./overlay";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type Dispatch,
+  type SetStateAction,
+} from "react";
 import type {
   ChatRequest,
+  ChatPlan,
   ModelStatus,
 } from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
-import { catalog, type Catalog } from "../access/catalog";
-
+import type { Ref } from "../../bindings/github.com/iiishop/CoDesk/internal/access/models";
+import { catalog, refKey, type Catalog } from "../access/catalog";
 import { Choices, filterOptions } from "../access/Choices";
 import {
   createOperationId,
@@ -13,7 +22,18 @@ import {
   type WorkspaceClient,
 } from "../services/workspaceClient";
 import type { ReferenceChoice } from "./useChatReferences";
+import {
+  fragment,
+  inspect,
+  same,
+  manualSources,
+  removeSource,
+  excludes,
+  validateSources,
+  type SourceDraft,
+} from "./chatSources";
 import { CloseIcon } from "./Icons";
+import "../styles/chatPlan.css";
 
 type Props = {
   workspace: WorkspaceClient;
@@ -22,35 +42,24 @@ type Props = {
   question: string;
   retryRoot?: string;
   warning?: string;
+  reviewOf?: string;
   chosen: ReferenceChoice[];
-  removeReference: (choice: ReferenceChoice) => void;
-  expire: (stale: ReferenceChoice[]) => void;
+  setChosen: Dispatch<SetStateAction<ReferenceChoice[]>>;
+  draft: SourceDraft;
+  update: Dispatch<SetStateAction<SourceDraft>>;
   cancel: () => void;
   save?: () => void;
-  send: (request: ChatRequest) => void;
+  send: (r: ChatRequest) => void;
 };
-
-function matches({ ref }: ReferenceChoice, item: Catalog["items"][number]) {
-  const fragment = item.ref;
-  if (ref.id !== fragment.id || ref.revision !== fragment.revision)
-    return false;
-  switch (ref.kind) {
-    case "entity":
-      return fragment.kind === "field" && fragment.part === "name";
-    case "work_item":
-      return fragment.kind === "work_field" && fragment.part === "title";
-    case "document":
-      return fragment.kind === "paragraph";
-    case "exchange":
-    case "commitment":
-      return fragment.kind === ref.kind;
-    default:
-      return false;
-  }
-}
-
-const denied = "授权不可用或已过期。请在知悉范围核对来源与模型权限后重新预览。";
-
+const reasons: Record<string, string> = {
+  permission: "模型、父级或来源许可不符。请核对许可后刷新。",
+  unsupported: "此片段暂不能交给模型。请移除或重选。",
+  stale: "引用已失效。请移除后重新选择。",
+  unavailable: "无法核对，请重新选择或移除。",
+  duplicate: "同一片段已选，请移除重复项。",
+  excluded: "来源或其依据已排除。请移除此项或明确恢复原来源。",
+};
+const denied = "授权不可用或已过期。请核对来源与模型权限后重新预览。";
 export function ChatConsent({
   workspace,
   model,
@@ -58,44 +67,91 @@ export function ChatConsent({
   question,
   retryRoot,
   warning,
+  reviewOf,
   chosen,
-  expire,
-  removeReference,
+  setChosen,
+  draft,
+  update,
   cancel,
   save,
   send,
 }: Props) {
-  const title = useRef<HTMLElement>(null);
-  const [query, setQuery] = useState("");
-  const [expanded, setExpanded] = useState(() =>
-    chosen.some((c) => c.ref.kind === "document"),
-  );
-  const [review, setReview] = useState(false);
-  useLayoutEffect(() => {
-    title.current?.focus({ preventScroll: true });
-  }, []);
+  const heading = useRef<HTMLElement>(null);
+  const issueRef = useRef<HTMLDivElement>(null);
+  const locked = useRef(false);
   const [task] = useState(() =>
     retryRoot
       ? retryRoot + "_" + createOperationId("retry")
       : createOperationId("chat"),
   );
   const [data, setData] = useState<Catalog>();
-  const [keys, setKeys] = useState<string[]>([]);
+  const [snapshot, setSnapshot] = useState<{plan:ChatPlan;key:object}>();
   const [error, setError] = useState("");
-  const [ready, setReady] = useState<ChatRequest>();
   const [generation, refresh] = useState(0);
+  const [review, setReview] = useState(false);
+  const { checked, excluded, manualOnly, query } = draft;
+  const docs = chosen.filter((c) => c.ref.kind === "document");
+  const expanded = draft.expanded ?? !!docs.length;
+  const manual = useMemo(
+    () => manualSources(chosen, checked),
+    [chosen, checked],
+  );
+  const key=useMemo(()=>({}),[data,manual,excluded,manualOnly,task,sessionId,question,model.model,model.baseUrl,reviewOf,workspace]);
+  const plan=snapshot?.key===key?snapshot.plan:undefined;
+  const missing = docs.filter(
+    (c) =>
+      !checked.some(
+        (r) =>
+          r.kind === "paragraph" &&
+          r.id === c.ref.id &&
+          r.revision === c.ref.revision,
+      ),
+  );
+  const local = useMemo(
+    () => manual.map((r) => (data ? inspect(data, r).reason : "")),
+    [data, manual],
+  );
+  const limit =
+    manual.length > 32
+      ? "每轮最多选择 32 项来源。"
+      : excluded.length > 128
+        ? "本轮排除已超过 128 项。"
+        : "";
+  const blocked = local.some(Boolean) || !!missing.length || !!limit;
+  function reload() {
+    setSnapshot(undefined);
+    setData(undefined);
+    setError("");
+    refresh((n) => n + 1);
+    heading.current?.focus();
+  }
+  useLayoutEffect(() => {
+    heading.current?.focus({ preventScroll: true });
+  }, []);
   useEffect(() => {
     let live = true;
     workspace.disclosure
       .AccessCatalog()
       .then(catalog)
       .then((next) => {
-        if (!live) return;
         if (!next.channel || !sessionId) throw Error();
-        const stale = chosen.filter(
-          (c) => !next.items.some((item) => matches(c, item)),
-        );
-        if (stale.length) return expire(stale);
+        if (!live) return;
+        setChosen((prev) => {
+          let changed = false;
+          const values = prev.map((c) => {
+            const { reason } = inspect(next, fragment(c));
+            const hidden = reason === "unavailable";
+            if (!!reason === !!c.expired && (!hidden || c.title === "手选引用"))
+              return c;
+            changed = true;
+            return {
+              ...c,
+              expired: !!reason,
+              ...(hidden ? { title: "手选引用", parent: undefined } : {}),
+            };
+          });
+          return changed ? values : prev;
+        });
         setData(next);
       })
       .catch(() => {
@@ -104,98 +160,197 @@ export function ChatConsent({
     return () => {
       live = false;
     };
-  }, [workspace, chosen, sessionId, generation, expire]);
-
-  const selection = useMemo(() => {
+  }, [generation, workspace, sessionId]);
+  // Invalidate the previous ticket before paint, including on parent-side changes.
+  useLayoutEffect(() => {
+    setSnapshot(undefined);
     if (!data) return;
-    const fixed = chosen.filter((c) => c.ref.kind !== "document");
-    const items = data.items.filter((i) => i.selectable);
-    const required = fixed.map((c) => items.find((i) => matches(c, i)));
-    const options = items.filter((i) => !required.includes(i));
-    const selected = keys.map((k) => options.find((i) => i.key === k));
-    const sources = [...required, ...selected].filter((i) => i !== undefined);
-    const missing = chosen.find(
-      (c) => c.ref.kind === "document" && !sources.some((i) => matches(c, i)),
-    );
-    let issue = "";
-    if (sources.length !== fixed.length + keys.length)
-      issue = "来源不可用，请移除后重新选择。";
-    else if (missing) issue = "请先选择《" + missing.title + "》的段落";
-    else if (sources.length > 32) issue = "每轮最多选择 32 项来源。";
-    return { options, sources, issue };
-  }, [chosen, data, keys]);
-
-  useEffect(() => {
-    if (!data || !selection || selection.issue) return;
+    setError("");
+    if (blocked) return;
     let live = true;
-    const q: ChatRequest = {
+    const req: ChatRequest = {
       task,
       sessionId,
       question,
-      confirmed: false,
       scope: "private",
+      confirmed: false,
       model: model.model,
       baseUrl: model.baseUrl,
       version: data.draft.version,
       channel: data.channel,
-      sources: selection.sources.map((i) => i.ref),
+      ...(reviewOf ? { reviewOf } : { sources: manual, excluded, manualOnly }),
     };
-    const timer = window.setTimeout(() => {
+    const timeout = window.setTimeout(() => {
       live = false;
-      setReady(undefined);
+      setSnapshot(undefined);
       setError("预览已过期，请重新预览。");
     }, 300000);
     workspace
-      .previewChat(q)
-      .then((token) => {
+      .planChat(req)
+      .then((next) => {
         if (!live) return;
-        if (!token) throw Error();
-        setReady({ ...q, token, confirmed: true });
+        if (next.blocked?.length) {
+          if (reviewOf || next.blocked.some((i) => !manual[i])) throw Error();
+          setSnapshot({key,plan:{ ...next, parts: null, request: req }});
+          return;
+        }
+        const q = next.request;
+        if (
+          !q.token ||
+          q.confirmed ||
+          q.question !== question ||
+          q.task !== task ||
+          q.sessionId !== sessionId ||
+          q.version !== req.version ||
+          q.channel !== req.channel ||
+          q.scope !== "private" ||
+          q.baseUrl !== req.baseUrl ||
+          q.model !== req.model ||
+          q.reviewOf !== reviewOf ||
+          q.references?.length ||
+          q.chunks?.length ||
+          (q.sources?.length ?? 0) !== (next.parts?.length ?? 0) ||
+          (reviewOf
+            ? !q.manualOnly
+            : !!q.manualOnly !== manualOnly ||
+              JSON.stringify((q.excluded ?? []).map(refKey)) !==
+                JSON.stringify(excluded.map(refKey)) ||
+              !validateSources(manual, q.sources ?? [], excluded, manualOnly))
+        )
+          throw Error();
+        setSnapshot({key,plan:next});
       })
       .catch((err) => {
         if (live)
           setError(
-            /revision_conflict|invalid_reference|stale_revision/.test(
-              errorMessage(err),
-            )
-              ? "来源或会话已发生变更，请重新核对。"
+            errorMessage(err).includes("evidence_budget")
+              ? "原话和资料超出本轮预算，请减少内容后重试。"
               : denied,
           );
       });
     return () => {
       live = false;
-      clearTimeout(timer);
+      clearTimeout(timeout);
     };
-  }, [data, selection, task, sessionId, question, model.model, model.baseUrl]);
-
-  function choose(next: string[]) {
-    setError("");
-    setReady(undefined);
-    setKeys(next);
-  }
-  const visibleKeys = new Set(
-    filterOptions(selection?.options ?? [], query).map((i) => i.key),
+  }, [
+    data,
+    blocked,
+    manual,
+    excluded,
+    manualOnly,
+    task,
+    sessionId,
+    question,
+    model.model,
+    model.baseUrl,
+    reviewOf,
+    workspace,
+  ]);
+  const issues = local.slice();
+  plan?.blocked?.forEach(
+    (i, n) => (issues[i] = plan.reasons?.[n] || "unavailable"),
   );
-  const hidden = keys.filter((k) => !visibleKeys.has(k)).length;
-  const count = selection?.sources.length ?? 0;
-  function reload() {
-    title.current?.focus({ preventScroll: true });
-    setReview(false);
-    choose(keys);
-    setData(undefined);
-    refresh((n) => n + 1);
+  const pending = issues.filter(Boolean).length + missing.length;
+  const ready =
+    !pending && !limit && !error && plan?.request.token ? plan : undefined;
+  const refs = ready?.request.sources ?? manual;
+  const count = refs.length - issues.filter(Boolean).length;
+  const options = (data?.items ?? []).filter(
+    (i) => i.selectable && !chosen.some((c) => same(fragment(c), i.ref)),
+  );
+  const visible = new Set(filterOptions(options, query).map((i) => i.key));
+  const hidden = checked.filter((r) => !visible.has(refKey(r))).length;
+  function remove(r: Ref) {
+    update((d) => removeSource(d, r));
+    if(chosen.some(c=>same(fragment(c),r)))setChosen((prev) => prev.filter((c) => !same(fragment(c), r)));
+    if (refs.length <= 1) setReview(false);
+    heading.current?.focus();
   }
+  function replace(old: Ref, r: Ref) {
+    setChosen((prev) =>
+      prev.map((c) =>
+        same(fragment(c), old)
+          ? { ...c, ref: { ...c.ref, revision: r.revision }, expired: false }
+          : c,
+      ),
+    );
+    update((d) => ({
+      ...d,
+      checked: d.checked.map((x) => (same(x, old) ? r : x)),
+      excluded: d.excluded.filter((x) => !excludes(x, r)),
+    }));
+    heading.current?.focus();
+  }
+  function toggle(keys: string[]) {
+    const removed = checked.find((r) => !keys.includes(refKey(r)));
+    if (removed) {
+      remove(removed);
+      return;
+    }
+    const item = options.find(
+      (i) => keys.includes(i.key) && !checked.some((r) => refKey(r) === i.key),
+    );
+    if (!item) return;
+    const r = item.ref;
+    const prior = checked.find((x) => same(x, r));
+    if (prior) {
+      issueRef.current?.focus();
+      return;
+    }
+    update((d) => ({
+      ...d,
+      checked: [...d.checked, r],
+      excluded: d.excluded.filter((x) => !excludes(x, r)),
+    }));
+  }
+  function problem(r: Ref, i: number, reason: string) {
+    const { current, newer } = inspect(data!, r);
+    const label =
+      reason === "unavailable"
+        ? "手选引用 " + (i + 1)
+        : (current?.label ?? newer?.label ?? "手选引用 " + (i + 1));
+    return (
+      <section key={refKey(r)} className="cd-plan-problem">
+        <strong>{label} · 需处理</strong>
+        <div>{reasons[reason] ?? reasons.unavailable}</div>
+        <details>
+          <summary>核对许可</summary>仅供本人 · {model.model}
+          。请在知悉范围核对原始资料及其父级的处理许可，修改需单独确认。
+        </details>
+        <button onClick={reload}>刷新重选</button>
+        {newer && reason === "stale" && (
+          <button
+            aria-label={"替换 " + label + " 为新版"}
+            onClick={() => replace(r, newer.ref)}
+          >
+            替换为新版 v{r.revision} → v{newer.ref.revision}
+          </button>
+        )}
+        <button aria-label={"移除 " + label} onClick={() => remove(r)}>
+          移除本项
+        </button>
+      </section>
+    );
+  }
+  const hint =
+    limit ||
+    error ||
+    (pending ? "请处理失效或未选完整的引用。" : !ready ? "正在核对预览…" : "");
   return (
     <div
-      ref={modalLayer} aria-modal="true" className="cd-dock-sheet cd-chat-consent"
-      onKeyDown={dismissOnEscape(cancel)}
+      ref={modalLayer}
+      aria-modal="true"
+      className="cd-dock-sheet cd-chat-consent cd-plan"
       role="dialog"
       aria-label="确认远端模型与检索范围授权"
+      onKeyDown={dismissOnEscape(cancel)}
     >
       <div className="cd-dock-sheet-head">
         <div className="cd-island-header">
-          <strong tabIndex={-1} ref={title}>
-            确认向远端模型发送本次提问
+          <strong tabIndex={-1} ref={heading}>
+            {reviewOf
+              ? "仅整理 · 重新确认模型处理"
+              : "确认向远端模型发送本次提问"}
           </strong>
           <button
             className="cd-icon-btn"
@@ -206,67 +361,103 @@ export function ChatConsent({
           </button>
         </div>
       </div>
-      <div
-        key={review ? "review" : "question"}
-        className="cd-dock-sheet-body"
-        style={{ overflowWrap: "anywhere", fontSize: 13 }}
-      >
-        {(selection?.issue || error) && (
-          <div role="alert">{selection?.issue || error}</div>
+      <div className="cd-dock-sheet-body" key={review ? "review" : "question"}>
+        {!review && (
+          <>
+            <div>
+              {model.provider} · {model.model} · {model.baseUrl} · 仅供本人
+            </div>
+            <div className="cd-plan-question">本次提问：{question}</div>
+          </>
         )}
         {warning && <div role="alert">{warning}</div>}
-        {review ? (
-          <div className="access cd-consent-review">
-            {selection?.sources.map((item) => (
-              <div key={item.key} className="access-row">
-                <span>
-                  {item.label}
-                  <small>{item.detail}</small>
-                </span>
-                <button
-                  aria-label={"移除 " + item.label}
-                  onClick={() => {
-                    const fixed = chosen.find(
-                      (c) => c.ref.kind !== "document" && matches(c, item),
-                    );
-                    if (fixed) return removeReference(fixed);
-                    choose(keys.filter((k) => k !== item.key));
-                    if (count === 1) setReview(false);
-                    title.current?.focus({ preventScroll: true });
-                  }}
-                >
+        {reviewOf && <div>沿用原证据与排除，仅重试整理，不重复问答。</div>}
+        {(pending > 0 || error || limit) && (
+          <div role="alert" tabIndex={-1} ref={issueRef}>
+            {error || limit}
+            {data &&
+              issues.map(
+                (reason, i) => reason && problem(manual[i], i, reason),
+              )}
+            {data &&
+              missing.map((c, i) => {
+                const r = fragment(c),
+                  info = inspect(data, r);
+                return info.reason ? (
+                  problem(r, manual.length + i, info.reason)
+                ) : (
+                  <div key={refKey(r)}>
+                    <span>请先选择《{c.title}》的段落</span>
+                    <button onClick={() => remove(r)}>移除本项</button>
+                  </div>
+                );
+              })}
+          </div>
+        )}
+        {ready && !refs.length && <div>授权范围：仅本次提问</div>}
+        {refs.map((r, i) => {
+          if (issues[i]) return null;
+          const label = data?.labels.get(refKey(r)) ?? "来源 " + (i + 1);
+          return (
+            <div key={refKey(r)} className="cd-plan-row">
+              <div>
+                {label} ·{" "}
+                {reviewOf ? "原证据" : i < manual.length ? "手选" : "自动补充"}
+                {ready && (
+                  <details>
+                    <summary>查看原片段 · v{r.revision}</summary>
+                    <div className="cd-plan-question">{ready.parts?.[i]}</div>
+                  </details>
+                )}
+              </div>
+              {!reviewOf && (
+                <button aria-label={"移除 " + label} onClick={() => remove(r)}>
                   移除
                 </button>
-              </div>
-            ))}
-          </div>
-        ) : (
-          <>
-            <div>本次提问：{question}</div>
-            <div>
-              目标模型：{model.model}（{model.provider}） · {model.baseUrl}
+              )}
             </div>
-            {selection && !selection.issue && (
-              <div>
-                授权范围：
-                {count
-                  ? selection.sources.map((i) => i.label).join("、")
-                  : "仅本次提问"}
-              </div>
+          );
+        })}
+        {ready?.incomplete && (
+          <div role="status">
+            自动补充受数量或预算限制，未包含全部相关片段。
+          </div>
+        )}
+        {!review && !reviewOf && (
+          <>
+            <label>
+              <input
+                type="checkbox"
+                checked={!manualOnly}
+                onChange={() =>
+                  update((d) => ({ ...d, manualOnly: !manualOnly }))
+                }
+              />
+              自动补充获准的相关片段
+            </label>
+            {!!excluded.length && (
+              <div>本轮已排除 {excluded.length} 项，自动查找不会补回。</div>
             )}
-            {!!selection?.options.length && (
+            {!!options.length && (
               <details
                 className="access"
                 open={expanded}
-                onToggle={(e) => setExpanded(e.currentTarget.open)}
+                onToggle={(e) => {
+                  const open = e.currentTarget.open;
+                  if (open !== expanded)
+                    update((d) => ({ ...d, expanded: open }));
+                }}
               >
                 <summary>选择参考资料（仅限模型获准处理的内容）</summary>
                 <Choices
                   title="来源"
-                  filter={{ query, setQuery }}
-                  options={selection.options}
-                  values={keys}
-                  onChange={choose}
+                  filter={{
+                    query,
+                    setQuery: (query) => update((d) => ({ ...d, query })),
+                  }}
+                  options={options}
+                  values={checked.map(refKey)}
+                  onChange={toggle}
                 />
               </details>
             )}
@@ -274,33 +465,41 @@ export function ChatConsent({
         )}
       </div>
       <div className="cd-dock-sheet-foot">
-        {selection && (
-          <div className="cd-consent-count">
-            <span aria-live="polite">
-              已选 {count} 项
-              {!review && hidden ? "，筛选隐藏 " + hidden + " 项" : ""}
-            </span>
-            {count > 0 && (
+        <div className="cd-consent-count">
+          <span aria-live="polite">
+            {pending
+              ? count + " 项可用，" + pending + " 项需处理"
+              : hidden && !review
+                ? "已选 " + count + " 项，筛选隐藏 " + hidden + " 项"
+                : count + " 项可用"}
+          </span>
+          {pending > 0 ? (
+            <button onClick={() => issueRef.current?.focus()}>
+              定位处理项
+            </button>
+          ) : (
+            count > 0 && (
               <button
-                className="cd-btn cd-btn--ghost cd-btn--sm"
                 onClick={() => {
                   setReview(!review);
-                  title.current?.focus({ preventScroll: true });
+                  heading.current?.focus();
                 }}
               >
                 {review ? "返回提问" : "核对已选"}
               </button>
-            )}
-          </div>
-        )}
-        <div
-          className="cd-actions"
-          style={{ justifyContent: "flex-end", flexWrap: "wrap" }}
-        >
+            )
+          )}
+        </div>
+        <div className="cd-actions">
+          {hint && (
+            <span id="plan-hint">
+              {hint}
+            </span>
+          )}
           <button className="cd-btn cd-btn--ghost cd-btn--sm" onClick={cancel}>
             取消
           </button>
-          {save && (
+          {save && !manual.length && !reviewOf && (
             <button className="cd-btn cd-btn--sm" onClick={save}>
               仅保存为交办原话
             </button>
@@ -310,17 +509,18 @@ export function ChatConsent({
               重新预览
             </button>
           )}
-          {ready && (
-            <button
-              className="cd-btn cd-btn--primary cd-btn--sm"
-              onClick={() => send(ready)}
-            >
-              确认授权并发送
-            </button>
-          )}
-          {!ready && !error && !selection?.issue && (
-            <span role="status">正在核对权限…</span>
-          )}
+          <button
+            className="cd-btn cd-btn--primary cd-btn--sm"
+            disabled={!ready}
+            aria-describedby={hint ? "plan-hint" : undefined}
+            onClick={() => {
+              if (!ready || locked.current) return;
+              locked.current = true;
+              send({ ...ready.request, confirmed: true });
+            }}
+          >
+            {reviewOf ? "确认仅整理" : "确认授权并发送"}
+          </button>
         </div>
       </div>
     </div>

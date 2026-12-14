@@ -1,6 +1,10 @@
+import { ChatReview, reviewFromAnswer, type ReviewState } from "./ChatReview";
+import { ChatDrawing, type DrawingState } from "./ChatDrawing";
 import { openLayer } from "./overlay";
 import { AssignmentQuery } from "../assignment/AssignmentQuery";
 import { AccessEntry } from "../access/AccessEntry";
+import type { CanvasClient } from "../services/canvasClient";
+import { emptySources } from "./chatSources";
 import { ChatConsent } from "./ChatConsent";
 import { CaptureCard } from "./CaptureCard";
 import { ChatCapture } from "./ChatCapture";
@@ -49,7 +53,7 @@ import {
   labelPredicate,
 } from "../views/organization/orgLabels";
 import { CloseIcon, SearchIcon, SendIcon } from "./Icons";
-import { scopeFor, useChatReferences, type ReferenceChoice } from "./useChatReferences";
+import { scopeFor, useChatReferences } from "./useChatReferences";
 import { ThinkingPixelPill } from "./ThinkingPixelPill";
 
 export interface AgentTriggerRequest {
@@ -123,6 +127,8 @@ interface ChatMessage {
   task?: string;
   scopeLabel?: string;
   answer?: ChatAnswer;
+  review?: ReviewState;
+  drawing?: DrawingState;
   statusNote?: string;
   canRetry?: boolean;
   retryQuestion?: string;
@@ -257,6 +263,7 @@ function renderSafeChatText(
 }
 
 interface PersonalAgentDockProps {
+  canvasClient?: CanvasClient;
   refreshTick?: number;
   workspace: WorkspaceClient;
   status: Status;
@@ -496,6 +503,7 @@ function renderBriefingBody(
 }
 
 export function PersonalAgentDock({
+  canvasClient,
   refreshTick,
   workspace,
   status,
@@ -578,7 +586,7 @@ export function PersonalAgentDock({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const references = useChatReferences(workspace, inputRef, inputText, setInputText,
     mode === "agent" && !canvasAction, thinking || !!reconcilingMsgId);
-  const { chosen, setChosen, expired } = references;
+  const { chosen, setChosen, sourceDraft, setSourceDraft } = references;
   const abortFlagRef = useRef(false);
   const activeTaskRef = useRef<{ taskId: string; owner: ChatSession } | null>(null);
   const pendingCanvasRef = useRef<ChatSession | null>(null);
@@ -648,6 +656,7 @@ export function PersonalAgentDock({
         setPendingConsentQuestion("");
         setDraft("");
         setChosen([]);
+        setSourceDraft(emptySources);
         setRetryId("");
         setReconcilingMsgId(null);
         setHistorySyncError("");
@@ -894,7 +903,6 @@ export function PersonalAgentDock({
     modelStatus?.provider,
     modelStatus?.baseUrl,
     modelStatus?.model,
-    chosen.map(({ ref }) => [ref.kind, ref.id, ref.revision]),
   ]);
   const historyRows = useRef(chatMessages);
   useLayoutEffect(() => {
@@ -909,14 +917,6 @@ export function PersonalAgentDock({
     window.addEventListener("codesk:access-changed", invalidate);
     return () => window.removeEventListener("codesk:access-changed", invalidate);
   }, [draft, currentConsentKey, canvasAction, mode, hasModelKey, nodeReady]);
-
-  const expireReferences = useCallback(
-    (stale: ReferenceChoice[]) => {
-      setPendingConsentQuestion("");
-      setChosen((prev) => prev.map((r) => (stale.includes(r) ? { ...r, expired: true } : r)));
-    },
-    [setChosen],
-  );
 
   const handleReconcileTask = useCallback(
     async (msgId: string, taskId: string) => {
@@ -1038,7 +1038,6 @@ export function PersonalAgentDock({
       !trimmed ||
       activeTaskRef.current ||
       thinking ||
-      expired ||
       reconcilingMsgId ||
       clearingChat ||
       pendingConsentQuestion
@@ -1089,8 +1088,7 @@ export function PersonalAgentDock({
       if (
         activeTaskRef.current ||
         thinking ||
-        expired ||
-        owner.id !== request.sessionId ||
+          owner.id !== request.sessionId ||
         trimmed !== draft.trim() ||
         !nodeReady ||
         !hasModelKey ||
@@ -1144,6 +1142,7 @@ export function PersonalAgentDock({
         const assistantMsgId = createOperationId("a");
         setDraft("");
         setChosen([]);
+        setSourceDraft(emptySources);
         const truncatedNote = answer.truncated
           ? "已达到单次检索上限，以上结论基于已查到的部分资料"
           : undefined;
@@ -1223,7 +1222,7 @@ export function PersonalAgentDock({
       draft,
       retryRoot,
       clearingChat,
-      expired,
+      setSourceDraft,
       scopeLabel,
       setChosen,
       workspace,
@@ -2424,12 +2423,8 @@ export function PersonalAgentDock({
       {mode === "agent" && pendingConsentQuestion && modelStatus && (
         <ChatConsent key={currentConsentKey} workspace={workspace} model={modelStatus}
           sessionId={sessionRef.current.id} question={pendingConsentQuestion}
-          removeReference={(item) => {
-            setChosen((prev) => prev.filter((c) => c !== item));
-            setPendingConsentQuestion("");
-            inputRef.current?.focus();
-          }}
-          chosen={chosen} expire={expireReferences} retryRoot={retryRoot} warning={retryWarning}
+          chosen={chosen} setChosen={setChosen} draft={sourceDraft} update={setSourceDraft}
+          retryRoot={retryRoot} warning={retryWarning}
           cancel={() => { setPendingConsentQuestion(""); inputRef.current?.focus(); }}
           save={!chosen.length && !savingAssignment && !clearingChat && !historySyncError
             ? () => prepareAssignment(pendingConsentQuestion) : undefined}
@@ -2514,6 +2509,14 @@ export function PersonalAgentDock({
               const expanded = Boolean(expandedCiteMsgIds[msg.id]);
               const visibleCites = expanded ? citations : citations.slice(0, 3);
               const batch = msg.answer?.batch ?? null;
+              const review = msg.review ?? (msg.task && msg.answer
+                ? reviewFromAnswer(msg.task, msg.answer)
+                : msg.task?.startsWith("chat_") && msg.text
+                  ? { task: msg.task, pending: true } : undefined);
+              const patch = (next: Partial<ChatMessage>) => setChatMessages(rows =>
+                rows.map(row => row.id === msg.id ? {...row,...next} : row));
+              const original = msg.retryQuestion ?? chatMessages.find(row =>
+                row.sender === "user" && msg.task && row.task === turnId(msg.task))?.text;
               return (
                 <article key={msg.id} className="cd-dock-chat-card">
                   {msg.text && (
@@ -2574,8 +2577,14 @@ export function PersonalAgentDock({
                     </div>
                   )}
 
-                  {msg.task && (batch?.items?.some(it=>it.source) || (!msg.answer && msg.text && !msg.reconcileTaskId && !msg.reconciledBatches?.length)) && (
-                    <ChatCapture task={msg.task} knownId={batch?.batchId} workspace={workspace}
+                  {review && <ChatReview workspace={workspace} model={modelStatus} sessionId={sessionRef.current.id}
+                    state={review} question={original} disabled={thinking || clearingChat || !!pendingConsentQuestion}
+                    update={next=>patch({review:next})} onMutated={onMutated} />}
+                  {review?.canvas && canvasClient && <ChatDrawing client={canvasClient}
+                    workspace={workspace} task={review.task} state={msg.drawing} update={drawing=>patch({drawing})}
+                    open={(id,focus)=>{setChatSheetOpen(false);onNavigate("canvas",{params:{id,focus}})}} />}
+                  {msg.task && (batch?.items?.some(it=>it.source) || (msg.review?.batchId && !batch) || (!msg.answer && msg.text && !msg.reconcileTaskId && !msg.reconciledBatches?.length)) && (
+                    <ChatCapture task={review?.task ?? msg.task} knownId={review?.batchId ?? batch?.batchId} workspace={workspace}
                       dock refreshTick={refreshTick} onMutated={onMutated}
                       onNavigate={(route, options) => {
                         setChatSheetOpen(false);
@@ -2607,7 +2616,7 @@ export function PersonalAgentDock({
                     </div>
                   )}
 
-                  {msg.statusNote && (
+                  {msg.statusNote && !(pendingConsentQuestion && msg.statusNote === retryWarning) && (
                     <div className="cd-notice cd-notice--warn" role="status" style={{ flexWrap: "wrap" }}>
                       <span>{msg.statusNote}</span>
                       <div style={{ display: "flex", gap: 6, flexShrink: 0, flexWrap: "wrap" }}>
@@ -2960,7 +2969,7 @@ export function PersonalAgentDock({
                 }
               }}
               onKeyDown={(e) => {
-                if (references.handleKey(e)) return;
+                if (references.handleKey(e) || e.repeat) return;
                 if (e.key === "Enter") {
                   e.preventDefault();
                   handleSubmitAgent();
@@ -3011,7 +3020,7 @@ export function PersonalAgentDock({
                 className="cd-dock-send-btn"
                 aria-label="发送对话"
                 title="发送对话 (Enter)"
-                disabled={!inputText.trim() || (!canvasAction && expired)}
+                disabled={!inputText.trim() || !!pendingConsentQuestion}
                 onClick={handleSubmitAgent}
               >
                 <SendIcon size={15} />

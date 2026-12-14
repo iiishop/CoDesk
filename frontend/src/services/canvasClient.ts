@@ -19,6 +19,7 @@ import type {
 } from "../../bindings/github.com/iiishop/CoDesk/internal/canvas/models";
 import {
   Accept,
+  PreviewChatCanvas, ConfirmChatCanvas, DiscardChatCanvas,
   Activate,
   Apply,
   Ask,
@@ -80,6 +81,9 @@ export const CANVAS_MAX_IMAGE_DIM = 8192;
 export const CANVAS_STROKE_ALGORITHM = "perfect-freehand@1.2.2";
 
 export interface CanvasClient {
+  previewChatCanvas(task: string, target: string): Promise<Awaited<ReturnType<typeof PreviewChatCanvas>>>;
+  confirmChatCanvas(approval: Parameters<typeof ConfirmChatCanvas>[0]): Promise<Awaited<ReturnType<typeof ConfirmChatCanvas>>>;
+  discardChatCanvas(token: string): Promise<void>;
   list(): Promise<Summary[]>;
   get(id: string): Promise<Board>;
   apply(command: Command): Promise<number>;
@@ -207,6 +211,9 @@ export function sanitizeDiagnosticError(err: unknown): string {
 }
 
 export const wailsCanvasClient: CanvasClient = {
+  previewChatCanvas: PreviewChatCanvas,
+  confirmChatCanvas: ConfirmChatCanvas,
+  discardChatCanvas: DiscardChatCanvas,
   async list(): Promise<Summary[]> {
     return (await List()) ?? [];
   },

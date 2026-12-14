@@ -72,7 +72,7 @@ export function openLayer(panel: HTMLElement, existingVeil?: HTMLElement) {
   const dock = panel.matches(".cd-dock-anchor");
   const composer = panel.matches(".cd-composer");
   const previous = panel.matches(".cd-chat-consent")
-    ? panel.parentElement?.querySelector(".cd-dock-input")
+    ? (panel.parentElement?.querySelector(".cd-dock-input") ?? document.activeElement)
     : document.activeElement;
   const veil = existingVeil ?? document.createElement("div");
   if (!existingVeil) document.body.append(veil);

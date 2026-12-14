@@ -1778,6 +1778,9 @@ export function createMockCanvasClient(
   }
 
   const client: CanvasClient = {
+    previewChatCanvas: vi.fn(async () => { throw Error("unavailable"); }),
+    confirmChatCanvas: vi.fn(async () => { throw Error("unavailable"); }),
+    discardChatCanvas: vi.fn(async () => {}),
     list: vi.fn(async (): Promise<Summary[]> => {
       return [...boardOrder]
         .reverse()

@@ -1,0 +1,84 @@
+.cd-plan {
+  font-size: 14px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.cd-plan .cd-dock-sheet-body {
+  gap: 14px;
+  padding: 14px 18px 16px;
+}
+.cd-plan .cd-dock-sheet-body > * {
+  flex: none;
+}
+.cd-plan-question {
+  white-space: pre-wrap;
+  background: #f4f7ff;
+  padding: 10px 12px;
+  border-radius: 12px;
+}
+.cd-plan .cd-island-header {
+  font-size: 16px;
+  font-weight: 650;
+}
+.cd-plan-problem {
+  padding: 10px 12px;
+  background: #fff4e4;
+  border-radius: 12px;
+  margin-bottom: 6px;
+}
+.cd-plan-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.cd-plan-row > div {
+  min-width: 0;
+}
+.cd-plan summary {
+  cursor: pointer;
+  color: #2c52ce;
+}
+.cd-plan button:not(.cd-btn, .cd-icon-btn),
+.cd-chat-action {
+  min-height: 32px;
+  border: 0;
+  cursor: pointer;
+  padding: 4px 10px;
+  background: #eaf0ff;
+  color: #2c52ce;
+  border-radius: 999px;
+  font: 500 13px/20px var(--cd-font-sans);
+  flex: none;
+  margin: 3px;
+}
+.cd-plan button:disabled,
+.cd-chat-action:disabled {
+  background: #e8ebf5;
+  color: #59678e;
+  cursor: not-allowed;
+}
+.cd-plan .cd-actions {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+.cd-plan .cd-actions span {
+  font-size: 13px;
+  color: #59678e;
+}
+.cd-plan .cd-consent-count {
+  font-variant-numeric: tabular-nums;
+}
+.cd-plan .access-list {
+  max-height: none;
+  overflow: visible;
+}
+@media (max-height: 520px), (max-width: 536px) {
+  .cd-plan .cd-dock-sheet-body {
+    padding: 12px;
+    gap: 8px;
+  }
+  .cd-plan .cd-actions {
+    gap: 4px;
+  }
+}

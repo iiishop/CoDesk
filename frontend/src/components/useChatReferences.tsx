@@ -1,3 +1,5 @@
+import {emptySources, fragment,removeSource,excludes,inspect,same} from "./chatSources";
+import {catalog} from "../access/catalog";
 import {
   useEffect,
   useLayoutEffect,
@@ -113,7 +115,12 @@ export function useChatReferences(
   enabled: boolean,
   locked: boolean,
 ) {
+  const [sourceDraft,setSourceDraft]=useState(emptySources);
   const [chosen, setChosen] = useState<ReferenceChoice[]>([]);
+  function unpick(list:ReferenceChoice[]){
+    setSourceDraft(prev=>list.reduce((d,c)=>removeSource(d,fragment(c)),prev));
+    setChosen(prev=>prev.filter(c=>!list.includes(c)));
+  }
   const [token, setToken] = useState<{
     start: number;
     end: number;
@@ -185,6 +192,12 @@ export function useChatReferences(
 
   function choose(r: ReferenceChoice) {
     if (!token || locked) return;
+    const ref=fragment(r);
+    setSourceDraft(d=>({...d,excluded:d.excluded.filter(x=>!excludes(x,ref)),checked:d.checked.filter(x=>!same(x,ref))}));
+    ws.disclosure.AccessCatalog().then(catalog).then(data=>{
+      const reason=inspect(data,ref).reason;
+      if(reason)setChosen(prev=>prev.map(x=>x===r?{...x,expired:true,...(reason==="unavailable"?{title:"手选引用",parent:undefined}:{})}:x));
+    }).catch(()=>setChosen(prev=>prev.map(x=>x===r?{...x,expired:true}:x)));
     setChosen((prev) =>
       prev.some((c) => key(c) === key(r)) ? prev : [...prev, r],
     );
@@ -257,7 +270,7 @@ export function useChatReferences(
   const root = useReferenceSpace(visible, expired);
   const chips = visible && (
     <div className="cd-references" ref={root}>
-      {expired && <div role="alert">引用已失效。请移除后重新选择。</div>}
+      {expired && <div aria-live="polite">引用需处理，请打开预览核对。</div>}
       <div className="cd-ref-chips" aria-label="手动引用">
         {chosen.map((r) => (
           <button
@@ -273,7 +286,7 @@ export function useChatReferences(
               (r.expired ? " 已失效" : "")
             }
             onClick={() =>
-              setChosen((prev) => prev.filter((x) => key(x) !== key(r)))
+              unpick([r])
             }
           >
             <span>{r.title}</span>
@@ -282,12 +295,12 @@ export function useChatReferences(
               chosen.some((x) => x !== r && x.title === r.title)) && (
               <bdi className="cd-ref-id">{shortId(r)}</bdi>
             )}
-            {r.expired && <bdi>已失效</bdi>}
+            {r.expired && <bdi>需处理</bdi>}
             <bdi aria-hidden="true">×</bdi>
           </button>
         ))}
         {chosen.length > 1 && (
-          <button disabled={locked} onClick={() => setChosen([])}>
+          <button disabled={locked} onClick={() => unpick(chosen)}>
             清空引用
           </button>
         )}
@@ -295,7 +308,7 @@ export function useChatReferences(
     </div>
   );
   return {
-    expired,
+    sourceDraft, setSourceDraft,
     chosen,
     setChosen,
     handleKey,
