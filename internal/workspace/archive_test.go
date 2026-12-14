@@ -78,13 +78,17 @@ func TestArchiveImport(t *testing.T) {
 }
 func TestOrphanGrace(t *testing.T) {
 	s := testWorkspace(t)
-	in := ImportFile{Operation: "bad", Folder: "root", Name: "bad.txt", Data: []byte{255}}
-	if _, e := s.Archive(in); e == nil {
-		t.Fatal("bad text")
-	}
+	// Simulate a crash after the link but before SQLite commit.
 	root, e := s.objectRoot()
 	must(t, e)
-	h := sum(in.Data)
+	h, e := publish(root, strings.NewReader("orphan"))
+	must(t, e)
+	must(t, RecoverArchive(s))
+	var count int
+	must(t, s.db.QueryRow("SELECT count(*) FROM blob WHERE hash=? AND state='orphan' AND collect_after>unixepoch()", h).Scan(&count))
+	if count != 1 {
+		t.Fatal("missing orphan grace")
+	}
 	p := filepath.Join(root, h[:2], h)
 	if _, e = os.Stat(p); e != nil {
 		t.Fatal(e)
