@@ -283,6 +283,7 @@ export interface ChatHistory {
 }
 
 export interface ChatHit {
+    "anchor"?: access$0.Ref | null;
     "locator": string;
     "state": string;
     "at"?: number;
@@ -321,7 +322,13 @@ export interface ChatMessage {
     "statusNote"?: string;
 }
 
+export interface ChatOriginal {
+    "hit": ChatHit;
+    "body": string;
+}
+
 export interface ChatPage {
+    "mode"?: string;
     "items": ChatHit[] | null;
     "nextCursor"?: string;
     "incomplete": boolean;
@@ -341,6 +348,10 @@ export interface ChatPlan {
 }
 
 export interface ChatQuery {
+    "from"?: number;
+    "until"?: number;
+    "states"?: string[] | null;
+    "semantic"?: boolean;
     "query": string;
     "sessionId"?: string;
     "excluded"?: access$0.Ref[] | null;

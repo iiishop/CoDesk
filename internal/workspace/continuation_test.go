@@ -249,7 +249,9 @@ func runPiCorrection(t *testing.T, finalText, standard string, wantItems int) {
 	must(t, e)
 	h, e := a.GetChatHistory()
 	must(t, e)
-	must(t, a.AppendChatMessage(h.SessionID, ChatMessage{ID: "history", Sender: "user", Text: "NEVER_HISTORY"}))
+	if finalText != todayEmployment {
+		must(t, a.AppendChatMessage(h.SessionID, ChatMessage{ID: "history", Sender: "user", Text: "NEVER_HISTORY"}))
+	}
 	doc, e := s.SaveDocument(DocumentDraft{Title: "NEVER_TITLE", Markdown: "ONLY_SELECTED\n\nNEVER_PARAGRAPH"})
 	must(t, e)
 	requests := make(chan string, 32)
@@ -284,7 +286,7 @@ func runPiCorrection(t *testing.T, finalText, standard string, wantItems int) {
 				t.Error("review input changed", body)
 			}
 		}
-		personal := strings.Contains(input, "合成预览") || strings.Contains(input, "本人为林某") || strings.Contains(input, "姓名更正为")
+		personal := strings.Contains(input, thirdQuestion) || strings.Contains(input, "合成预览") || strings.Contains(input, "本人为林某") || strings.Contains(input, "姓名更正为")
 		if personal && wantTools == 0 {
 			requests <- req.Messages[1].Content.(string)
 		} else if personal {
@@ -312,6 +314,9 @@ func runPiCorrection(t *testing.T, finalText, standard string, wantItems int) {
 		}
 		step := (len(req.Messages) - 2) / 2
 		delta := map[string]any{"role": "assistant", "content": "请核对资料"}
+		if strings.Contains(input, thirdQuestion) && strings.Contains(input, todayEmployment) && strings.Contains(input, "本人为林某") {
+			delta["content"] = "林某，研发办公室，技术管培生"
+		}
 		finish := "stop"
 		if !personal && step < 2 && !strings.Contains(input, "复查") {
 			name, args := "codesk_search", `{"query":"甲公司"}`
@@ -352,6 +357,10 @@ func runPiCorrection(t *testing.T, finalText, standard string, wantItems int) {
 		}
 		q.Token, q.Confirmed = token, true
 		return a.Chat(q)
+	}
+	if finalText == todayEmployment {
+		verifyThreeQuestions(t, a, s, makeReq, requests)
+		return
 	}
 	q := makeReq("bad", "错误格式")
 	if _, e = send(q); !errors.Is(e, errProposal) {

@@ -66,6 +66,19 @@ func TestFollowPi(t *testing.T) {
 	if len(w) != 2 || w[0].Status != "partial" || w[0].Expected != "2026-12-16" || w[1].Body != "传感器参数" || w[1].Expected != day || w[1].Promise != nil || w[1].Link || w[1].Status != "waiting" || len(d.History) != 1 || d.History[0].Source.Body != partialText {
 		t.Fatal(d)
 	}
+	for kind, state := range map[string]string{"work_wait": "waiting", "work_progress": "applied"} {
+		page, e := a.SearchChat(ChatQuery{Kinds: []string{kind}, States: []string{state}, Query: "传感器参数"})
+		must(t, e)
+		if len(page.Hits) != 1 || page.Hits[0].At == 0 || page.Hits[0].Ref.ID != d.Work.ID {
+			t.Fatal(kind, page)
+		}
+		hit := page.Hits[0]
+		v, e := a.OpenChatHit(hit.Ref, hit.Locator)
+		must(t, e)
+		if !strings.Contains(v.Body, "传感器参数") {
+			t.Fatal(v)
+		}
+	}
 	b = suggest("17", moveText)
 	q = editAssignment(b)
 	c = q.Rows[0].Change
