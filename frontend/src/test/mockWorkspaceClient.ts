@@ -20,6 +20,7 @@ import type {
   BatchSummary,
   ChatAnswer,
   ChatHistory,
+  ChatExcerpt,
   ChatMessage as PersistedChatMessage,
   ChatRequest,
   Citation,
@@ -251,6 +252,9 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
   let chatHistoryMessages: PersistedChatMessage[] = structuredClone(
     seed.chatHistory?.messages ?? [],
   );
+  const histories=new Map([[chatSessionId,chatHistoryMessages]]);
+  const inputs=new Map<string,ChatExcerpt>();
+  const permissions=new Map<string,string>();
   let lastEmbedCallAt = 0;
 
   const computeBatchDigest = (items: BatchItem[] | null | undefined): string => {
@@ -288,6 +292,8 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
     manuallyEditedRecordIds,
     conflictBatchIds: new Set<string>(),
     staleCompensationIds: new Set<string>(),
+    // Same fragment availability for the owner catalog, preview and send.
+    unavailableEntityNames: new Set<string>(),
   };
 
   const toBatchSummary = (b: Batch): BatchSummary => ({
@@ -560,6 +566,16 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
   const receipts = new Map<string, string>();
   let preview: { request: string; token: string } | undefined;
   let previewSeq = 0;
+  const lookupInputs = new Map<string,ChatRequest>();
+  const reviewInputs = new Map<string,ChatRequest>();
+  const successors = new Map<string,string>();
+  function issuePreview(req:ChatRequest) {
+    preview = undefined;
+    if (req.confirmed || req.token || (req.sources?.length ?? 0)>32 || (req.excluded?.length ?? 0)>128) throw Error("restricted");
+    validatePrivate(req);
+    preview = {request:JSON.stringify(req), token:"preview-"+(++previewSeq)};
+    return preview.token;
+  }
   function privateCatalog() {
     return {
       channel: "test-channel",
@@ -572,7 +588,7 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
           .map((e) => ({
             ref: { ...e.ref, kind: "field", part: "name" },
             label: e.name,
-            selectable: true,
+            selectable: !mockControls.unavailableEntityNames.has(e.ref.id),
           })),
         ...documents.flatMap((d) =>
           d.markdown.split(/\n\n/).map((_, i) => ({
@@ -597,7 +613,7 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
       req.version !== data.draft.version ||
       req.channel !== data.channel ||
       !req.task ||
-      !req.question.trim() ||
+      (!req.question.trim() && !req.inputIds?.length) ||
       req.references ||
       req.chunks ||
       !modelStatus.hasKey ||
@@ -1512,12 +1528,100 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
     ),
 
     // v0.1.2 Personal Agent global chat, archive batch, folders, open schema & batch review
+    chatReviewStatus: vi.fn(async (task:string) => {
+      const nextTask=successors.get(task);
+      if(nextTask)return {state:"continued",nextTask};
+      if(lookupInputs.has(task))return {state:"lookup"};
+      return {state:reviewInputs.has(task)?"retry":"unavailable"};
+    }),
+    chatSessions: vi.fn(async()=>[...histories.keys()].map(id=>({id,active:id===chatSessionId,created:0}))),
+    switchChatSession: vi.fn(async(current:string,target:string)=>{
+      if(current!==chatSessionId||target&&!histories.has(target))throw Error("revision_conflict");
+      preview=undefined;
+      if(!target){target="chat_session_"+(++chatSessionSeq);histories.set(target,[])}
+      chatSessionId=target;
+      chatHistoryMessages=histories.get(target)!;
+      return target;
+    }),
+    setChatMemory: vi.fn(async(id:string,channel:string,mode:string)=>{
+      if(![...histories.values()].some(rows=>rows.some(m=>m.id===id&&m.sender==="user"))||
+        !(mode==="forget"||mode==="allow"&&channel===privateCatalog().channel))throw Error("restricted");
+      permissions.set(id,mode==="forget"?"":channel);
+      preview=undefined;
+    }),
+    openChatHit: vi.fn(async (ref,locator)=>{
+      if(locator!==ref.kind+"/"+ref.id)throw Error("restricted");
+      const record=ref.kind==="document"?await client.getDocument(ref.id,0):undefined;
+      if(!record||record.ref.revision!==ref.revision)throw Error("restricted");
+      return {hit:{ref:record.ref,locator,state:"current",label:record.title,snippet:""},body:record.markdown};
+    }),
+    searchChat: vi.fn(async({query,kinds,excluded,cursor}:Parameters<WorkspaceClient["searchChat"]>[0])=>{
+      const hits=(await client.search(query)).filter(h=>
+        (!kinds?.length||kinds.includes(h.ref.kind))&&
+        !excluded?.some(r=>r.id===h.ref.id&&r.kind===h.ref.kind&&!r.part));
+      const start=Number(cursor||0);
+      if(!Number.isInteger(start)||start<0||start%50||start>hits.length)throw Error("revision_conflict");
+      const items=hits.slice(start,start+50).map(({ref,title,snippet})=>({
+        ref,label:title,snippet,state:ref.kind==="document"?"current":"local",locator:ref.kind+"/"+ref.id
+      }));
+      return {items,incomplete:true,nextCursor:start+50<hits.length?String(start+50):undefined};
+    }),
+    archiveChatInput: vi.fn(async()=>{throw Error("unavailable")}),
+    describeChatInput: vi.fn(async()=>{throw Error("unavailable")}),
+    readChatLink: vi.fn(async()=>{throw Error("unavailable")}),
+    prepareChatInput: vi.fn(async({sessionId,task,name,data,url})=>{
+      if(sessionId!==chatSessionId||!task||!data||!name||url||!/[.](md|txt)$/i.test(name))return {label:name??"",state:"invalid"};
+      const text=new TextDecoder().decode(Uint8Array.from(atob(data),c=>c.charCodeAt(0)));
+      const created=Math.floor(Date.now()/1000);
+      inputs.set(task,{kind:"file",sessionId,id:task,text,source:name,created});
+      return {id:task,state:"ready",label:name,preview:text,expires:created+1800};
+    }),
+    discardChatInput: vi.fn(async(id:string)=>{if(!inputs.delete(id))throw Error("missing");preview=undefined}),
+    planChat: vi.fn(async (input: ChatRequest) => {
+      preview=undefined;
+      if(input.memory?.length || (input.includeHistory &&
+          (input.manualOnly || input.reviewOf || input.audience?.length || input.inputIds?.length)))
+        throw Error("restricted");
+      let request=input;
+      if (input.lookupOf) {
+        const prior = lookupInputs.get(input.lookupOf);
+        if (!prior || successors.has(input.lookupOf) || input.reviewOf ||
+            (input.includeHistory && !prior.includeHistory) ||
+            JSON.stringify(input.audience??[])!==JSON.stringify(prior.audience??[]) ||
+            input.question!==prior.question || input.sessionId!==prior.sessionId ||
+            input.channel!==prior.channel || input.version!==prior.version || input.task===prior.task)
+          throw Error("restricted");
+        request={...input,excluded:[...(prior.excluded??[]),...(input.excluded??[]).filter(r=>
+          !prior.excluded?.some(old=>refKey(r)===refKey(old)))]};
+      }
+      if(input.reviewOf){
+        const frozen=reviewInputs.get(input.reviewOf);
+        if(!frozen||successors.has(input.reviewOf)||input.sources||input.excluded||
+          input.question!==frozen.question||input.task===input.reviewOf||
+          input.sessionId!==frozen.sessionId||input.channel!==frozen.channel||input.version!==frozen.version)throw Error("restricted");
+        request={...input,sources:frozen.sources,excluded:frozen.excluded,manualOnly:true,memory:frozen.memory,inputIds:frozen.inputIds};
+      }
+      const sources = request.sources ?? [];
+      if (sources.some(r => request.excluded?.some(x =>
+        x.id === r.id && (!x.part || (x.part === r.part && x.kind === r.kind))))) throw Error("restricted");
+      const context:ChatExcerpt[]=(request.inputIds??[]).map(id=>{
+        const v=inputs.get(id);
+        if(!v||v.sessionId!==request.sessionId||v.created+1800<=Date.now()/1000)throw Error("restricted");
+        return v;
+      });
+      for(const id of request.memory??[]){
+        const row=[...histories.values()].flat().find(m=>m.id===id&&m.sender==="user");
+        if(!row||permissions.get(id)==="")throw Error("restricted");
+        context.push({kind:"user",sessionId:chatSessionId,id,created:0,text:row.text});
+      }
+      const token = issuePreview(request);
+      const items = privateCatalog().items;
+      const parts = sources.map(ref => items.find(i => refKey(i.ref) === refKey(ref))!.label);
+      return {context, request: {...request, token}, blocked: [], reasons: [], parts, incomplete: false};
+    }),
     previewChat: vi.fn(async (req:ChatRequest) => {
-      preview = undefined;
-      if (req.confirmed || req.token) throw Error("restricted");
-      validatePrivate(req);
-      preview = {request:JSON.stringify(req), token:"preview-"+(++previewSeq)};
-      return preview.token;
+      if(req.reviewOf||req.excluded?.length)throw Error("restricted");
+      return issuePreview(req);
     }),
     chatStatus: vi.fn(async (task:string) => activeChatTasks.has(task) ? "running" : receipts.get(task) ?? "missing"),
     chat: vi.fn(async (req: ChatRequest): Promise<ChatAnswer> => {
@@ -1545,6 +1649,10 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
             else batches.unshift(structuredClone(custom.batch));
           }
           receipts.set(req.task,"completed");
+          if (custom.lookup) lookupInputs.set(req.task,structuredClone(req));
+          if (req.lookupOf) successors.set(req.lookupOf,req.task);
+          if (custom.retryReview&&!custom.batch) reviewInputs.set(req.task,structuredClone(req));
+          if (req.reviewOf) successors.set(req.reviewOf,req.task);
           return structuredClone(custom);
         }
         receipts.set(req.task,"completed");
@@ -1679,9 +1787,11 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
       if (!sessionId || sessionId !== chatSessionId) {
         throw new Error("revision_conflict");
       }
+      histories.delete(chatSessionId);
       chatHistoryMessages = [];
       chatSessionSeq += 1;
       chatSessionId = `chat_session_${chatSessionSeq}`;
+      histories.set(chatSessionId,chatHistoryMessages);
       return chatSessionId;
     }),
     agentEvidence: vi.fn(async (query: string): Promise<AgentEvidence> => {

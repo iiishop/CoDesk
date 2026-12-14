@@ -127,6 +127,23 @@ func (w *toolRun) respond(b *Bridge, f frame) error {
 	return b.sendFrame(w.ctx, frame{ID: f.ID, Result: raw}, nil, f.Method == "model.request")
 }
 
+const toolBudget, toolMaxOutput = 32000, 2048
+
+func toolReserve(size, messages int) int {
+	return size + 512 + 32*messages + toolMaxOutput
+}
+
+// FitsLookup estimates a four-message tool continuation before signing a
+// preview. The pinned SDK uses 942 bytes for schemas and request fields,
+// plus the two message wrappers. Reserve 6 KiB for prior usage plus space for a lookup
+// exchange. Actual cumulative usage is always enforced in request.
+func FitsLookup(p Prompt) bool {
+	const envelope, continuation = 1152, 6144 + 256
+	system, _ := json.Marshal(p.System)
+	input, _ := json.Marshal(p.Input)
+	return toolReserve(len(system)+len(input)+envelope+continuation, 4) <= toolBudget
+}
+
 // Reserve UTF-8 bytes plus chat framing and maximum output before every
 // dispatch, including retries. Validate reported usage and estimate missing usage from payloads.
 func (w *toolRun) request(raw []byte) (string, error) {
@@ -139,11 +156,11 @@ func (w *toolRun) request(raw []byte) (string, error) {
 	if json.Unmarshal(raw, &q) != nil {
 		return "", errors.New("invalid_model_request")
 	}
-	if !q.Stream || q.Model != "codesk" || q.Max != 2048 {
+	if !q.Stream || q.Model != "codesk" || q.Max != toolMaxOutput {
 		return "", errDenied
 	}
-	reserve := len(raw) + 512 + 32*len(q.Messages) + q.Max
-	if w.turns >= 8 || reserve > 32000-w.spent {
+	reserve := toolReserve(len(raw), len(q.Messages))
+	if w.turns >= 8 || reserve > toolBudget-w.spent {
 		return "", errBudget
 	}
 	w.turns++
@@ -295,7 +312,7 @@ func (w *toolRun) parseStream(data string, input, maxOutput int) (string, error)
 	}
 	if total == 0 {
 		total = input + max(1, output)
-		if total > 32000-w.spent {
+		if total > toolBudget-w.spent {
 			return "", errBudget
 		}
 	}

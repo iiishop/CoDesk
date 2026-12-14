@@ -18,31 +18,45 @@ import (
 )
 
 type ChatRequest struct {
-	SessionID  string       `json:"sessionId,omitempty"`
-	Version    string       `json:"version,omitempty"`
-	Channel    string       `json:"channel,omitempty"`
-	Sources    []access.Ref `json:"sources,omitempty"`
-	Token      string       `json:"token,omitempty"`
-	Task       string       `json:"task"`
-	Question   string       `json:"question"`
-	References []Ref        `json:"references,omitempty"`
-	Chunks     []string     `json:"chunks,omitempty"`
-	Confirmed  bool         `json:"confirmed"`
-	Scope      string       `json:"scope"`
-	BaseURL    string       `json:"baseUrl"`
-	Model      string       `json:"model"`
+	Audience       []string     `json:"audience,omitempty"`
+	LookupOf       string       `json:"lookupOf,omitempty"`
+	IncludeHistory bool         `json:"includeHistory,omitempty"`
+	Memory         []string     `json:"memory,omitempty"`
+	Inputs         []string     `json:"inputIds,omitempty"`
+	ManualOnly     bool         `json:"manualOnly,omitempty"`
+	Excluded       []access.Ref `json:"excluded,omitempty"`
+	ReviewOf       string       `json:"reviewOf,omitempty"`
+	SessionID      string       `json:"sessionId,omitempty"`
+	Version        string       `json:"version,omitempty"`
+	Channel        string       `json:"channel,omitempty"`
+	Sources        []access.Ref `json:"sources,omitempty"`
+	Token          string       `json:"token,omitempty"`
+	Task           string       `json:"task"`
+	Question       string       `json:"question"`
+	References     []Ref        `json:"references,omitempty"`
+	Chunks         []string     `json:"chunks,omitempty"`
+	Confirmed      bool         `json:"confirmed"`
+	Scope          string       `json:"scope"`
+	BaseURL        string       `json:"baseUrl"`
+	Model          string       `json:"model"`
 }
 type ChatAnswer struct {
-	Text      string        `json:"text"`
-	Evidence  AgentEvidence `json:"evidence"`
-	Batch     *Batch        `json:"batch,omitempty"`
-	Truncated bool          `json:"truncated"`
+	Temporary   string        `json:"temporary,omitempty"`
+	Lookup      bool          `json:"lookup,omitempty"`
+	Assignment  bool          `json:"assignment,omitempty"`
+	Canvas      bool          `json:"canvas,omitempty"`
+	ReviewNote  string        `json:"reviewNote,omitempty"`
+	RetryReview bool          `json:"retryReview,omitempty"`
+	Text        string        `json:"text"`
+	Evidence    AgentEvidence `json:"evidence"`
+	Batch       *Batch        `json:"batch,omitempty"`
+	Truncated   bool          `json:"truncated"`
 }
 type conversation struct {
-	capture  captureIntent
 	question string
 	stamp    string
 	searches []string
+	basis    *captureBasis
 	s        *Service
 	result   ChatAnswer
 	items    []BatchItem
@@ -62,6 +76,13 @@ Search for existing records by title before staging. If sources disagree with an
 Use existing type IDs before drafts. For synthesis compare new documents and history, preserve opposing evidence as separate fields (fact or inference), and stage the proposal. State missing evidence.`
 
 func (a *Agent) CancelChat(task string) bool {
+	a.mu.Lock()
+	if task != "" && a.disclosure.chat.task == task {
+		a.disclosure.chat = chatPreview{}
+		a.mu.Unlock()
+		return true
+	}
+	a.mu.Unlock()
 	cancel, ok := a.chats.Load(task)
 	if ok {
 		cancel.(context.CancelFunc)()

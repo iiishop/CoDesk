@@ -1,3 +1,4 @@
+import { modalLayer, menuLayer, dismissOnEscape } from "../components/overlay";
 import { useEffect, useState, type KeyboardEvent } from "react";
 import { CloseIcon } from "../components/Icons";
 import { ThinkingPixelPill } from "../components/ThinkingPixelPill";
@@ -36,6 +37,14 @@ export function WidgetCreatePopover({
   onAbort,
   onClose,
 }: WidgetCreatePopoverProps) {
+  const [approval,setApproval] = useState("");
+  const ready = !!prompt.trim() && approval === prompt;
+  function requestPreview() {
+    if (ready) {
+      setApproval("");
+      onGenerate();
+    } else setApproval(prompt);
+  }
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === "Escape") {
       e.preventDefault();
@@ -45,7 +54,7 @@ export function WidgetCreatePopover({
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       if (!generating && !offlineOrUnavailable && prompt.trim()) {
-        onGenerate();
+        setApproval(prompt);
       }
     }
   };
@@ -53,6 +62,7 @@ export function WidgetCreatePopover({
   return (
     <div
       data-canvas-ui="true"
+      ref={menuLayer} onKeyDown={dismissOnEscape(onClose)}
       className="cd-m2b-widget-popover"
       role="region"
       aria-label="添加实时联动控件"
@@ -93,6 +103,7 @@ export function WidgetCreatePopover({
               if (offlineOrUnavailable) {
                 onSelectPreset(preset);
               } else {
+                setApproval("");
                 onPromptChange(preset.prompt);
               }
             }}
@@ -128,17 +139,18 @@ export function WidgetCreatePopover({
             autoComplete="off"
             placeholder="描述想实时跟踪的工作内容，如：未完成工作事项与到期承诺…"
             value={prompt}
-            onChange={(e) => onPromptChange(e.target.value)}
+            onChange={(e) => {setApproval("");onPromptChange(e.target.value);}}
             onKeyDown={handleKeyDown}
           />
+          {ready && <div role="status">仅将上方描述发给已配置的模型。生成后需另行确认放置。</div>}
           <div className="cd-m2b-composer-footer">
             <button
               type="button"
               className="cd-btn cd-btn--primary cd-btn--sm"
               disabled={offlineOrUnavailable || !prompt.trim()}
-              onClick={onGenerate}
+              onClick={requestPreview}
             >
-              生成预览
+              {ready ? "确认发送控件描述" : "生成预览"}
             </button>
           </div>
         </>
@@ -187,7 +199,7 @@ export function ActionConfirmModal({
   return (
     <div
       data-canvas-ui="true"
-      className="cd-modal-backdrop"
+      ref={modalLayer} className="cd-modal-backdrop"
       role="dialog"
       aria-modal="true"
       aria-labelledby="cd-m2b-action-modal-title"
@@ -308,7 +320,7 @@ export function WidgetHistoryModal({
   return (
     <div
       data-canvas-ui="true"
-      className="cd-modal-backdrop"
+      ref={modalLayer} className="cd-modal-backdrop"
       role="dialog"
       aria-modal="true"
       aria-labelledby="cd-m2b-history-modal-title"

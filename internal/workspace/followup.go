@@ -133,10 +133,10 @@ func currentAssignment(tx *sql.Tx, ref Ref) (AssignmentDetail, error) {
 
 // A wait index belongs to one work revision. Never pick the first of
 // several open matches, even when the client supplied a default index.
-func matchOpenWait(waits []AssignmentWait, quote string) (int, string) {
+func matchOpenWait(waits []AssignmentWait, recipient string) (int, string) {
 	index, reason := -1, ""
 	for i, w := range waits {
-		if w.Status == "replied" || !(strings.Contains(quote, w.Person.Name) || strings.Contains(quote, w.Body)) {
+		if w.Status == "replied" || recipient == "" || recipient != w.Person.Name {
 			continue
 		}
 		if index >= 0 {
@@ -153,7 +153,7 @@ func changeMatches(tx *sql.Tx, r AssignmentRow, src AssignmentSource) (out []Ass
 		return nil, e
 	}
 	defer func() { err = errors.Join(err, rows.Close()) }()
-	var matches, other []AssignmentMatch
+	var matches []AssignmentMatch
 	for rows.Next() {
 		var m AssignmentMatch
 		var raw string
@@ -177,20 +177,20 @@ func changeMatches(tx *sql.Tx, r AssignmentRow, src AssignmentSource) (out []Ass
 			}
 			m.Reason = "事项详情"
 		case c.Kind == "partial" || c.Kind == "reply":
-			_, m.Reason = matchOpenWait(old.Waits, r.Quote)
+			_, m.Reason = matchOpenWait(old.Waits, c.Recipient)
 			if m.Reason == "" {
-				continue
+				if r.Title == m.Title && c.Recipient == "" {
+					m.Reason = "事项标题"
+				} else {
+					continue
+				}
 			}
-		case m.Assignor != "" && strings.Contains(r.Quote, m.Assignor):
+		case m.Assignor != "" && m.Assignor == c.Recipient:
 			m.Reason = "交办人 " + m.Assignor
-		case m.Deliverable != "" && strings.Contains(r.Quote, m.Deliverable):
+		case m.Deliverable != "" && m.Deliverable == r.Deliverable:
 			m.Reason = "交付物 " + m.Deliverable
 		case len(similarWork([]AssignmentMatch{m}, r)) > 0:
 			m.Reason = "标题相似"
-		case same:
-			m.Reason = "同一对话"
-			other = append(other, m)
-			continue
 		default:
 			continue
 		}
@@ -199,9 +199,7 @@ func changeMatches(tx *sql.Tx, r AssignmentRow, src AssignmentSource) (out []Ass
 		}
 		matches = append(matches, m)
 	}
-	if len(matches) == 0 {
-		matches = other
-	}
+
 	return matches, rows.Err()
 }
 
@@ -301,9 +299,9 @@ func prepareChange(tx *sql.Tx, b Batch, r *AssignmentRow, prior *AssignmentRow, 
 			c.Target = &r.Matches[0].Ref
 		}
 	}
+	recipient := c.Recipient
 	waiting := c.Kind == "partial" || c.Kind == "reply"
 	if waiting {
-		c.Recipient = ""
 		if c.Target == nil {
 			c.WaitIndex = -1
 		}
@@ -367,7 +365,10 @@ func prepareChange(tx *sql.Tx, b Batch, r *AssignmentRow, prior *AssignmentRow, 
 		r.Roles = []AssignmentRole{p}
 	case "partial", "reply":
 		if src.Intent != "manual" && (first || !sameTarget(prior.Change.Target, c.Target)) {
-			c.WaitIndex, _ = matchOpenWait(d.Row.Waits, r.Quote)
+			c.WaitIndex, _ = matchOpenWait(d.Row.Waits, recipient)
+			if c.WaitIndex < 0 {
+				c.Recipient = ""
+			}
 		}
 		if c.WaitIndex < 0 && !r.Selected {
 			return nil

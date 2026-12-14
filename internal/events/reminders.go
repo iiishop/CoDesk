@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/iiishop/CoDesk/internal/store"
 )
 
 type ReminderRules struct {
@@ -41,14 +43,6 @@ type Board struct {
 	Brief    []Reminder `json:"brief"`
 }
 
-var messages = map[string]struct{ kind, reason, next string }{
-	"near":     {"work_due", "事项临近截止", "核对交付进度"},
-	"waiting":  {"work_wait", "预计回复日已过", "查看等待记录，确认是否需要跟进"},
-	"blocked":  {"work_dependency", "前置事项尚未完成", "查看前置事项"},
-	"report":   {"work_role", "尚未汇报", "核对汇报内容和接收人"},
-	"decision": {"work_evidence", "有待决策的进展", "查看依据并确认下一步"},
-}
-
 func readRules(tx *sql.Tx) (ReminderRules, error) {
 	var r ReminderRules
 	var raw string
@@ -73,7 +67,7 @@ func (e *Engine) SaveReminderRules(r ReminderRules) (ReminderRules, error) {
 		return ReminderRules{}, invalid
 	}
 	for i, c := range r.Conditions {
-		if messages[c].kind == "" || slices.Contains(r.Conditions[:i], c) {
+		if store.ReminderMessage(c).Kind == "" || slices.Contains(r.Conditions[:i], c) {
 			return ReminderRules{}, invalid
 		}
 	}
@@ -147,8 +141,8 @@ func (e *Engine) facts(tx *sql.Tx, r ReminderRules, now time.Time) ([]fact, erro
 	}
 	var out []fact
 	for _, f := range list {
-		msg := messages[f.Condition]
-		if msg.kind == "" || !slices.Contains(r.Conditions, f.Condition) {
+		msg := store.ReminderMessage(f.Condition)
+		if msg.Kind == "" || !slices.Contains(r.Conditions, f.Condition) {
 			continue
 		}
 		if f.Date != "" {
@@ -156,7 +150,7 @@ func (e *Engine) facts(tx *sql.Tx, r ReminderRules, now time.Time) ([]fact, erro
 				continue
 			}
 		}
-		f.proof, err = e.AuthorizeReminder(tx, f.WorkID, f.Revision, msg.kind, f.part)
+		f.proof, err = e.AuthorizeReminder(tx, f.WorkID, f.Revision, msg.Kind, f.part)
 		if err != nil || f.proof == "" {
 			continue
 		}
@@ -167,7 +161,7 @@ func (e *Engine) facts(tx *sql.Tx, r ReminderRules, now time.Time) ([]fact, erro
 				return nil, err
 			}
 		}
-		f.Reason, f.Next = msg.reason, msg.next
+		f.Reason, f.Next = msg.Reason, msg.Next
 		// Work revision fences the read, but isn't the identity of either clock.
 		// Updating one date must not consume or replace its sibling.
 		// The board and dispatch both identify a condition by work and kind.
@@ -177,10 +171,8 @@ func (e *Engine) facts(tx *sql.Tx, r ReminderRules, now time.Time) ([]fact, erro
 			if n := len(out); n > 0 && out[n-1].WorkID == f.WorkID && out[n-1].Condition == f.Condition {
 				continue
 			}
-			f.token = key(f.WorkID, f.Condition, f.identity)
-		} else {
-			f.token = key(f.WorkID, f.Condition, f.part, f.identity)
 		}
+		f.token = store.ReminderToken(f.WorkID, f.Condition, f.part, f.identity)
 		out = append(out, f)
 	}
 	return out, nil

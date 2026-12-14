@@ -115,6 +115,9 @@ func (s *Service) captureEntity(tx *sql.Tx, i BatchItem, ids map[string]string) 
 			p.Bio = old.Bio + "\n" + p.Bio
 		}
 		p.Tags = append(old.Tags, p.Tags...)
+		if len(p.Aliases) == 1 && p.Aliases[0].Scope == selfAlias {
+			old.Aliases = slices.DeleteFunc(old.Aliases, func(a Alias) bool { return a.Scope == selfAlias && a.Source == "chat" })
+		}
 		p.Aliases = append(old.Aliases, p.Aliases...)
 		p.Contacts = append(old.Contacts, p.Contacts...)
 		p.Attributes = append(old.Attributes, p.Attributes...)

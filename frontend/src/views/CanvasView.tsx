@@ -1,6 +1,9 @@
+import { chatFocus } from "../canvas/chatFocus";
+import { modalLayer, menuLayer, dismissOnEscape } from "../components/overlay";
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -61,6 +64,7 @@ import {
   buildRemoveElementsPatch,
   buildResizeNodePatch,
   clampZoom,
+  focusCamera,
   collectSubtreeIds,
   computeAlignmentSnap,
   decodeEdgeToken,
@@ -803,6 +807,28 @@ export function CanvasView({
   const paramBoardId = params.get("id") || "";
   const paramFocusId = params.get("focus") || "";
 
+  const receiptRoute = params.has("chatTask") || params.has("chatRevision") ? params : null;
+  const [receiptBoard, setReceiptBoard] = useState<typeof board>();
+  const [pendingFocus, setPendingFocus] = useState<Box>();
+  // Consume a route focus once. Later resizes or explicit pans belong to the user.
+  useLayoutEffect(() => {
+    const stage = stageRef.current;
+    if (!stage || !pendingFocus) return;
+    const rect = stage.querySelector(".cd-canvas-svg")?.getBoundingClientRect();
+    if (!rect?.width || !rect.height) return;
+    const edge = (selector: string) => stage.querySelector(selector)?.getBoundingClientRect();
+    const dock = stage.closest(".cd-main-column")?.querySelector(".cd-dock-anchor")?.getBoundingClientRect();
+    const left = (edge(".cd-canvas-toolbar")?.right ?? rect.left) - rect.left;
+    const top = Math.max(edge(".cd-canvas-topleft")?.bottom ?? rect.top,
+      edge(".cd-canvas-topright")?.bottom ?? rect.top) - rect.top;
+    const bottom = Math.min(rect.bottom, dock?.top ?? rect.bottom) - rect.top;
+    if (rect.width <= left || bottom <= top) return;
+    setCamera(focusCamera(pendingFocus, {
+      x: left, y: top, w: rect.width - left, h: bottom - top,
+    }));
+    setPendingFocus(undefined);
+  }, [pendingFocus, stageSize]);
+
   const loadBoardById = useCallback(
     async (id: string) => {
       const ctrl = sessionRef.current;
@@ -831,24 +857,42 @@ export function CanvasView({
     const ctrl = sessionRef.current;
     if (!ctrl) return;
     let active = true;
+    setPendingFocus(undefined);
+    setReceiptBoard(undefined);
+    let group: Awaited<ReturnType<typeof chatFocus>> | undefined;
     ctrl
-      .initialize(paramBoardId)
+      .initialize(paramBoardId, receiptRoute ? async (loaded) => {
+        // Revalidate on route entry too: navigation guards, Back or a reload
+        // can separate this Get from the check made in the chat panel.
+        try {
+          group = await chatFocus(canvasClient, {
+            task: receiptRoute.get("chatTask") ?? "",
+            canvasId: paramBoardId,
+            revision: Number(receiptRoute.get("chatRevision")),
+          }, loaded);
+        } catch {
+          throw Error("画布已变化或当前不可用，请重新核对。");
+        }
+      } : undefined)
       .then((loaded) => {
         if (!active || !loaded) return;
         setPreviewElements(null);
         setSelectedIds([]);
         setEditingTextId(null);
-        if (paramFocusId) {
+        if (group) {
+          // Keep the original single selection, never implicitly multi-select
+          // neighbours for destructive edits just because they are in frame.
+          if (group.ids.includes(paramFocusId)) setSelectedIds([paramFocusId]);
+          if (group.frame) setReceiptBoard(loaded);
+          setPendingFocus(group.frame);
+        } else if (paramFocusId) {
           const focusEl = (loaded.elements ?? []).find(
             (e) => e.id === paramFocusId,
           );
           if (focusEl) {
             setSelectedIds([focusEl.id]);
-            setCamera({
-              zoom: 1,
-              panX: stageSize.w / 2 - (focusEl.bounds.x + focusEl.bounds.w / 2),
-              panY: stageSize.h / 2 - (focusEl.bounds.y + focusEl.bounds.h / 2),
-            });
+            const byId = new Map((loaded.elements ?? []).map(e => [e.id, e]));
+            setPendingFocus(getElementWorldBounds(focusEl, byId));
           }
         }
       })
@@ -864,7 +908,7 @@ export function CanvasView({
     return () => {
       active = false;
     };
-  }, [canvasClient, paramBoardId, paramFocusId]);
+  }, [canvasClient, paramBoardId, paramFocusId, receiptRoute]);
 
   // Load workspace items when Insert panel is open (explicitly report read errors instead of silent empty)
   useEffect(() => {
@@ -1210,6 +1254,7 @@ export function CanvasView({
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
+      if (document.querySelector("[data-active-layer], dialog[open]")) return;
       if (
         editingTextId ||
         renamingBoardId ||
@@ -1335,6 +1380,7 @@ export function CanvasView({
       dpr,
       camera,
       canvasId: board.canvas.id,
+      receipt: board === receiptBoard,
       elements,
       imageCache: imageCacheRef.current!,
       canvasClient,
@@ -1351,6 +1397,7 @@ export function CanvasView({
     activeDropLaneId,
     erasingStrokeIds,
     fadingStrokeOpacities,
+    receiptBoard,
     renderTick,
   ]);
 
@@ -2663,7 +2710,6 @@ export function CanvasView({
           closed: it.frameKind === "blank" ? false : state.closed,
           masks: [],
           ...(isFreeItem && it.preview.region ? { placement: it.preview.region } : {}),
-          ...(it.frameKind === "blank" ? { search: state.question.trim() } : {}),
         });
         if (!op.isActive()) {
           safeDiscardTicket(preview.ticket, "discard_late_reprepare");
@@ -2695,6 +2741,10 @@ export function CanvasView({
         return { kind: "cancelled", count: 0 };
       }
 
+      if (itemsToAsk.some(({preview})=>preview.evidence?.citations?.length || preview.evidence?.objects?.length)) {
+        for (const item of itemsToAsk) safeDiscardTicket(item.preview.ticket,"unapproved_evidence");
+        throw Error("预览含未授权资料，请返回普通对话手选来源。");
+      }
       const allElements: CanvasElement[] = [];
       const allTickets: string[] = [];
       const ticketByElementId: Record<string, string> = {};
@@ -2735,6 +2785,7 @@ export function CanvasView({
           return { kind: "cancelled", count: 0 };
         }
         if (intent === "widget" && ans.tree) {
+          if (!validateWidgetTree(ans.tree)) throw Error("控件结构无效");
           generatedTree = ans.tree;
           break;
         }
@@ -3032,7 +3083,6 @@ export function CanvasView({
             w: 640,
             h: 400,
           },
-          search: trimmed,
         });
         if (!op.isActive()) {
           safeDiscardTicket(freePreview.ticket, "discard_cancelled_canvas_dock_prompt");
@@ -3099,6 +3149,7 @@ export function CanvasView({
     onCanvasDockBridgeChange({
       canvasId: board.canvas.id,
       canvasTitle: board.canvas.title,
+      revision: board.canvas.revision,
       selectionItems: selectionState?.items ?? [],
       selectionNonce,
       includeMargin: selectionState?.includeMargin ?? false,
@@ -3394,6 +3445,10 @@ export function CanvasView({
         setWidgetCreateUnavailable(true);
         setWidgetGenerating(false);
         return;
+      }
+      if (preview.evidence?.citations?.length || preview.evidence?.objects?.length) {
+        safeDiscardTicket(preview.ticket,"unapproved_widget_evidence");
+        throw Error("预览含未授权资料，未发送控件描述。");
       }
       const ans = await canvasClient.ask({
         ticketId: preview.ticket,
@@ -4177,6 +4232,7 @@ export function CanvasView({
 
               {frameMenuId === el.id && (
                 <div
+                  ref={menuLayer} onKeyDown={dismissOnEscape(() => setFrameMenuId(null))}
                   className="cd-canvas-popover"
                   style={{
                     top: 38,
@@ -4550,6 +4606,9 @@ export function CanvasView({
               {recoveryError.message || "读取画布内容失败，可重试打开或新建画布。"}
             </p>
             <div className="cd-canvas-empty-actions">
+              {!recoveryError.fallbackId && boards.length > 0 && (
+                <button type="button" className="cd-btn cd-btn--primary" onClick={() => setBoardMenuOpen(true)}>选择画布</button>
+              )}
               {recoveryError.fallbackId && (
                 <button
                   type="button"
@@ -4623,7 +4682,7 @@ export function CanvasView({
               className="cd-canvas-switcher-name"
               title={board?.canvas.title || "画布"}
             >
-              {board?.canvas.title || "加载中…"}
+              {board?.canvas.title || (loading ? "加载中…" : "选择画布")}
             </span>
             <CanvasChevronDownIcon size={13} style={{ opacity: 0.65 }} />
           </button>
@@ -4643,6 +4702,7 @@ export function CanvasView({
       {boardMenuOpen && (
         <div
           data-canvas-ui="true"
+          ref={menuLayer} onKeyDown={dismissOnEscape(() => setBoardMenuOpen(false))}
           className="cd-canvas-popover cd-canvas-board-popover"
           role="dialog"
           aria-label="画布列表"
@@ -4832,6 +4892,7 @@ export function CanvasView({
       {zoomMenuOpen && (
         <div
           data-canvas-ui="true"
+          ref={menuLayer} onKeyDown={dismissOnEscape(() => setZoomMenuOpen(false))}
           className="cd-canvas-popover cd-canvas-zoom-menu"
           role="menu"
           aria-label="视角缩放菜单"
@@ -5265,6 +5326,7 @@ export function CanvasView({
         {tool === "shape" && (
           <div className="cd-canvas-subbar-anchor">
             <div
+              ref={menuLayer} onKeyDown={dismissOnEscape(() => setTool("select"))}
               className="cd-shape-palette"
               role="dialog"
               aria-label="图形与泳道面板"
@@ -5345,6 +5407,7 @@ export function CanvasView({
         {tool === "insert" && (
           <div className="cd-canvas-subbar-anchor">
             <div
+              ref={menuLayer} onKeyDown={dismissOnEscape(() => setTool("select"))}
               className="cd-shape-palette"
               style={{ width: 340 }}
               role="dialog"
@@ -5693,7 +5756,8 @@ export function CanvasView({
       {deleteTarget && (
         <div
           data-canvas-ui="true"
-          className="cd-modal-backdrop"
+          onKeyDown={dismissOnEscape(() => setDeleteTarget(null))}
+          ref={modalLayer} className="cd-modal-backdrop"
           role="dialog"
           aria-modal="true"
           aria-label={`删除画布「${deleteTarget.title}」`}
@@ -5785,7 +5849,8 @@ export function CanvasView({
       {widgetInfoElement && (
         <div
           data-canvas-ui="true"
-          className="cd-modal-backdrop"
+          onKeyDown={dismissOnEscape(() => setWidgetInfoElement(null))}
+          ref={modalLayer} className="cd-modal-backdrop"
           role="dialog"
           aria-modal="true"
           aria-label="控件信息"
@@ -5822,7 +5887,8 @@ export function CanvasView({
       {sourceInfoElement?.frame && (
         <div
           data-canvas-ui="true"
-          className="cd-modal-backdrop"
+          onKeyDown={dismissOnEscape(() => setSourceInfoElement(null))}
+          ref={modalLayer} className="cd-modal-backdrop"
           role="dialog"
           aria-modal="true"
           aria-label="帧来源信息"

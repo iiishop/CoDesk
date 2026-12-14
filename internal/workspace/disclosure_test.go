@@ -377,6 +377,11 @@ func TestScopeDraftListBoundaries(t *testing.T) {
 		for _, directive := range []string{"仅", "排除"} {
 			for _, name := range []string{"李明、王芳", "丁、李明、王芳、戊", "李明 、 王芳", "甲、乙、丙", "丁、未知"} {
 				text := directive + name
+				if model {
+					raw, err := json.Marshal(map[string][]string{map[string]string{"仅": "include", "排除": "exclude"}[directive]: {name}})
+					must(t, err)
+					text = string(raw)
+				}
 				v, err := a.scopeDraft(text, model)
 				must(t, err)
 				if len(v.Scope.Include) != 0 || len(v.Scope.Exclude) != 0 || len(v.Unresolved) != 1 {
@@ -387,12 +392,20 @@ func TestScopeDraftListBoundaries(t *testing.T) {
 				}
 			}
 		}
-		v, err := a.scopeDraft("允许丁、戊，排除甲、乙、丙", model)
+		text := "允许丁、戊，排除甲、乙、丙"
+		if model {
+			text = `{"include":["丁","戊"],"exclude":["甲、乙、丙"]}`
+		}
+		v, err := a.scopeDraft(text, model)
 		must(t, err)
 		if !reflect.DeepEqual(v.Scope.Include, []access.Selector{people["丁"], people["戊"]}) || len(v.Scope.Exclude) != 0 || len(v.Unresolved) != 1 {
 			t.Errorf("independent directive changed: %+v", v)
 		}
-		v, err = a.scopeDraft("允许甲、乙、丁，排除己、庚、戊", model)
+		text = "允许甲、乙、丁，排除己、庚、戊"
+		if model {
+			text = `{"include":["甲、乙","丁"],"exclude":["己、庚","戊"]}`
+		}
+		v, err = a.scopeDraft(text, model)
 		must(t, err)
 		if !reflect.DeepEqual(v.Scope.Include, []access.Selector{people["甲、乙"], people["丁"]}) ||
 			!reflect.DeepEqual(v.Scope.Exclude, []access.Selector{people["己、庚"], people["戊"]}) || len(v.Unresolved) != 0 {

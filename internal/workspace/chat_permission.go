@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/iiishop/CoDesk/internal/access"
@@ -12,8 +13,11 @@ import (
 )
 
 type chatPreview struct {
-	token, digest string
-	until         time.Time
+	page                     *lookupPage
+	task                     string
+	context                  []ChatExcerpt
+	token, digest, inputHash string
+	until                    time.Time
 }
 
 func chatDigest(q ChatRequest) (string, error) {
@@ -28,7 +32,29 @@ func (a *Agent) PreviewChat(q ChatRequest) (string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.disclosure.chat = chatPreview{}
-	if a.s.db == nil || q.Scope != "private" || q.Confirmed || q.Token != "" || !logical(q.Task) || len(q.Task) > 128 || !required(q.Question, 4096) || q.SessionID == "" || q.Version == "" || q.Channel == "" || len(q.Sources) > 32 || len(q.Chunks)+len(q.References) != 0 {
+	if q.LookupOf != "" || q.IncludeHistory || len(q.Memory)+len(q.Inputs) > 0 || len(q.Excluded) > 0 || q.ReviewOf != "" {
+		return "", access.ErrRestricted
+	}
+	return a.previewChat(q)
+}
+func (q ChatRequest) processing() access.Request {
+	req := access.Request{Action: access.Private, Channel: q.Channel}
+	if len(q.Audience) > 0 {
+		req.Action = access.Report
+		req.Audience = q.Audience
+	}
+	return req
+}
+func (a *Agent) validChat(q ChatRequest) bool {
+	if q.LookupOf != "" && (!logical(q.LookupOf) || len(q.LookupOf) > 128) || len(q.Audience) > 128 || len(q.Audience) > 0 && len(q.Inputs) > 0 {
+		return false
+	}
+	hasInput := required(q.Question, 4096) || q.Question == "" && len(q.Inputs) > 0
+	return a.s.db != nil && safeChatURLs(q.Question) && q.Scope == "private" && !q.Confirmed && q.Token == "" && logical(q.Task) && len(q.Task) <= 128 && hasInput &&
+		q.SessionID != "" && q.Version != "" && q.Channel != "" && len(q.Sources)+len(q.Inputs)+len(q.Memory) <= 32 && len(q.Chunks)+len(q.References) == 0
+}
+func (a *Agent) previewChat(q ChatRequest) (string, error) {
+	if !a.validChat(q) {
 		return "", access.ErrRestricted
 	}
 	o, ch, _, err := a.disclosureOwner()
@@ -36,12 +62,17 @@ func (a *Agent) PreviewChat(q ChatRequest) (string, error) {
 		return "", access.ErrRestricted
 	}
 	if len(q.Sources) > 0 {
-		refs, err := o.Select(a.s.ctx, q.Version, access.Request{Action: access.Private, Channel: q.Channel}, q.Sources)
+		refs, err := o.Select(a.s.ctx, q.Version, q.processing(), q.Sources)
 		if err != nil || len(refs) != len(q.Sources) {
 			return "", access.ErrRestricted
 		}
 	}
-	if err = a.s.readRecall(func(r *recallRead) error { return a.checkTurn(r.tx, q, o) }); err != nil {
+	if err = a.s.readRecall(func(r *recallRead) error {
+		if err := reviewRetry(r.tx, q); err != nil {
+			return err
+		}
+		return a.checkTurn(r.tx, q, o)
+	}); err != nil {
 		return "", err
 	}
 	digest, err := chatDigest(q)
@@ -49,7 +80,7 @@ func (a *Agent) PreviewChat(q ChatRequest) (string, error) {
 		return "", err
 	}
 	token := rand.Text()
-	a.disclosure.chat = chatPreview{token, digest, time.Now().Add(5 * time.Minute)}
+	a.disclosure.chat = chatPreview{task: q.Task, token: token, digest: digest, until: time.Now().Add(5 * time.Minute)}
 	return token, nil
 }
 
@@ -87,8 +118,41 @@ func (a *Agent) checkTurn(tx *sql.Tx, q ChatRequest, o *access.Owner) error {
 	if err != nil || !has || opts.BaseURL != q.BaseURL || opts.Model != q.Model || channelID(opts, key) != q.Channel {
 		return access.ErrRestricted
 	}
-	version, err := o.Decisions().AuthorizeTx(a.s.ctx, tx, access.Request{Action: access.Private, Channel: q.Channel}, q.Sources)
-	if err != nil || version != q.Version {
+	for j, id := range q.Audience {
+		var one int
+		if slices.Contains(q.Audience[:j], id) || tx.QueryRow("SELECT 1 FROM entity WHERE id=? AND deleted=0 AND kind='person' AND redirect_to IS NULL", id).Scan(&one) != nil {
+			return access.ErrRestricted
+		}
+	}
+	if _, err := a.chatContext(tx, q, o, false); err != nil {
+		return err
+	}
+	if len(q.Sources) > 0 {
+		names, e := nameEvidenceTx(tx)
+		if e != nil {
+			return e
+		}
+		q.Excluded = append(slices.Clone(q.Excluded), names.obsolete...)
+		if q.LookupOf != "" {
+			pairs, e := capturedMessages(tx, q.Channel)
+			if e != nil {
+				return e
+			}
+			q.Excluded = mirrorExclusions(q.Excluded, pairs)
+			for _, pair := range pairs {
+				if pair.forgotten {
+					q.Excluded = append(q.Excluded, pair.source)
+				}
+			}
+		}
+	}
+	decisions, err := a.privateDecisions(tx, q, o)
+	for _, d := range decisions {
+		if !d.Allowed {
+			return access.ErrRestricted
+		}
+	}
+	if err != nil {
 		return access.ErrRestricted
 	}
 	return nil
@@ -97,8 +161,8 @@ func (a *Agent) checkTurn(tx *sql.Tx, q ChatRequest, o *access.Owner) error {
 // Approval never renews the original processing permission. A rejected
 // or reverted proposal remains available locally for auditing.
 func (s *Service) checkChatApproval(tx *sql.Tx, batch string) error {
-	var channel, version, raw string
-	err := tx.QueryRow("SELECT channel,version,sources FROM agent_chat_receipt WHERE batch=?", batch).Scan(&channel, &version, &raw)
+	var task, channel, version, raw string
+	err := tx.QueryRow("SELECT task,channel,version,sources FROM agent_chat_receipt WHERE batch=?", batch).Scan(&task, &channel, &version, &raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -115,5 +179,5 @@ func (s *Service) checkChatApproval(tx *sql.Tx, batch string) error {
 	if err != nil || current != version {
 		return access.ErrRestricted
 	}
-	return nil
+	return s.checkMemoryTx(tx, task, o)
 }

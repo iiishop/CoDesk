@@ -21,6 +21,14 @@ export function AppendChatMessage(sessionID: string, m: $models.ChatMessage): $C
     return $Call.ByID(2715937991, sessionID, m);
 }
 
+/**
+ * Serialize with session changes and removal. The archive's operation ledger
+ * reconciles a lost response without creating a second document.
+ */
+export function ArchiveChatInput(sessionID: string, id: string, folder: string, confirmed: boolean): $CancellablePromise<$models.Receipt> {
+    return $Call.ByID(996115370, sessionID, id, folder, confirmed);
+}
+
 export function CancelChat(task: string): $CancellablePromise<boolean> {
     return $Call.ByID(3611980750, task);
 }
@@ -31,6 +39,18 @@ export function CancelChat(task: string): $CancellablePromise<boolean> {
  */
 export function Chat(q: $models.ChatRequest): $CancellablePromise<$models.ChatAnswer> {
     return $Call.ByID(2635261924, q);
+}
+
+/**
+ * ChatReviewStatus lets the original bubble recover its one successor after
+ * a lost response. It never releases prompts, answers or source contents.
+ */
+export function ChatReviewStatus(task: string): $CancellablePromise<$models.ReviewReceipt> {
+    return $Call.ByID(680241850, task);
+}
+
+export function ChatSessions(): $CancellablePromise<$models.ChatSession[] | null> {
+    return $Call.ByID(520067497);
 }
 
 export function ChatStatus(task: string): $CancellablePromise<string> {
@@ -49,8 +69,20 @@ export function Decide(d: $models.ProposalDecision): $CancellablePromise<$models
     return $Call.ByID(460950374, d);
 }
 
+/**
+ * Consent to read pixels does not consent to a chat turn or to storage.
+ * The unguessable ID identifies one immutable, locally rendered PNG.
+ */
+export function DescribeChatInput(q: $models.ChatVisionConsent): $CancellablePromise<$models.ChatInput> {
+    return $Call.ByID(843219723, q);
+}
+
 export function DescribeImage(q: $models.ImageConsent): $CancellablePromise<$models.Ref> {
     return $Call.ByID(3618103760, q);
+}
+
+export function DiscardChatInput(id: string): $CancellablePromise<void> {
+    return $Call.ByID(1040618110, id);
 }
 
 export function Embed(req: $models.EmbedRequest): $CancellablePromise<$models.Retrieval> {
@@ -94,6 +126,28 @@ export function ListActiveProposals(): $CancellablePromise<$models.Proposal[] | 
     return $Call.ByID(1810668943);
 }
 
+/**
+ * Resolve a search result from live data. Never accept a caller-supplied text,
+ * session, label, or a document path as proof of origin.
+ */
+export function OpenChatHit(ref: access$0.Ref, locator: string): $CancellablePromise<$models.ChatOriginal> {
+    return $Call.ByID(1584943265, ref, locator);
+}
+
+/**
+ * A new plan invalidates any previous token, including on partial failure.
+ */
+export function PlanChat(q: $models.ChatRequest): $CancellablePromise<$models.ChatPlan> {
+    return $Call.ByID(3459530751, q);
+}
+
+/**
+ * Only bytes provided by the picker or clipboard. Never resolve a local path.
+ */
+export function PrepareChatInput(req: $models.ChatInputRequest): $CancellablePromise<$models.ChatInput> {
+    return $Call.ByID(3464828925, req);
+}
+
 export function PreviewAccess(d: $models.AccessDraft): $CancellablePromise<$models.AccessPreview> {
     return $Call.ByID(2425579344, d);
 }
@@ -106,8 +160,24 @@ export function PreviewChat(q: $models.ChatRequest): $CancellablePromise<string>
     return $Call.ByID(3847678792, q);
 }
 
+export function ReadChatLink(q: $models.ChatLinkConsent): $CancellablePromise<$models.ChatInput> {
+    return $Call.ByID(2988818892, q);
+}
+
 export function RecordAssignment(sessionID: string, messageID: string, at: string, zone: string): $CancellablePromise<access$0.Ref> {
     return $Call.ByID(849641702, sessionID, messageID, at, zone);
+}
+
+/**
+ * Search owner-visible projections only. Results never supply model context:
+ * the private gate separately resolves exact selections on every turn.
+ */
+export function SearchChat(q: $models.ChatQuery): $CancellablePromise<$models.ChatPage> {
+    return $Call.ByID(944678060, q);
+}
+
+export function SetChatMemory(message: string, channel: string, mode: string): $CancellablePromise<void> {
+    return $Call.ByID(142426375, message, channel, mode);
 }
 
 export function SetModelConfig(input: $models.ModelSettings): $CancellablePromise<$models.ModelStatus> {
@@ -132,6 +202,14 @@ export function SuggestScope(description: string): $CancellablePromise<$models.S
  */
 export function SuggestScopeFrom(req: $models.ReportRequest): $CancellablePromise<$models.ScopeSuggestion> {
     return $Call.ByID(576327996, req);
+}
+
+/**
+ * Empty target creates an independent session. The expected current ID prevents
+ * an out-of-date window from changing which history subsequent writes address.
+ */
+export function SwitchChatSession(current: string, target: string): $CancellablePromise<string> {
+    return $Call.ByID(2019152248, current, target);
 }
 
 export function SyncContext(page: $models.PageContext): $CancellablePromise<$models.ContextSnapshot> {

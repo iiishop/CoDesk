@@ -56,7 +56,7 @@ func testAudiencePi(t *testing.T, duplicate bool) {
 		text := q.Messages[1].Content
 		requests <- q.Messages[0].Content + text
 		if strings.Contains(q.Messages[0].Content, "建议知悉范围") {
-			text = "允许甲，排除乙，允许甲、乙，排除甲、乙，依据 PRIVATE_4 乙"
+			text = `{"include":["甲","甲、乙"],"exclude":["乙","甲、乙"]}`
 		}
 		select {
 		case token := <-revoke:

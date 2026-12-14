@@ -125,6 +125,18 @@ export interface WorkspaceClient {
   generate(generation: number, kind: string): Promise<AgentRun>;
   listActiveProposals(): Promise<Proposal[]>;
   decide(decision: ProposalDecision): Promise<Proposal>;
+  chatSessions(...args: Parameters<typeof AgentApi.ChatSessions>): Promise<Awaited<ReturnType<typeof AgentApi.ChatSessions>>>;
+  switchChatSession(...args: Parameters<typeof AgentApi.SwitchChatSession>): Promise<Awaited<ReturnType<typeof AgentApi.SwitchChatSession>>>;
+  setChatMemory(...args: Parameters<typeof AgentApi.SetChatMemory>): Promise<Awaited<ReturnType<typeof AgentApi.SetChatMemory>>>;
+  searchChat(...args: Parameters<typeof AgentApi.SearchChat>): Promise<Awaited<ReturnType<typeof AgentApi.SearchChat>>>;
+  openChatHit(...args: Parameters<typeof AgentApi.OpenChatHit>): Promise<Awaited<ReturnType<typeof AgentApi.OpenChatHit>>>;
+  prepareChatInput(...args: Parameters<typeof AgentApi.PrepareChatInput>): Promise<Awaited<ReturnType<typeof AgentApi.PrepareChatInput>>>;
+  describeChatInput(...args: Parameters<typeof AgentApi.DescribeChatInput>): Promise<Awaited<ReturnType<typeof AgentApi.DescribeChatInput>>>;
+  readChatLink(...args: Parameters<typeof AgentApi.ReadChatLink>): Promise<Awaited<ReturnType<typeof AgentApi.ReadChatLink>>>;
+  archiveChatInput(...args: Parameters<typeof AgentApi.ArchiveChatInput>): Promise<Awaited<ReturnType<typeof AgentApi.ArchiveChatInput>>>;
+  discardChatInput(...args: Parameters<typeof AgentApi.DiscardChatInput>): Promise<Awaited<ReturnType<typeof AgentApi.DiscardChatInput>>>;
+  planChat(request: ChatRequest): Promise<Awaited<ReturnType<typeof AgentApi.PlanChat>>>;
+  chatReviewStatus(task: string): Promise<Awaited<ReturnType<typeof AgentApi.ChatReviewStatus>>>;
   previewChat(request: ChatRequest): Promise<string>;
   chatStatus(task: string): Promise<string>;
   chat(request: ChatRequest): Promise<ChatAnswer>;
@@ -649,6 +661,18 @@ export const wailsWorkspaceClient: WorkspaceClient = {
   generate: (generation, kind) => AgentApi.Generate(generation, kind),
   listActiveProposals: async () => (await AgentApi.ListActiveProposals()) ?? [],
   decide: (decision) => AgentApi.Decide(decision),
+  chatSessions: AgentApi.ChatSessions,
+  switchChatSession: AgentApi.SwitchChatSession,
+  setChatMemory: AgentApi.SetChatMemory,
+  searchChat: AgentApi.SearchChat,
+  openChatHit: AgentApi.OpenChatHit,
+  prepareChatInput: AgentApi.PrepareChatInput,
+  describeChatInput: AgentApi.DescribeChatInput,
+  readChatLink: AgentApi.ReadChatLink,
+  archiveChatInput: AgentApi.ArchiveChatInput,
+  discardChatInput: AgentApi.DiscardChatInput,
+  planChat: AgentApi.PlanChat,
+  chatReviewStatus: AgentApi.ChatReviewStatus,
   previewChat: AgentApi.PreviewChat,
   chatStatus: AgentApi.ChatStatus,
   chat: async (request) => {

@@ -47,11 +47,18 @@ func TestToolSession(t *testing.T) {
 		var q struct {
 			Tools    []struct{ Function struct{ Name string } }
 			Max      int `json:"max_tokens"`
-			Messages []any
+			Messages []struct {
+				Role    string
+				Content json.RawMessage
+			}
 		}
 		if json.NewDecoder(r.Body).Decode(&q) != nil || len(q.Tools) != 3 || q.Max != 2048 || r.URL.Path != "/chat/completions" || r.Header.Get("Authorization") != "Bearer private" {
 			t.Error("wrong gateway request")
 			w.WriteHeader(400)
+			return
+		}
+		if len(q.Messages) < 2 || q.Messages[0].Role != "system" || string(q.Messages[0].Content) != `"system"` {
+			t.Error("tool continuation replaced the approved system instruction")
 			return
 		}
 		i := (len(q.Messages) - 2) / 2
@@ -223,5 +230,23 @@ func TestGatewayStream(t *testing.T) {
 				t.Fatal(w.spent, e)
 			}
 		})
+	}
+}
+
+func TestLookupPressureReserve(t *testing.T) {
+	// Reproduce the four-message continuation envelope with synthetic
+	// prior usage. No tokenization or external provider is involved.
+	for _, reported := range []int{5560, 6060} {
+		prompt := Prompt{System: strings.Repeat("s", 7200), Input: strings.Repeat("x", 14500)}
+		if !FitsLookup(prompt) {
+			t.Fatal("smaller page should fit")
+		}
+		if toolReserve(len(prompt.System)+len(prompt.Input)+942+84+304, 4)+reported+2 > toolBudget {
+			t.Fatal("continuation would exceed the cumulative budget")
+		}
+		prompt.Input += strings.Repeat("x", 2000)
+		if FitsLookup(prompt) {
+			t.Fatal("oversized page must shrink before dispatch")
+		}
 	}
 }

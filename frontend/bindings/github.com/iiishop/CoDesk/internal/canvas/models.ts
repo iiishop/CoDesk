@@ -3,6 +3,9 @@
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as access$0 from "../access/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as workspace$0 from "../workspace/models.js";
 
 export interface Acceptance {
@@ -71,6 +74,29 @@ export interface Camera {
     "x": number;
     "y": number;
     "zoom": number;
+}
+
+export interface ChatApproval {
+    "token": string;
+    "task": string;
+    "canvasId": string;
+    "baseRevision": number;
+    "focus": string;
+}
+
+export interface ChatPreview {
+    "approval": ChatApproval;
+    "command": Command;
+    "before": Element[] | null;
+    "previousTitle": string;
+    "sources": access$0.Ref[] | null;
+    "choices": Summary[] | null;
+}
+
+export interface ChatReceipt {
+    "canvasId": string;
+    "revision": number;
+    "focus": string;
 }
 
 export interface Command {

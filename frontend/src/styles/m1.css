@@ -2231,18 +2231,12 @@
     min-height: 110px;
   }
 }
-.cd-dock-anchor[inert] {
-  visibility: hidden;
-}
 @media (max-width: 1080px) {
   :is(.cd-org-layout, .cd-doc-layout):has(.cd-rail-veil) {
     border-radius: var(--cd-radius-xl);
     overflow: hidden;
   }
   .cd-doc-rail > :not(.cd-doc-list-wrap) { flex-shrink: 0; }
-}
-@media (max-width: 420px) {
-  .cd-rail-veil ~ :is(.cd-org-stage, .cd-doc-editor-island) { visibility: hidden; }
 }
 @media (prefers-reduced-motion: reduce) {
   .cd-doc-rail { transition: none; }

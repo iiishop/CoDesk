@@ -33,6 +33,28 @@ export function MarkdownEditor(props: Props) {
   const [generation, reset] = useState(0);
   const rich = props.mode === "rich";
 
+  useLayoutEffect(() => {
+    const body = root.current?.parentElement;
+    const editor = body?.closest<HTMLElement>(".cd-md");
+    if (!body || !editor || !editor.closest(".cd-doc-editor-island")) return;
+    // Keep the flex allocation stable while switching scroll owners. Measure
+    // below wrapped tools and status rows, leaving room for three text lines.
+    const measure = () => {
+      const available =
+        editor.getBoundingClientRect().bottom - body.getBoundingClientRect().top;
+      const line = parseFloat(getComputedStyle(editor).lineHeight);
+      editor.toggleAttribute("data-shared-scroll", available < 3 * line);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(editor);
+    for (const child of editor.children) {
+      if (child !== body) observer.observe(child);
+    }
+    return () => observer.disconnect();
+  }, [generation, rich, loading, error]);
+
   function publish(value: string) {
     if (value === text.current) return;
     text.current = value;

@@ -1,3 +1,4 @@
+import { SelfNameChange } from "./SelfNameChange";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type {
   Batch,
@@ -411,6 +412,9 @@ function Detail({
     >
       {batch.state === "pending" ? (
         <>
+          {items.filter(i => i.profile?.aliases?.some(a => a.scope === "self_name")).map(i => (
+            <SelfNameChange key={i.id} item={i} workspace={workspace} quote={source.body} />
+          ))}
           <div className="capture-line">
             <strong>确认沉淀 · {writable.length} 项</strong>
             {dock ? (

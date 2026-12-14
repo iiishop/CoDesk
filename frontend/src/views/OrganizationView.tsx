@@ -1,3 +1,4 @@
+import { dockOrDialogActive, modalLayer, menuLayer } from "../components/overlay";
 import { useDrawerTrigger } from "../components/useRailDrawer";
 import { AccessEntry } from "../access/AccessEntry";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -129,6 +130,16 @@ export function OrganizationView({
     () => params.get("entity") ?? "",
   );
   const [resolvedEntity, setResolvedEntity] = useState<Entity | null>(null);
+  useEffect(()=>{
+    if(!resolvedEntity || params.get("entity")!==resolvedEntity.ref.id ||
+       Number(params.get("revision"))!==resolvedEntity.ref.revision)return;
+    const key=params.get("field");
+    const fields:Record<string,string>={bio:"bio",alias:"aliases",contact:"contacts",affiliation:"affiliations",attribute:"attributes"};
+    const target=key&&Object.hasOwn(fields,key)?document.querySelector<HTMLElement>('[data-source-field="'+fields[key]+'"]'):
+      document.querySelector<HTMLElement>(".cd-profile-name");
+    target?.focus({preventScroll:true});
+    target?.scrollIntoView?.({block:"nearest"});
+  },[params,resolvedEntity?.ref.id,resolvedEntity?.ref.revision]);
   const [redirectBanner, setRedirectBanner] = useState<string>("");
   const [tab, setTab] = useState<OrgTab>(() => {
     const t = params.get("tab");
@@ -366,6 +377,7 @@ export function OrganizationView({
   // Escape closes modals / menus / drawer
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (dockOrDialogActive()) return;
       if (e.key === "Escape" && !e.isComposing) {
         if (pending) {
           setPending(undefined);
@@ -793,7 +805,7 @@ export function OrganizationView({
                         <MoreIcon size={16} />
                       </button>
                       {menuOpen && (
-                        <div className="cd-popover-menu" role="menu">
+                        <div ref={menuLayer} className="cd-popover-menu" role="menu">
                       <AccessEntry api={workspace.disclosure} focusId={selectedId} />
                           <button
                             type="button"
@@ -1112,7 +1124,7 @@ export function OrganizationView({
       {/* Merge Entity Modal */}
       {mergeModalOpen && resolvedEntity && (
         <div
-          className="cd-modal-backdrop"
+          ref={modalLayer} className="cd-modal-backdrop"
           role="dialog"
           aria-modal="true"
           aria-labelledby="merge-modal-title"
@@ -1182,7 +1194,7 @@ export function OrganizationView({
       {/* Delete Entity Modal */}
       {deleteModalOpen && resolvedEntity && (
         <div
-          className="cd-modal-backdrop"
+          ref={modalLayer} className="cd-modal-backdrop"
           role="dialog"
           aria-modal="true"
           aria-labelledby="del-entity-title"

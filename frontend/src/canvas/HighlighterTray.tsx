@@ -1,3 +1,4 @@
+import { menuLayer, dismissOnEscape } from "../components/overlay";
 import { useState, type CSSProperties } from "react";
 import { hexToHsl, hslToHex } from "./geometry";
 
@@ -112,6 +113,7 @@ export function HighlighterTray({
     <div className="cd-canvas-subbar-anchor">
       {hslOpen && (
         <div
+          ref={menuLayer} onKeyDown={dismissOnEscape(() => setHslOpen(false))}
           className="cd-hl-hsl-popover"
           role="dialog"
           aria-label="自定义荧光笔颜色"

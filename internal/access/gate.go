@@ -334,3 +334,116 @@ func (o *Owner) Select(ctx context.Context, version string, q Request, refs []Re
 }
 
 func (v Preview) Version() string { return v.version }
+
+// Only traverse edges after both authorization passes have resolved the
+// complete acyclic graph. Never use an exclusion to disclose a hidden edge.
+func (s *snapshot) privateDecision(channel string, r Ref, omit func(Ref) bool) Decision {
+	d := Decision{Version: s.version, Reason: "restricted"}
+	if !s.allowed(Request{Action: Read}, r) || !s.allowed(Request{Action: Private, Channel: channel}, r) || s.nodes[r].Load == nil {
+		return d
+	}
+	if s.omitted(r, omit) {
+		d.Reason = "excluded"
+		return d
+	}
+	d.Allowed, d.Reason = true, ""
+	return d
+}
+
+// PrivateDecisionsTx preserves request order for a partial selection and
+// reuses the same test at dispatch, during the run and before commit.
+func (g *Gate) PrivateDecisionsTx(ctx context.Context, tx *sql.Tx, version, channel string, refs []Ref, omit func(Ref) bool) ([]Decision, error) {
+	return g.ChatDecisionsTx(ctx, tx, version, Request{Action: Private, Channel: channel}, refs, omit)
+}
+
+// ChatDecisionsTx intersects owner read, model processing and every audience member before loading a fragment.
+func (g *Gate) ChatDecisionsTx(ctx context.Context, tx *sql.Tx, version string, q Request, refs []Ref, omit func(Ref) bool) ([]Decision, error) {
+	s, e := g.snapshotAt(ctx, tx)
+	if e != nil || s.version != version || omit == nil || q.Action != Private && q.Action != Report {
+		return nil, ErrRestricted
+	}
+	out := make([]Decision, len(refs))
+	for j, r := range refs {
+		out[j] = s.privateDecision(q.Channel, r, omit)
+		if !s.allowed(q, r) {
+			out[j] = Decision{Version: version, Reason: "restricted"}
+		}
+	}
+	return out, nil
+}
+
+// MatchPrivate evaluates relevance only on host-authorized fragments. Callers
+// get references, never payloads. Dispatch still requires ProcessAt.
+func (o *Owner) MatchPrivate(ctx context.Context, version, channel string, refs []Ref, omit func(Ref) bool, score func(string) int) ([]Ref, error) {
+	return o.MatchChat(ctx, version, Request{Action: Private, Channel: channel}, refs, omit, score)
+}
+func (o *Owner) MatchChat(ctx context.Context, version string, q Request, refs []Ref, omit func(Ref) bool, score func(string) int) ([]Ref, error) {
+	if q.Action != Private && q.Action != Report {
+		return nil, ErrRestricted
+	}
+	type match struct {
+		ref   Ref
+		score int
+	}
+	var found []match
+	err := o.with(ctx, false, func(s *snapshot) error {
+		if version != s.version {
+			return ErrRestricted
+		}
+		for _, r := range refs {
+			if !s.privateDecision(q.Channel, r, omit).Allowed || !s.allowed(q, r) {
+				continue
+			}
+			n := s.nodes[r]
+			text, e := n.Load()
+			if e != nil {
+				return e
+			}
+			if v := score(text); v > 0 {
+				found = append(found, match{r, v})
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	slices.SortStableFunc(found, func(a, b match) int { return b.score - a.score })
+	out := make([]Ref, len(found))
+	for j, m := range found {
+		out[j] = m.ref
+	}
+	return out, nil
+}
+
+func (s *snapshot) omitted(r Ref, omit func(Ref) bool) bool {
+	n := s.nodes[r]
+	return omit(r) || n.Parent != nil && s.omitted(*n.Parent, omit) || slices.ContainsFunc(n.Sources, func(source Ref) bool { return s.omitted(source, omit) })
+}
+
+// LocalReaderTx keeps owner search and all recursive source checks on one
+// snapshot. The returned predicate must not escape the transaction.
+func (g *Gate) LocalReaderTx(ctx context.Context, tx *sql.Tx, omit func(Ref) bool) (func(Ref) bool, string, error) {
+	s, err := g.snapshotAt(ctx, tx)
+	if err != nil {
+		return nil, "", err
+	}
+	return func(r Ref) bool { return s.allowed(Request{Action: Read}, r) && !s.omitted(r, omit) }, s.version, nil
+}
+
+// HistoryReaderTx verifies each original fragment on one live policy snapshot.
+// A retired or currently unselectable fragment invalidates its derived answer.
+func (g *Gate) HistoryReaderTx(ctx context.Context, tx *sql.Tx, channel string) (func([]Ref) bool, error) {
+	s, e := g.snapshotAt(ctx, tx)
+	if e != nil {
+		return nil, e
+	}
+	return func(refs []Ref) bool {
+		for _, r := range refs {
+			if !s.privateDecision(channel, r, func(Ref) bool { return false }).Allowed {
+				return false
+			}
+		}
+		return true
+	}, nil
+}
