@@ -107,6 +107,12 @@ export function openLayer(panel: HTMLElement, existingVeil?: HTMLElement, trigge
     if (layers.at(-1) === layer && !event.defaultPrevented)
       cycleTab(panel, event);
   };
+  // Prevent the browser from blurring the panel before Escape is delivered.
+  // Leave click intact for menus and drawers that dismiss on the veil.
+  const keepFocus = (event: MouseEvent) => {
+    if (layers.at(-1) === layer && event.target === veil) event.preventDefault();
+  };
+  veil.addEventListener("mousedown", keepFocus);
   panel.addEventListener("keydown", trap);
   if (!panel.contains(document.activeElement)) {
     panel
@@ -125,6 +131,7 @@ export function openLayer(panel: HTMLElement, existingVeil?: HTMLElement, trigge
     const active = layers.at(-1) === layer;
     observer?.disconnect();
     layers.splice(layers.indexOf(layer), 1);
+    veil.removeEventListener("mousedown", keepFocus);
     panel.removeEventListener("keydown", trap);
     release(panel);
     release(veil);

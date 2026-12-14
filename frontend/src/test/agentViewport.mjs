@@ -24,6 +24,13 @@ await withDockPage(
       [640, 450],
       [820, 450],
       [390, 720],
+      [320, 580],
+      [320, 581],
+      [320, 600],
+      [320, 640],
+      [390, 581],
+      [639, 581],
+      [640, 581],
     ]) {
       await page.setViewportSize({ width, height });
       await page.goto(
@@ -35,10 +42,10 @@ await withDockPage(
       );
       await page.locator(".cd-workbench").waitFor();
       await page.evaluate(async () => {
-        for (let i = 0; i < 64; i++)
+        for (let i = 0; i < 98; i++)
           await window.workspace.saveDocument({
             ref: { kind: "", id: "", revision: 0 },
-            title: "定位 " + i,
+            title: "定位编号 " + i,
             markdown: "甲乙定位片段 " + i,
           });
       });
@@ -47,23 +54,42 @@ await withDockPage(
       const filter = page.getByLabel("筛选来源类型");
       await filter.selectOption("文档");
       await button("下一页").click();
-      const row = page.locator(".cd-search-hit").last();
+      const row = page
+        .locator(".cd-search-hit")
+        .filter({ hasText: "定位编号 22" });
       await button("上一页").waitFor();
       await row.focus();
+      await row.evaluate((el) => el.scrollIntoView({ block: "center" }));
       const scroll = () =>
         page
           .locator(".cd-local-search")
           .evaluate((el) => el.parentElement.scrollTop);
       const prior = await scroll();
+      assert.ok(prior > 0);
       await row.press("Enter");
       const line = page
         .locator(".cm-line")
-        .filter({ hasText: "定位片段" })
+        .filter({ hasText: "定位片段 22" })
         .first();
       await line.waitFor();
       await page.waitForFunction(fits, await line.elementHandle(), {
         timeout: 3000,
       });
+      const scrollOwners = await line.evaluate((el) => {
+        const owners = [];
+        for (let node = el.parentElement; node; node = node.parentElement) {
+          if (
+            /^(auto|scroll)$/.test(getComputedStyle(node).overflowY) &&
+            node.scrollHeight > node.clientHeight
+          )
+            owners.push(node.className);
+          if (node.classList.contains("cd-doc-editor-island")) break;
+        }
+        return owners;
+      });
+      assert.equal(scrollOwners.length, 1, JSON.stringify(scrollOwners));
+      if ((width === 320 && height > 580) || (width === 390 && height === 581))
+        assert.ok(scrollOwners[0].includes("cd-doc-editor-island"));
       await button("返回搜索结果").click();
       await button("上一页").waitFor();
       assert.equal(await filter.inputValue(), "文档");
