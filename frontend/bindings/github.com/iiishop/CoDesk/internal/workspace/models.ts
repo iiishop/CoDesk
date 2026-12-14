@@ -728,6 +728,11 @@ export interface Review {
     "skip": string[] | null;
 }
 
+export interface ReviewReceipt {
+    "state": string;
+    "nextTask"?: string;
+}
+
 export interface ScopeSuggestion {
     "scope": access$0.Scope;
     "refs": access$0.Ref[] | null;

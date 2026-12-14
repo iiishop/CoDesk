@@ -31,10 +31,14 @@ type ChatHistory struct {
 func initChatHistory(tx *sql.Tx) error {
 	if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS agent_chat_session(
  singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL UNIQUE);
+ CREATE TABLE IF NOT EXISTS agent_chat_heading(board TEXT PRIMARY KEY REFERENCES canvas(id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED, element TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS agent_chat_board(task TEXT PRIMARY KEY REFERENCES agent_chat_receipt(task), session TEXT NOT NULL, board TEXT NOT NULL, revision INTEGER NOT NULL, line TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS agent_chat_review(
  task TEXT PRIMARY KEY REFERENCES agent_chat_receipt(task), question_hash TEXT NOT NULL,
  previous TEXT UNIQUE, outcome TEXT NOT NULL, drawing TEXT);
+ CREATE TABLE IF NOT EXISTS agent_chat_retry(
+ task TEXT PRIMARY KEY REFERENCES agent_chat_review(task) ON DELETE CASCADE,
+ excluded TEXT NOT NULL, input_hash TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS agent_chat_message(
  seq INTEGER PRIMARY KEY, session TEXT NOT NULL REFERENCES agent_chat_session(id),
  id TEXT NOT NULL UNIQUE, sender TEXT NOT NULL CHECK(sender IN ('user','assistant')),

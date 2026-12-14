@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -52,6 +53,9 @@ func TestPrivateCanvasRoundTrip(t *testing.T) {
 			w.WriteHeader(400)
 			return
 		}
+		if !strings.Contains(string(req.Messages[0]), "heading") || !strings.Contains(string(req.Messages[0]), "NEW board only") {
+			t.Error("wrong drawing policy")
+		}
 		input := string(req.Messages[1])
 		if strings.Contains(input, "NEVER_PRIVATE") {
 			t.Error("unexpected paragraph")
@@ -59,12 +63,12 @@ func TestPrivateCanvasRoundTrip(t *testing.T) {
 		delta := map[string]any{"role": "assistant", "content": "请核对画布建议"}
 		finish := "stop"
 		if len(req.Messages) == 2 {
-			draft := `{"target":"new","title":"甲公司","changes":[{"action":"node","label":"甲公司"},{"action":"node","label":"研发办公室"},{"action":"node","label":"甲项目"}]}`
+			draft := `{"target":"new","title":"甲公司概览","changes":[{"action":"heading","label":"甲公司概览"},{"action":"node","label":"甲公司"},{"action":"node","label":"研发办公室"},{"action":"node","label":"甲项目"}]}`
 			switch {
 			case strings.Contains(input, "删掉"):
 				draft = `{"target":"last","changes":[{"action":"removeLine"}]}`
 			case strings.Contains(input, "移到"):
-				draft = `{"target":"last","title":"研发进展","changes":[{"action":"left","label":"研发办公室"},{"action":"line","label":"研发办公室","value":"甲项目"}]}`
+				draft = `{"target":"last","changes":[{"action":"heading","label":"研发进展"},{"action":"left","label":"研发办公室"},{"action":"line","label":"研发办公室","value":"甲项目"}]}`
 			default:
 				if !strings.Contains(input, "甲公司 研发办公室 甲项目") {
 					t.Error("missing automatic lookup", input)
@@ -116,26 +120,66 @@ func TestPrivateCanvasRoundTrip(t *testing.T) {
 	}
 	first, e = s.PreviewChatCanvas("new", "")
 	must(t, e)
+	assertEmpty := func() {
+		var n int
+		must(t, s.db.QueryRow(`SELECT (SELECT count(*) FROM canvas)+(SELECT count(*) FROM canvas_element)+(SELECT count(*) FROM canvas_history)+(SELECT count(*) FROM agent_chat_heading)+(SELECT count(*) FROM agent_chat_board)+(SELECT count(*) FROM canvas_op)`).Scan(&n))
+		if n != 0 {
+			t.Fatal("unexpected partial board", n)
+		}
+	}
+	assertEmpty()
+	for _, table := range []string{"canvas_element", "canvas_op"} {
+		_, e = s.db.Exec("CREATE TEMP TRIGGER fail_chat BEFORE INSERT ON " + table + " BEGIN SELECT RAISE(ABORT,'chat interruption'); END")
+		must(t, e)
+		if _, e = s.ConfirmChatCanvas(first.Approval); e == nil || !strings.Contains(e.Error(), "chat interruption") {
+			t.Fatal("missed fault", e)
+		}
+		assertEmpty()
+		_, e = s.db.Exec("DROP TRIGGER fail_chat")
+		must(t, e)
+	}
 	receipt, e := s.ConfirmChatCanvas(first.Approval)
 	must(t, e)
 	if receipt.Focus == "" || len(first.Sources) != 1 {
 		t.Fatal("missing provenance")
 	}
+	replayed, e := s.ConfirmChatCanvas(first.Approval)
+	must(t, e)
+	if replayed != receipt {
+		t.Fatal("duplicate approval")
+	}
+	var n int
+	must(t, s.db.QueryRow(`SELECT (SELECT count(*) FROM canvas)=1 AND (SELECT count(*) FROM canvas_element)=4 AND (SELECT count(*) FROM canvas_history)=1 AND (SELECT count(*) FROM agent_chat_heading)=1 AND (SELECT count(*) FROM agent_chat_board)=1 AND (SELECT count(*) FROM canvas_op)=1`).Scan(&n))
+	if n != 1 {
+		t.Fatal("duplicate creation")
+	}
+	read := func() Board { b, e := s.Get(receipt.CanvasID); must(t, e); return b }
+	before := read()
+	if before.Canvas.Title != "甲公司概览" || before.Elements[0].Kind != "text" || before.Elements[0].Label != "甲公司概览" {
+		t.Fatal(before)
+	}
 	edit := ask("modify", "把刚才那张图里的研发办公室移到左侧，加一条到甲项目的连线，再把标题改成研发进展")
-	if edit.Command.CanvasID != receipt.CanvasID || len(edit.Before) != 1 || len(edit.Command.Put) != 2 {
+	if edit.Command.CanvasID != receipt.CanvasID || edit.Command.Title != "" || len(edit.Before) != 2 || len(edit.Command.Put) != 3 || !reflect.DeepEqual(before, read()) {
 		t.Fatal("wrong impact", edit)
 	}
 	_, e = s.ConfirmChatCanvas(edit.Approval)
 	must(t, e)
+	after := read()
+	expected := append([]Element(nil), before.Elements...)
+	expected[0].Label = "研发进展"
+	expected[2].Bounds.X -= 260
+	if after.Canvas.Title != before.Canvas.Title || len(after.Elements) != 5 || !reflect.DeepEqual(after.Elements[:4], expected) || after.Elements[4].Edge == nil || after.Elements[4].Edge.From.NodeID != expected[2].ID || after.Elements[4].Edge.To.NodeID != expected[3].ID {
+		t.Fatal("unexpected element edits", after)
+	}
 	remove := ask("remove", "删掉刚才新增的线，保留其他内容")
-	if len(remove.Command.Remove) != 1 || remove.Command.Remove[0] != edit.Command.Put[1].ID {
+	if len(remove.Command.Remove) != 1 || remove.Command.Remove[0] != after.Elements[4].ID || len(remove.Command.Put) != 0 || !reflect.DeepEqual(after, read()) {
 		t.Fatal("wrong edge")
 	}
 	last, e := s.ConfirmChatCanvas(remove.Approval)
 	must(t, e)
 	state, e := s.Get(last.CanvasID)
 	must(t, e)
-	if state.Canvas.Title != "研发进展" || state.Canvas.Revision != 3 || len(state.Elements) != 3 {
+	if state.Canvas.Title != before.Canvas.Title || state.Canvas.Revision != 3 || !reflect.DeepEqual(state.Elements, expected) {
 		t.Fatal("incorrect update", state)
 	}
 	conflict := ask("conflict", "把刚才那张图里的研发办公室移到左侧，加一条到甲项目的连线，再把标题改成研发进展")
@@ -163,19 +207,30 @@ func TestPrivateCanvasRoundTrip(t *testing.T) {
 	}
 	b, e := s.Get(last.CanvasID)
 	must(t, e)
-	if b.Canvas.Title != "手动标题" || len(b.Elements) != 3 || b.Canvas.Revision != 4 {
+	if b.Canvas.Title != "手动标题" || !reflect.DeepEqual(b.Elements, expected) || b.Canvas.Revision != 4 {
 		t.Fatal(b)
 	}
 	apply(t, s, Command{OpID: "undo", CanvasID: last.CanvasID, BaseRevision: 4, Action: "undo"})
 	b, e = s.Get(last.CanvasID)
 	must(t, e)
-	if len(b.Elements) != 4 {
+	if !reflect.DeepEqual(b.Elements, after.Elements) {
 		t.Fatal("undo lost edge")
 	}
 	apply(t, s, Command{OpID: "redo", CanvasID: last.CanvasID, BaseRevision: 5, Action: "redo"})
 	b, e = s.Get(last.CanvasID)
 	must(t, e)
-	if len(b.Elements) != 3 {
+	if !reflect.DeepEqual(b.Elements, expected) {
 		t.Fatal("redo failed")
+	}
+}
+
+func TestUnboundHeadingNeverGuesses(t *testing.T) {
+	original := scene{"a": {ID: "a", Kind: "text", Label: "合成标题"}, "b": {ID: "b", Kind: "text", Label: "合成标题"}}
+	for _, id := range []string{"", "deleted"} {
+		c := Command{Action: "edit"}
+		_, e := drawChanges(&c, original, []workspace.DrawingChange{{Action: "heading", Label: "新标题"}}, "", id)
+		if e == nil || e.Error() != "clarification_required" || len(c.Put) > 0 {
+			t.Fatal("unbound heading", e, c)
+		}
 	}
 }

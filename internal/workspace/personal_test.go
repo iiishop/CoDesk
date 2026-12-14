@@ -143,6 +143,21 @@ func testPersonalRecovery(t *testing.T, a *Agent, s *Service, makeReq func(strin
 	blocked(all)
 	grant(append(grants, origin))
 	checkPreview(true)
+	t.Run("exclude_derived", func(t *testing.T) {
+		q := makeReq("derived", "本人")
+		q.Excluded = []access.Ref{origin}
+		p, err := a.PlanChat(q)
+		must(t, err)
+		if slices.Contains(p.Request.Sources, self) {
+			t.Fatal("automatic exclusion bypass")
+		}
+		q.Sources = []access.Ref{self}
+		p, err = a.PlanChat(q)
+		must(t, err)
+		if p.Request.Token != "" || !slices.Equal(p.Blocked, []int{0}) || !slices.Equal(p.Reasons, []string{"excluded"}) || len(p.Parts) != 0 {
+			t.Fatal("manual exclusion bypass", p.Reasons)
+		}
+	})
 	stale := self
 	stale.Revision++
 	blocked(append([]access.Ref{stale}, manual...))
@@ -293,5 +308,27 @@ func TestTodayEmploymentThenSelf(t *testing.T) {
  AND datetime(a.valid_from)='2026-12-12 16:00:00')`, statement, next.question).Scan(&ok))
 	if !ok {
 		t.Fatal("employment or provenance lost")
+	}
+}
+
+func TestRejectBoardRename(t *testing.T) {
+	for _, body := range []string{
+		`{"target":"last","title":"研发进展","changes":[{"action":"left","label":"办公室"}]}`,
+		`{"target":"last","changes":[{"action":"rename","label":"办公室","value":"研发进展"}]}`,
+	} {
+		if _, e := parseDrawing([]byte(`{"item":{"canvas":`+body+`}}`), "把刚才那张图里的办公室移到左侧，标题改成研发进展", nil); e != errClarify {
+			t.Errorf("missing clarification: %v", e)
+		}
+	}
+}
+
+func TestAmbiguousHeading(t *testing.T) {
+	for _, q := range []string{"把刚才那张图的画布名称改成研发进展", "把刚才那张图的标题或板名改成研发进展", "把刚才那张图标题改成其他内容"} {
+		if _, e := parseDrawing([]byte(`{"item":{"canvas":{"target":"last","changes":[{"action":"heading","label":"研发进展"}]}}}`), q, nil); e != errClarify {
+			t.Fatal(q, e)
+		}
+	}
+	if _, e := parseDrawing([]byte(`{"item":{"canvas":{"target":"new","title":"新板","changes":[{"action":"heading","label":"研发进展"}]}}}`), "把刚才那张图的标题改成研发进展", nil); e != errClarify {
+		t.Fatal("unexpected creation", e)
 	}
 }

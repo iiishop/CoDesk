@@ -101,8 +101,13 @@ func (a *Agent) checkTurn(tx *sql.Tx, q ChatRequest, o *access.Owner) error {
 	if err != nil || !has || opts.BaseURL != q.BaseURL || opts.Model != q.Model || channelID(opts, key) != q.Channel {
 		return access.ErrRestricted
 	}
-	version, err := o.Decisions().AuthorizeTx(a.s.ctx, tx, access.Request{Action: access.Private, Channel: q.Channel}, q.Sources)
-	if err != nil || version != q.Version {
+	decisions, err := a.privateDecisions(tx, q, o)
+	for _, d := range decisions {
+		if !d.Allowed {
+			return access.ErrRestricted
+		}
+	}
+	if err != nil {
 		return access.ErrRestricted
 	}
 	return nil

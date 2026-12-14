@@ -115,15 +115,16 @@ func (a *Agent) Chat(q ChatRequest) (out ChatAnswer, err error) {
 		handler := c.privateTool(parts)
 		if planned {
 			p.System += "\nAnswer independently of staging. A rejected suggestion does not mean a failed conversation. Never claim records have been saved."
+			if draw {
+				p.System = privatePolicy + "\n" + drawingPolicy
+			}
 			if q.ReviewOf != "" {
 				p.System += " Only retry organizing the original statement. Do not answer it again."
 			}
 			if selfName(q.Question) != "" {
 				p.System += " The host will handle identity review locally. Do not stage changes."
 			}
-			if draw {
-				p.System = privatePolicy + "\n" + drawingPolicy
-			}
+
 			original := handler
 			handler = func(ctx context.Context, name string, raw json.RawMessage) (any, error) {
 				if name == "codesk_stage" && (selfName(q.Question) != "" || c.result.ReviewNote != "") {
@@ -139,6 +140,12 @@ func (a *Agent) Chat(q ChatRequest) (out ChatAnswer, err error) {
 					if e != nil {
 						drawing = nil
 						c.reviewFailure(e)
+						if errors.Is(e, errClarify) {
+							c.result.ReviewNote = "请核对画布和目标元素，本次没有保存建议。"
+							if strings.Contains(q.Question, "标题") {
+								c.result.ReviewNote = "改图内标题，还是画布名称？画布名称请在画布管理中修改。"
+							}
+						}
 						return false, nil
 					}
 					return true, nil
@@ -228,6 +235,13 @@ func (a *Agent) Chat(q ChatRequest) (out ChatAnswer, err error) {
 			outcome := "done"
 			if c.result.RetryReview {
 				outcome = "retry"
+				omitted, e := json.Marshal(q.Excluded)
+				if e != nil {
+					return e
+				}
+				if _, e = tx.Exec("INSERT INTO agent_chat_retry(task,excluded,input_hash) VALUES(?,?,?)", q.Task, string(omitted), preview.inputHash); e != nil {
+					return e
+				}
 			}
 			var payload any
 			if draw && drawing != nil && c.result.ReviewNote == "" {

@@ -267,6 +267,16 @@ func runPiCorrection(t *testing.T, finalText, standard string, wantItems int) {
 		}
 		calls.Add(1)
 		input := fmt.Sprint(req.Messages[1].Content)
+		if strings.Contains(input, "错误格式重试") {
+			var got struct {
+				Question string
+				Sources  []string
+			}
+			body := req.Messages[1].Content.([]any)[0].(map[string]any)["text"].(string)
+			if json.Unmarshal([]byte(body), &got) != nil || got.Question != "错误格式重试" || !slices.Equal(got.Sources, []string{"原始证据"}) {
+				t.Error("review input changed", body)
+			}
+		}
 		personal := strings.Contains(input, "合成预览") || strings.Contains(input, "本人为林某") || strings.Contains(input, "姓名更正为")
 		if personal {
 			requests <- req.Messages[1].Content.([]any)[0].(map[string]any)["text"].(string)
@@ -343,8 +353,23 @@ func runPiCorrection(t *testing.T, finalText, standard string, wantItems int) {
 	}
 	if finalText == secondTurn {
 		t.Run("keep_reply", func(t *testing.T) {
+			evidence, e := s.SaveDocument(DocumentDraft{Title: "合成重试", Markdown: "原始证据\n\n错误格式重试 NEVER_OMITTED\n\n错误格式重试 NEVER_NEW"})
+			must(t, e)
+			catalog, e := a.AccessCatalog()
+			must(t, e)
+			catalog.Draft.Bindings = []AccessBinding{{Ref: access.Ref{Kind: "document", ID: evidence.Ref.ID, Revision: evidence.Ref.Revision}, AI: "models", Models: []string{catalog.Channel}}}
+			preview, e := a.PreviewAccess(catalog.Draft)
+			must(t, e)
+			must(t, a.ConfirmAccess(preview.Token))
 			before := jobRows(t, s)
-			q := makeReq("bad-keep", "错误格式")
+			q := makeReq("bad-keep", "错误格式重试")
+			part := func(index string) access.Ref {
+				return access.Ref{Kind: "paragraph", ID: evidence.Ref.ID, Revision: evidence.Ref.Revision, Part: index}
+			}
+			q.ManualOnly = true
+			q.Sources = []access.Ref{part("1")}
+			q.Excluded = []access.Ref{part("2")}
+			must(t, a.AppendChatMessage(h.SessionID, ChatMessage{ID: "user-review", Task: q.Task, Sender: "user", Text: q.Question}))
 			plan, err := a.PlanChat(q)
 			must(t, err)
 			q = plan.Request
@@ -359,19 +384,47 @@ func runPiCorrection(t *testing.T, finalText, standard string, wantItems int) {
 			if status != "completed" {
 				t.Fatal(status)
 			}
+			must(t, a.AppendChatMessage(h.SessionID, ChatMessage{ID: "answer-review", Task: q.Task, Sender: "assistant", Text: answer.Text}))
+			history, e := a.GetChatHistory()
+			must(t, e)
+			receipt, e := a.ChatReviewStatus(q.Task)
+			must(t, e)
+			if receipt.State != "retry" || receipt.NextTask != "" {
+				t.Fatal(receipt)
+			}
 			retry := makeReq("review-retry", q.Question)
 			retry.ReviewOf = q.Task
 			n := calls.Load()
+			tampered := retry
+			tampered.Sources = []access.Ref{part("3")}
+			if _, err = a.PlanChat(tampered); !errors.Is(err, ErrConflict) {
+				t.Fatal("added source", err)
+			}
+			tampered = retry
+			tampered.Excluded = []access.Ref{part("3")}
+			if _, err = a.PlanChat(tampered); !errors.Is(err, ErrConflict) {
+				t.Fatal("changed exclusion", err)
+			}
 			plan, err = a.PlanChat(retry)
 			must(t, err)
-			if calls.Load() != n {
-				t.Fatal("automatic retry")
+			if !slices.Equal(plan.Parts, []string{"原始证据"}) || !slices.Equal(plan.Request.Sources, q.Sources) || !slices.Equal(plan.Request.Excluded, q.Excluded) || !plan.Request.ManualOnly || calls.Load() != n {
+				t.Fatal("automatic retry or lost exclusions")
 			}
 			plan.Request.Confirmed = true
 			answer, err = a.Chat(plan.Request)
 			must(t, err)
 			if answer.Text == "请核对资料" || !answer.RetryReview || jobRows(t, s) != before {
 				t.Fatal("repeated answer", answer)
+			}
+			after, e := a.GetChatHistory()
+			must(t, e)
+			if !slices.Equal(history.Messages, after.Messages) {
+				t.Fatal("duplicate bubble")
+			}
+			receipt, e = a.ChatReviewStatus(q.Task)
+			must(t, e)
+			if receipt.State != "continued" || receipt.NextTask != retry.Task {
+				t.Fatal("missing retry receipt", receipt)
 			}
 			retry.Task = "second-retry"
 			if _, err = a.PlanChat(retry); !errors.Is(err, ErrConflict) {

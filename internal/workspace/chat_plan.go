@@ -48,14 +48,31 @@ func (a *Agent) PlanChat(q ChatRequest) (ChatPlan, error) {
 	if err != nil || cat.Draft.Version != q.Version {
 		return plan, access.ErrRestricted
 	}
+	var decisions []access.Decision
+	var retryHash string
+	err = a.s.readRecall(func(r *recallRead) error {
+		if q.ReviewOf != "" {
+			frozen, e := loadReview(r.tx, q)
+			if e != nil {
+				return e
+			}
+			q.Sources, q.Excluded, q.ManualOnly = frozen.sources, frozen.excluded, true
+			retryHash = frozen.inputHash
+		}
+		var e error
+		decisions, e = a.privateDecisions(r.tx, q, o)
+		return e
+	})
+	if err != nil {
+		return plan, err
+	}
 	req := access.Request{Action: access.Private, Channel: ch.ID}
 	for j, r := range q.Sources {
-		_, e := o.Select(a.s.ctx, q.Version, req, []access.Ref{r})
-		if e != nil || slices.Contains(q.Sources[:j], r) || excluded(q.Excluded, r) {
+		if !decisions[j].Allowed || slices.Contains(q.Sources[:j], r) {
 			reason := blockedReason(cat.Items, r)
 			if slices.Contains(q.Sources[:j], r) {
 				reason = "duplicate"
-			} else if excluded(q.Excluded, r) {
+			} else if decisions[j].Reason == "excluded" {
 				reason = "excluded"
 			}
 			plan.Reasons = append(plan.Reasons, reason)
@@ -94,6 +111,9 @@ func (a *Agent) PlanChat(q ChatRequest) (ChatPlan, error) {
 	if err != nil {
 		return ChatPlan{}, err
 	}
+	if q.ReviewOf != "" && sum([]byte(input)) != retryHash {
+		return ChatPlan{}, access.ErrRestricted
+	}
 	token, err := a.previewChat(q)
 	if err != nil {
 		return ChatPlan{}, err
@@ -113,21 +133,8 @@ func excluded(exclusions []access.Ref, r access.Ref) bool {
 	return false
 }
 
-func reviewRetry(tx *sql.Tx, q ChatRequest) error {
-	if q.ReviewOf == "" {
-		return nil
-	}
-	var ok bool
-	err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM agent_chat_review v JOIN agent_chat_receipt r ON r.task=v.task
- WHERE r.task=? AND r.session=? AND v.question_hash=? AND r.state='completed' AND r.batch IS NULL
- AND v.outcome='retry' AND NOT EXISTS(SELECT 1 FROM agent_chat_review x WHERE x.previous=r.task))`, q.ReviewOf, q.SessionID, sum([]byte(q.Question))).Scan(&ok)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return ErrConflict
-	}
-	return nil
+func (a *Agent) privateDecisions(tx *sql.Tx, q ChatRequest, o *access.Owner) ([]access.Decision, error) {
+	return o.Decisions().PrivateDecisionsTx(a.s.ctx, tx, q.Version, q.Channel, q.Sources, func(r access.Ref) bool { return excluded(q.Excluded, r) })
 }
 
 func blockedReason(items []AccessItem, r access.Ref) string {

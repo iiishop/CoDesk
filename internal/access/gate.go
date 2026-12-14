@@ -335,6 +335,40 @@ func (o *Owner) Select(ctx context.Context, version string, q Request, refs []Re
 
 func (v Preview) Version() string { return v.version }
 
+// Only traverse edges after both authorization passes have resolved the
+// complete acyclic graph. Never use an exclusion to disclose a hidden edge.
+func (s *snapshot) privateDecision(channel string, r Ref, omit func(Ref) bool) Decision {
+	d := Decision{Version: s.version, Reason: "restricted"}
+	if !s.allowed(Request{Action: Read}, r) || !s.allowed(Request{Action: Private, Channel: channel}, r) || s.nodes[r].Load == nil {
+		return d
+	}
+	var excluded func(Ref) bool
+	excluded = func(ref Ref) bool {
+		n := s.nodes[ref]
+		return omit(ref) || n.Parent != nil && excluded(*n.Parent) || slices.ContainsFunc(n.Sources, excluded)
+	}
+	if excluded(r) {
+		d.Reason = "excluded"
+		return d
+	}
+	d.Allowed, d.Reason = true, ""
+	return d
+}
+
+// PrivateDecisionsTx preserves request order for a partial selection and
+// reuses the same test at dispatch, during the run and before commit.
+func (g *Gate) PrivateDecisionsTx(ctx context.Context, tx *sql.Tx, version, channel string, refs []Ref, omit func(Ref) bool) ([]Decision, error) {
+	s, e := g.snapshotAt(ctx, tx)
+	if e != nil || s.version != version || omit == nil {
+		return nil, ErrRestricted
+	}
+	out := make([]Decision, len(refs))
+	for j, r := range refs {
+		out[j] = s.privateDecision(channel, r, omit)
+	}
+	return out, nil
+}
+
 // MatchPrivate evaluates relevance only on host-authorized fragments. Callers
 // get references, never payloads. Dispatch still requires ProcessAt.
 func (o *Owner) MatchPrivate(ctx context.Context, version, channel string, refs []Ref, omit func(Ref) bool, score func(string) int) ([]Ref, error) {
@@ -347,19 +381,11 @@ func (o *Owner) MatchPrivate(ctx context.Context, version, channel string, refs 
 		if version != s.version {
 			return ErrRestricted
 		}
-		var excluded func(Ref) bool
-		excluded = func(r Ref) bool {
-			n := s.nodes[r]
-			return omit(r) || n.Parent != nil && excluded(*n.Parent) || slices.ContainsFunc(n.Sources, excluded)
-		}
 		for _, r := range refs {
-			if !s.allowed(Request{Action: Read}, r) || !s.allowed(Request{Action: Private, Channel: channel}, r) || excluded(r) {
+			if !s.privateDecision(channel, r, omit).Allowed {
 				continue
 			}
 			n := s.nodes[r]
-			if n.Load == nil {
-				continue
-			}
 			text, e := n.Load()
 			if e != nil {
 				return e

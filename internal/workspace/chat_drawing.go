@@ -26,7 +26,7 @@ type DrawingChange struct {
 	Parent string `json:"parent"`
 }
 
-const drawingPolicy = `For an explicit canvas request, use codesk_stage once with {"item":{"canvas":{"target":"new","title":"...","changes":[{"action":"node","label":"..."},{"action":"line","label":"from label","value":"to label"}]}}}. Target is new, last (only explicit follow-up), or a named board title. Use exact names from authorized sources. Actions node, group, note, text add a label with optional parent group name. left/right move a named element. rename changes label to value. remove deletes a named element. removeLine deletes the last added line. Title on edits only for explicit title changes. Never invent records or imply a commit. Do not stage unrelated records.`
+const drawingPolicy = `For an explicit canvas request, use codesk_stage once with {"item":{"canvas":{"target":"new","title":"...","changes":[{"action":"heading","label":"Overview"},{"action":"node","label":"..."},{"action":"line","label":"from label","value":"to label"}]}}}. Target is new, last (only explicit follow-up), or a named board title. Use exact names from authorized sources. Actions node, group, note, text add a label with optional parent group name. left/right move a named element. rename changes label to value. remove deletes a named element. removeLine deletes the last added line. The title field names a NEW board only. Always create exactly one heading as separate native text for a new board. To change the title inside a drawing, use {"action":"heading","label":"exact new wording"} on an existing target, never title or rename. Board renaming is a separate management action. Ask for clarification if ambiguous. Never invent records or imply a commit. Do not stage unrelated records.`
 
 var drawingRequest = regexp.MustCompile(`(?:画布|那张图|这张图|刚才.*(?:图|线|节点))`)
 var drawingVerb = regexp.MustCompile(`描述|绘制|画出|新建|创建|添加|加一|移到|移至|移动|改成|改为|删掉|删除|追加|画一|整理|生成`)
@@ -48,20 +48,31 @@ func parseDrawing(raw []byte, question string, parts []string) (*Drawing, error)
 	if !required(d.Target, 512) || len(d.Title) > 512 || len(d.Changes) == 0 || len(d.Changes) > 64 {
 		return nil, errProposal
 	}
-	if d.Target == "new" && !required(d.Title, 512) || d.Target != "new" && d.Title != "" && !strings.Contains(question, d.Title) {
+	if d.Target == "new" && !required(d.Title, 512) || d.Target != "new" && d.Title != "" {
 		return nil, errClarify
 	}
 	if d.Target != "new" && d.Target != "last" && !strings.Contains(question, d.Target) {
 		return nil, errClarify
 	}
-	if d.Target == "last" && !strings.Contains(question, "刚才") && !strings.Contains(question, "这张") && !strings.Contains(question, "那张") {
+	followUp := strings.Contains(question, "刚才") || strings.Contains(question, "这张") || strings.Contains(question, "那张")
+	if d.Target == "last" && !followUp || d.Target == "new" && followUp {
 		return nil, errClarify
 	}
+	headingRequired := d.Target == "new" || strings.Contains(question, "标题")
+	if d.Target != "new" && (strings.Contains(question, "画布名") || strings.Contains(question, "板名") || strings.Contains(question, "画布标题")) {
+		return nil, errClarify
+	}
+	hasHeading := false
 	for _, v := range d.Changes {
 		if len(v.Label) > 512 || len(v.Value) > 512 || len(v.Parent) > 512 || internalText.MatchString(v.Label+v.Value) {
 			return nil, errProposal
 		}
 		switch v.Action {
+		case "heading":
+			if !headingRequired || hasHeading || !required(v.Label, 512) || v.Parent != "" || v.Value != "" || d.Target != "new" && !strings.Contains(question, v.Label) {
+				return nil, errClarify
+			}
+			hasHeading = true
 		case "node", "note", "text", "group":
 			if !required(v.Label, 512) {
 				return nil, errProposal
@@ -88,6 +99,9 @@ func parseDrawing(raw []byte, question string, parts []string) (*Drawing, error)
 		default:
 			return nil, errProposal
 		}
+	}
+	if headingRequired && !hasHeading {
+		return nil, errClarify
 	}
 	return &d, nil
 }

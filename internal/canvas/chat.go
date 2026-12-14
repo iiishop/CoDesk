@@ -12,6 +12,8 @@ import (
 	"github.com/iiishop/CoDesk/internal/workspace"
 )
 
+var errClarifyDrawing = errors.New("clarification_required")
+
 type ChatPreview struct {
 	Approval      ChatApproval `json:"approval"`
 	Command       Command      `json:"command"`
@@ -38,6 +40,7 @@ type chatTicket struct {
 	approval ChatApproval
 	command  Command
 	line     string
+	heading  string
 	until    time.Time
 }
 
@@ -46,7 +49,7 @@ func (s *Service) PreviewChatCanvas(task, targetID string) (ChatPreview, error) 
 	defer s.gate.Unlock()
 	s.chat = nil
 	var v ChatPreview
-	var line string
+	var line, heading string
 	err := s.transaction(func(tx *sql.Tx) error {
 		d, session, refs, e := workspace.ChatDrawingTx(s.ctx, s.db, tx, task)
 		if e != nil {
@@ -109,7 +112,18 @@ func (s *Service) PreviewChatCanvas(task, targetID string) (ChatPreview, error) 
 		if e != nil {
 			return e
 		}
-		line, e = drawChanges(&c, all, d.Changes, lastLine)
+		if c.Action == "edit" {
+			if c.Title != "" {
+				return errClarifyDrawing
+			}
+			err := tx.QueryRow("SELECT element FROM agent_chat_heading WHERE board=?", c.CanvasID).Scan(&heading)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+		} else {
+			heading = rand.Text()
+		}
+		line, e = drawChanges(&c, all, d.Changes, lastLine, heading)
 		if e != nil {
 			return e
 		}
@@ -135,7 +149,7 @@ func (s *Service) PreviewChatCanvas(task, targetID string) (ChatPreview, error) 
 		return ChatPreview{}, err
 	}
 	if v.Approval.Token != "" {
-		s.chat = &chatTicket{v.Approval, v.Command, line, time.Now().Add(5 * time.Minute)}
+		s.chat = &chatTicket{v.Approval, v.Command, line, heading, time.Now().Add(5 * time.Minute)}
 	}
 	return v, nil
 }
@@ -178,6 +192,11 @@ func (s *Service) ConfirmChatCanvas(a ChatApproval) (ChatReceipt, error) {
 				return e
 			}
 		}
+		if c.Action == "create" {
+			if _, e = tx.Exec("INSERT INTO agent_chat_heading(board,element) VALUES(?,?)", c.CanvasID, t.heading); e != nil {
+				return e
+			}
+		}
 		_, e = tx.Exec("INSERT INTO agent_chat_board VALUES(?,?,?,?,?)", a.Task, session, c.CanvasID, c.BaseRevision+1, t.line)
 		return e
 	})
@@ -192,7 +211,7 @@ func (s *Service) ConfirmChatCanvas(a ChatApproval) (ChatReceipt, error) {
 
 // Resolve labels against the whole scene. Ambiguity must never select the
 // first map entry. Existing anchors, widgets, images and frames are protected.
-func drawChanges(c *Command, original scene, changes []workspace.DrawingChange, lastLine string) (string, error) {
+func drawChanges(c *Command, original scene, changes []workspace.DrawingChange, lastLine, heading string) (string, error) {
 	all := scene{}
 	for id, e := range original {
 		all[id] = e
@@ -223,10 +242,24 @@ func drawChanges(c *Command, original scene, changes []workspace.DrawingChange, 
 		}
 		c.Put = append(c.Put, e)
 	}
+	hasHeading := false
 	var line string
 	for _, x := range changes {
 		id := rand.Text()
 		switch x.Action {
+		case "heading":
+			if hasHeading || heading == "" || !text(x.Label, 512) {
+				return "", errClarifyDrawing
+			}
+			hasHeading = true
+			e := original[heading]
+			if c.Action == "create" {
+				e = Element{ID: heading, Kind: "text", Bounds: Box{0, -96, 640, 64}, Z: 0}
+			} else if e.Kind != "text" || e.Anchor != nil || e.Hidden || e.Stale || e.Missing {
+				return "", errClarifyDrawing
+			}
+			e.Label = x.Label
+			put(e)
 		case "node", "text", "note", "group":
 			n := len(all)
 			e := Element{ID: id, Kind: x.Action, Label: x.Label, Bounds: Box{float64(n%4) * 260, float64(n/4) * 140, 210, 92}, Z: n, Ports: []Port{{"in", 0, .5, "left"}, {"out", 1, .5, "right"}}}
@@ -264,6 +297,9 @@ func drawChanges(c *Command, original scene, changes []workspace.DrawingChange, 
 				c.Remove = append(c.Remove, e.ID)
 				delete(all, e.ID)
 			case "rename":
+				if e.ID == heading {
+					return "", errClarifyDrawing
+				}
 				if !text(x.Value, 512) {
 					return "", invalid
 				}
@@ -308,6 +344,9 @@ func drawChanges(c *Command, original scene, changes []workspace.DrawingChange, 
 				return "", invalid
 			}
 		}
+	}
+	if c.Action == "create" && !hasHeading {
+		return "", errClarifyDrawing
 	}
 	return line, nil
 }

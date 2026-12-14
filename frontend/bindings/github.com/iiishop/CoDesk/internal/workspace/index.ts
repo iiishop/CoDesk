@@ -85,6 +85,7 @@ export type {
     RestorePreview,
     Retrieval,
     Review,
+    ReviewReceipt,
     ScopeSuggestion,
     SearchHit,
     StageRequest,
