@@ -18,6 +18,7 @@ import (
 )
 
 type ChatRequest struct {
+	Audience       []string     `json:"audience,omitempty"`
 	LookupOf       string       `json:"lookupOf,omitempty"`
 	IncludeHistory bool         `json:"includeHistory,omitempty"`
 	Memory         []string     `json:"memory,omitempty"`
@@ -40,6 +41,7 @@ type ChatRequest struct {
 	Model          string       `json:"model"`
 }
 type ChatAnswer struct {
+	Temporary   string        `json:"temporary,omitempty"`
 	Lookup      bool          `json:"lookup,omitempty"`
 	Assignment  bool          `json:"assignment,omitempty"`
 	Canvas      bool          `json:"canvas,omitempty"`

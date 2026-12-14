@@ -259,6 +259,7 @@ export interface BatchSummary {
 }
 
 export interface ChatAnswer {
+    "temporary"?: string;
     "lookup"?: boolean;
     "assignment"?: boolean;
     "canvas"?: boolean;
@@ -374,6 +375,7 @@ export interface ChatQuery {
 }
 
 export interface ChatRequest {
+    "audience"?: string[] | null;
     "lookupOf"?: string;
     "includeHistory"?: boolean;
     "memory"?: string[] | null;
