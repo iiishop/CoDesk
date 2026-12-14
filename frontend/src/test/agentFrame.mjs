@@ -197,3 +197,54 @@ export async function checkFrame(page, board, revision) {
   }
   return { ...measurement, glyphs };
 }
+
+// Call on the private temporary canvas response, before any scrolling inside
+// the preview. Exercise both mounts of the inline SVG and the save dialog.
+export async function checkTemporaryDiagram(page, labels, capture = async () => {}) {
+  const button = (name) => page.getByRole("button", { name, exact: true }).last();
+  const diagram = page.getByRole("img", { name: "临时画布预览" });
+  const frames = [];
+  async function measure(state) {
+    const host = diagram.locator("..");
+    await host.scrollIntoViewIfNeeded();
+    await capture(state);
+    const frame = await diagram.evaluate((svg) => {
+      const parent = svg.parentElement;
+      const x = parent.getBoundingClientRect().left;
+      const bounds = svg.getBBox();
+      const scale = svg.getScreenCTM();
+      return {
+        width: parent.clientWidth,
+        scrollWidth: parent.scrollWidth,
+        offset: parent.scrollLeft,
+        left: bounds.x * scale.a + scale.e - x,
+        right: (bounds.x + bounds.width) * scale.a + scale.e - x,
+        labels: [...svg.querySelectorAll("text")].map((t) => ({
+          text: t.textContent,
+          size: parseFloat(getComputedStyle(t).fontSize) * scale.a,
+        })),
+      };
+    });
+    frames.push({ state, ...frame });
+  }
+  await measure("initial");
+  await button("撤销临时内容").click();
+  assert.equal(await diagram.count(), 0);
+  await button("恢复临时内容").click();
+  await measure("restored");
+  await button("查看临时画布").click();
+  await page.getByText("保存到正式画布", { exact: true }).waitFor();
+  await measure("save");
+  await page.keyboard.press("Escape");
+  await page.getByText("保存到正式画布", { exact: true }).waitFor({ state: "detached" });
+  for (const f of frames) {
+    const info = JSON.stringify(f);
+    assert.deepEqual(f.labels.map((l) => l.text), labels, info);
+    assert.ok(f.labels.every((l) => l.size >= 12), info);
+    assert.equal(f.offset, 0, info);
+    assert.equal(f.scrollWidth, f.width, info);
+    assert.ok(f.left >= 11 && f.right <= f.width - 11, info);
+    assert.ok(Math.abs(f.width - f.right - f.left) <= 2, info);
+  }
+  return frames;
+}
