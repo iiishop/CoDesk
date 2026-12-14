@@ -173,9 +173,163 @@ withDockPage(
         "10:15",
       );
     }
+    await checkInsights(page, shot);
     assert.deepEqual(errors, []);
     assert.deepEqual(external, []);
-    console.log("reminders 1440x900 and 390x844 passed");
+    console.log(
+      "reminders 1440x900 and 390x844, insights 320x568, 390x720 and 320x360 passed",
+    );
   },
   { external },
 );
+async function checkInsights(page, shot) {
+  const panel = page.getByRole("region", { name: "个人工作建议" });
+  const select = panel.getByRole("combobox");
+  const enter = () => page.keyboard.press("Enter");
+  const focused = async (control) => {
+    await control.waitFor();
+    assert.ok(
+      await control.evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        return (
+          document.activeElement === el &&
+          el.contains(
+            document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2),
+          )
+        );
+      }),
+      "focused and visible: " + (await control.innerText()),
+    );
+  };
+  for (const [width, height] of [
+    [320, 568],
+    [390, 720],
+  ]) {
+    await page.setViewportSize({ width, height });
+    await page.goto(
+      "http://localhost/documents?frequency=" + width + "#/system",
+    );
+    await select.waitFor();
+    await page.evaluate(() => {
+      const api = window.workspace.insights;
+      let rule = {
+        version: 1,
+        channel: "",
+        enabled: false,
+        frequency: "daily",
+      };
+      api.GetInsightRule = async () => rule;
+      api.SaveInsightRule = async (next) => {
+        if (next.channel !== "test-channel" || next.version !== rule.version)
+          throw Error();
+        return (rule = { ...next, version: next.version + 1 });
+      };
+    });
+    await page.addStyleTag({
+      content: ".reminders select { font-size: 28px !important }",
+    });
+    const fits = async (name) => {
+      await select.evaluate((el) => el.scrollIntoView({ block: "center" }));
+      await shot(name + width, select);
+      assert.ok(
+        await select.evaluate((el) => {
+          const style = getComputedStyle(el);
+          const ctx = document.createElement("canvas").getContext("2d");
+          ctx.font = style.fontSize + " " + style.fontFamily;
+          return (
+            ctx.measureText(el.selectedOptions[0].text).width + 20 <=
+            el.clientWidth -
+              parseFloat(style.paddingLeft) -
+              parseFloat(style.paddingRight)
+          );
+        }),
+        name + " selected text must fit including the dropdown arrow",
+      );
+    };
+    await fits("daily");
+    await select.selectOption("hourly");
+    await fits("hourly");
+    await panel.getByText("允许并开启").press("Enter");
+    await panel.getByText("工作建议已开启").waitFor();
+    await focused(select);
+    assert.equal(await select.inputValue(), "hourly");
+    await fits("enabled");
+    await select.selectOption("daily");
+    await panel.getByText("保存分析频率").press("Enter");
+    await page.waitForFunction(
+      () => document.activeElement?.tagName === "SELECT",
+    );
+    await focused(select);
+    assert.equal(await select.inputValue(), "daily");
+    await fits("saved");
+  }
+  for (const [width, height, count] of [
+    [390, 720, 2],
+    [320, 360, 6],
+  ]) {
+    await page.setViewportSize({ width, height });
+    await page.goto(
+      "http://localhost/documents?sources=" + count + "#/workspace",
+    );
+    await page.getByText("今日承诺与跟进").waitFor();
+    await page.evaluate((n) => {
+      const api = window.workspace.insights;
+      api.InsightBoard = async () => [
+        {
+          id: "i",
+          kind: "risk",
+          reason: "前期走访显示，交付存在延期风险。".repeat(12),
+          next: "核对编号" + "A".repeat(145),
+          sources: Array.from({ length: n }, (_, i) => ({
+            id: String(i),
+            kind: "work_deliverable",
+            revision: 1,
+          })),
+        },
+      ];
+      api.OpenInsightSource = async (id, index) => {
+        if (id !== "i" || index !== 1) throw Error();
+        return "合成原文";
+      };
+      window.eventMock.emitEvents();
+    }, count);
+    const second = panel.getByRole("button").nth(1);
+    await second.press("Enter");
+    await panel.getByText("合成原文").waitFor();
+    await focused(second);
+    await enter();
+    await panel.getByText("合成原文").waitFor({ state: "detached" });
+    await page.evaluate(() => {
+      window.workspace.insights.OpenInsightSource = async () => {
+        throw Error("restricted");
+      };
+    });
+    await enter();
+    const retry = page.getByRole("button", { name: "重新读取" });
+    await focused(retry);
+    await shot("retry" + width, retry);
+    await enter();
+    await second.waitFor();
+    await focused(panel.getByRole("button").first());
+    await page.evaluate(() => {
+      window.workspace.insights.OpenInsightSource = () =>
+        new Promise((_, reject) => {
+          window.rejectRead = () => reject(Error("restricted"));
+        });
+    });
+    await second.press("Enter");
+    const filter = page.getByLabel("筛选提醒");
+    await filter.focus();
+    await page.evaluate(() => window.rejectRead());
+    await retry.waitFor();
+    assert.ok(await filter.evaluate((el) => document.activeElement === el));
+    await retry.click();
+    await second.press("Enter");
+    await page.locator('nav a[href="#/system"]').click();
+    await select.waitFor();
+    await select.focus();
+    await page.evaluate(() => window.rejectRead());
+    await focused(select);
+    assert.equal(await retry.count(), 0);
+  }
+}

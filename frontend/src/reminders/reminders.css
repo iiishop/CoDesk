@@ -93,3 +93,13 @@
 .reminders .as-columns {
   margin-top: 16px;
 }
+.reminders button[aria-disabled="true"] {
+  opacity: 0.55;
+  cursor: default;
+}
+.reminders .insight-frequency select {
+  flex-basis: 100%;
+}
+.insight-retry:focus-visible {
+  box-shadow: var(--cd-focus-ring);
+}

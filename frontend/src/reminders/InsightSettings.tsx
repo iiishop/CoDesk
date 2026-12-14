@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type Ref } from "react";
 import type { InsightRule } from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
 import { useOperation } from "../access/useOperation";
 import type { WorkspaceClient } from "../services/workspaceClient";
@@ -23,6 +23,26 @@ export function InsightSettings({
   const [attempt, retry] = useState(0);
   const [error, fail] = useState("");
   const { busy, run } = useOperation();
+
+  const frequencyInput = useRef<HTMLSelectElement>(null);
+  const retryButton = useRef<HTMLButtonElement>(null);
+  const submitter = useRef<HTMLButtonElement | null>(null);
+
+  // Keep the initiating control focusable until the authoritative read returns.
+  useLayoutEffect(() => {
+    if (busy || (options && options.tick !== tick)) return;
+    const origin = submitter.current;
+    if (!origin) return;
+    submitter.current = null;
+    if (
+      document.activeElement !== origin &&
+      document.activeElement !== document.body
+    )
+      return;
+    const target = error ? retryButton.current : frequencyInput.current;
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView?.({ block: "center" });
+  }, [busy, error, options, tick]);
 
   useEffect(() => {
     let live = true;
@@ -56,8 +76,13 @@ export function InsightSettings({
     retry((n) => n + 1);
   }
 
-  function save(enabled: boolean, frequency: string) {
-    if (!options || options.tick !== tick) return;
+  function save(
+    button: HTMLButtonElement,
+    enabled: boolean,
+    frequency: string,
+  ) {
+    if (busy || !options || options.tick !== tick) return;
+    submitter.current = document.activeElement === button ? button : null;
     const { rule, channel } = options;
     void run(
       "正在保存…",
@@ -83,12 +108,14 @@ export function InsightSettings({
     >
       <div className="as-head">
         <h2 className="cd-island-title">个人工作建议</h2>
-        <small>仅本人工作台可见</small>
+        <small>仅本人可见 · 工作台「今日概览」</small>
       </div>
       {error && (
         <p role="alert">
           {error}
-          <button onClick={reload}>重新读取</button>
+          <button ref={retryButton} onClick={reload}>
+            重新读取
+          </button>
         </p>
       )}
       {options ? (
@@ -97,6 +124,10 @@ export function InsightSettings({
           options={options}
           busy={busy}
           stale={options.tick !== tick}
+          inputRef={frequencyInput}
+          onBlur={() => {
+            submitter.current = null;
+          }}
           save={save}
         />
       ) : (
@@ -110,19 +141,28 @@ function Controls({
   options,
   busy,
   stale,
+  inputRef,
+  onBlur,
   save,
 }: {
   options: Options;
   busy: string;
   stale: boolean;
-  save: (enabled: boolean, frequency: string) => void;
+  inputRef: Ref<HTMLSelectElement>;
+  onBlur: () => void;
+  save: (
+    button: HTMLButtonElement,
+    enabled: boolean,
+    frequency: string,
+  ) => void;
 }) {
   const { rule, model, channel } = options;
   const [frequency, choose] = useState(rule.frequency);
   const available =
     !!model && !!channel && (!rule.enabled || rule.channel === channel);
+  const pending = !!busy || stale;
   return (
-    <fieldset disabled={!!busy || stale}>
+    <fieldset onBlur={onBlur}>
       <div className="as-columns">
         <div>
           <h3>后台分析</h3>
@@ -138,15 +178,16 @@ function Controls({
           </p>
         </div>
         <div>
-          <label>
-            分析频率
+          <label className="insight-frequency">
+            分析频率（至少间隔）
             <select
+              ref={inputRef}
               value={frequency}
               onChange={(e) => choose(e.target.value)}
-              disabled={!available}
+              disabled={!available || pending}
             >
-              <option value="daily">至少间隔 24 小时</option>
-              <option value="hourly">至少间隔 1 小时</option>
+              <option value="daily">24 小时</option>
+              <option value="hourly">1 小时</option>
             </select>
           </label>
           <p>
@@ -164,16 +205,20 @@ function Controls({
                 : "工作建议已关闭")}
         </small>
         {rule.enabled && (
-          <button onClick={() => save(false, rule.frequency)}>
+          <button
+            aria-disabled={pending}
+            onClick={(e) => save(e.currentTarget, false, rule.frequency)}
+          >
             关闭工作建议
           </button>
         )}
         <button
           className="primary"
+          aria-disabled={pending || undefined}
           disabled={
             !available || (rule.enabled && frequency === rule.frequency)
           }
-          onClick={() => save(true, frequency)}
+          onClick={(e) => save(e.currentTarget, true, frequency)}
         >
           {rule.enabled ? "保存分析频率" : "允许并开启"}
         </button>

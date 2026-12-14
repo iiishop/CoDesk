@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Insight } from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
 import { kinds, refKey } from "../access/catalog";
 import { useOperation } from "../access/useOperation";
@@ -16,14 +16,26 @@ const labels = new Map([
 export function InsightPanel({ api }: { api: WorkspaceClient["insights"] }) {
   const [item, setItem] = useState<Insight>();
   const [source, show] = useState<{ index: number; text: string }>();
-  const [failed, fail] = useState(false);
+  const [failure, setFailure] = useState<"failed" | "retrying">();
   const [attempt, retry] = useState(0);
   const { busy, run } = useOperation();
+
+  const retryButton = useRef<HTMLButtonElement>(null);
+  const firstSource = useRef<HTMLButtonElement>(null);
+  const returnFocus = useRef(false);
+
+  useLayoutEffect(() => {
+    if (!returnFocus.current) return;
+    returnFocus.current = false;
+    const target = failure ? retryButton.current : firstSource.current;
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView?.({ block: "center" });
+  }, [failure, item]);
 
   function withdraw() {
     setItem(undefined);
     show(undefined);
-    fail(true);
+    setFailure("failed");
   }
 
   useEffect(() => {
@@ -31,7 +43,10 @@ export function InsightPanel({ api }: { api: WorkspaceClient["insights"] }) {
     api
       .InsightBoard()
       .then((rows) => {
-        if (live) setItem(rows?.[0]);
+        if (!live) return;
+        returnFocus.current = document.activeElement === retryButton.current;
+        setItem(rows?.[0]);
+        setFailure(undefined);
       })
       .catch(() => {
         if (live) withdraw();
@@ -41,29 +56,36 @@ export function InsightPanel({ api }: { api: WorkspaceClient["insights"] }) {
     };
   }, [api, attempt]);
 
-  function open(id: string, index: number) {
+  function open(button: HTMLButtonElement, id: string, index: number) {
+    if (busy) return;
     show(undefined);
     if (source?.index === index) return;
     void run(
       "正在核验出处…",
       () => api.OpenInsightSource(id, index),
       (text) => show({ index, text }),
-      withdraw,
+      () => {
+        returnFocus.current = document.activeElement === button;
+        withdraw();
+      },
     );
   }
 
-  if (failed)
+  if (failure)
     return (
       <div className="cd-notice cd-notice--error" role="alert">
         无法核验工作建议，已隐藏相关内容。
         <button
-          className="cd-btn cd-btn--sm"
+          ref={retryButton}
+          className="cd-btn cd-btn--sm insight-retry"
+          aria-disabled={failure === "retrying"}
           onClick={() => {
-            fail(false);
+            if (failure === "retrying") return;
+            setFailure("retrying");
             retry((n) => n + 1);
           }}
         >
-          重新读取
+          {failure === "retrying" ? "正在读取…" : "重新读取"}
         </button>
       </div>
     );
@@ -94,9 +116,10 @@ export function InsightPanel({ api }: { api: WorkspaceClient["insights"] }) {
         {item.sources?.map((ref, index) => (
           <button
             key={refKey(ref)}
-            disabled={!!busy}
+            ref={index === 0 ? firstSource : undefined}
+            aria-disabled={!!busy}
             aria-expanded={source?.index === index}
-            onClick={() => open(item.id, index)}
+            onClick={(event) => open(event.currentTarget, item.id, index)}
           >
             {source?.index === index ? "收起" : ""}出处 {index + 1} ·{" "}
             {kinds[ref.kind] ?? "工作资料"}
