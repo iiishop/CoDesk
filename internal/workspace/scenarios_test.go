@@ -1,11 +1,11 @@
 package workspace
 
 import (
-	"database/sql"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/iiishop/CoDesk/internal/access"
 	"github.com/iiishop/CoDesk/internal/pi"
@@ -49,7 +49,7 @@ func reopenScenario(t *testing.T, s *Service, path string) *Service {
 func TestVisit(t *testing.T) {
 	s, _ := firstDay(t)
 	const goal = "本人今天走访乙客户，本人承诺周五给乙客户寄样，乙客户还在考虑试用。"
-	b := captureBatch(t, s, goal, `{"item":{"items":[
+	b := captureBatch(t, s, goal, `{"item":{"promises":{"promise":{"from":"本人","to":"乙客户"}},"items":[
  {"id":"a","kind":"entity","title":"本人","profile":{"kind":"person"}},
  {"id":"b","kind":"entity","title":"乙客户","profile":{"kind":"person"}},
  {"id":"visit","kind":"exchange","title":"走访乙客户","participants":["@a","@b"],"occurredAt":"2026-12-15T01:00:00Z"},
@@ -117,6 +117,7 @@ func TestDelegation(t *testing.T) {
 	c, e = a.AccessCatalog()
 	must(t, e)
 	q := ChatRequest{Scope: "private", Question: delegation, Task: "which", Channel: c.Channel, Version: c.Draft.Version, SessionID: h.SessionID, Model: cfg.Model, BaseURL: cfg.BaseURL}
+	lookupFixture(t, s, &q, modelLookup{Scope: "project", Query: "甲项目", Kinds: []string{"work", "waits"}})
 	p, e := a.PlanChat(q)
 	must(t, e)
 	if !p.Incomplete || len(p.Request.Sources) != 0 || len(p.Context) != 0 {
@@ -207,18 +208,17 @@ func TestIdentityRestart(t *testing.T) {
 			}
 		}
 	}
-	stage := func(task, goal string) Batch {
-		c := conversation{s: s, question: goal, stamp: "2026-12-16T12:00:00+08:00"}
-		must(t, c.proposeName())
-		must(t, c.validatePrivate())
-		must(t, s.transaction(func(tx *sql.Tx) error { return c.submitReview(tx, task, true) }))
-		if c.result.Batch == nil || c.result.Batch.Items[0].Target != "self" {
-			t.Fatal(c.result)
+	d := identityDeskFor(t, s, "self", false)
+	d.chatClock = func() time.Time { return time.Date(2026, 12, 16, 12, 0, 0, 0, time.FixedZone("CST", 8*3600)) }
+	stage := func(task, goal, action, name string) Batch {
+		ans := d.identity(d.plan(task, goal), action, name)
+		if ans.Batch == nil || ans.Batch.Items[0].Target != "self" {
+			t.Fatal(ans)
 		}
-		return *c.result.Batch
+		return *ans.Batch
 	}
-	reviewCapture(t, s, stage("name", "我叫林甲"), "apply")
-	fix := stage("fix", "我的姓名更正为林乙")
+	reviewCapture(t, s, stage("name", "我叫林甲", "introduce", "林甲"), "apply")
+	fix := stage("fix", "我的姓名更正为林乙", "correct", "林乙")
 	check("林甲")
 	applied := reviewCapture(t, s, fix, "apply")
 	check("林乙")

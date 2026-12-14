@@ -425,6 +425,11 @@ func identityTestDesk(t *testing.T, stage bool) *identityDesk {
 	s := testWorkspace(t)
 	me, e := s.SaveEntity(EntityDraft{Kind: "person", Name: "本人"})
 	must(t, e)
+	return identityDeskFor(t, s, me.Ref.ID, stage)
+}
+
+func identityDeskFor(t *testing.T, s *Service, person string, stage bool) *identityDesk {
+	t.Helper()
 	node, e := exec.LookPath("node")
 	must(t, e)
 	script, e := filepath.Abs("../../sidecar/host.mjs")
@@ -489,7 +494,7 @@ func identityTestDesk(t *testing.T, stage bool) *identityDesk {
 	must(t, e)
 	h, e := a.GetChatHistory()
 	must(t, e)
-	d := &identityDesk{Agent: a, session: h.SessionID, person: me.Ref.ID, wire: wire, respond: respond, reply: reply}
+	d := &identityDesk{Agent: a, session: h.SessionID, person: person, wire: wire, respond: respond, reply: reply}
 
 	d.plan = func(task, text string) ChatPlan {
 		t.Helper()
