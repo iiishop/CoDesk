@@ -12,7 +12,7 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-go@v6
@@ -32,7 +32,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes libgtk-4-dev libwebkitgtk-6.0-dev xvfb xauth dbus-x11
-      - name: Verify bindings, frontend and Go
+      - name: Verify bindings, frontend, Go, scenarios and Chromium
         run: python scripts/build.py check
       - name: Launch CoDesk without Node
         run: |
