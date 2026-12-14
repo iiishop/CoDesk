@@ -18,7 +18,11 @@ export type ReferenceChoice = {
   type: string;
   parent?: string;
   expired?: boolean;
+  concealed?: boolean;
 };
+export function conceal(r: ReferenceChoice): ReferenceChoice {
+  return { ...r, title: "手选引用", parent: undefined, expired: true, concealed: true };
+}
 const otherTypes: Record<string, string> = {
   document: "文档",
   exchange: "交流",
@@ -117,6 +121,15 @@ export function useChatReferences(
 ) {
   const [sourceDraft,setSourceDraft]=useState(emptySources);
   const [chosen, setChosen] = useState<ReferenceChoice[]>([]);
+  useEffect(() => {
+    function revoke() {
+      setToken(undefined);
+      setOptions([]);
+      setChosen(prev => prev.map(conceal));
+    }
+    window.addEventListener("codesk:access-changed", revoke);
+    return () => window.removeEventListener("codesk:access-changed", revoke);
+  }, []);
   function unpick(list:ReferenceChoice[]){
     setSourceDraft(prev=>list.reduce((d,c)=>removeSource(d,fragment(c)),prev));
     setChosen(prev=>prev.filter(c=>!list.includes(c)));
@@ -194,10 +207,14 @@ export function useChatReferences(
     if (!token || locked) return;
     const ref=fragment(r);
     setSourceDraft(d=>({...d,excluded:d.excluded.filter(x=>!excludes(x,ref)),checked:d.checked.filter(x=>!same(x,ref))}));
-    ws.disclosure.AccessCatalog().then(catalog).then(data=>{
-      const reason=inspect(data,ref).reason;
-      if(reason)setChosen(prev=>prev.map(x=>x===r?{...x,expired:true,...(reason==="unavailable"?{title:"手选引用",parent:undefined}:{})}:x));
-    }).catch(()=>setChosen(prev=>prev.map(x=>x===r?{...x,expired:true}:x)));
+    function mark(reason: string) {
+      if (!reason) return;
+      setChosen(prev => prev.map(x => x !== r ? x :
+        reason === "unavailable" ? conceal(x) : { ...x, expired: true }));
+    }
+    ws.disclosure.AccessCatalog().then(catalog)
+      .then(data => mark(inspect(data, ref).reason))
+      .catch(() => mark("unavailable"));
     setChosen((prev) =>
       prev.some((c) => key(c) === key(r)) ? prev : [...prev, r],
     );
@@ -272,14 +289,14 @@ export function useChatReferences(
     <div className="cd-references" ref={root}>
       {expired && <div aria-live="polite">引用需处理，请打开预览核对。</div>}
       <div className="cd-ref-chips" aria-label="手动引用">
-        {chosen.map((r) => (
+        {chosen.map((r, index) => (
           <button
             disabled={locked}
             key={key(r)}
-            title={label(r) + " · " + r.ref.id}
+            title={r.concealed ? undefined : label(r) + " · " + r.ref.id}
             className={r.expired ? "cd-ref-expired" : undefined}
             aria-label={
-              "移除引用 " +
+              r.concealed ? "移除手选引用 " + (index + 1) : "移除引用 " +
               label(r) +
               " · " +
               r.ref.id +
@@ -291,7 +308,7 @@ export function useChatReferences(
           >
             <span>{r.title}</span>
             {r.parent && <bdi>{branchLabel(r.parent)}</bdi>}
-            {(r.parent ||
+            {!r.concealed && (r.parent ||
               chosen.some((x) => x !== r && x.title === r.title)) && (
               <bdi className="cd-ref-id">{shortId(r)}</bdi>
             )}

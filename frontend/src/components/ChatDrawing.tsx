@@ -296,6 +296,7 @@ export function ChatDrawing({
                   {cmd.baseRevision}
                 </div>
                 <div>依据：{plan.labels.join("、") || "本次原话"}</div>
+                {!!cmd.remove?.length && <div>将删除 {cmd.remove.length} 个元素</div>}
                 {cmd.put?.map((e) => {
                   const old = before.get(e.id);
                   return (

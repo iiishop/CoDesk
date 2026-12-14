@@ -21,7 +21,7 @@ import {
   errorMessage,
   type WorkspaceClient,
 } from "../services/workspaceClient";
-import type { ReferenceChoice } from "./useChatReferences";
+import { conceal, type ReferenceChoice } from "./useChatReferences";
 import {
   fragment,
   inspect,
@@ -92,10 +92,9 @@ export function ChatConsent({
   const { checked, excluded, manualOnly, query } = draft;
   const docs = chosen.filter((c) => c.ref.kind === "document");
   const expanded = draft.expanded ?? !!docs.length;
-  const manual = useMemo(
-    () => manualSources(chosen, checked),
-    [chosen, checked],
-  );
+  // Redacting the chip label must not request a fresh ticket for the same refs.
+  const selection = JSON.stringify(manualSources(chosen, checked));
+  const manual = useMemo<Ref[]>(() => JSON.parse(selection), [selection]);
   const key=useMemo(()=>({}),[data,manual,excluded,manualOnly,task,sessionId,question,model.model,model.baseUrl,reviewOf,workspace]);
   const plan=snapshot?.key===key?snapshot.plan:undefined;
   const missing = docs.filter(
@@ -139,15 +138,16 @@ export function ChatConsent({
         setChosen((prev) => {
           let changed = false;
           const values = prev.map((c) => {
-            const { reason } = inspect(next, fragment(c));
+            const { reason, current } = inspect(next, fragment(c));
             const hidden = reason === "unavailable";
-            if (!!reason === !!c.expired && (!hidden || c.title === "手选引用"))
+            if (!!reason === !!c.expired && hidden === !!c.concealed)
               return c;
             changed = true;
+            if (hidden) return conceal(c);
             return {
               ...c,
               expired: !!reason,
-              ...(hidden ? { title: "手选引用", parent: undefined } : {}),
+              ...(c.concealed && current ? { title: current.label, concealed: false } : {}),
             };
           });
           return changed ? values : prev;
@@ -155,7 +155,10 @@ export function ChatConsent({
         setData(next);
       })
       .catch(() => {
-        if (live) setError(denied);
+        if (live) {
+          setChosen(prev => prev.map(conceal));
+          setError(denied);
+        }
       });
     return () => {
       live = false;
@@ -191,6 +194,13 @@ export function ChatConsent({
         if (!live) return;
         if (next.blocked?.length) {
           if (reviewOf || next.blocked.some((i) => !manual[i])) throw Error();
+          const hidden = next.blocked.filter((_, n) => (next.reasons?.[n] ?? "unavailable") === "unavailable");
+          if (hidden.length) setChosen(prev => {
+            const values = prev.map(c =>
+              !c.concealed && hidden.some(i => same(fragment(c), manual[i])) ? conceal(c) : c
+            );
+            return values.some((c, i) => c !== prev[i]) ? values : prev;
+          });
           setSnapshot({key,plan:{ ...next, parts: null, request: req }});
           return;
         }
@@ -256,7 +266,8 @@ export function ChatConsent({
   const refs = ready?.request.sources ?? manual;
   const count = refs.length - issues.filter(Boolean).length;
   const options = (data?.items ?? []).filter(
-    (i) => i.selectable && !chosen.some((c) => same(fragment(c), i.ref)),
+    (i) => i.selectable && !chosen.some((c) => same(fragment(c), i.ref)) &&
+      !manual.some((r, n) => issues[n] === "unavailable" && same(r, i.ref)),
   );
   const visible = new Set(filterOptions(options, query).map((i) => i.key));
   const hidden = checked.filter((r) => !visible.has(refKey(r))).length;

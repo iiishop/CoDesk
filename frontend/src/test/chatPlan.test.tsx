@@ -277,3 +277,22 @@ it("keeps board name, previews a same-ID text edit, discards then recovers the e
   });
   expect(canvas.apply).not.toHaveBeenCalled();
 });
+
+it("keeps a revoked selection removable without exposing its old name or ID", async () => {
+  const { client, user, input, click } = setup();
+  await user.type(input, "核实 @甲");
+  await user.click(await screen.findByRole("option", { name: /甲项目/ }));
+  vi.mocked(client.planChat).mockImplementation(async request => ({
+    request, blocked: [0], reasons: ["unavailable"], parts: null, incomplete: false,
+  }));
+  await user.keyboard("{Enter}");
+  await screen.findByText(/手选引用 1 · 需处理/);
+  await click("取消");
+  const chip = screen.getByRole("button", {name: "移除手选引用 1"});
+  expect(chip).not.toHaveAttribute("title");
+  expect(chip).not.toHaveTextContent(/甲项目|demo/);
+  expect(client.planChat).toHaveBeenCalledTimes(1);
+  await user.click(chip);
+  expect(chip).not.toBeInTheDocument();
+  expect(client.chat).not.toHaveBeenCalled();
+});
