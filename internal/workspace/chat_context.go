@@ -230,6 +230,9 @@ type lookupRound struct {
 
 func (s *Service) completedLookup(tx *sql.Tx, q ChatRequest, o *access.Owner, root, session, hash string) (lookupRound, error) {
 	round := lookupRound{allowed: true}
+	// Repeating a quotation must not move the anchor to the request
+	// for the quotation itself. Use the recorded tool scope, never text.
+	onlyQuotes := true
 	task := root
 	seen := map[string]bool{}
 	for !seen[task] {
@@ -238,11 +241,12 @@ func (s *Service) completedLookup(tx *sql.Tx, q ChatRequest, o *access.Owner, ro
 		}
 		seen[task] = true
 		var raw, next, outcome, state string
-		var allowed bool
+		var allowed, quotation bool
 		err := tx.QueryRow(`SELECT v.task,r.state,v.outcome,r.sources,coalesce(json_extract(c.ids,'$.topic'),''),
+         json_extract(c.ids,'$.quotation') IS 1,
          r.channel=? AND r.session=? AND v.question_hash=? AND json_extract(c.ids,'$.audience') IS NULL
          FROM agent_chat_review v JOIN agent_chat_receipt r ON r.task=v.task
-         JOIN agent_context c ON c.task=r.task WHERE v.previous=?`, q.Channel, session, hash, task).Scan(&next, &state, &outcome, &raw, &round.topic, &allowed)
+         JOIN agent_context c ON c.task=r.task WHERE v.previous=?`, q.Channel, session, hash, task).Scan(&next, &state, &outcome, &raw, &round.topic, &quotation, &allowed)
 		if errors.Is(err, sql.ErrNoRows) {
 			return lookupRound{}, nil
 		}
@@ -252,6 +256,7 @@ func (s *Service) completedLookup(tx *sql.Tx, q ChatRequest, o *access.Owner, ro
 		if state != "completed" || next == q.Task {
 			return lookupRound{}, nil
 		}
+		onlyQuotes = onlyQuotes && quotation
 		round.allowed = round.allowed && allowed
 		if round.allowed {
 			round.allowed, err = s.permittedTurn(tx, q, o, raw)
@@ -260,7 +265,7 @@ func (s *Service) completedLookup(tx *sql.Tx, q ChatRequest, o *access.Owner, ro
 			}
 		}
 		if outcome != "lookup" {
-			round.complete = true
+			round.complete = !onlyQuotes
 			return round, nil
 		}
 		task = next
