@@ -27,7 +27,7 @@ type Props = {
   update: (s: DrawingState) => void;
   open: (id: string, focus: string) => void;
 };
-type Plan = { data: ChatPreview; labels: string[] };
+type Plan = { data: ChatPreview; labels: string[]; endpoints: Map<string, string> };
 function describe(e: DrawingElement, names: Map<string, string>) {
   if (e.edge)
     return (
@@ -113,6 +113,17 @@ export function ChatDrawing({
           (id && command.canvasId !== id))
       )
         throw Error("clarification_required");
+      const endpoints = new Map<string, string>();
+      if (!data.choices?.length && command.action !== "create" &&
+          [...(data.before ?? []), ...(command.put ?? [])].some(e => e.edge)) {
+        // The diff can omit unchanged nodes at either end of a line.
+        const board = await client.get(command.canvasId);
+        if (board.canvas.id !== command.canvasId || board.canvas.revision !== command.baseRevision)
+          throw Error("stale_revision");
+        for (const e of board.elements ?? []) {
+          if (e.label) endpoints.set(e.id, e.label);
+        }
+      }
       const labels: string[] = [];
       if (data.sources?.length) {
         const choices = catalog(await workspace.disclosure.AccessCatalog());
@@ -121,7 +132,7 @@ export function ChatDrawing({
       }
       if (seq.current === n) {
         target.current = id;
-        setPlan({ data, labels });
+        setPlan({ data, labels, endpoints });
       }
     } catch (e) {
       if (n === seq.current) {
@@ -211,12 +222,9 @@ export function ChatDrawing({
   const data = plan?.data;
   const cmd = data?.command;
   const before = new Map(data?.before?.map((e) => [e.id, e]));
-  const names = new Map(
-    [...before.values(), ...(cmd?.put ?? [])].map((e) => [
-      e.id,
-      e.label || e.id,
-    ]),
-  );
+  const names = new Map(plan?.endpoints);
+  for (const e of [...before.values(), ...(cmd?.put ?? [])])
+    names.set(e.id, e.label || e.id);
   return (
     <div>
       {note && <div role="status">{note}</div>}

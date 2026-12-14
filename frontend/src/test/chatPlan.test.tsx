@@ -128,7 +128,7 @@ it("removes a proposed fragment, rejects reintroduction and ignores a superseded
   );
   await click("移除 甲项目");
   expect(screen.queryByText("原始依据")).toBeNull();
-  expect(plan.mock.calls.map(([q])=>q.excluded)).toEqual([[],[source]]);
+  await waitFor(() => expect(plan.mock.calls.map(([q]) => q.excluded)).toEqual([[], [source]]));
   expect(screen.getByRole("button", { name: "确认授权并发送" })).toBeDisabled();
   plan.mockImplementationOnce(async (q) => ({
     request: { ...q, sources: [source], token: "wrong" },
@@ -165,6 +165,7 @@ it("reconciles a retry chain, sends only a separately approved review, never app
   const first = vi.mocked(client.chat).mock.calls[0][0];
   await click("核对整理结果");
   await click("仅重试整理");
+  await waitFor(() => expect(client.planChat).toHaveBeenCalledTimes(2));
   const req = vi.mocked(client.planChat).mock.calls.at(-1)![0];
   expect(req).toMatchObject({
     question: first.question,
