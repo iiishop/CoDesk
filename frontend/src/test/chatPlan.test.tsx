@@ -40,6 +40,10 @@ function setup() {
       },
     ],
   });
+  vi.mocked(client.openChatHit).mockResolvedValue({
+    hit: documentHit,
+    body: sourceDoc.markdown,
+  });
   const { client: canvas } = createMockCanvasClient();
   const nav = vi.fn();
   render(
@@ -64,7 +68,7 @@ function setup() {
     />,
   );
   const input = screen.getByLabelText("Personal Agent 指令输入");
-  async function click(name: string) {
+  async function click(name: string | RegExp) {
     const button = await screen.findByRole("button", { name });
     await waitFor(() => expect(button).toBeEnabled());
     await user.click(button);
@@ -639,4 +643,106 @@ it("locates a verified knowledge field past the first ListRecords page", async (
   expect(
     vi.mocked(client.listRecords).mock.calls.map(([q]) => q.offset),
   ).toEqual([0, 50]);
+});
+
+it("restores local day and state filters after reading a verified paragraph", async () => {
+  const { user, client, click } = setup();
+  const hit = {
+    ...documentHit,
+    ref: { ...documentHit.ref, kind: "paragraph", part: "2" },
+    state: "current",
+  };
+  const search = vi
+    .mocked(client.searchChat)
+    .mockResolvedValue({ items: [hit], mode: "hybrid", incomplete: true });
+  vi.mocked(client.openChatHit).mockResolvedValue({
+    hit,
+    body: "刚回读的完整段落",
+  });
+  await click("快捷搜索 (⌘K)");
+  await user.type(screen.getByLabelText("本地全文搜索"), "定位");
+  await user.type(screen.getByLabelText("开始日期"), "2026-01-01");
+  await user.type(screen.getByLabelText("结束日期"), "2026-01-02");
+  await user.type(screen.getByLabelText("业务状态"), "current，active");
+  await user.click(screen.getByLabelText("语义近似"));
+  await screen.findByText("旧摘要");
+  expect(search.mock.calls.at(-1)![0]).toMatchObject({
+    from: +new Date(2026, 0, 1) / 1000,
+    until: +new Date(2026, 0, 3) / 1000,
+    states: ["current", "active"],
+    semantic: true,
+  });
+  await click(/打开原文/);
+  await screen.findByText("刚回读的完整段落");
+  expect(client.openChatHit).toHaveBeenCalledWith(hit.ref, hit.locator);
+  expect(screen.queryByText("旧摘要")).toBeNull();
+  await click("返回搜索结果");
+  await screen.findByText("旧摘要");
+  expect(screen.getByLabelText("业务状态")).toHaveValue("current，active");
+  expect(screen.getByRole("button", { name: /打开原文/ })).toHaveFocus();
+  expect(screen.getByText(/本地向量匹配/)).toBeVisible();
+  expect(client.planChat).not.toHaveBeenCalled();
+});
+it.each(["revoked", "anchor", "locator"])(
+  "rejects a stale original for same-name projects: %s",
+  async (cause) => {
+    const { user, client, click, nav } = setup();
+    const hit = {
+      ...documentHit,
+      anchor: { ...ref, id: "A" },
+      ref: { kind: "project_link", id: "work", revision: 2, part: "A" },
+      state: "owner",
+    };
+    vi.mocked(client.searchChat).mockResolvedValue({
+      items: [hit],
+      incomplete: false,
+    });
+    if (cause === "revoked")
+      vi.mocked(client.openChatHit).mockRejectedValue(Error("restricted"));
+    else
+      vi.mocked(client.openChatHit).mockResolvedValue({
+        hit:
+          cause === "anchor"
+            ? { ...hit, anchor: { ...ref, id: "B" } }
+            : { ...hit, locator: "different" },
+        body: "不应出现",
+      });
+    await click("快捷搜索 (⌘K)");
+    await user.type(screen.getByLabelText("本地全文搜索"), "定位");
+    await click(/打开原文/);
+    await screen.findByText(/原文已变化/);
+    expect(screen.queryByText("旧摘要")).toBeNull();
+    expect(screen.queryByText("不应出现")).toBeNull();
+    expect(client.getWorkItem).not.toHaveBeenCalled();
+    expect(nav).not.toHaveBeenCalled();
+  },
+);
+
+it("reads another session locally without switching and purges the open body on revocation", async () => {
+  const { client, user, click } = setup();
+  const hit = {
+    ...documentHit,
+    ref: { kind: "chat", id: "utterance", revision: 1 },
+    state: "user",
+    sessionId: "previous",
+  };
+  vi.mocked(client.searchChat).mockResolvedValue({
+    items: [hit],
+    incomplete: false,
+  });
+  vi.mocked(client.openChatHit).mockResolvedValue({
+    hit,
+    body: "其他会话合成原话",
+  });
+  await click("快捷搜索 (⌘K)");
+  await user.type(screen.getByLabelText("本地全文搜索"), "定位");
+  await click(/打开原文/);
+  await screen.findByText("其他会话合成原话");
+  act(() => {
+    window.dispatchEvent(new Event("codesk:access-changed"));
+  });
+  expect(screen.queryByText("其他会话合成原话")).toBeNull();
+  expect(screen.queryByText("旧摘要")).toBeNull();
+  expect(client.switchChatSession).not.toHaveBeenCalled();
+  expect(client.planChat).not.toHaveBeenCalled();
 });

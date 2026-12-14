@@ -121,3 +121,20 @@
 .cd-chat-turn:focus {
   outline: 2px solid var(--cd-accent);
 }
+.cd-search-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(148px, 100%), 1fr));
+  align-items: center;
+  gap: 6px 10px;
+  margin-bottom: 8px;
+}
+.cd-search-filters input:not([type="checkbox"]) {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  display: block;
+  font: inherit;
+}
+.cd-original-body {
+  white-space: pre-wrap;
+}

@@ -1547,6 +1547,12 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
       permissions.set(id,mode==="forget"?"":channel);
       preview=undefined;
     }),
+    openChatHit: vi.fn(async (ref,locator)=>{
+      if(locator!==ref.kind+"/"+ref.id)throw Error("restricted");
+      const record=ref.kind==="document"?await client.getDocument(ref.id,0):undefined;
+      if(!record||record.ref.revision!==ref.revision)throw Error("restricted");
+      return {hit:{ref:record.ref,locator,state:"current",label:record.title,snippet:""},body:record.markdown};
+    }),
     searchChat: vi.fn(async({query,kinds,excluded,cursor}:Parameters<WorkspaceClient["searchChat"]>[0])=>{
       const hits=(await client.search(query)).filter(h=>
         (!kinds?.length||kinds.includes(h.ref.kind))&&
@@ -1554,7 +1560,7 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
       const start=Number(cursor||0);
       if(!Number.isInteger(start)||start<0||start%50||start>hits.length)throw Error("revision_conflict");
       const items=hits.slice(start,start+50).map(({ref,title,snippet})=>({
-        ref,label:title,snippet,state:"local",locator:ref.kind+"/"+ref.id
+        ref,label:title,snippet,state:ref.kind==="document"?"current":"local",locator:ref.kind+"/"+ref.id
       }));
       return {items,incomplete:true,nextCursor:start+50<hits.length?String(start+50):undefined};
     }),

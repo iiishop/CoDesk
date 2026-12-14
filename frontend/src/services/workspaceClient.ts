@@ -129,6 +129,7 @@ export interface WorkspaceClient {
   switchChatSession(...args: Parameters<typeof AgentApi.SwitchChatSession>): Promise<Awaited<ReturnType<typeof AgentApi.SwitchChatSession>>>;
   setChatMemory(...args: Parameters<typeof AgentApi.SetChatMemory>): Promise<Awaited<ReturnType<typeof AgentApi.SetChatMemory>>>;
   searchChat(...args: Parameters<typeof AgentApi.SearchChat>): Promise<Awaited<ReturnType<typeof AgentApi.SearchChat>>>;
+  openChatHit(...args: Parameters<typeof AgentApi.OpenChatHit>): Promise<Awaited<ReturnType<typeof AgentApi.OpenChatHit>>>;
   prepareChatInput(...args: Parameters<typeof AgentApi.PrepareChatInput>): Promise<Awaited<ReturnType<typeof AgentApi.PrepareChatInput>>>;
   discardChatInput(...args: Parameters<typeof AgentApi.DiscardChatInput>): Promise<Awaited<ReturnType<typeof AgentApi.DiscardChatInput>>>;
   planChat(request: ChatRequest): Promise<Awaited<ReturnType<typeof AgentApi.PlanChat>>>;
@@ -661,6 +662,7 @@ export const wailsWorkspaceClient: WorkspaceClient = {
   switchChatSession: AgentApi.SwitchChatSession,
   setChatMemory: AgentApi.SetChatMemory,
   searchChat: AgentApi.SearchChat,
+  openChatHit: AgentApi.OpenChatHit,
   prepareChatInput: AgentApi.PrepareChatInput,
   discardChatInput: AgentApi.DiscardChatInput,
   planChat: AgentApi.PlanChat,

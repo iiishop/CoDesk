@@ -6,7 +6,11 @@ import {
   type Ref,
   type ReactNode,
 } from "react";
-import type { ChatPage } from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
+import type {
+  ChatPage,
+  ChatOriginal,
+  ChatHit,
+} from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
 import type { CanvasClient } from "../services/canvasClient";
 import type { WorkspaceClient } from "../services/workspaceClient";
 import { refKey } from "../access/catalog";
@@ -49,10 +53,25 @@ function highlightMatches(text: string, query: string): ReactNode {
   return parts.length > 0 ? parts : text;
 }
 
+type Filters = { from: string; end: string; states: string; semantic: boolean };
+function day(value: string, next = false) {
+  const d = new Date(value + "T00:00:00");
+  if (next) d.setDate(d.getDate() + 1);
+  return d.getTime() / 1000;
+}
+function keyOf(h: ChatHit) {
+  return JSON.stringify([
+    refKey(h.ref),
+    h.anchor && refKey(h.anchor),
+    h.sessionId,
+    h.locator,
+  ]);
+}
 // Keep navigation metadata, never results or source bodies, outside the panel.
 export type SearchPosition = {
   query: string;
   kind: SourceKind | "";
+  filters: Filters;
   trail: string[];
   focus: string;
   scroll: number;
@@ -82,6 +101,11 @@ export function ChatSearch({
   visit,
 }: Props) {
   const [kind, setKind] = useState(initial?.kind ?? "");
+  const [filters, setFilters] = useState<Filters>(
+    initial?.filters ?? { from: "", end: "", states: "", semantic: false },
+  );
+  const [original, setOriginal] = useState<ChatOriginal>();
+  const back = useRef<HTMLButtonElement>(null);
   const [trail, setTrail] = useState(initial?.trail ?? [""]);
   const [page, setPage] = useState<ChatPage>();
   const [error, setError] = useState("");
@@ -99,7 +123,16 @@ export function ChatSearch({
     setTrail([""]);
   }
   const cursor = trail.at(-1) ?? "";
+  const states = [...new Set(filters.states.split(/[,，\s]+/).filter(Boolean))];
+  function change(update: Partial<Filters>) {
+    setFilters({ ...filters, ...update });
+    restart();
+  }
   const params = {
+    ...(filters.from ? { from: day(filters.from) } : {}),
+    ...(filters.end ? { until: day(filters.end, true) } : {}),
+    ...(states.length ? { states } : {}),
+    semantic: filters.semantic,
     query,
     sessionId: session,
     excluded,
@@ -111,6 +144,7 @@ export function ChatSearch({
     generation.current++;
     suspended.current = true;
     restoring.current = undefined;
+    setOriginal(undefined);
     setPage(undefined);
     setError(message);
     setBusy(false);
@@ -118,21 +152,21 @@ export function ChatSearch({
   useLayoutEffect(() => {
     if (suspended.current) return;
     const n = ++generation.current;
+    setOriginal(undefined);
     setPage(undefined);
     setBusy(true);
     setError("");
     setActive(0);
+    if (filters.from && filters.end && filters.from > filters.end) {
+      fail("结束日期不能早于开始日期。");
+      return;
+    }
     const timer = setTimeout(async () => {
       if (n !== generation.current) return;
       try {
         const next = await workspace.searchChat(params);
         if (n !== generation.current) return;
-        if (
-          next.items?.some(
-            (h) => h.state !== "local" || !h.ref.id || !h.locator,
-          )
-        )
-          throw Error();
+        if (next.items?.some((h) => !h.ref.id || !h.locator)) throw Error();
         setPage(next);
         setBusy(false);
       } catch {
@@ -146,10 +180,15 @@ export function ChatSearch({
       clearTimeout(timer);
       window.removeEventListener("codesk:access-changed", revoke);
     };
-  }, [workspace, query, kind, trail, excluded, session, refresh]);
+  }, [workspace, query, kind, filters, trail, excluded, session, refresh]);
   useLayoutEffect(() => {
     const body = root.current?.parentElement;
     if (!body) return;
+    if (original) {
+      body.scrollTop = 0;
+      back.current?.focus();
+      return;
+    }
     if (error) {
       body.scrollTop = 0;
       root.current?.querySelector<HTMLButtonElement>(".cd-requery")?.focus();
@@ -160,7 +199,7 @@ export function ChatSearch({
     restoring.current = undefined;
     body.scrollTop = prior?.scroll ?? 0;
     if (!prior) return;
-    const index = items.findIndex((h) => refKey(h.ref) === prior.focus);
+    const index = items.findIndex((h) => keyOf(h) === prior.focus);
     if (index < 0) {
       fail("原记录已变化，请重新查询。");
       return;
@@ -169,17 +208,18 @@ export function ChatSearch({
     root.current
       ?.querySelectorAll<HTMLButtonElement>(".cd-search-hit")
       [index]?.focus({ preventScroll: true });
-  }, [page, error]);
+  }, [page, error, original]);
 
-  async function open(index: number) {
+  async function open(index: number, inline = false) {
     const hit = items[index];
-    if (busy || !hit || !canOpen(hit, session)) return;
+    if (busy || !hit || original) return;
     const n = ++generation.current;
     const saved = {
       query,
       kind,
       trail,
-      focus: refKey(hit.ref),
+      filters,
+      focus: keyOf(hit),
       scroll: root.current?.parentElement?.scrollTop ?? 0,
       origin: window.location.hash,
     };
@@ -189,18 +229,29 @@ export function ChatSearch({
       // is not unique for different fields of the same object.
       const current = await workspace.searchChat(params);
       if (n !== generation.current) return;
-      const found = current.items?.find(
-        (h) =>
-          refKey(h.ref) === saved.focus &&
-          h.locator === hit.locator &&
-          h.sessionId === hit.sessionId,
-      );
+      const found = current.items?.find((h) => keyOf(h) === saved.focus);
       if (!found || found.label !== hit.label || found.snippet !== hit.snippet)
         throw Error();
+      const source = await workspace.openChatHit(hit.ref, hit.locator);
+      if (n !== generation.current) return;
+      if (
+        keyOf(source.hit) !== saved.focus ||
+        source.hit.label !== hit.label ||
+        source.hit.state !== hit.state ||
+        typeof source.body !== "string"
+      )
+        throw Error();
+      if (inline || !canOpen(source.hit, session)) {
+        restoring.current = saved;
+        setPage(undefined);
+        setOriginal(source);
+        setBusy(false);
+        return;
+      }
       const dest = await readSource(
         workspace,
         canvas,
-        found,
+        source.hit,
         session,
         query,
         () => generation.current === n,
@@ -227,10 +278,32 @@ export function ChatSearch({
       return true;
     },
   }));
+  if (original)
+    return (
+      <section ref={root} className="cd-local-search">
+        <button
+          className="cd-chat-action"
+          ref={back}
+          onClick={() => setTrail([...trail])}
+        >
+          返回搜索结果
+        </button>
+        <h3>{original.hit.label}</h3>
+        <small>
+          {sourceGroup(original.hit.ref.kind)} · {original.hit.state}{" "}
+          {original.hit.anchor?.id} · 版本 {original.hit.ref.revision}{" "}
+          {original.hit.ref.part} {original.hit.sessionId}{" "}
+          {stamp(original.hit.at)}
+        </small>
+        <div className="cd-original-body">
+          {highlightMatches(original.body, query)}
+        </div>
+      </section>
+    );
   return (
     <section ref={root} className="cd-local-search">
       <label>
-        仅关键词检索　
+        来源　
         <select
           aria-label="筛选来源类型"
           value={kind}
@@ -245,6 +318,40 @@ export function ChatSearch({
           ))}
         </select>
       </label>
+      <div className="cd-search-filters">
+        <label>
+          开始日期
+          <input
+            type="date"
+            value={filters.from}
+            onChange={(e) => change({ from: e.target.value })}
+          />
+        </label>
+        <label>
+          结束日期
+          <input
+            type="date"
+            value={filters.end}
+            onChange={(e) => change({ end: e.target.value })}
+          />
+        </label>
+        <label>
+          业务状态
+          <input
+            placeholder="多项用逗号分隔"
+            value={filters.states}
+            onChange={(e) => change({ states: e.target.value })}
+          />
+        </label>
+        <label>
+          <input
+            type="checkbox"
+            checked={filters.semantic}
+            onChange={(e) => change({ semantic: e.target.checked })}
+          />
+          语义近似
+        </label>
+      </div>
       {busy && <div role="status">正在核对…</div>}
       {error && (
         <div role="alert">
@@ -257,7 +364,9 @@ export function ChatSearch({
       {page && (
         <>
           <div>
-            第 {trail.length} 页 · 仅本地{page.incomplete ? " · " : ""}
+            第 {trail.length} 页 · 仅本地 ·{" "}
+            {page.mode === "hybrid" ? "本地向量匹配" : "仅关键词检索"}
+            {page.incomplete ? " · " : ""}
             {page.incomplete && <span>搜索未完成</span>}
           </div>
           {!page.incomplete && !items.length && !cursor && (
@@ -266,28 +375,43 @@ export function ChatSearch({
           {items.map((h, i) => {
             const available = canOpen(h, session);
             return (
-              <button
-                key={refKey(h.ref)}
-                className={"cd-search-hit" + (i === active ? " is-active" : "")}
-                disabled={!available || busy}
-                onPointerMove={() => setActive(i)}
-                onFocus={() => setActive(i)}
-                onClick={() => void open(i)}
-              >
-                <strong>{highlightMatches(h.label, query)}</strong>
-                {h.snippet &&
-                  h.snippet !== h.label &&
-                  h.snippet !== "别名/名称命中：" + h.label && (
-                    <span>{h.snippet}</span>
-                  )}
-                <small>
-                  {sourceGroup(h.ref.kind) ?? "本地记录"} ·{" "}
-                  {h.sessionId
-                    ? "会话 " + h.sessionId + " · " + stamp(h.at) + " · "
-                    : ""}
-                  {available ? "打开原文" : "暂无可核对的定位"}
-                </small>
-              </button>
+              <div key={keyOf(h)}>
+                <button
+                  className={
+                    "cd-search-hit" + (i === active ? " is-active" : "")
+                  }
+                  disabled={busy}
+                  onPointerMove={() => setActive(i)}
+                  onFocus={() => setActive(i)}
+                  onClick={() => void open(i)}
+                >
+                  <strong>{highlightMatches(h.label, query)}</strong>
+                  {h.snippet &&
+                    h.snippet !== h.label &&
+                    h.snippet !== "别名/名称命中：" + h.label && (
+                      <span>{h.snippet}</span>
+                    )}
+                  <small>
+                    {sourceGroup(h.ref.kind) ?? "本地记录"} ·{" "}
+                    {h.sessionId && "会话 " + h.sessionId + " · "}
+                    {h.at ? stamp(h.at) + " · " : ""}
+                    {h.state && h.state + " · "}
+                    {h.ref.kind === "project_link" &&
+                      "项目 " + h.anchor?.id + " · "}
+                    打开原文
+                  </small>
+                </button>
+                {available && (
+                  <button
+                    className="cd-chat-action"
+                    aria-label={"就地阅读 " + h.label}
+                    disabled={busy}
+                    onClick={() => void open(i, true)}
+                  >
+                    就地阅读
+                  </button>
+                )}
+              </div>
             );
           })}
           {trail.length > 1 && (

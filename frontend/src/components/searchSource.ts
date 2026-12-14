@@ -18,6 +18,12 @@ export const sourceKinds = {
     "work_parent",
     "work_dependency",
   ],
+  档案关系与证据: ["relation", "claim", "evidence", "conversation_message"],
+  项目关联: ["project_link"],
+  进度与提醒: ["work_progress", "reminder", "dependency"],
+  段落与附件: ["paragraph", "attachment"],
+  事件与收件箱: ["event", "inbox"],
+  临时报告: ["report"],
   文档: ["document"],
   知识记录: ["knowledge_record", "knowledge_field"],
   画布: ["canvas", "canvas_element"],
@@ -34,10 +40,19 @@ export function sourceGroup(kind: string) {
 export function canOpen(hit: ChatHit, session: string) {
   const { kind, id, revision } = hit.ref;
   return (
-    hit.state === "local" &&
+    !!hit.locator &&
+    [
+      "档案与字段",
+      "交流与承诺",
+      "工作事项",
+      "项目关联",
+      "文档",
+      "知识记录",
+      "画布",
+      "对话原话",
+    ].includes(sourceGroup(kind) ?? "") &&
     !!id &&
     revision > 0 &&
-    !!sourceGroup(kind) &&
     (kind !== "chat" || (!!session && session === hit.sessionId))
   );
 }
@@ -127,7 +142,9 @@ export async function readSource(
       },
     };
   }
-  if (sourceGroup(kind) === "工作事项") {
+  if (sourceGroup(kind) === "工作事项" || kind === "project_link") {
+    if (kind === "project_link")
+      check(hit.anchor?.kind === "entity" && hit.anchor.id === part);
     verify((await ws.getWorkItem(id)).ref, "work_item");
     const params: Record<string, string> = { item: id, status: "all" };
     if (
