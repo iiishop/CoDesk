@@ -222,6 +222,8 @@ export class BoardSessionController {
     this.emit();
     try {
       let list = await this.client.list();
+      if (token !== this.switchToken) return null;
+      if (verifyTarget) this.mergeBoardListMonotonic(list);
       // A receipt must never fall back to another board or create a default.
       if (verifyTarget && !list.some(b => b.id === paramBoardId))
         throw Error("画布已变化或当前不可用，请重新核对。");
@@ -237,7 +239,7 @@ export class BoardSessionController {
         list = await this.client.list();
       }
       if (token !== this.switchToken) return null;
-      this.mergeBoardListMonotonic(list);
+      if (!verifyTarget) this.mergeBoardListMonotonic(list);
       const targetId =
         paramBoardId && list.some((b) => b.id === paramBoardId)
           ? paramBoardId
@@ -260,6 +262,12 @@ export class BoardSessionController {
     } catch (err) {
       if (token === this.switchToken) {
         this.loading = false;
+        if (verifyTarget && !this.visible) {
+          this.recoveryError = {
+            fallbackId: "",
+            message: "画布版本已变化或回执不可用。请选择画布查看当前内容。",
+          };
+        }
         this.emit();
       }
       throw err;

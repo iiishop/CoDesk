@@ -808,6 +808,7 @@ export function CanvasView({
   const paramFocusId = params.get("focus") || "";
 
   const receiptRoute = params.has("chatTask") || params.has("chatRevision") ? params : null;
+  const [receiptBoard, setReceiptBoard] = useState<typeof board>();
   const [pendingFocus, setPendingFocus] = useState<Box>();
   // Consume a route focus once. Later resizes or explicit pans belong to the user.
   useLayoutEffect(() => {
@@ -857,6 +858,7 @@ export function CanvasView({
     if (!ctrl) return;
     let active = true;
     setPendingFocus(undefined);
+    setReceiptBoard(undefined);
     let group: Awaited<ReturnType<typeof chatFocus>> | undefined;
     ctrl
       .initialize(paramBoardId, receiptRoute ? async (loaded) => {
@@ -881,7 +883,8 @@ export function CanvasView({
           // Keep the original single selection, never implicitly multi-select
           // neighbours for destructive edits just because they are in frame.
           if (group.ids.includes(paramFocusId)) setSelectedIds([paramFocusId]);
-          setPendingFocus(group.bounds);
+          if (group.frame) setReceiptBoard(loaded);
+          setPendingFocus(group.frame);
         } else if (paramFocusId) {
           const focusEl = (loaded.elements ?? []).find(
             (e) => e.id === paramFocusId,
@@ -1377,6 +1380,7 @@ export function CanvasView({
       dpr,
       camera,
       canvasId: board.canvas.id,
+      receipt: board === receiptBoard,
       elements,
       imageCache: imageCacheRef.current!,
       canvasClient,
@@ -1393,6 +1397,7 @@ export function CanvasView({
     activeDropLaneId,
     erasingStrokeIds,
     fadingStrokeOpacities,
+    receiptBoard,
     renderTick,
   ]);
 
@@ -4593,6 +4598,9 @@ export function CanvasView({
               {recoveryError.message || "读取画布内容失败，可重试打开或新建画布。"}
             </p>
             <div className="cd-canvas-empty-actions">
+              {!recoveryError.fallbackId && boards.length > 0 && (
+                <button type="button" className="cd-btn cd-btn--primary" onClick={() => setBoardMenuOpen(true)}>选择画布</button>
+              )}
               {recoveryError.fallbackId && (
                 <button
                   type="button"
@@ -4666,7 +4674,7 @@ export function CanvasView({
               className="cd-canvas-switcher-name"
               title={board?.canvas.title || "画布"}
             >
-              {board?.canvas.title || "加载中…"}
+              {board?.canvas.title || (loading ? "加载中…" : "选择画布")}
             </span>
             <CanvasChevronDownIcon size={13} style={{ opacity: 0.65 }} />
           </button>

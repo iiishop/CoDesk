@@ -21,6 +21,7 @@ export interface RenderOptions {
   dpr: number;
   camera: Camera;
   canvasId: string;
+  receipt?: boolean;
   elements: readonly CanvasElement[];
   imageCache: CanvasImageCache;
   canvasClient: CanvasClient;
@@ -421,18 +422,22 @@ export function renderCanvasScene(opts: RenderOptions): void {
       continue;
     }
 
+    // Keep receipt labels legible in screen pixels without moving hit boxes
+    // or changing any persisted element. Each caption owns its node's column.
+    const compact = opts.receipt && camera.zoom < 0.95;
     if (el.kind === "text") {
+      const inset = compact ? 9 / camera.zoom : 8;
       ctx.save();
       ctx.fillStyle = "#283354";
       ctx.font =
-        '600 15px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
+        `600 ${compact ? 14 / camera.zoom : 15}px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif`;
       drawWrappedText(
         ctx,
         el.label || "文字标注",
-        b.x + 8,
+        b.x + inset,
         b.y + b.h / 2,
-        Math.max(20, b.w - 16),
-        22,
+        Math.max(20, b.w - 2 * inset),
+        compact ? 16 / camera.zoom : 22,
         6,
         "left",
       );
@@ -482,16 +487,19 @@ export function renderCanvasScene(opts: RenderOptions): void {
 
       ctx.fillStyle = "#283354";
       ctx.font =
-        '540 13.5px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
+        `540 ${compact ? 12.8 / camera.zoom : 13.5}px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif`;
+      const labelWidth = compact ? b.w - 4 / camera.zoom : Math.max(24, b.w - 28);
+      const below = compact && ctx.measureText(el.label || "").width > labelWidth;
       drawWrappedText(
         ctx,
         el.label || "",
         b.x + b.w / 2,
-        b.y + b.h / 2,
-        Math.max(24, b.w - 28),
-        19,
-        el.stencilId === "diamond" ? 2 : 3,
+        below ? b.y + b.h + 4 / camera.zoom : b.y + b.h / 2,
+        Math.max(1, labelWidth),
+        compact ? 16 / camera.zoom : 19,
+        below ? 4 : el.stencilId === "diamond" ? 2 : 3,
         "center",
+        below ? "top" : "middle",
       );
       ctx.restore();
     }

@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { it, expect, vi } from "vitest";
 import { BoardSessionController } from "../canvas/boardSession";
 import { chatFocus } from "../canvas/chatFocus";
@@ -81,7 +82,7 @@ it.each([3, 4, 5])(
     const ids =
       revision === 4 ? ["office", "link", "project"] : ["project", "office"];
     vi.mocked(client.chatCanvasFocus).mockResolvedValue(ids);
-    const { bounds } = await chatFocus(
+    const { bounds, frame, ids: confirmed } = await chatFocus(
       client,
       { ...target, revision },
       {
@@ -90,6 +91,8 @@ it.each([3, 4, 5])(
         elements: board.elements!.filter((e) => revision === 4 || !e.edge),
       },
     );
+    expect(confirmed).toEqual(ids);
+    expect(frame).toEqual({ x: 0, y: -96, w: 990, h: 188 });
     expect(bounds).toEqual({ x: 495, y: 0, w: 495, h: 92 });
   },
 );
@@ -140,4 +143,9 @@ it("never creates or substitutes another board on a failed receipt route", async
     "restricted",
   );
   expect(session.getSnapshot().visible).toBeNull();
+  expect(session.getSnapshot().recoveryError?.message).toContain("版本已变化");
+  vi.mocked(client.get).mockResolvedValueOnce(board);
+  expect((await session.switchBoard("board")).status).toBe("opened");
+  expect(session.getSnapshot().recoveryError).toBeNull();
+  expect(client.apply).not.toHaveBeenCalled();
 });
