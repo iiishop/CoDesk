@@ -28,6 +28,10 @@ type DrawingChange struct {
 const drawingPolicy = `For an explicit canvas request, use codesk_stage once with {"item":{"canvas":{"target":"new","title":"...","changes":[{"action":"heading","label":"Overview"},{"action":"node","label":"..."},{"action":"line","label":"from label","value":"to label"}]}}}. Target is new, last (only explicit follow-up), or a named board title. Use exact names from authorized sources. Actions node, group, note, text add a label with optional parent group name. left/right move a named element. rename changes label to value. remove deletes a named element. removeLine deletes the last added line. The title field names a NEW board only. Always create exactly one heading as separate native text for a new board. To change the title inside a drawing, use {"action":"heading","label":"exact new wording"} on an existing target, never title or rename. Board renaming is a separate management action. Ask for clarification if ambiguous. Never invent records or imply a commit. Do not stage unrelated records.`
 
 func parseDrawing(raw []byte, question string, parts []string) (*Drawing, error) {
+	return parseDrawingWithSources(raw, question, parts, nil)
+}
+
+func parseDrawingWithSources(raw []byte, question string, parts []string, refs []access.Ref) (*Drawing, error) {
 	var req struct {
 		Item struct {
 			Canvas    Drawing `json:"canvas"`
@@ -62,7 +66,20 @@ func parseDrawing(raw []byte, question string, parts []string) (*Drawing, error)
 			if !required(v.Label, 512) {
 				return nil, errProposal
 			}
-			if v.Action == "node" && !strings.Contains(question, v.Label) {
+			if v.Action != "node" {
+				continue
+			}
+			// A name repeated in a role or exchange is still one identity.
+			names := 0
+			for i, r := range refs {
+				if r.Kind == "field" && r.Part == "name" && parts[i] == v.Label {
+					names++
+				}
+			}
+			if names > 1 {
+				return nil, errClarify
+			}
+			if names == 0 && !strings.Contains(question, v.Label) {
 				n := 0
 				for _, part := range parts {
 					if strings.Contains(part, v.Label) {

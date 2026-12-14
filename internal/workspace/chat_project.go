@@ -12,43 +12,23 @@ import (
 // A project relation narrows relevance. It grants no permission to process
 // either endpoint. Only already authorized fragment IDs can enter the plan.
 func (a *Agent) projectRecall(q ChatRequest, lookup modelLookup, candidates []access.Ref, bindings []AccessBinding, o *access.Owner, ch access.Channel) (out []access.Ref, state lookupPage, err error) {
-	var parties map[access.Ref][2]string
-	var names map[string]access.Ref
-	question := normalized(lookup.Query)
+	groups := map[access.Ref][]access.Ref{}
 	err = a.s.readRecall(func(read *recallRead) error {
 		tx := read.tx
-		check := q
-		check.Sources = append(slices.Clone(q.Sources), candidates...)
-		ds, e := a.privateDecisions(tx, check, o)
+		allowed, e := a.allowedFacts(tx, q, candidates, o)
 		if e != nil {
 			return e
 		}
-		var allowed, manual, matches []access.Ref
-		for j, decision := range ds {
-			if !decision.Allowed {
-				continue
-			}
-			r := check.Sources[j]
-			allowed = append(allowed, r)
-			if r.Kind != "field" || r.Part != "name" {
-				continue
-			}
-			var name string
-			e := tx.QueryRow("SELECT name FROM entity WHERE id=? AND revision=? AND kind='project' AND deleted=0 AND redirect_to IS NULL", r.ID, r.Revision).Scan(&name)
-			if e == sql.ErrNoRows {
-				continue
-			}
+		manual, e := identities(tx, "", []string{"project"}, false, factAccess{allowed: q.Sources})
+		if e != nil {
+			return e
+		}
+		matches := manual
+		if len(matches) == 0 {
+			matches, e = identities(tx, lookup.Query, []string{"project"}, true, factAccess{allowed: allowed})
 			if e != nil {
 				return e
 			}
-			if j < len(q.Sources) {
-				manual = append(manual, r)
-			} else if question == normalized(name) {
-				matches = append(matches, r)
-			}
-		}
-		if len(manual) > 0 {
-			matches = manual
 		}
 		if len(matches) == 0 {
 			return nil
@@ -57,9 +37,18 @@ func (a *Agent) projectRecall(q ChatRequest, lookup modelLookup, candidates []ac
 			state.Gap = true
 			return nil
 		}
-		project := matches[0]
+		project := nameRef(matches[0].entity.Ref)
 		if len(manual) == 0 {
 			out = append(out, project)
+			if via := matches[0].via; via != project {
+				groups[project] = []access.Ref{via}
+			}
+		}
+		names := map[string]access.Ref{}
+		for _, r := range allowed {
+			if r.Kind == "field" && r.Part == "name" {
+				names[r.ID] = r
+			}
 		}
 		rows, e := tx.Query(`SELECT target_kind,target_id,target_revision,role FROM object_link
  WHERE source_kind='entity' AND source_id=?1 AND source_revision=?2
@@ -76,7 +65,7 @@ func (a *Agent) projectRecall(q ChatRequest, lookup modelLookup, candidates []ac
 		if e != nil {
 			return e
 		}
-		parties = make(map[access.Ref][2]string)
+
 		has := func(k string) bool { return slices.Contains(lookup.Kinds, k) }
 		promises := has("commitments")
 		meetings := has("meetings")
@@ -119,7 +108,11 @@ func (a *Agent) projectRecall(q ChatRequest, lookup modelLookup, candidates []ac
 						if e := tx.QueryRow("SELECT promisor_id,promisee_id FROM commitment WHERE id=? AND revision=? AND deleted=0", r.ID, r.Revision).Scan(&from, &to); e != nil {
 							return e
 						}
-						parties[r] = [2]string{from, to}
+						for _, id := range []string{from, to} {
+							if n, ok := names[id]; ok {
+								groups[r] = append(groups[r], n)
+							}
+						}
 					}
 				case "exchange":
 					if !meetings || r.Kind != "exchange" || latest != "" && r.ID != latest {
@@ -146,24 +139,18 @@ func (a *Agent) projectRecall(q ChatRequest, lookup modelLookup, candidates []ac
 				}
 			}
 		}
-		names = map[string]access.Ref{}
-		for _, r := range allowed {
-			if r.Kind == "field" && r.Part == "name" && !slices.Contains(q.Sources, r) {
-				names[r.ID] = r
-			}
-		}
 		return nil
 	})
 	if err != nil || len(out) == 0 {
 		return
 	}
-	return a.recallPage(q, lookup, o, ch, out, parties, names)
+	return a.recallPage(q, lookup, o, ch, out, groups)
 }
 
 // Replay the same greedy packing for skipped pages. Each offset step of eight
 // consumes only the primary hits that fit, including their authorized names.
 // Measure the encoded request with fixed inputs; optional history yields first.
-func (a *Agent) recallPage(q ChatRequest, lookup modelLookup, o *access.Owner, ch access.Channel, hits []access.Ref, parties map[access.Ref][2]string, names map[string]access.Ref) ([]access.Ref, lookupPage, error) {
+func (a *Agent) recallPage(q ChatRequest, lookup modelLookup, o *access.Owner, ch access.Channel, hits []access.Ref, groups map[access.Ref][]access.Ref) ([]access.Ref, lookupPage, error) {
 	inputs, err := a.inputContext(q)
 	if err != nil {
 		return nil, lookupPage{}, err
@@ -177,10 +164,10 @@ func (a *Agent) recallPage(q ChatRequest, lookup modelLookup, o *access.Owner, c
 		var refs []access.Ref
 		var ends []int
 		for _, hit := range hits[start:] {
-			group := append(refs, hit)
-			for _, id := range parties[hit] {
-				if name, ok := names[id]; ok && !slices.Contains(group, name) {
-					group = append(group, name)
+			group := refs
+			for _, ref := range append([]access.Ref{hit}, groups[hit]...) {
+				if !slices.Contains(group, ref) && !slices.Contains(q.Sources, ref) {
+					group = append(group, ref)
 				}
 			}
 			if len(group) > limit {
@@ -206,7 +193,7 @@ func (a *Agent) recallPage(q ChatRequest, lookup modelLookup, o *access.Owner, c
 		}
 		for len(ends) > 0 {
 			n := len(q.Sources) + ends[len(ends)-1]
-			parts, err := a.s.commitmentParts(all[:n], raw[:n])
+			parts, err := a.s.factParts(lookup.Scope, all[:n], raw[:n])
 			if err != nil {
 				return nil, 0, err
 			}

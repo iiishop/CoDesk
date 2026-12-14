@@ -6,6 +6,7 @@ import (
 	"errors"
 	"github.com/iiishop/CoDesk/internal/access"
 	"strconv"
+	"strings"
 )
 
 func catalogItems(ctx context.Context, tx *sql.Tx, c *DisclosureCatalog) (err error) {
@@ -46,7 +47,7 @@ func catalogItems(ctx context.Context, tx *sql.Tx, c *DisclosureCatalog) (err er
 			if e = rows.Scan(&item.Ref.ID, &item.Ref.Revision, &item.Ref.Part, &item.Label, &item.Selectable); e != nil {
 				return errors.Join(e, rows.Close())
 			}
-			if item.Selectable && (spec.kind == "claim" || spec.kind == "commitment") {
+			if item.Selectable && (spec.kind == "claim" || spec.kind == "commitment" || strings.HasPrefix(item.Ref.Part, "affiliation/") || strings.HasPrefix(item.Ref.Part, "alias/")) {
 				node, err := spec.resolve(ctx, tx, item.Ref)
 				if err != nil {
 					return errors.Join(err, rows.Close())

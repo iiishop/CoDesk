@@ -48,19 +48,14 @@ func (a *Agent) SearchChat(q ChatQuery) (ChatPage, error) {
 	if !required(q.Query, 256) || len(q.States) > 64 || q.Until != 0 && q.Until <= q.From || len(q.Kinds) > 64 || len(q.Excluded) > 128 {
 		return page, ErrConflict
 	}
-	terms := strings.Fields(strings.ToLower(q.Query))
+	match := newFactText(q.Query)
+	terms := match.terms
 
 	var hits, related []ChatHit
 	page.Mode = "keyword"
 	err := a.visitChat(q, &page.Incomplete, func(h ChatHit, body string, vector bool) {
 		text := strings.ToLower(h.Title + " " + body)
-		exact := true
-		for _, term := range terms {
-			if !strings.Contains(text, term) {
-				exact = false
-				break
-			}
-		}
+		exact := match.all(text)
 		if vector {
 			page.Mode = "hybrid"
 		}
@@ -267,7 +262,11 @@ func (a *Agent) visitChat(q ChatQuery, partial *bool, visit chatVisitor) error {
 }
 
 func (p chatProjection) scan(tx *sql.Tx, can func(access.Ref) bool, visit chatVisitor) (err error) {
-	rows, err := tx.Query("SELECT * FROM (" + p.query + ") ORDER BY 1,3,7")
+	var args []any
+	if p.kind == "entity" {
+		args = []any{now()}
+	}
+	rows, err := tx.Query("SELECT * FROM ("+p.query+") ORDER BY 1,3,7", args...)
 	if err != nil {
 		return err
 	}

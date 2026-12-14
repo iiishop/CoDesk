@@ -5,10 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
-	"strings"
 
 	"github.com/iiishop/CoDesk/internal/access"
-	"github.com/iiishop/CoDesk/internal/store"
 )
 
 type ChatExcerpt struct {
@@ -96,8 +94,7 @@ func (s *Service) memoryTx(tx *sql.Tx, q ChatRequest, o *access.Owner, auto bool
 	}
 	defer func() { err = errors.Join(err, rows.Close()) }()
 	seen := map[string]bool{}
-	pairs := strings.Fields(store.HanPairs(normalized(lookup.Query)))
-	terms := strings.Fields(strings.ToLower(lookup.Query))
+	textQuery := newFactText(lookup.Query)
 	for rows.Next() {
 		var v ChatExcerpt
 		var hash, raw, task, topic, outcome string
@@ -158,20 +155,9 @@ func (s *Service) memoryTx(tx *sql.Tx, q ChatRequest, o *access.Owner, auto bool
 		}
 		seen[hash] = true
 		v.Kind = "user"
-		score := 0
-		if lookup.Scope != "history" {
-			score = 1
-		}
-		body := normalized(v.Text)
-		for _, pair := range pairs {
-			if strings.Contains(body, pair) {
-				score += 2
-			}
-		}
-		for _, term := range terms {
-			if strings.Contains(body, term) {
-				score += 4
-			}
+		score := 1
+		if lookup.Scope == "history" {
+			score = textQuery.relevance(v.Text)
 		}
 		if score == 0 {
 			continue

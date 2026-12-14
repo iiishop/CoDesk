@@ -9,7 +9,7 @@ type chatProjection struct{ kind, gate, query string }
 
 var chatProjections = func() []chatProjection {
 	p := []chatProjection{
-		{"entity", "entity", `SELECT p.id,p.revision,'',p.title,p.body,0,e.kind FROM search_projection p JOIN entity e ON p.id=e.id WHERE p.kind='entity'`},
+		{"entity", "entity", identityIndex + ` SELECT p.id,p.revision,'',p.title,p.body||char(10)||coalesce((SELECT group_concat(value,char(10)) FROM identities WHERE id=p.id AND part<>'name'),''),0,e.kind FROM search_projection p JOIN entity e ON p.id=e.id WHERE p.kind='entity'`},
 		{"exchange", "exchange", `SELECT id,revision,'',title,body,unixepoch(occurred_at),'recorded' FROM exchange WHERE deleted=0`},
 		{"commitment", "commitment", `SELECT c.id,c.revision,'',a.name||' → '||b.name,c.body,unixepoch(c.due_at),c.status FROM commitment c JOIN entity a ON c.promisor_id=a.id JOIN entity b ON c.promisee_id=b.id WHERE c.deleted=0`},
 		{"claim", "claim", `SELECT id,revision,'',predicate,value,unixepoch(recorded_at),coalesce(nullif(changed_status,''),status) FROM claim WHERE deleted=0`},

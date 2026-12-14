@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"github.com/iiishop/CoDesk/internal/access"
+	"strings"
+	"time"
 )
 
 // Each fixed query returns id, revision, part, owner label, and ONE value.
@@ -19,7 +21,7 @@ var resourceSpecs = append([]resourceSpec{
  UNION ALL SELECT e.id,e.revision,'attribute/'||a.rowid,e.name||' · '||a.key,a.value FROM entity e JOIN entity_attribute a ON a.entity_id=e.id WHERE e.deleted=0 AND e.redirect_to IS NULL
  UNION ALL SELECT e.id,e.revision,'contact/'||a.rowid,e.name||' · '||a.kind,a.value FROM entity e JOIN entity_contact a ON a.entity_id=e.id WHERE e.deleted=0 AND e.redirect_to IS NULL
  UNION ALL SELECT e.id,e.revision,'alias/'||a.rowid,e.name||' · 别名',a.alias FROM entity e JOIN entity_alias a ON a.entity_id=e.id WHERE e.deleted=0 AND e.redirect_to IS NULL
- UNION ALL SELECT e.id,e.revision,'affiliation/'||a.rowid,e.name||' · 归属',NULL FROM entity e JOIN entity_affiliation a ON a.entity_id=e.id WHERE e.deleted=0 AND e.redirect_to IS NULL`},
+ UNION ALL SELECT e.id,e.revision,'affiliation/'||a.rowid,e.name||' · 归属',CASE WHEN a.is_current=1 THEN '现任 · '||a.title END FROM entity e JOIN entity_affiliation a ON a.entity_id=e.id WHERE e.deleted=0 AND e.redirect_to IS NULL`},
 	{"relation", "", `SELECT id,revision,'',source_name||' · '||target_name,forward FROM active_organization_relation`},
 	{"exchange", "", `SELECT id,revision,'',title,body FROM exchange WHERE deleted=0`},
 	{"conversation_message", "", `SELECT id,1,'','原话 · '||id,body FROM conversation_message`},
@@ -126,6 +128,18 @@ func (spec resourceSpec) resolve(ctx context.Context, tx *sql.Tx, r access.Ref) 
 	var query string
 	switch r.Kind {
 	case "field":
+		if available && strings.HasPrefix(r.Part, "affiliation/") {
+			return spec.affiliationNode(ctx, tx, r, n)
+		}
+		if available && strings.HasPrefix(r.Part, "alias/") {
+			var from, until string
+			if err := tx.QueryRowContext(ctx, "SELECT valid_from,valid_to FROM entity_alias WHERE entity_id=? AND rowid=?", r.ID, strings.TrimPrefix(r.Part, "alias/")).Scan(&from, &until); err != nil {
+				return n, err
+			}
+			if !access.CurrentTerm(time.Now(), from, until) {
+				n.Load = nil
+			}
+		}
 		if !available || r.Part != "name" {
 			return n, nil
 		}

@@ -56,27 +56,16 @@ func (s *Service) search(query string, includeProfiles bool) ([]SearchHit, error
 	}
 	seen := make(map[string]bool)
 	err := s.transaction(func(tx *sql.Tx) error {
-		rows, err := tx.QueryContext(s.ctx, canonicalCTE+` SELECT e.id,e.revision,e.name FROM entity e
-			WHERE e.deleted=0 AND e.redirect_to IS NULL AND e.id IN (
-			  SELECT c.canonical FROM canonical c JOIN entity_alias a ON a.entity_id=c.original
-			  WHERE a.folded>=? AND a.folded<? AND (a.valid_from='' OR a.valid_from<=?) AND (a.valid_to='' OR a.valid_to>?)
-			) ORDER BY EXISTS(SELECT 1 FROM canonical c JOIN entity_alias a ON a.entity_id=c.original
-			  WHERE c.canonical=e.id AND a.folded=? AND (a.valid_from='' OR a.valid_from<=?) AND (a.valid_to='' OR a.valid_to>?)) DESC,
-			  e.name,e.id LIMIT 25`, strings.ToLower(q), strings.ToLower(q)+"\U0010ffff", now(), now(), strings.ToLower(q), now(), now())
+		matches, err := identities(tx, q, nil, false, factAccess{owner: true})
 		if err != nil {
 			return err
 		}
-		aliases, err := collect(rows, func(row *sql.Rows) (hit SearchHit, err error) {
-			hit.Ref.Kind = "entity"
-			err = row.Scan(&hit.Ref.ID, &hit.Ref.Revision, &hit.Title)
-			return
-		})
-		if err != nil {
-			return err
-		}
-		for _, hit := range aliases {
-			hits = append(hits, hit)
-			seen[hit.Ref.ID] = true
+		for _, m := range matches {
+			hits = append(hits, SearchHit{Ref: m.entity.Ref, Title: m.entity.Name})
+			seen[m.entity.Ref.ID] = true
+			if len(hits) == 50 {
+				return nil
+			}
 		}
 		var results *sql.Rows
 		switch utf8.RuneCountInString(q) {

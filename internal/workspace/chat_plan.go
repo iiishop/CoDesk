@@ -6,7 +6,6 @@ import (
 	"errors"
 	"github.com/iiishop/CoDesk/internal/access"
 	"github.com/iiishop/CoDesk/internal/pi"
-	"github.com/iiishop/CoDesk/internal/store"
 	"slices"
 	"strings"
 )
@@ -48,7 +47,7 @@ func lookupInput(q ChatRequest, scope string, parts []string, context []ChatExce
 		return input, err
 	}
 	prompt := privatePrompt(q, scope, "2006-01-02T15:04:05+00:00", input)
-	prompt.System += lookupPage{Next: 100000}.instruction()
+	prompt.System += lookupPage{Next: 100000, Single: "organization"}.instruction()
 	if !pi.FitsLookup(prompt) {
 		return "", errors.New(evidenceBudgetPrefix + "tool request exceeds limit")
 	}
@@ -94,6 +93,10 @@ func (a *Agent) PlanChat(q ChatRequest) (ChatPlan, error) {
 			q.Sources, q.Excluded, q.ManualOnly = frozen.sources, frozen.excluded, true
 			q.Memory, q.Inputs = frozen.Memory, frozen.Inputs
 			retryHash = frozen.inputHash
+			requested = frozen.Used
+			if frozen.Page != nil {
+				plan.page = *frozen.Page
+			}
 		}
 		originalExclusions = q.Excluded
 		var e error
@@ -171,10 +174,7 @@ func (a *Agent) PlanChat(q ChatRequest) (ChatPlan, error) {
 		if requested.Scope == "project" {
 			more, plan.page, e = a.projectRecall(q, requested, candidates, cat.Draft.Bindings, o, ch)
 		} else {
-			more, e = a.recallChat(q, requested.Query, candidates, o)
-			if e == nil && len(more) > 0 {
-				more, plan.page, e = a.recallPage(q, requested, o, ch, more, nil, nil)
-			}
+			more, plan.page, e = a.workspaceFacts(q, requested, candidates, o, ch)
 		}
 		if e != nil {
 			return ChatPlan{}, e
@@ -224,7 +224,7 @@ func (a *Agent) PlanChat(q ChatRequest) (ChatPlan, error) {
 	}
 	q.Excluded = originalExclusions
 	original := plan.Parts
-	plan.Parts, err = a.s.commitmentParts(q.Sources, original)
+	plan.Parts, err = a.s.factParts(requested.Scope, q.Sources, original)
 	if err != nil {
 		return ChatPlan{}, err
 	}
@@ -257,7 +257,7 @@ func (a *Agent) PlanChat(q ChatRequest) (ChatPlan, error) {
 	// A paged source must never be discarded after its offset was consumed.
 	for err != nil && len(q.Sources) > manual && !paged(requested.Scope) {
 		q.Sources = q.Sources[:len(q.Sources)-1]
-		plan.Parts, err = a.s.commitmentParts(q.Sources, original[:len(q.Sources)])
+		plan.Parts, err = a.s.factParts(requested.Scope, q.Sources, original[:len(q.Sources)])
 		if err != nil {
 			return ChatPlan{}, err
 		}
@@ -315,24 +315,6 @@ func blockedReason(items []AccessItem, r access.Ref) string {
 }
 
 func (a *Agent) recallChat(q ChatRequest, term string, candidates []access.Ref, o *access.Owner) ([]access.Ref, error) {
-	query := normalized(term)
-	pairs := strings.Fields(store.HanPairs(query))
-	return o.MatchChat(a.s.ctx, q.Version, q.processing(), candidates, func(r access.Ref) bool { return excluded(q.Excluded, r) }, func(body string) int {
-		value := normalized(body)
-		// Rank the entire authorized fragment. Only recallPage can tell if
-		// it fits alongside the fixed inputs or must be reported as a gap.
-		if value == "" {
-			return 0
-		}
-		if strings.Contains(query, value) || strings.Contains(value, query) {
-			return 10000 + len(value)
-		}
-		n := 0
-		for _, pair := range pairs {
-			if strings.Contains(value, pair) {
-				n++
-			}
-		}
-		return n
-	})
+	match := newFactText(term)
+	return o.MatchChat(a.s.ctx, q.Version, q.processing(), candidates, func(r access.Ref) bool { return excluded(q.Excluded, r) }, match.rank)
 }

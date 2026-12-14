@@ -85,24 +85,8 @@ func (s *Service) ResolveEntity(id string) (out Entity, err error) {
 	return
 }
 
-func (s *Service) ListEntities(kind string) (out []Entity, err error) {
-	err = s.transaction(func(tx *sql.Tx) error {
-		rows, err := tx.QueryContext(s.ctx, "SELECT "+entityColumns+" FROM entity WHERE deleted=0 AND redirect_to IS NULL AND (?='' OR kind=?) ORDER BY name,id", kind, kind)
-		if err != nil {
-			return err
-		}
-		out, err = collect(rows, func(row *sql.Rows) (Entity, error) { return scanEntity(row) })
-		if err != nil {
-			return err
-		}
-		for i := range out {
-			if err = s.loadProfile(tx, &out[i]); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	return
+func (s *Service) ListEntities(kind string) ([]Entity, error) {
+	return s.QueryEntities(kind, "")
 }
 
 func (s *Service) SaveEntity(draft EntityDraft) (out Entity, err error) {
