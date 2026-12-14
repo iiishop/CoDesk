@@ -112,7 +112,7 @@ async function seed() {
   };
 }
 withDockPage(
-  async (page) => {
+  async (page, completed) => {
     const input = page.locator(".cd-dock-input");
     const btn = (name) => page.getByRole("button", { name, exact: true });
     const question = "把合成进展板的图内标题改为研发进展";
@@ -143,6 +143,8 @@ withDockPage(
         await page
           .getByRole("heading", { name: category, exact: true })
           .waitFor();
+      const entry = new URL(page.url()).hash.slice(2);
+      assert.equal(entry, route);
       await page.evaluate(seed);
       await input.fill(question);
       await input.press("Enter");
@@ -210,6 +212,7 @@ withDockPage(
         ["undo", "board", 3],
       );
       assert.equal(await page.evaluate(() => window.chatRequests.length), 1);
+      completed.push(entry);
       console.log(route, "1 chat, 1 edit, 1 undo");
     }
   },

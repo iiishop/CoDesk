@@ -3,7 +3,7 @@
 const assert = require("node:assert/strict");
 const { withDockPage } = require("./canvas-dock.cjs");
 withDockPage(
-  async (page) => {
+  async (page, completed) => {
     const input = page.locator(".cd-dock-input");
     const button = (name) => page.getByRole("button", { name, exact: true });
     const send = button("确认授权并发送");
@@ -131,6 +131,8 @@ withDockPage(
       assert.deepEqual(await page.evaluate(() => window.chatRequests), [
         { ...preview, confirmed: true },
       ]);
+      const size = await page.evaluate(() => innerWidth + "x" + innerHeight);
+      completed.push(size + (preview.manualOnly ? "-manual" : "-auto"));
       console.log(id, "blocked 0, recovered 1, sources 2", {
         manualOnly: preview.manualOnly,
         includeHistory: preview.includeHistory,

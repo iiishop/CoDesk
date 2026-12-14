@@ -82,7 +82,7 @@ async function layer(page, control) {
 }
 
 withDockPage(
-  async (page) => {
+  async (page, completed) => {
     const btn = (name) => page.getByRole("button", { name, exact: true });
     const input = page.locator(".cd-dock-input");
     const send = btn("确认授权并发送");
@@ -194,6 +194,7 @@ withDockPage(
           await trigger.waitFor();
           await settle();
           await ring(trigger);
+          completed.push("drawer-" + i + "-" + id);
         }
         await shot(id + "-focus");
       }
@@ -219,6 +220,7 @@ withDockPage(
         );
         assert.ok(titleVisible, "empty heading obscured after closing drawer");
         assert.ok(createHit, "create action obscured at end of scroll");
+        completed.push("empty-" + id);
         await stage.evaluate((el) => (el.scrollTop = 0));
       }
       if (width === 980) {
@@ -266,11 +268,13 @@ withDockPage(
             .locator(".cd-chat-consent")
             .evaluate((el) => el.contains(document.activeElement)),
         );
+        completed.push("locked-" + id);
       }
       await page.keyboard.press("Escape");
       assert.ok(await input.evaluate((e) => e === document.activeElement));
       assert.equal(await input.inputValue(), "合成草稿");
       assert.equal(await page.evaluate(() => window.chatRequests.length), 0);
+      completed.push("consent-" + id);
       console.log(id, "directory + consent");
     }
     await cdp.send("Emulation.clearDeviceMetricsOverride");
@@ -307,10 +311,13 @@ withDockPage(
         1,
       );
       await page.keyboard.press("Tab");
-      for (const item of [rows.first(), rows.last()]) {
+      const size = await page.evaluate(() => innerWidth + "x" + innerHeight);
+      for (const edge of ["first", "last"]) {
+        const item = rows[edge]();
         await item.focus();
         await settle();
         await ring(item);
+        completed.push(edge + "-" + size);
       }
       await shot("list-" + width + "x" + height);
     }
@@ -354,6 +361,8 @@ withDockPage(
       await layer(page, close);
       assert.equal(await body.evaluate((n) => n.scrollTop), top);
       assert.ok(await input.evaluate((e) => e === document.activeElement));
+      const size = await page.evaluate(() => innerWidth + "x" + innerHeight);
+      completed.push("mention-" + size);
       await input.fill("下一轮草稿");
       await input.press("Enter");
       await send.waitFor();
@@ -372,6 +381,7 @@ withDockPage(
       );
       assert.equal(await input.inputValue(), "下一轮草稿");
       assert.equal(await page.evaluate(() => window.chatRequests.length), 1);
+      completed.push("stack-" + size);
     }
   },
   { offline: true },

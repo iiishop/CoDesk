@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { build } = require("esbuild");
+const { required, verifyScenarios } = require("./scenarios.js");
 const { chromium } = require(process.env.PW || "playwright");
 
 const draft = "请总结当前画布";
@@ -303,7 +304,14 @@ async function withDockPage(check, { offline = false, external = [] } = {}) {
     });
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
-    await check(page);
+    const completed = [];
+    await check(page, completed);
+    const id = path.parse(process.argv[1]).name;
+    if (completed.length || Object.hasOwn(required, id)) {
+      assert.ok(Object.hasOwn(required, id), "missing scenario requirements for " + id);
+      verifyScenarios(required[id], completed);
+      console.log(id, "verified scenarios", completed.length);
+    }
     assert.deepEqual(errors, []);
     assert.deepEqual(external, []);
   } finally {
@@ -316,6 +324,16 @@ async function withDockPage(check, { offline = false, external = [] } = {}) {
 module.exports = { withDockPage };
 
 if (require.main === module) withDockPage(async (page) => {
+    // Exercise the same gate without starting additional browser processes.
+    for (const [name, cases] of Object.entries(required)) {
+      const partial = cases.slice(0, name === "chat-recovery" ? 2 : 1);
+      const duplicate = [...cases.slice(1), cases[1]];
+      for (const actual of [[], partial, duplicate, [...cases, cases[0]]]) {
+        assert.throws(() => verifyScenarios(cases, actual), assert.AssertionError);
+      }
+    }
+    const repeated = required.layers.map(id => id.replace("320x360", "420x720"));
+    assert.throws(() => verifyScenarios(required.layers, repeated), assert.AssertionError);
     const failures = [];
     for (const [width, height, warning] of [
       [744, 660, false],
