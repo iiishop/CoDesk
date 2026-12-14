@@ -125,7 +125,27 @@ it("maps blocked indices, discards forbidden contents, and preserves exclusion o
 });
 
 it("removes a proposed fragment, rejects reintroduction and ignores a superseded plan", async () => {
-  const { client, user, input, click } = setup();
+  const { client, user, input, click, mockControls } = setup();
+  mockControls.onChat = (q) =>
+    q.lookupOf ? answer : { ...answer, text: "需要取材", lookup: true };
+  await user.type(input, "依据{Enter}");
+  // Force the recovery-only route. A healthy lookup needs no additional click.
+  await waitFor(() =>
+    expect(
+      screen.getByRole("button", { name: "确认授权并发送" }),
+    ).toBeEnabled(),
+  );
+  vi.mocked(client.planChat).mockRejectedValueOnce(Error("stale_revision"));
+  await click("确认授权并发送");
+  await screen.findByText("预览模型申请的资料");
+
+  const initial = vi.mocked(client.chat).mock.calls[0][0];
+  expect(initial.includeHistory).toBeFalsy();
+  expect(initial.lookupOf).toBeUndefined();
+  expect(initial.sources).toEqual([]);
+  expect(initial.memory).toBeUndefined();
+  vi.mocked(client.planChat).mockClear();
+  vi.mocked(client.chat).mockClear();
   const plan = vi.mocked(client.planChat);
   plan.mockImplementationOnce(async (q) => ({
     request: { ...q, sources: [source], token: "auto" },
@@ -134,7 +154,9 @@ it("removes a proposed fragment, rejects reintroduction and ignores a superseded
     parts: ["原始依据"],
     incomplete: true,
   }));
-  await user.type(input, "依据{Enter}");
+
+  await click("预览模型申请的资料");
+  expect(client.chat).not.toHaveBeenCalled();
   await user.click(await screen.findByText(/查看原片段/));
   expect(screen.getByText("原始依据")).toBeVisible();
   let late!: () => void;
@@ -451,7 +473,27 @@ it("only sends ready file IDs after showing file text, preserving an empty quest
 });
 
 it("previews recalled words before exclusion and never supplies memory IDs on planning", async () => {
-  const { client, user, input, click } = setup();
+  const { client, user, input, click, mockControls } = setup();
+  mockControls.onChat = (q) =>
+    q.lookupOf ? answer : { ...answer, text: "需要取材", lookup: true };
+  await user.type(input, "追问{Enter}");
+  // Force the recovery-only route. A healthy lookup needs no additional click.
+  await waitFor(() =>
+    expect(
+      screen.getByRole("button", { name: "确认授权并发送" }),
+    ).toBeEnabled(),
+  );
+  vi.mocked(client.planChat).mockRejectedValueOnce(Error("stale_revision"));
+  await click("确认授权并发送");
+  await screen.findByText("预览模型申请的资料");
+
+  const initial = vi.mocked(client.chat).mock.calls[0][0];
+  expect(initial.includeHistory).toBeFalsy();
+  expect(initial.lookupOf).toBeUndefined();
+  expect(initial.sources).toEqual([]);
+  expect(initial.memory).toBeUndefined();
+  vi.mocked(client.planChat).mockClear();
+  vi.mocked(client.chat).mockClear();
   const plan = vi.mocked(client.planChat);
   plan.mockImplementationOnce(async (q) => ({
     request: { ...q, memory: ["old"], token: "original" },
@@ -469,12 +511,20 @@ it("previews recalled words before exclusion and never supplies memory IDs on pl
     blocked: null,
     reasons: null,
   }));
-  await user.type(input, "追问{Enter}");
+
+  await click("预览模型申请的资料");
+  expect(client.chat).not.toHaveBeenCalled();
   await screen.findByText("待核对原话");
   await click("本轮移除原话");
   await click("确认授权并发送");
   expect(
-    plan.mock.calls.every(([q]) => q.includeHistory && !("memory" in q)),
+    plan.mock.calls.every(
+      ([q]) =>
+        q.includeHistory &&
+        q.lookupOf === initial.task &&
+        !("memory" in q) &&
+        !("reviewOf" in q),
+    ),
   ).toBe(true);
   expect(vi.mocked(client.chat).mock.calls[0][0].excluded).toEqual([
     { kind: "chat", id: "old", revision: 1 },
@@ -1091,7 +1141,27 @@ it("does not infer a pending or applied change from the canvas review kind after
 });
 
 it("does not authorize an empty automatic source", async () => {
-  const { client, user, input, click } = setup();
+  const { client, user, input, click, mockControls } = setup();
+  mockControls.onChat = (q) =>
+    q.lookupOf ? answer : { ...answer, text: "需要取材", lookup: true };
+  await user.type(input, "核对原文{Enter}");
+  // Force the recovery-only route. A healthy lookup needs no additional click.
+  await waitFor(() =>
+    expect(
+      screen.getByRole("button", { name: "确认授权并发送" }),
+    ).toBeEnabled(),
+  );
+  vi.mocked(client.planChat).mockRejectedValueOnce(Error("stale_revision"));
+  await click("确认授权并发送");
+  await screen.findByText("预览模型申请的资料");
+
+  const initial = vi.mocked(client.chat).mock.calls[0][0];
+  expect(initial.includeHistory).toBeFalsy();
+  expect(initial.lookupOf).toBeUndefined();
+  expect(initial.sources).toEqual([]);
+  expect(initial.memory).toBeUndefined();
+  vi.mocked(client.planChat).mockClear();
+  vi.mocked(client.chat).mockClear();
   vi.mocked(client.planChat).mockImplementationOnce(async (q) => ({
     request: { ...q, sources: [source], token: "blank" },
     parts: [""],
@@ -1099,7 +1169,9 @@ it("does not authorize an empty automatic source", async () => {
     blocked: [],
     reasons: [],
   }));
-  await user.type(input, "核对原文{Enter}");
+
+  await click("预览模型申请的资料");
+  expect(client.chat).not.toHaveBeenCalled();
   await screen.findByText("0 项可用，1 项需处理");
   expect(screen.getByRole("button", { name: "确认授权并发送" })).toBeDisabled();
   await click("移除 甲项目");
@@ -1108,4 +1180,341 @@ it("does not authorize an empty automatic source", async () => {
   expect(client.chat).toHaveBeenCalledWith(
     expect.objectContaining({ sources: [], excluded: [source] }),
   );
+});
+
+it.each(["更正姓名", "改名字", "请改下名字"])(
+  "continues a model lookup with only the initial approval: %s",
+  async (question) => {
+    const { client, user, input, click, mockControls, canvas } = setup();
+    mockControls.onChat = (q) =>
+      q.lookupOf ? { ...answer, text: "请澄清" } : { ...answer, lookup: true };
+    await user.type(input, question + "{Enter}");
+    await click("确认授权并发送");
+    const first = vi.mocked(client.chat).mock.calls[0][0];
+    expect(screen.queryByText("预览模型申请的资料")).toBeNull();
+    await screen.findByText("请澄清");
+    const plan = await vi.mocked(client.planChat).mock.results.at(-1)!.value;
+    expect(client.chat).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(client.chat).mock.calls[1][0]).toEqual({
+      ...plan.request,
+      confirmed: true,
+    });
+    expect(plan.request.task).not.toBe(first.task);
+    expect(plan.request).toMatchObject({
+      question,
+      lookupOf: first.task,
+      includeHistory: true,
+      sessionId: first.sessionId,
+      channel: first.channel,
+      version: first.version,
+    });
+    expect((await readReview(client, first.task)).task).toBe(plan.request.task);
+    expect(canvas.confirmChatCanvas).not.toHaveBeenCalled();
+  },
+);
+it.each([
+  {},
+  { canvas: true },
+  { assignment: true },
+  { canvas: "false", lookup: "true" },
+])("does not derive a card from the same prompt %j", async (flags) => {
+  const { client, user, input, click, mockControls, canvas } = setup();
+  vi.spyOn(client, "suggestAssignment");
+  mockControls.onChat = () => ({ ...answer, ...flags }) as typeof answer;
+  await user.type(input, "生成实时联动控件，整理交办，画布改名{Enter}");
+  await click("确认授权并发送");
+  await screen.findByText(answer.text);
+  expect(!!screen.queryByText("预览画布改动")).toBe(flags.canvas === true);
+  expect(!!screen.queryByText("按原话整理交办")).toBe(
+    flags.assignment === true,
+  );
+  expect(screen.queryByText("预览模型申请的资料")).toBeNull();
+  expect(client.planChat).toHaveBeenCalledTimes(1);
+  expect(canvas.prepare).not.toHaveBeenCalled();
+  expect(canvas.confirmChatCanvas).not.toHaveBeenCalled();
+  expect(client.suggestAssignment).not.toHaveBeenCalled();
+});
+
+it("retains manual items and exclusions on cancel, then reconciles a failed lookup without replaying the original turn", async () => {
+  const { client, user, input, click, mockControls } = setup();
+  mockControls.onChat = (q) =>
+    q.lookupOf ? { ...answer, text: "新答复" } : { ...answer, lookup: true };
+  await user.type(input, "核对 @甲");
+  await user.click(await screen.findByRole("option", { name: /甲项目/ }));
+  await user.keyboard("{Enter}");
+  // Force the recovery-only route. A healthy lookup needs no additional click.
+  await waitFor(() =>
+    expect(
+      screen.getByRole("button", { name: "确认授权并发送" }),
+    ).toBeEnabled(),
+  );
+  vi.mocked(client.planChat).mockRejectedValueOnce(Error("stale_revision"));
+  await click("确认授权并发送");
+  await screen.findByText("预览模型申请的资料");
+
+  const first = vi.mocked(client.chat).mock.calls[0][0];
+  await click("预览模型申请的资料");
+  expect(vi.mocked(client.planChat).mock.calls.at(-1)![0].sources).toEqual([
+    source,
+  ]);
+  await click("移除 甲项目");
+  await click("取消");
+  await click("预览模型申请的资料");
+  await screen.findByText(/没有选用资料/);
+  expect(vi.mocked(client.planChat).mock.calls.at(-1)![0]).toMatchObject({
+    sources: [],
+    excluded: [source],
+  });
+  vi.mocked(client.chat).mockRejectedValueOnce(Error("model_unavailable"));
+  await click("确认授权并发送");
+  await click("核对整理结果");
+  await click("预览模型申请的资料");
+  expect(client.chat).toHaveBeenCalledTimes(2);
+  await click("确认授权并发送");
+  await screen.findByText("新答复");
+  const sent = vi.mocked(client.chat).mock.calls.map(([q]) => q);
+  expect(sent[2]).toMatchObject({
+    lookupOf: first.task,
+    question: first.question,
+    sources: [],
+    excluded: [source],
+  });
+  expect(sent[2].task).not.toBe(sent[1].task);
+  expect(
+    vi
+      .mocked(client.appendChatMessage)
+      .mock.calls.filter(([, m]) => m.sender === "user"),
+  ).toHaveLength(1);
+});
+
+it("follows a recovered multi-step lookup without starting another model request", async () => {
+  const { client, user, input, click } = setup(false, [], true);
+  vi.mocked(client.chatStatus).mockResolvedValue("completed");
+  vi.mocked(client.chatReviewStatus)
+    .mockResolvedValueOnce({ state: "continued", nextTask: "task_2" })
+    .mockResolvedValueOnce({ state: "continued", nextTask: "task_3" })
+    .mockResolvedValue({ state: "lookup" });
+  await user.click(input);
+  await click("核对整理结果");
+  await click("预览模型申请的资料");
+  await waitFor(() =>
+    expect(client.planChat).toHaveBeenCalledWith(
+      expect.objectContaining({
+        question: "画一张图",
+        lookupOf: "task_3",
+        includeHistory: true,
+      }),
+    ),
+  );
+  expect(client.chat).not.toHaveBeenCalled();
+});
+
+it("freezes the selected department across lookups and clears prior answers on audience change", async () => {
+  const { client, user, input, click, mockControls } = setup();
+  const data = await client.disclosure.AccessCatalog();
+  vi.mocked(client.disclosure.AccessCatalog).mockResolvedValue({
+    ...data,
+    identities: [
+      { selector: { kind: "person", id: "a" }, label: "甲主管" },
+      { selector: { kind: "person", id: "b" }, label: "乙同事" },
+      {
+        selector: { kind: "team", id: "t" },
+        label: "研发部",
+        memberIds: ["a", "b"],
+      },
+      { selector: { kind: "role", id: "unknown" }, label: "未知岗位" },
+    ],
+  });
+  mockControls.onChat = (q) =>
+    q.lookupOf
+      ? { ...answer, text: "共同可见答复" }
+      : { ...answer, lookup: true };
+  await user.type(input, "给大家整理{Enter}");
+  await user.click(await screen.findByText(/选择受众/));
+  expect(screen.getByRole("checkbox", { name: /未知岗位/ })).toBeDisabled();
+  await user.click(screen.getByRole("checkbox", { name: /研发部/ }));
+  await click("确认授权并发送");
+  await screen.findByText("共同可见答复");
+  const sent = vi.mocked(client.chat).mock.calls;
+  expect(sent).toHaveLength(2);
+  expect(sent.map(([q]) => q.audience)).toEqual([
+    ["a", "b"],
+    ["a", "b"],
+  ]);
+  await user.type(input, "给大家整理{Enter}");
+  await user.click(await screen.findByText(/选择受众/));
+  await user.click(screen.getByRole("checkbox", { name: /乙同事/ }));
+  expect(screen.queryByText("共同可见答复")).toBeNull();
+  await click("确认授权并发送");
+  await waitFor(() => expect(sent).toHaveLength(4));
+  expect(sent.slice(2).map(([q]) => q.audience)).toEqual([["a"], ["a"]]);
+  expect(sent[2][0].lookupOf).toBeUndefined();
+  expect(sent[2][0].memory).toBeUndefined();
+});
+it.each(["audience", "version", "channel", "model", "lookupOf", "question"])(
+  "does not send a plan with substituted %s",
+  async (key) => {
+    const { client, user, input, click, mockControls } = setup();
+    mockControls.onChat = () => ({ ...answer, lookup: true });
+    await user.type(input, "核对{Enter}");
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "确认授权并发送" }),
+      ).toBeEnabled(),
+    );
+    vi.mocked(client.planChat).mockImplementationOnce(async (q) => ({
+      request: {
+        ...q,
+        token: "replacement",
+        [key]: key === "audience" ? ["third"] : "other",
+      },
+      blocked: null,
+      reasons: null,
+      parts: null,
+      incomplete: false,
+    }));
+    await click("确认授权并发送");
+    await screen.findByText(/自动取材已停止/);
+    expect(client.chat).toHaveBeenCalledTimes(1);
+  },
+);
+it.each(["draft", "canvas"])(
+  "keeps a private temporary %s reversible with zero formal writes",
+  async (temporary) => {
+    const { client, user, input, click, mockControls, canvas } = setup();
+    mockControls.onChat = () => ({
+      ...answer,
+      text: "未定稿合成内容",
+      temporary,
+      canvas: temporary === "canvas",
+    });
+    await user.type(input, "先拟一下{Enter}");
+    await click("确认授权并发送");
+    await screen.findByText("未定稿合成内容");
+    await click("撤销临时内容");
+    expect(screen.queryByText("未定稿合成内容")).toBeNull();
+    await click("恢复临时内容");
+    await screen.findByText("未定稿合成内容");
+    await click("丢弃临时内容");
+    expect(screen.queryByText("未定稿合成内容")).toBeNull();
+    expect(screen.queryByText("恢复临时内容")).toBeNull();
+    expect(canvas.confirmChatCanvas).not.toHaveBeenCalled();
+    expect(canvas.apply).not.toHaveBeenCalled();
+    expect(
+      JSON.stringify(vi.mocked(client.appendChatMessage).mock.calls),
+    ).not.toContain("未定稿合成内容");
+  },
+);
+it.each(["stop", "revoke"])(
+  "invalidates a late lookup before it can dispatch: %s",
+  async (action) => {
+    const { client, user, input, click, mockControls } = setup();
+    mockControls.onChat = () => ({ ...answer, lookup: true });
+    await user.type(input, "继续核对{Enter}");
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "确认授权并发送" }),
+      ).toBeEnabled(),
+    );
+    let release!: () => void;
+    vi.mocked(client.planChat).mockImplementationOnce(
+      (q) =>
+        new Promise((resolve) => {
+          release = () =>
+            resolve({
+              request: { ...q, token: "late" },
+              blocked: null,
+              reasons: null,
+              parts: null,
+              incomplete: false,
+            });
+        }),
+    );
+    await click("确认授权并发送");
+    await waitFor(() => expect(release).toBeDefined());
+    if (action === "stop") await click("停止本次回答");
+    else
+      act(() => {
+        window.dispatchEvent(new Event("codesk:access-changed"));
+      });
+    await act(async () => release());
+    expect(client.chat).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText("预览模型申请的资料")).toBeNull();
+    expect(input).toHaveValue("继续核对");
+  },
+);
+it("projects a temporary drawing from a real operation shape and discards its ticket without applying", async () => {
+  const { client, user, input, click, mockControls, canvas } = setup();
+  mockControls.onChat = () => ({
+    ...answer,
+    temporary: "canvas",
+    canvas: true,
+  });
+  vi.mocked(canvas.previewChatCanvas).mockImplementation(async (task) => ({
+    approval: {
+      task,
+      canvasId: "board",
+      baseRevision: 0,
+      token: "draft",
+      focus: "node",
+    },
+    command: {
+      canvasId: "board",
+      baseRevision: 0,
+      opId: "create",
+      action: "create",
+      title: "临时板",
+      put: [
+        {
+          id: "node",
+          kind: "shape",
+          label: "合成节点",
+          bounds: { x: 0, y: 0, w: 180, h: 80 },
+          z: 0,
+        },
+      ],
+    },
+    previousTitle: "",
+    before: null,
+    choices: null,
+    sources: null,
+  }));
+  await user.type(input, "试画{Enter}");
+  await click("确认授权并发送");
+  expect(
+    await screen.findByRole("img", { name: "临时画布预览" }),
+  ).toHaveTextContent("合成节点");
+  await click("丢弃临时内容");
+  expect(canvas.discardChatCanvas).toHaveBeenCalledWith("draft");
+  expect(canvas.apply).not.toHaveBeenCalled();
+  expect(canvas.confirmChatCanvas).not.toHaveBeenCalled();
+  expect(client.chat).toHaveBeenCalledTimes(1);
+});
+
+it("never falls back to a private assignment or draft when a shared answer is returned", async () => {
+  const { client, user, input, click, mockControls } = setup();
+  const data = await client.disclosure.AccessCatalog();
+  vi.mocked(client.disclosure.AccessCatalog).mockResolvedValue({
+    ...data,
+    identities: [{ selector: { kind: "person", id: "p" }, label: "主管" }],
+  });
+  vi.spyOn(client, "suggestAssignment");
+  mockControls.onChat = () => ({ ...answer, assignment: true });
+  await user.type(input, "安排一下{Enter}");
+  await user.click(await screen.findByText(/选择受众/));
+  await user.click(screen.getByRole("checkbox", { name: /主管/ }));
+  await click("确认授权并发送");
+  await screen.findByText(/共同版未转交/);
+  expect(screen.queryByText("按原话整理交办")).toBeNull();
+  expect(client.suggestAssignment).not.toHaveBeenCalled();
+  mockControls.onChat = () => ({
+    ...answer,
+    text: "不应显示的私人结果",
+    temporary: "draft",
+  });
+  await user.type(input, "换个写法{Enter}");
+  await click("确认授权并发送");
+  await screen.findByText(/请重新核对引用/);
+  expect(input).toHaveValue("换个写法");
+  expect(screen.queryByText("不应显示的私人结果")).toBeNull();
 });

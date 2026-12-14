@@ -2,12 +2,84 @@
 // browser fixture. Inspect the rendered camera, not the navigation parameters.
 import assert from "node:assert/strict";
 
+// Install before the first receipt opens. Record actual screen-space glyphs,
+// including the canvas backing-store to CSS transform at this device scale.
+export async function observeLabels(page) {
+  await page.evaluate(() => {
+    const proto = CanvasRenderingContext2D.prototype,
+      draw = proto.fillText,
+      clear = proto.fillRect;
+    window.labels = [];
+    proto.fillRect = function (...args) {
+      if (
+        this.canvas.matches(".cd-canvas-2d") &&
+        args[0] === 0 &&
+        args[1] === 0
+      )
+        window.labels = [];
+      return clear.apply(this, args);
+    };
+    proto.fillText = function (text, x, y, max) {
+      if (this.canvas.matches(".cd-canvas-2d")) {
+        const m = this.getTransform(),
+          r = this.canvas.getBoundingClientRect(),
+          z = (m.a * r.width) / this.canvas.width,
+          size = parseFloat(this.font.match(/[.0-9]+px/)[0]) * z,
+          width = Math.min(this.measureText(text).width, max ?? Infinity) * z,
+          left =
+            r.x +
+            ((x * m.a + m.e) * r.width) / this.canvas.width -
+            (this.textAlign === "center" ? width / 2 : 0),
+          top =
+            r.y +
+            ((y * m.d + m.f) * r.height) / this.canvas.height -
+            (this.textBaseline === "top" ? 0 : size / 2);
+        window.labels.push({
+          text,
+          size,
+          left,
+          top,
+          right: left + width,
+          bottom: top + size,
+        });
+      }
+      return draw.call(this, text, x, y, ...(max === undefined ? [] : [max]));
+    };
+  });
+}
+export async function checkStaleReceipt(page, url, title) {
+  await page.goto(url);
+  await page.reload();
+  const alert = page.getByRole("alert", { name: "画布恢复提示" });
+  await alert.waitFor();
+  await page.waitForTimeout(4100);
+  assert.match(await alert.innerText(), /版本已变化/);
+  assert.equal(
+    await page.locator(".cd-canvas-switcher-name").innerText(),
+    "选择画布",
+  );
+  await alert.getByRole("button", { name: "选择画布" }).click();
+  await page
+    .locator(".cd-canvas-board-select")
+    .filter({ hasText: title })
+    .first()
+    .click();
+  await alert.waitFor({ state: "detached" });
+  assert.equal(
+    await page.locator(".cd-canvas-switcher-name").innerText(),
+    title,
+  );
+  assert.equal(
+    await page.locator('rect[stroke="#3A63E6"][fill^="rgba"]').count(),
+    0,
+  );
+}
 export async function checkFrame(page, board, revision) {
   assert.equal(board.canvas.revision, revision);
   const labels =
     revision === 2
       ? ["研发进展", "甲公司", "研发办公室", "甲项目"]
-      : ["研发办公室", "甲项目"];
+      : ["研发进展", "研发办公室", "甲项目"];
   const targets = labels.map((label) => {
     const item = board.elements.find((e) => e.label === label);
     assert.ok(item && !item.hidden && !item.stale && !item.missing, label);
@@ -98,5 +170,30 @@ export async function checkFrame(page, board, revision) {
     measurement.unobstructed && Math.min(...Object.values(margins)) >= 15,
     JSON.stringify(measurement),
   );
-  return measurement;
+  const glyphs = await page.evaluate(() => window.labels);
+  assert.equal(
+    glyphs.map((g) => g.text).join(""),
+    ["研发进展", "甲公司", "研发办公室", "甲项目"].join(""),
+  );
+  const { safe } = measurement;
+  for (const [i, g] of glyphs.entries()) {
+    assert.ok(
+      g.size >= 12 &&
+        g.left >= safe.left &&
+        g.right <= safe.right &&
+        g.top >= safe.top &&
+        g.bottom <= safe.bottom,
+      JSON.stringify(g),
+    );
+    for (const other of [...glyphs.slice(i + 1), ...lines]) {
+      assert.ok(
+        g.right <= other.left ||
+          other.right <= g.left ||
+          g.bottom <= other.top ||
+          other.bottom <= g.top,
+        JSON.stringify({ g, other }),
+      );
+    }
+  }
+  return { ...measurement, glyphs };
 }

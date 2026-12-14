@@ -14,6 +14,8 @@ export type ReviewState = {
   note?: string;
   retry?: boolean;
   canvas?: boolean;
+  lookup?: boolean;
+  assignment?: boolean;
   batchId?: string;
   pending?: boolean;
 };
@@ -56,6 +58,8 @@ export async function readReview(
         retry: true,
         note: "未生成建议。仅重试整理需要重新确认模型处理。",
       };
+    if (review.state === "lookup") return { task, lookup: true };
+    if (review.state === "assignment") return { task, assignment: true };
     if (review.state === "canvas") return { task, canvas: true };
     return {
       task,
@@ -72,11 +76,14 @@ export function reviewFromAnswer(
     task,
     note: answer.reviewNote,
     pending: answer.retryReview,
-    canvas: answer.canvas,
+    canvas: answer.canvas === true,
+    lookup: answer.lookup === true,
+    assignment: answer.assignment === true,
     batchId: answer.batch?.batchId,
   };
 }
 type Props = {
+  audience?: string[];
   workspace: WorkspaceClient;
   model: ModelStatus | null;
   sessionId: string;
@@ -87,6 +94,7 @@ type Props = {
   onMutated: () => void;
 };
 export function ChatReview({
+  audience,
   workspace,
   model,
   sessionId,
@@ -182,6 +190,7 @@ export function ChatReview({
           model={model}
           sessionId={sessionId}
           question={question}
+          audience={audience}
           reviewOf={state.task}
           chosen={chosen}
           setChosen={setChosen}

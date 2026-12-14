@@ -55,5 +55,22 @@ export async function chatFocus(
       include(b.x + b.w, b.y + b.h);
     }
   }
-  return { ids, bounds };
+  // A native diagram's heading is context, never an extra target for edits.
+  const changed = bounds;
+  const headings = elements.filter(
+    (e) => e.kind === "text" && !e.missing && !e.stale && !e.hidden,
+  );
+  if (changed && headings.length === 1) {
+    const b = getElementWorldBounds(headings[0], byId);
+    if (
+      b.y <= changed.y &&
+      b.y + b.h * 3 >= changed.y &&
+      b.x + b.w >= changed.x &&
+      b.x <= changed.x + changed.w
+    ) {
+      include(b.x, b.y);
+      include(b.x + b.w, b.y + b.h);
+    }
+  }
+  return { ids, bounds: changed, frame: bounds };
 }

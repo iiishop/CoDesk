@@ -2175,8 +2175,8 @@ export function createMockCanvasClient(
         }
         preview.drawing = drawing;
         if (drawing.length === 0 && !isFramelessWidget) {
-          const queryText = (q.search || q.question).trim();
-          preview.evidence = sources.onEvidence
+          const queryText = (q.search ?? "").trim();
+          preview.evidence = queryText && sources.onEvidence
             ? sources.onEvidence(queryText)
             : {
                 mode: "hybrid",

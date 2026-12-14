@@ -566,6 +566,7 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
   const receipts = new Map<string, string>();
   let preview: { request: string; token: string } | undefined;
   let previewSeq = 0;
+  const lookupInputs = new Map<string,ChatRequest>();
   const reviewInputs = new Map<string,ChatRequest>();
   const successors = new Map<string,string>();
   function issuePreview(req:ChatRequest) {
@@ -1530,6 +1531,7 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
     chatReviewStatus: vi.fn(async (task:string) => {
       const nextTask=successors.get(task);
       if(nextTask)return {state:"continued",nextTask};
+      if(lookupInputs.has(task))return {state:"lookup"};
       return {state:reviewInputs.has(task)?"retry":"unavailable"};
     }),
     chatSessions: vi.fn(async()=>[...histories.keys()].map(id=>({id,active:id===chatSessionId,created:0}))),
@@ -1579,6 +1581,15 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
       preview=undefined;
       if(input.memory?.length)throw Error("restricted");
       let request=input;
+      if (input.lookupOf) {
+        const prior = lookupInputs.get(input.lookupOf);
+        if (!prior || successors.has(input.lookupOf) || input.reviewOf || !input.includeHistory ||
+            input.question!==prior.question || input.sessionId!==prior.sessionId ||
+            input.channel!==prior.channel || input.version!==prior.version || input.task===prior.task)
+          throw Error("restricted");
+        request={...input,excluded:[...(prior.excluded??[]),...(input.excluded??[]).filter(r=>
+          !prior.excluded?.some(old=>refKey(r)===refKey(old)))]};
+      } else if (input.includeHistory) throw Error("restricted");
       if(input.reviewOf){
         const frozen=reviewInputs.get(input.reviewOf);
         if(!frozen||successors.has(input.reviewOf)||input.sources||input.excluded||
@@ -1634,6 +1645,8 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
             else batches.unshift(structuredClone(custom.batch));
           }
           receipts.set(req.task,"completed");
+          if (custom.lookup) lookupInputs.set(req.task,structuredClone(req));
+          if (req.lookupOf) successors.set(req.lookupOf,req.task);
           if (custom.retryReview&&!custom.batch) reviewInputs.set(req.task,structuredClone(req));
           if (req.reviewOf) successors.set(req.reviewOf,req.task);
           return structuredClone(custom);

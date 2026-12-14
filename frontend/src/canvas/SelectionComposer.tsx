@@ -80,6 +80,8 @@ export function SelectionComposer({
   offline,
   errorText,
 }: SelectionComposerProps) {
+  const [approval,setApproval]=useState<{items:FrameSelectionItem[];question:string}>()
+  const approved=approval?.items===items && approval.question===question
   const [expandedSingle, setExpandedSingle] = useState(false);
 
   const hasExternalImage = items.some((it) => it.frameKind === "image");
@@ -161,7 +163,7 @@ export function SelectionComposer({
     }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      if (canSubmit) onSubmit();
+      if (canSubmit) {if(hasExternalImage) onSubmit(); else setApproval({items,question});}
     }
   };
 
@@ -608,14 +610,19 @@ export function SelectionComposer({
               </>
             )}
           </div>
+          {approved && <p role="status">发送给 {items[0]?.preview.model || "已配置的模型"} · 仅上方选区及问题</p>}
           <div className="cd-m2b-composer-footer">
             <button
               type="button"
               className="cd-btn cd-btn--primary cd-btn--sm"
               disabled={!canSubmit}
-              onClick={onSubmit}
+              onClick={()=>{
+                if(!hasExternalImage && !approved){setApproval({items,question});return}
+                setApproval(undefined)
+                onSubmit()
+              }}
             >
-              {hasExternalImage ? "预览并确认外发" : "发送提问"}
+              {hasExternalImage ? "预览并确认外发" : approved ? "确认发送选区与问题" : "发送提问"}
             </button>
           </div>
         </>

@@ -808,6 +808,7 @@ export function CanvasView({
   const paramFocusId = params.get("focus") || "";
 
   const receiptRoute = params.has("chatTask") || params.has("chatRevision") ? params : null;
+  const [receiptBoard, setReceiptBoard] = useState<typeof board>();
   const [pendingFocus, setPendingFocus] = useState<Box>();
   // Consume a route focus once. Later resizes or explicit pans belong to the user.
   useLayoutEffect(() => {
@@ -857,6 +858,7 @@ export function CanvasView({
     if (!ctrl) return;
     let active = true;
     setPendingFocus(undefined);
+    setReceiptBoard(undefined);
     let group: Awaited<ReturnType<typeof chatFocus>> | undefined;
     ctrl
       .initialize(paramBoardId, receiptRoute ? async (loaded) => {
@@ -881,7 +883,8 @@ export function CanvasView({
           // Keep the original single selection, never implicitly multi-select
           // neighbours for destructive edits just because they are in frame.
           if (group.ids.includes(paramFocusId)) setSelectedIds([paramFocusId]);
-          setPendingFocus(group.bounds);
+          if (group.frame) setReceiptBoard(loaded);
+          setPendingFocus(group.frame);
         } else if (paramFocusId) {
           const focusEl = (loaded.elements ?? []).find(
             (e) => e.id === paramFocusId,
@@ -1377,6 +1380,7 @@ export function CanvasView({
       dpr,
       camera,
       canvasId: board.canvas.id,
+      receipt: board === receiptBoard,
       elements,
       imageCache: imageCacheRef.current!,
       canvasClient,
@@ -1393,6 +1397,7 @@ export function CanvasView({
     activeDropLaneId,
     erasingStrokeIds,
     fadingStrokeOpacities,
+    receiptBoard,
     renderTick,
   ]);
 
@@ -2705,7 +2710,6 @@ export function CanvasView({
           closed: it.frameKind === "blank" ? false : state.closed,
           masks: [],
           ...(isFreeItem && it.preview.region ? { placement: it.preview.region } : {}),
-          ...(it.frameKind === "blank" ? { search: state.question.trim() } : {}),
         });
         if (!op.isActive()) {
           safeDiscardTicket(preview.ticket, "discard_late_reprepare");
@@ -2737,6 +2741,10 @@ export function CanvasView({
         return { kind: "cancelled", count: 0 };
       }
 
+      if (itemsToAsk.some(({preview})=>preview.evidence?.citations?.length || preview.evidence?.objects?.length)) {
+        for (const item of itemsToAsk) safeDiscardTicket(item.preview.ticket,"unapproved_evidence");
+        throw Error("预览含未授权资料，请返回普通对话手选来源。");
+      }
       const allElements: CanvasElement[] = [];
       const allTickets: string[] = [];
       const ticketByElementId: Record<string, string> = {};
@@ -2777,6 +2785,7 @@ export function CanvasView({
           return { kind: "cancelled", count: 0 };
         }
         if (intent === "widget" && ans.tree) {
+          if (!validateWidgetTree(ans.tree)) throw Error("控件结构无效");
           generatedTree = ans.tree;
           break;
         }
@@ -3074,7 +3083,6 @@ export function CanvasView({
             w: 640,
             h: 400,
           },
-          search: trimmed,
         });
         if (!op.isActive()) {
           safeDiscardTicket(freePreview.ticket, "discard_cancelled_canvas_dock_prompt");
@@ -3141,6 +3149,7 @@ export function CanvasView({
     onCanvasDockBridgeChange({
       canvasId: board.canvas.id,
       canvasTitle: board.canvas.title,
+      revision: board.canvas.revision,
       selectionItems: selectionState?.items ?? [],
       selectionNonce,
       includeMargin: selectionState?.includeMargin ?? false,
@@ -3436,6 +3445,10 @@ export function CanvasView({
         setWidgetCreateUnavailable(true);
         setWidgetGenerating(false);
         return;
+      }
+      if (preview.evidence?.citations?.length || preview.evidence?.objects?.length) {
+        safeDiscardTicket(preview.ticket,"unapproved_widget_evidence");
+        throw Error("预览含未授权资料，未发送控件描述。");
       }
       const ans = await canvasClient.ask({
         ticketId: preview.ticket,
@@ -4593,6 +4606,9 @@ export function CanvasView({
               {recoveryError.message || "读取画布内容失败，可重试打开或新建画布。"}
             </p>
             <div className="cd-canvas-empty-actions">
+              {!recoveryError.fallbackId && boards.length > 0 && (
+                <button type="button" className="cd-btn cd-btn--primary" onClick={() => setBoardMenuOpen(true)}>选择画布</button>
+              )}
               {recoveryError.fallbackId && (
                 <button
                   type="button"
@@ -4666,7 +4682,7 @@ export function CanvasView({
               className="cd-canvas-switcher-name"
               title={board?.canvas.title || "画布"}
             >
-              {board?.canvas.title || "加载中…"}
+              {board?.canvas.title || (loading ? "加载中…" : "选择画布")}
             </span>
             <CanvasChevronDownIcon size={13} style={{ opacity: 0.65 }} />
           </button>

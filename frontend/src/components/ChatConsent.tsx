@@ -1,3 +1,4 @@
+import { verifyPlan } from "./chatLookup";
 import { fileLabel, fileStatus, stamp } from "./ChatTools";
 import { modalLayer, dismissOnEscape } from "./overlay";
 import {
@@ -30,7 +31,6 @@ import {
   manualSources,
   removeSource,
   excludes,
-  validateSources,
   type SourceDraft,
 } from "./chatSources";
 import { CloseIcon } from "./Icons";
@@ -44,13 +44,16 @@ type Props = {
   retryRoot?: string;
   warning?: string;
   reviewOf?: string;
+  lookupOf?: string;
   chosen: ReferenceChoice[];
   setChosen: Dispatch<SetStateAction<ReferenceChoice[]>>;
   draft: SourceDraft;
   update: Dispatch<SetStateAction<SourceDraft>>;
   cancel: () => void;
   save?: () => void;
-  send: (r: ChatRequest) => void;
+  audience?: string[];
+  changeAudience?: (ids: string[]) => void;
+  send: (r: ChatRequest, plan: ChatPlan) => void;
 };
 const reasons: Record<string, string> = {
   permission: "模型、父级或来源许可不符。请核对许可后刷新。",
@@ -70,12 +73,15 @@ export function ChatConsent({
   retryRoot,
   warning,
   reviewOf,
+  lookupOf,
   chosen,
   setChosen,
   draft,
   update,
   cancel,
   save,
+  audience,
+  changeAudience,
   send,
 }: Props) {
   const heading = useRef<HTMLElement>(null);
@@ -113,6 +119,7 @@ export function ChatConsent({
     () => ({}),
     [
       data,
+      audience,
       manual,
       inputIds,
       excluded,
@@ -123,6 +130,7 @@ export function ChatConsent({
       model.model,
       model.baseUrl,
       reviewOf,
+      lookupOf,
       workspace,
     ],
   );
@@ -140,15 +148,20 @@ export function ChatConsent({
     () => manual.map((r) => (data ? inspect(data, r).reason : "")),
     [data, manual],
   );
-  const limit = invalid
-    ? "临时文件未就绪，请返回处理或移除。"
-    : !question && !inputIds.length
-      ? "请补充提问或文件。"
-      : manual.length + inputIds.length > 32
-        ? "每轮最多选择 32 项来源。"
-        : excluded.length > 128
-          ? "本轮排除已超过 128 项。"
-          : "";
+  const recipients = audience ?? [];
+  const identities = data?.identitiesList ?? [];
+  const unknown = recipients.some((id) => !data?.names.has(id));
+  const limit = unknown
+    ? "请重新核对受众成员。"
+    : invalid
+      ? "临时文件未就绪，请返回处理或移除。"
+      : !question && !inputIds.length
+        ? "请补充提问或文件。"
+        : manual.length + inputIds.length > 32
+          ? "每轮最多选择 32 项来源。"
+          : excluded.length > 128
+            ? "本轮排除已超过 128 项。"
+            : "";
   const blocked = local.some(Boolean) || !!missing.length || !!limit;
   function reload() {
     setSnapshot(undefined);
@@ -207,6 +220,7 @@ export function ChatConsent({
     let live = true;
     const req: ChatRequest = {
       task,
+      ...(audience?.length ? { audience } : {}),
       sessionId,
       question,
       scope: "private",
@@ -221,7 +235,7 @@ export function ChatConsent({
             sources: manual,
             excluded,
             manualOnly,
-            includeHistory: !manualOnly,
+            ...(lookupOf ? { lookupOf, includeHistory: true } : {}),
             ...(inputIds.length ? { inputIds } : {}),
           }),
     };
@@ -259,58 +273,7 @@ export function ChatConsent({
           setSnapshot({ key, plan: { ...next, parts: null, request: req } });
           return;
         }
-        const q = next.request;
-        const context = next.context ?? [];
-        const supplied = q.inputIds ?? [],
-          memory = q.memory ?? [];
-        if (
-          context.length !== supplied.length + memory.length ||
-          context.length + (q.sources?.length ?? 0) > 32 ||
-          (!reviewOf &&
-            (JSON.stringify(supplied) !== JSON.stringify(inputIds) ||
-              (manualOnly && memory.length > 0) ||
-              memory.some((id) =>
-                excluded.some((r) => r.kind === "chat" && r.id === id),
-              ))) ||
-          context.some(
-            (v, i) =>
-              !v.text ||
-              !v.sessionId ||
-              (i < supplied.length
-                ? !["file", "image", "link"].includes(v.kind) ||
-                  (!reviewOf &&
-                    (v.kind !== (files?.[i]?.kind ?? "file") ||
-                      v.text !== files?.[i]?.preview)) ||
-                  v.id !== supplied[i] ||
-                  v.sessionId !== sessionId
-                : v.kind !== "user" || v.id !== memory[i - supplied.length]),
-          )
-        )
-          throw Error();
-        if (
-          !q.token ||
-          q.confirmed ||
-          q.question !== question ||
-          q.task !== task ||
-          q.sessionId !== sessionId ||
-          q.version !== req.version ||
-          q.channel !== req.channel ||
-          q.scope !== "private" ||
-          q.baseUrl !== req.baseUrl ||
-          q.model !== req.model ||
-          q.reviewOf !== reviewOf ||
-          q.references?.length ||
-          q.chunks?.length ||
-          (q.sources?.length ?? 0) !== (next.parts?.length ?? 0) ||
-          (reviewOf && next.parts?.some((part) => !part.trim())) ||
-          (reviewOf
-            ? !q.manualOnly
-            : !!q.manualOnly !== manualOnly ||
-              JSON.stringify((q.excluded ?? []).map(refKey)) !==
-                JSON.stringify(excluded.map(refKey)) ||
-              !validateSources(manual, q.sources ?? [], excluded, manualOnly))
-        )
-          throw Error();
+        verifyPlan(req, next, files);
         setSnapshot({ key, plan: next });
       })
       .catch((err) => {
@@ -327,6 +290,7 @@ export function ChatConsent({
     };
   }, [
     data,
+    audience,
     inputIds,
     blocked,
     manual,
@@ -338,6 +302,7 @@ export function ChatConsent({
     model.model,
     model.baseUrl,
     reviewOf,
+    lookupOf,
     workspace,
   ]);
   const issues = local.slice();
@@ -418,7 +383,8 @@ export function ChatConsent({
         <strong>{label} · 需处理</strong>
         <div>{reasons[reason] ?? reasons.unavailable}</div>
         <details>
-          <summary>核对许可</summary>仅供本人 · {model.model}
+          <summary>核对许可</summary>
+          {recipients.length ? "共同版" : "仅供本人"} · {model.model}
           。请在知悉范围核对原始资料及其父级的处理许可，修改需单独确认。
         </details>
         <button onClick={reload}>刷新重选</button>
@@ -454,7 +420,9 @@ export function ChatConsent({
           <strong tabIndex={-1} ref={heading}>
             {reviewOf
               ? "仅整理 · 重新确认模型处理"
-              : "确认向远端模型发送本次提问"}
+              : lookupOf
+                ? "模型申请取材 · 重新核对并授权"
+                : "确认向远端模型发送本次提问"}
           </strong>
           <button
             className="cd-icon-btn"
@@ -469,8 +437,59 @@ export function ChatConsent({
         {!review && (
           <>
             <div>
-              {model.provider} · {model.model} · {model.baseUrl} · 仅供本人
+              {model.provider} · {model.model} · {model.baseUrl} ·{" "}
+              {recipients.length
+                ? "共同版 · " +
+                  recipients
+                    .map((id) => data?.names.get(id) ?? "待核对")
+                    .join("、")
+                : "仅供本人"}
             </div>
+            {changeAudience && (!!identities.length || !!recipients.length) && (
+              <details className="access">
+                <summary>
+                  选择受众 ·{" "}
+                  {recipients.length
+                    ? recipients.length + " 人共同版"
+                    : "仅本人"}
+                </summary>
+                <p>
+                  先按共同可见范围取材，不对外发送。换人将清除旧资料与结果，分版请分别提问。
+                </p>
+                {identities.map((item) => {
+                  const ids =
+                    item.selector.kind === "person"
+                      ? [item.selector.id]
+                      : (item.memberIds ?? []);
+                  const valid =
+                    ids.length > 0 && ids.every((id) => data?.names.has(id));
+                  const checked =
+                    valid && ids.every((id) => recipients.includes(id));
+                  return (
+                    <label key={item.key}>
+                      <input
+                        type="checkbox"
+                        disabled={!valid}
+                        checked={checked}
+                        onChange={() => {
+                          setSnapshot(undefined);
+                          changeAudience(
+                            checked
+                              ? recipients.filter((id) => !ids.includes(id))
+                              : [...new Set([...recipients, ...ids])],
+                          );
+                        }}
+                      />
+                      {item.label} · {item.selector.id}
+                      {!valid ? " · 成员待核对" : ""}
+                    </label>
+                  );
+                })}
+                {!!recipients.length && (
+                  <button onClick={() => changeAudience([])}>改为仅本人</button>
+                )}
+              </details>
+            )}
             <div className="cd-plan-question">
               本次提问：{question || "（仅临时文件，无附加问题）"}
             </div>
@@ -532,7 +551,13 @@ export function ChatConsent({
             )}
           </div>
         ))}
+        {lookupOf && ready && !count && (
+          <p>没有选用资料。确认后只发送原问题，请模型澄清。</p>
+        )}
         {ready && !count && <div>授权范围：仅本次提问</div>}
+        {!reviewOf && !manualOnly && !files?.length && (
+          <p>模型可在本次提问中继续查阅已获许可的资料。可停止，也可在答复下查看实际取材。</p>
+        )}
         {refs.map((r, i) => {
           if (issues[i]) return null;
           const label = data?.labels.get(refKey(r)) ?? "来源 " + (i + 1);
@@ -571,7 +596,9 @@ export function ChatConsent({
                   update((d) => ({ ...d, manualOnly: !manualOnly }))
                 }
               />
-              自动补充获准的相关片段
+              {lookupOf
+                ? "按模型申请自动补充获准的相关片段"
+                : "允许模型自动补充已授权资料，可随时停止"}
             </label>
             {!!excluded.length && (
               <div>本轮已排除 {excluded.length} 项，自动查找不会补回。</div>
@@ -629,11 +656,21 @@ export function ChatConsent({
           )}
         </div>
         <div className="cd-actions">
-          {hint && <span id="plan-hint">{pending ? "请先处理引用" : error ? "预览失败" : limit ? "请核对来源" : hint}</span>}
+          {hint && (
+            <span id="plan-hint">
+              {pending
+                ? "请先处理引用"
+                : error
+                  ? "预览失败"
+                  : limit
+                    ? "请核对来源"
+                    : hint}
+            </span>
+          )}
           <button className="cd-btn cd-btn--ghost cd-btn--sm" onClick={cancel}>
             取消
           </button>
-          {save && !manual.length && !reviewOf && (
+          {save && !recipients.length && !manual.length && !reviewOf && (
             <button className="cd-btn cd-btn--sm" onClick={save}>
               仅保存为交办原话
             </button>
@@ -650,7 +687,7 @@ export function ChatConsent({
             onClick={() => {
               if (!ready || locked.current) return;
               locked.current = true;
-              send({ ...ready.request, confirmed: true });
+              send({ ...ready.request, confirmed: true }, ready);
             }}
           >
             {reviewOf ? "确认仅整理" : "确认授权并发送"}

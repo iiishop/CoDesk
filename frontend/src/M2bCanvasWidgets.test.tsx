@@ -782,6 +782,7 @@ describe("M2b CanvasView End-to-End Flows", () => {
     expect(sendBtn).not.toBeDisabled();
 
     await user.click(sendBtn);
+    await user.click(screen.getByRole("button",{name:"确认发送选区与问题"}));
 
     await waitFor(() => {
       expect(
@@ -1021,6 +1022,7 @@ describe("M2b CanvasView End-to-End Flows", () => {
     await user.click(cbs[0]);
     await user.type(screen.getByLabelText("向 Agent 提问"), "对比两帧交付范围");
     await user.click(screen.getByRole("button", { name: "发送提问" }));
+    await user.click(screen.getByRole("button",{name:"确认发送选区与问题"}));
 
     // 6 temporary proposals appear (3 per frame)
     await waitFor(() => {
@@ -1261,6 +1263,7 @@ describe("M2b CanvasView End-to-End Flows", () => {
     await user.click(await screen.findByRole("button", { name: /向 Agent 提问/ }));
     await user.type(await screen.findByLabelText("向 Agent 提问"), "延迟取消测试");
     await user.click(screen.getByRole("button", { name: "发送提问" }));
+    await user.click(screen.getByRole("button",{name:"确认发送选区与问题"}));
 
     await waitFor(() => {
       expect(releaseAsk).toBeDefined();
@@ -1451,6 +1454,7 @@ describe("M2b CanvasView End-to-End Flows", () => {
     holdNextSelectionSubmitPrepare = true;
     const askBeforeSelection = askCount;
     await user.click(screen.getByRole("button", { name: "发送提问" }));
+    await user.click(screen.getByRole("button",{name:"确认发送选区与问题"}));
     await waitFor(() => {
       expect(releaseSelectionPrepare).not.toBeNull();
     });
@@ -1474,6 +1478,8 @@ describe("M2b CanvasView End-to-End Flows", () => {
     holdNextWidgetPrepare = true;
     const askBeforeWidget = askCount;
     await user.click(screen.getByRole("button", { name: "生成预览" }));
+    expect(askCount).toBe(askBeforeWidget);
+    await user.click(screen.getByRole("button", { name: "确认发送控件描述" }));
     await waitFor(() => {
       expect(releaseWidgetPrepare).not.toBeNull();
     });
@@ -2102,6 +2108,7 @@ describe("M2b CanvasView End-to-End Flows", () => {
     // Hold submit Prepare pending
     holdSubmitPrepare = true;
     await user.click(screen.getByRole("button", { name: "发送提问" }));
+    await user.click(screen.getByRole("button",{name:"确认发送选区与问题"}));
     await waitFor(() => {
       expect(releaseSubmitPrepare).not.toBeNull();
     });
@@ -2127,6 +2134,7 @@ describe("M2b CanvasView End-to-End Flows", () => {
     expect(removeBtns.length).toBe(2);
     await user.click(removeBtns[1]);
     await user.click(screen.getByRole("button", { name: "发送提问" }));
+    await user.click(screen.getByRole("button",{name:"确认发送选区与问题"}));
 
     await waitFor(() => {
       expect(askedTickets.length).toBe(1);
