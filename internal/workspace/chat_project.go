@@ -2,14 +2,16 @@ package workspace
 
 import (
 	"database/sql"
+	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/iiishop/CoDesk/internal/access"
 )
 
 // A project relation narrows relevance. It grants no permission to process
 // either endpoint. Only already authorized fragment IDs can enter the plan.
-func (a *Agent) projectRecall(q ChatRequest, lookup modelLookup, candidates []access.Ref, bindings []AccessBinding, o *access.Owner) (out []access.Ref, scoped, ambiguous bool, err error) {
+func (a *Agent) projectRecall(q ChatRequest, lookup modelLookup, candidates []access.Ref, bindings []AccessBinding, o *access.Owner) (out []access.Ref, incomplete bool, err error) {
 	question := normalized(lookup.Query)
 	err = a.s.readRecall(func(read *recallRead) error {
 		tx := read.tx
@@ -49,9 +51,8 @@ func (a *Agent) projectRecall(q ChatRequest, lookup modelLookup, candidates []ac
 		if len(matches) == 0 {
 			return nil
 		}
-		scoped = true
 		if len(matches) > 1 {
-			ambiguous = true
+			incomplete = true
 			return nil
 		}
 		project := matches[0]
@@ -61,7 +62,7 @@ func (a *Agent) projectRecall(q ChatRequest, lookup modelLookup, candidates []ac
 		rows, e := tx.Query(`SELECT target_kind,target_id,target_revision,role FROM object_link
  WHERE source_kind='entity' AND source_id=?1 AND source_revision=?2
  UNION SELECT source_kind,source_id,source_revision,role FROM object_link
- WHERE target_kind='entity' AND target_id=?1 AND target_revision=?2`, project.ID, project.Revision)
+ WHERE target_kind='entity' AND target_id=?1 AND target_revision=?2 ORDER BY 1,2,3,4`, project.ID, project.Revision)
 		if e != nil {
 			return e
 		}
@@ -73,7 +74,7 @@ func (a *Agent) projectRecall(q ChatRequest, lookup modelLookup, candidates []ac
 		if e != nil {
 			return e
 		}
-		people := map[string]bool{}
+		parties := make(map[access.Ref][2]string)
 		has := func(k string) bool { return slices.Contains(lookup.Kinds, k) }
 		promises := has("commitments")
 		meetings := has("meetings")
@@ -116,7 +117,7 @@ func (a *Agent) projectRecall(q ChatRequest, lookup modelLookup, candidates []ac
 						if e := tx.QueryRow("SELECT promisor_id,promisee_id FROM commitment WHERE id=? AND revision=? AND deleted=0", r.ID, r.Revision).Scan(&from, &to); e != nil {
 							return e
 						}
-						people[from], people[to] = true, true
+						parties[r] = [2]string{from, to}
 					}
 				case "exchange":
 					if !meetings || r.Kind != "exchange" || latest != "" && r.ID != latest {
@@ -143,12 +144,104 @@ func (a *Agent) projectRecall(q ChatRequest, lookup modelLookup, candidates []ac
 				}
 			}
 		}
+		names := map[string]access.Ref{}
 		for _, r := range allowed {
-			if r.Kind == "field" && r.Part == "name" && people[r.ID] && !slices.Contains(q.Sources, r) {
-				out = append(out, r)
+			if r.Kind == "field" && r.Part == "name" && !slices.Contains(q.Sources, r) {
+				names[r.ID] = r
+			}
+		}
+		out, incomplete = projectPage(out, parties, names, lookup.Offset, min(8, 32-len(q.Sources)-len(q.Inputs)))
+		return nil
+	})
+	return
+}
+
+// The model advances project pages in steps of eight. Keep a commitment
+// and its authorized names on one page, even when that leaves empty slots.
+// A shared name occurs once per page, never as a detached hit on a later page.
+func projectPage(hits []access.Ref, parties map[access.Ref][2]string, names map[string]access.Ref, offset, limit int) ([]access.Ref, bool) {
+	// A partial offset starts after that many primary hits. Only
+	// complete pages can be skipped without splitting a role group.
+	hits = hits[min(offset%8, len(hits)):]
+	page := 0
+	var out []access.Ref
+	for _, hit := range hits {
+		group := []access.Ref{hit}
+		for _, id := range parties[hit] {
+			if name, ok := names[id]; ok && !slices.Contains(group, name) {
+				group = append(group, name)
+			}
+		}
+		appendGroup := func(dst []access.Ref) []access.Ref {
+			for _, r := range group {
+				if !slices.Contains(dst, r) {
+					dst = append(dst, r)
+				}
+			}
+			return dst
+		}
+		next := appendGroup(out)
+		if len(next) > limit {
+			if page == offset/8 {
+				return out, true
+			}
+			page++
+			next = group
+			if len(next) > limit {
+				return nil, true
+			}
+		}
+		out = next
+	}
+	if page < offset/8 {
+		return nil, false
+	}
+	return out, false
+}
+
+// Link a disclosed name to its approved commitments by one-based source
+// position. Never fetch a name, add a source or export a database ID.
+// Resolve again on dispatch so the preview hash covers the direction too.
+func (s *Service) commitmentParts(refs []access.Ref, parts []string) ([]string, error) {
+	if len(refs) != len(parts) {
+		return nil, access.ErrRestricted
+	}
+	names := make(map[string]int)
+	var commitments []int
+	for i, ref := range refs {
+		switch {
+		case ref.Kind == "field" && ref.Part == "name" && strings.TrimSpace(parts[i]) != "":
+			names[ref.ID] = i
+		case ref.Kind == "commitment":
+			commitments = append(commitments, i)
+		}
+	}
+	if len(names) == 0 || len(commitments) == 0 {
+		return parts, nil
+	}
+	labels := map[int][]string{}
+	err := s.readRecall(func(read *recallRead) error {
+		for _, i := range commitments {
+			ref := refs[i]
+			var from, to string
+			if err := read.tx.QueryRow("SELECT promisor_id,promisee_id FROM commitment WHERE id=? AND revision=? AND deleted=0", ref.ID, ref.Revision).Scan(&from, &to); err != nil {
+				return access.ErrRestricted
+			}
+			if j, ok := names[from]; ok {
+				labels[j] = append(labels[j], fmt.Sprintf("来源 %d 的承诺方", i+1))
+			}
+			if j, ok := names[to]; ok {
+				labels[j] = append(labels[j], fmt.Sprintf("来源 %d 的受诺方", i+1))
 			}
 		}
 		return nil
 	})
-	return
+	if err != nil {
+		return nil, err
+	}
+	out := slices.Clone(parts)
+	for j, roles := range labels {
+		out[j] += "（" + strings.Join(roles, "，") + "）"
+	}
+	return out, nil
 }

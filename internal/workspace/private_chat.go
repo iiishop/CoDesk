@@ -119,6 +119,13 @@ func (a *Agent) Chat(q ChatRequest) (out ChatAnswer, err error) {
 		}
 	}
 	run := func(parts []string, valid func() bool) (string, error) {
+		if planned {
+			annotated, e := a.s.commitmentParts(q.Sources, parts)
+			if e != nil {
+				return "", e
+			}
+			parts = annotated
+		}
 		input, e := chatInput(q.Question, parts, preview.context)
 		if e != nil {
 			return "", e

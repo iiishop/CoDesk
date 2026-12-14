@@ -152,16 +152,14 @@ func (a *Agent) PlanChat(q ChatRequest) (ChatPlan, error) {
 		var more []access.Ref
 		var e error
 		if requested.Scope == "project" {
-			var ambiguous bool
-			more, _, ambiguous, e = a.projectRecall(q, requested, candidates, cat.Draft.Bindings, o)
-			plan.Incomplete = ambiguous
+			more, plan.Incomplete, e = a.projectRecall(q, requested, candidates, cat.Draft.Bindings, o)
 		} else {
 			more, e = a.recallChat(q, requested.Query, candidates, o)
+			more = more[min(requested.Offset, len(more)):]
 		}
 		if e != nil {
 			return ChatPlan{}, e
 		}
-		more = more[min(requested.Offset, len(more)):]
 		take := min(len(more), 32-manual-len(q.Inputs), 8)
 		plan.Incomplete = plan.Incomplete || take < len(more)
 		q.Sources = append(slices.Clone(q.Sources), more[:take]...)
@@ -208,6 +206,11 @@ func (a *Agent) PlanChat(q ChatRequest) (ChatPlan, error) {
 		return ChatPlan{}, err
 	}
 	q.Excluded = originalExclusions
+	original := plan.Parts
+	plan.Parts, err = a.s.commitmentParts(q.Sources, original)
+	if err != nil {
+		return ChatPlan{}, err
+	}
 	input, err := chatInput(q.Question, plan.Parts, plan.Context)
 	for err != nil && !q.ManualOnly && len(plan.Context) > len(q.Inputs) {
 		plan.Context = plan.Context[:len(plan.Context)-1]
@@ -221,7 +224,10 @@ func (a *Agent) PlanChat(q ChatRequest) (ChatPlan, error) {
 	}
 	for err != nil && len(q.Sources) > manual {
 		q.Sources = q.Sources[:len(q.Sources)-1]
-		plan.Parts = plan.Parts[:len(q.Sources)]
+		plan.Parts, err = a.s.commitmentParts(q.Sources, original[:len(q.Sources)])
+		if err != nil {
+			return ChatPlan{}, err
+		}
 		plan.Incomplete = true
 		input, err = chatInput(q.Question, plan.Parts, plan.Context)
 	}

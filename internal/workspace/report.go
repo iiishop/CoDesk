@@ -148,6 +148,13 @@ func (a *Agent) processSelection(req ReportRequest, purpose string) (AudienceRep
 		return empty, access.ErrRestricted
 	}
 	result, e := o.ProcessAt(ctx, req.Version, q, refs, c, func(parts []string, valid func() bool) (string, error) {
+		if purpose == "report" || purpose == "daily" || purpose == "weekly" {
+			annotated, e := a.s.commitmentParts(refs, parts)
+			if e != nil {
+				return "", e
+			}
+			parts = annotated
+		}
 		data, e := json.Marshal(parts)
 		if e != nil || len(data) > 64000 {
 			return "", access.ErrRestricted

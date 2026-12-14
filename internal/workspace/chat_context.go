@@ -83,7 +83,7 @@ func (s *Service) memoryTx(tx *sql.Tx, q ChatRequest, o *access.Owner, auto bool
 	if err != nil {
 		return nil, err
 	}
-	rows, err := tx.Query(`SELECT m.id,m.session,m.created,v.question_hash,r.sources,r.task,coalesce(json_extract(c.ids,'$.topic'),''),b.state IS 'applied'
+	rows, err := tx.Query(`SELECT m.id,m.session,m.created,v.question_hash,r.sources,r.task,coalesce(json_extract(c.ids,'$.topic'),''),b.state IS 'applied',v.outcome
  FROM agent_chat_message m JOIN agent_chat_receipt r ON r.session=m.session AND r.task=m.task
  JOIN agent_chat_review v ON v.task=r.task LEFT JOIN agent_memory g ON m.id=g.message
  LEFT JOIN agent_context c ON c.task=r.task LEFT JOIN proposal_batch b ON b.id=r.batch WHERE m.sender='user' AND r.state='completed' AND r.channel=? AND v.previous IS NULL AND json_extract(c.ids,'$.audience') IS NULL
@@ -99,13 +99,23 @@ func (s *Service) memoryTx(tx *sql.Tx, q ChatRequest, o *access.Owner, auto bool
 	terms := strings.Fields(strings.ToLower(lookup.Query))
 	for rows.Next() {
 		var v ChatExcerpt
-		var hash, raw, task, topic string
+		var hash, raw, task, topic, outcome string
 		var applied bool
-		if err := rows.Scan(&v.ID, &v.SessionID, &v.Created, &hash, &raw, &task, &topic, &applied); err != nil {
+		if err := rows.Scan(&v.ID, &v.SessionID, &v.Created, &hash, &raw, &task, &topic, &applied, &outcome); err != nil {
 			return nil, err
 		}
 		if !auto && !slices.Contains(q.Memory, v.ID) || excluded(q.Excluded, access.Ref{Kind: "chat", ID: v.ID}) || seen[hash] || hash == sum([]byte(q.Question)) {
 			continue
+		}
+		if outcome == "lookup" {
+			round, e := s.completedLookup(tx, q, o, task, v.SessionID, hash)
+			if e != nil {
+				return nil, e
+			}
+			if !round.complete || !round.allowed {
+				continue
+			}
+			topic = round.topic
 		}
 		isName := topic == "correct" || topic == "introduce"
 		if isName && names.current[task] == "" || topic == "mention" || topic == "mentionCorrection" {
@@ -210,6 +220,54 @@ func (s *Service) permittedTurn(tx *sql.Tx, q ChatRequest, o *access.Owner, raw 
 	return len(ds) == len(refs) && !slices.ContainsFunc(ds, func(d access.Decision) bool { return !d.Allowed }), nil
 }
 
+// A lookup is a request for another call, not an answer. Only its root
+// message is quotable. Follow the unique successor chain without reading
+// message bodies. A completed but inaccessible chain is a quotation barrier.
+type lookupRound struct {
+	complete, allowed bool
+	topic             string
+}
+
+func (s *Service) completedLookup(tx *sql.Tx, q ChatRequest, o *access.Owner, root, session, hash string) (lookupRound, error) {
+	round := lookupRound{allowed: true}
+	task := root
+	seen := map[string]bool{}
+	for !seen[task] {
+		if task == q.LookupOf || task == q.ReviewOf || task == q.Task {
+			return lookupRound{}, nil
+		}
+		seen[task] = true
+		var raw, next, outcome, state string
+		var allowed bool
+		err := tx.QueryRow(`SELECT v.task,r.state,v.outcome,r.sources,coalesce(json_extract(c.ids,'$.topic'),''),
+         r.channel=? AND r.session=? AND v.question_hash=? AND json_extract(c.ids,'$.audience') IS NULL
+         FROM agent_chat_review v JOIN agent_chat_receipt r ON r.task=v.task
+         JOIN agent_context c ON c.task=r.task WHERE v.previous=?`, q.Channel, session, hash, task).Scan(&next, &state, &outcome, &raw, &round.topic, &allowed)
+		if errors.Is(err, sql.ErrNoRows) {
+			return lookupRound{}, nil
+		}
+		if err != nil {
+			return lookupRound{}, err
+		}
+		if state != "completed" || next == q.Task {
+			return lookupRound{}, nil
+		}
+		round.allowed = round.allowed && allowed
+		if round.allowed {
+			round.allowed, err = s.permittedTurn(tx, q, o, raw)
+			if err != nil {
+				return lookupRound{}, err
+			}
+		}
+		if outcome != "lookup" {
+			round.complete = true
+			return round, nil
+		}
+		task = next
+	}
+	return lookupRound{}, ErrConflict
+}
+
 // Resolve "just now" in chronological order, not by relevance. Unreadable
 // turns are barriers: they might be the referent. Never read a forgotten
 // body to find out, and never substitute an older or cross-session turn.
@@ -224,7 +282,7 @@ func (s *Service) recentQuotation(tx *sql.Tx, q ChatRequest, o *access.Owner, au
 			pinned = q.Memory[0]
 		}
 	}
-	rows, err := tx.Query(`SELECT m.id,m.created,v.question_hash,r.sources,coalesce(json_extract(meta.ids,'$.topic'),''),v.outcome,
+	rows, err := tx.Query(`SELECT m.id,m.created,v.question_hash,r.sources,coalesce(json_extract(meta.ids,'$.topic'),''),v.outcome,r.task,
  r.channel=?1 AND (g.channel IS NULL OR g.channel=?1)
  FROM agent_chat_message m JOIN agent_chat_receipt r ON r.session=m.session AND r.task=m.task
  JOIN agent_chat_review v ON v.task=r.task LEFT JOIN agent_memory g ON m.id=g.message
@@ -238,13 +296,21 @@ func (s *Service) recentQuotation(tx *sql.Tx, q ChatRequest, o *access.Owner, au
 	defer func() { err = errors.Join(err, rows.Close()) }()
 	for rows.Next() {
 		v := ChatExcerpt{SessionID: q.SessionID, Kind: "user", Source: "本会话原话，非已确认事实"}
-		var hash, raw, topic, outcome string
+		var hash, raw, topic, outcome, task string
 		var allowed bool
-		if e := rows.Scan(&v.ID, &v.Created, &hash, &raw, &topic, &outcome, &allowed); e != nil {
+		if e := rows.Scan(&v.ID, &v.Created, &hash, &raw, &topic, &outcome, &task, &allowed); e != nil {
 			return nil, e
 		}
 		if outcome == "lookup" {
-			continue
+			round, e := s.completedLookup(tx, q, o, task, v.SessionID, hash)
+			if e != nil {
+				return nil, e
+			}
+			if !round.complete {
+				continue
+			}
+			allowed = allowed && round.allowed
+			topic = round.topic
 		}
 		if !allowed || excluded(q.Excluded, access.Ref{Kind: "chat", ID: v.ID}) {
 			break

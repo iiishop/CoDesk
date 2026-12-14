@@ -325,6 +325,10 @@ func TestChatDepartmentReportPi(t *testing.T) {
 		t.Fatal(len(requests))
 	}
 	raw := <-requests
+	idx := slices.IndexFunc(req.Refs, func(r access.Ref) bool { return r.ID == promise.Ref.ID })
+	if idx < 0 || !strings.Contains(raw, fmt.Sprintf("林某（来源 %d 的承诺方", idx+1)) || !strings.Contains(raw, fmt.Sprintf("王某（来源 %d 的受诺方", idx+1)) {
+		t.Fatal("report lost commitment roles", raw)
+	}
 	for _, text := range []string{"甲项目", "王某", "林某", "等回复样机", "答应寄件", "承诺寄出样件", "核实物流"} {
 		if !strings.Contains(raw, text) || strings.Contains(raw, "NEVER_") {
 			t.Fatal(raw)
