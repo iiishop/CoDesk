@@ -38,6 +38,12 @@ func TestUnsupportedRosterChanges(t *testing.T) {
 		t.Run(name, func(t *testing.T) { t.Parallel(); testRosterCanvas(t, false, change) })
 	}
 }
+func TestRosterFieldSubstitution(t *testing.T) {
+	for _, field := range []string{"title", "heading", "text", "node", "group", "rename", "negated"} {
+		t.Run(field, func(t *testing.T) { t.Parallel(); testRosterCanvas(t, false, field) })
+	}
+}
+
 func testRosterCanvas(t *testing.T, withMemory bool, unsupported string) {
 	root := t.TempDir()
 	s := open(t, root)
@@ -68,6 +74,7 @@ func testRosterCanvas(t *testing.T, withMemory bool, unsupported string) {
 	defer bridge.Close()
 	a, e := workspace.NewAgent(w, root, func() *pi.Bridge { return bridge })
 	must(t, e)
+	follow := make(chan string, 1)
 	var calls atomic.Int32
 	var seed atomic.Bool
 	api := httptest.NewServer(http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
@@ -103,11 +110,31 @@ func testRosterCanvas(t *testing.T, withMemory bool, unsupported string) {
 					}
 				}
 				item = `{"item":{"canvas":{"target":"new","title":"组织图","changes":[{"action":"heading","label":"组织图"},{"action":"group","label":"合成农场"},{"action":"node","label":"林甲","parent":"合成农场"},{"action":"node","label":"吴乙","parent":"合成农场"}]}}}`
-				if unsupported != "" {
+				switch unsupported {
+				case "title":
+					item = strings.Replace(item, `"title":"组织图"`, `"title":"全员向总经理汇报"`, 1)
+				case "heading":
+					item = strings.Replace(item, `"label":"组织图"`, `"label":"林甲向总经理汇报"`, 1)
+				case "group":
+					item = strings.Replace(item, `"label":"合成农场"`, `"label":"全员向总经理汇报"`, 1)
+				case "node":
+					item = strings.Replace(item, `"label":"林甲"`, `"label":"全员向总经理汇报"`, 1)
+				case "negated":
+					item = strings.Replace(item, "]}}}", `,{"action":"note","label":"林甲向吴乙汇报"}]}}}`, 1)
+				case "rename":
+					item = strings.Replace(item, "]}}}", `,{"action":"rename","label":"林甲","value":"全员向总经理汇报"}]}}}`, 1)
+				case "text":
+					item = strings.Replace(item, "]}}}", `,{"action":"text","label":"全员向总经理汇报"}]}}}`, 1)
+				case "":
+				default:
 					item = strings.Replace(item, "]}}}", ","+unsupported+"]}}}", 1)
 				}
 			default:
-				t.Error("duplicate dispatch")
+				select {
+				case item = <-follow:
+				default:
+					t.Error("duplicate dispatch")
+				}
 			}
 			delete(delta, "content")
 			finish = "tool_calls"
@@ -137,6 +164,11 @@ func testRosterCanvas(t *testing.T, withMemory bool, unsupported string) {
 	cat, e = a.AccessCatalog()
 	must(t, e)
 	q := workspace.ChatRequest{SessionID: h.SessionID, Channel: cat.Channel, Version: cat.Draft.Version, Task: "find", Question: "在画布上画出青禾的组织架构", Scope: "private", Model: "fixture", BaseURL: api.URL}
+	if unsupported == "negated" {
+		q.Question += "。没有上下级证据，请勿写“林甲向吴乙汇报”。"
+	} else if unsupported != "" {
+		q.Question += "。不要写“全员向总经理汇报”。"
+	}
 	if withMemory {
 		seed.Store(true)
 		q.IncludeHistory = true
@@ -197,6 +229,20 @@ func testRosterCanvas(t *testing.T, withMemory bool, unsupported string) {
 	}
 	_, e = s.db.Exec("UPDATE agent_chat_review SET drawing=? WHERE task=?", original, q.Task)
 	must(t, e)
+	pending, e := s.PreviewChatCanvas(q.Task, "")
+	must(t, e)
+	_, e = s.db.Exec("UPDATE agent_chat_review SET drawing=json_set(drawing,'$.title','无依据的主张') WHERE task=?", q.Task)
+	must(t, e)
+	if _, e = s.ConfirmChatCanvas(pending.Approval); !errors.Is(e, access.ErrRestricted) {
+		t.Fatal("changed proposal committed", e)
+	}
+	_, e = s.db.Exec("UPDATE agent_chat_review SET drawing=json_set(json_remove(?, '$.proof'),'$.checked',json('true'),'$.title','虚构的汇报关系') WHERE task=?", original, q.Task)
+	must(t, e)
+	if _, e = s.PreviewChatCanvas(q.Task, ""); !errors.Is(e, access.ErrRestricted) {
+		t.Error("old checked proposal received approval", e)
+	}
+	_, e = s.db.Exec("UPDATE agent_chat_review SET drawing=? WHERE task=?", original, q.Task)
+	must(t, e)
 	boards, e := s.List()
 	must(t, e)
 	if len(boards) != 0 {
@@ -225,6 +271,11 @@ func testRosterCanvas(t *testing.T, withMemory bool, unsupported string) {
 		t.Fatal(board)
 	}
 
+	if !withMemory {
+		q.LookupOf = ""
+		testRosterEdits(t, s, a, q, board, follow)
+		testDirectedCanvas(t, s, w, a, q, org.Ref, follow)
+	}
 	if withMemory {
 		if len(p.Context) != 1 || p.Context[0].ID != "mseed" || !slices.Contains(view.Sources, paragraph) {
 			t.Fatal(p.Context)
@@ -244,5 +295,129 @@ func testRosterCanvas(t *testing.T, withMemory bool, unsupported string) {
 		}
 		_, e = s.Get(receipt.CanvasID)
 		must(t, e)
+	}
+}
+
+func testRosterEdits(t *testing.T, s *Service, a *workspace.Agent, q workspace.ChatRequest, board Board, follow chan string) {
+	t.Helper()
+	send := func(task, question, item string) workspace.ChatAnswer {
+		t.Helper()
+		q.Task, q.Question = task, question
+		cat, e := a.AccessCatalog()
+		must(t, e)
+		q.Version = cat.Draft.Version
+		p, e := a.PlanChat(q)
+		must(t, e)
+		if len(p.Request.Sources) != 0 {
+			t.Fatal("unexpected new evidence")
+		}
+		follow <- `{"item":{"canvas":` + item + `}}`
+		p.Request.Confirmed = true
+		ans, e := a.Chat(p.Request)
+		must(t, e)
+		return ans
+	}
+	for i, change := range []string{
+		`{"action":"heading","label":"全员向总经理汇报"}`,
+		`{"action":"note","label":"林甲向吴乙汇报"}`,
+		`{"action":"text","label":"全员向总经理汇报"}`,
+		`{"action":"rename","label":"林甲","value":"全员向总经理汇报"}`,
+		`{"action":"line","label":"林甲","value":"吴乙"}`,
+		`{"action":"node","label":"全员向总经理汇报"}`,
+		`{"action":"group","label":"全员向总经理汇报"}`,
+	} {
+		target := "last"
+		if i%2 == 1 {
+			target = board.Canvas.Title
+		}
+		task := fmt.Sprint("edit", i)
+		ans := send(task, "移动组织图中的林甲。请勿写“全员向总经理汇报”或“林甲向吴乙汇报”。", `{"target":"`+target+`","changes":[{"action":"left","label":"林甲"},`+change+`]}`)
+		if ans.Canvas || ans.RetryReview || ans.ReviewNote == "" {
+			t.Errorf("%s not clarified", task)
+		}
+		if v, e := s.PreviewChatCanvas(task, ""); e == nil || v.Approval.Token != "" {
+			t.Errorf("%s received ticket", task)
+		}
+		now, e := s.Get(board.Canvas.ID)
+		must(t, e)
+		if !reflect.DeepEqual(now, board) {
+			t.Fatal("partial edit", now)
+		}
+	}
+	approve := func(task, question, item string) Board {
+		t.Helper()
+		if ans := send(task, question, item); !ans.Canvas {
+			t.Fatal(task, ans)
+		}
+		v, e := s.PreviewChatCanvas(task, "")
+		must(t, e)
+		r, e := s.ConfirmChatCanvas(v.Approval)
+		must(t, e)
+		b, e := s.Get(r.CanvasID)
+		must(t, e)
+		return b
+	}
+	moved := approve("layout", "将林甲移到左边", `{"target":"last","changes":[{"action":"left","label":"林甲"}]}`)
+	if moved.Canvas.ID != board.Canvas.ID || moved.Canvas.Revision != board.Canvas.Revision+1 {
+		t.Fatal(moved)
+	}
+	free := approve("free", "新建自由画布草图，放便笺待办", `{"target":"new","title":"草图","changes":[{"action":"heading","label":"草图"},{"action":"note","label":"待办"}]}`)
+	if free.Canvas.Title != "草图" || len(free.Elements) != 2 {
+		t.Fatal(free)
+	}
+}
+
+func testDirectedCanvas(t *testing.T, s *Service, w *workspace.Service, a *workspace.Agent, q workspace.ChatRequest, org workspace.Ref, follow chan string) {
+	t.Helper()
+	target, e := w.SaveEntity(workspace.EntityDraft{Kind: "organization", Name: "北岸"})
+	must(t, e)
+	rel, e := w.SaveOrganizationRelation(workspace.OrganizationRelationDraft{Source: org, Target: target.Ref, Forward: "合作社", Reverse: "联营方"})
+	must(t, e)
+	cat, e := a.AccessCatalog()
+	must(t, e)
+	edge := access.Ref{Kind: "relation", ID: rel.ID, Revision: rel.Revision}
+	for _, r := range []access.Ref{edge, {Kind: "entity", ID: target.Ref.ID, Revision: target.Ref.Revision}} {
+		cat.Draft.Bindings = append(cat.Draft.Bindings, workspace.AccessBinding{Ref: r, AI: "models", Models: []string{cat.Channel}})
+	}
+	grant, e := a.PreviewAccess(cat.Draft)
+	must(t, e)
+	must(t, a.ConfirmAccess(grant.Token))
+	cat, e = a.AccessCatalog()
+	must(t, e)
+	q.Version, q.Task, q.Question = cat.Draft.Version, "lookup-edge", "画出北岸合作关系"
+	for _, item := range []string{
+		`{"item":{"lookup":{"purpose":"private","scope":"workspace","query":"北岸","kinds":["organization","relation"]}}}`,
+		`{"item":{"canvas":{"target":"new","title":"关系图","changes":[{"action":"heading","label":"关系图"},{"action":"node","label":"合成农场"},{"action":"node","label":"北岸"},{"action":"line","label":"合成农场","value":"北岸"}]}}}`,
+	} {
+		plan, e := a.PlanChat(q)
+		must(t, e)
+		follow <- item
+		plan.Request.Confirmed = true
+		ans, e := a.Chat(plan.Request)
+		must(t, e)
+		if q.LookupOf == "" {
+			if !ans.Lookup {
+				t.Fatal(ans)
+			}
+			q.Task, q.LookupOf = "draw-edge", q.Task
+		} else if !ans.Canvas || !slices.Contains(plan.Request.Sources, edge) {
+			t.Fatal(ans, plan.Request.Sources)
+		}
+	}
+	v, e := s.PreviewChatCanvas(q.Task, "")
+	must(t, e)
+	if !slices.Contains(v.Sources, edge) {
+		t.Fatal(v.Sources)
+	}
+	receipt, e := s.ConfirmChatCanvas(v.Approval)
+	must(t, e)
+	b, e := s.Get(receipt.CanvasID)
+	must(t, e)
+	if len(b.Elements) != 4 || b.Elements[1].Label != "合成农场" || b.Elements[2].Label != "北岸" {
+		t.Fatal(b)
+	}
+	line := b.Elements[3].Edge
+	if line == nil || line.From.NodeID != b.Elements[1].ID || line.To.NodeID != b.Elements[2].ID {
+		t.Fatal("wrong edge", line)
 	}
 }

@@ -26,7 +26,7 @@ type DrawingChange struct {
 	Parent string `json:"parent"`
 }
 
-const drawingPolicy = `For an explicit canvas request, use codesk_stage once with {"item":{"canvas":{"target":"new","title":"...","changes":[{"action":"heading","label":"Overview"},{"action":"node","label":"..."},{"action":"line","label":"from label","value":"to label"}]}}}. Target is new, last (only explicit follow-up), or a named board title. Use exact names from authorized sources. For factual diagrams, use current affiliations only for grouping, never to infer lines. Use only directed, sourced relations for lines. Quote notes exactly or omit them. Actions node, group, note, text add a label with optional parent group name. left/right move a named element. rename changes label to value. remove deletes a named element. removeLine deletes the last added line. The title field names a NEW board only. Always create exactly one heading as separate native text for a new board. To change the title inside a drawing, use {"action":"heading","label":"exact new wording"} on an existing target, never title or rename. Board renaming is a separate management action. Ask for clarification if ambiguous. Never invent records or imply a commit. Do not stage unrelated records.`
+const drawingPolicy = `For an explicit canvas request, use codesk_stage once with {"item":{"canvas":{"target":"new","title":"...","changes":[{"action":"heading","label":"Overview"},{"action":"node","label":"..."},{"action":"line","label":"from label","value":"to label"}]}}}. Target is new, last (only explicit follow-up), or a named board title. Use exact names from authorized sources. For factual diagrams, use a neutral title and heading (组织图, 关系图 or 概览) or an exact source name. Use current affiliations only for grouping, never to infer lines. Use only directed, sourced relations for lines. Quote notes exactly or omit them. Actions node, group, note, text add a label with optional parent group name. left/right move a named element. rename changes label to value. remove deletes a named element. removeLine deletes the last added line. The title field names a NEW board only. Always create exactly one heading as separate native text for a new board. To change the title inside a drawing, use {"action":"heading","label":"exact new wording"} on an existing target, never title or rename. Board renaming is a separate management action. Ask for clarification if ambiguous. Never invent records or imply a commit. Do not stage unrelated records.`
 
 func parseDrawing(raw []byte, question string, parts []string) (*Drawing, error) {
 	return parseDrawingWithSources(raw, question, parts, nil)
@@ -109,124 +109,176 @@ func parseDrawingWithSources(raw []byte, question string, parts []string, refs [
 	return &d, nil
 }
 
-// Only the host writes this envelope. An old pending proposal without a
-// checked origin cannot become a new approved fact after an upgrade.
+// Only the host can construct this envelope. Bind a pending proposal to
+// its exact operations, source versions and target history. A legacy
+// checked flag alone says nothing about which fields were verified.
 type storedDrawing struct {
 	Drawing
-	Checked bool `json:"checked"`
+	Checked bool   `json:"checked"`
+	Fact    bool   `json:"fact"`
+	Proof   string `json:"proof"`
 }
 
-// Validate against this turn's authorized raw fragments. A role supports
-// membership, never a reporting line between people sharing an employer.
-func (s *Service) checkDrawing(d *Drawing, q ChatRequest, parts []string) error {
+type drawingOrigin struct {
+	Board, Task string
+	Fact        bool
+}
+
+// Resolve "last" in this session and every candidate for an ambiguous
+// title. A change of target or a later agent edit requires a fresh proposal.
+// History cleanup cannot convert a previously sourced board to a free one.
+func drawingOrigins(tx *sql.Tx, session, target string) ([]drawingOrigin, error) {
+	if target == "new" {
+		return nil, nil
+	}
+	rows, e := tx.Query(`SELECT c.id,coalesce(b.task,''),b.task IS NOT NULL AND coalesce(json_extract(v.drawing,'$.fact'),1)
+ FROM canvas c LEFT JOIN agent_chat_board b ON b.board=c.id
+ LEFT JOIN agent_chat_review v ON v.task=b.task
+ WHERE CASE WHEN ?1='last' THEN c.id=(SELECT board FROM agent_chat_board WHERE session=?2 ORDER BY rowid DESC LIMIT 1)
+ ELSE c.title=?1 END ORDER BY c.id,b.rowid`, target, session)
+	if e != nil {
+		return nil, e
+	}
+	return collect(rows, func(row *sql.Rows) (o drawingOrigin, err error) {
+		err = row.Scan(&o.Board, &o.Task, &o.Fact)
+		return
+	})
+}
+
+func (d storedDrawing) proof(task, version string, refs []access.Ref, prior []drawingOrigin) (string, error) {
+	data, e := json.Marshal([]any{"drawing-v2", task, version, refs, prior, d.Fact, d.Drawing})
+	if e != nil {
+		return "", e
+	}
+	return sum(data), nil
+}
+
+// Validate before acknowledging the tool call. Only the raw,
+// authorized fragments seen on this turn can supply new assertions.
+func (s *Service) stageDrawing(tx *sql.Tx, d Drawing, q ChatRequest, parts []string, used modelLookup) (storedDrawing, error) {
+	var saved storedDrawing
 	if len(q.Sources) != len(parts) {
-		return access.ErrRestricted
+		return saved, access.ErrRestricted
 	}
-	names := map[string]access.Ref{}
-	for i, r := range q.Sources {
-		if r.Kind == "field" && r.Part == "name" {
-			name := parts[i]
-			if old, ok := names[name]; ok && old != r {
-				names[name] = access.Ref{}
-			} else {
-				names[name] = r
-			}
+	prior, e := drawingOrigins(tx, q.SessionID, d.Target)
+	if e != nil {
+		return saved, e
+	}
+	// Manual illustration from a selected paragraph is supported separately
+	// from lookup-driven, memory-backed and structured fact drawings.
+	fact := used.Scope != "" || q.LookupOf != "" || len(q.Memory) > 0 ||
+		slices.ContainsFunc(q.Sources, func(r access.Ref) bool { return r.Kind != "paragraph" }) ||
+		slices.ContainsFunc(prior, func(o drawingOrigin) bool { return o.Fact })
+	if fact {
+		if e = s.validateFactDrawing(tx, d, q.Sources, parts); e != nil {
+			return saved, e
 		}
-	}
-	if d.Target == "new" && len(q.Sources) == 0 && len(q.Memory) == 0 && q.LookupOf == "" {
-		return nil
-	}
-	quoted := func(label string) bool { return strings.Contains(q.Question, label) || slices.Contains(parts, label) }
-	// Allow a generated title about one entity, but not an invented
-	// relationship between two named endpoints disguised as a heading.
-	caption := func(text string) bool {
-		if quoted(text) {
-			return true
-		}
-		seen := false
-		for name := range names {
-			if strings.Contains(text, name) {
-				if seen {
-					return false
+	} else if len(parts) > 0 || d.Target != "new" {
+		// Preserve explicit ordinary edits. This path cannot opt a fact board out.
+		for _, v := range d.Changes {
+			switch v.Action {
+			case "line":
+				if v.Value == "" || !strings.Contains(q.Question, v.Label) || !strings.Contains(q.Question, v.Value) {
+					return saved, errClarify
 				}
-				seen = true
+			case "note", "text":
+				if !strings.Contains(q.Question, v.Label) && !slices.Contains(parts, v.Label) {
+					return saved, errClarify
+				}
+			case "rename":
+				if !strings.Contains(q.Question, v.Value) {
+					return saved, errClarify
+				}
 			}
 		}
-		return true
 	}
-	if !caption(d.Title) {
+	saved = storedDrawing{Drawing: d, Checked: true, Fact: fact}
+	saved.Proof, e = saved.proof(q.Task, q.Version, q.Sources, prior)
+	return saved, e
+}
+
+// A membership and a directed organization relation are distinct facts.
+// Keep identities (including revision) until both endpoints are resolved.
+type drawingPair struct{ from, to access.Ref }
+
+func (s *Service) validateFactDrawing(tx *sql.Tx, d Drawing, refs []access.Ref, parts []string) error {
+	names := map[string]access.Ref{}
+	quotes := map[string]bool{}
+	membership := map[drawingPair]bool{}
+	relations := map[drawingPair]bool{}
+	field := adapters()["field"]
+	for i, r := range refs {
+		switch {
+		case r.Kind == "field" && r.Part == "name":
+			label := parts[i]
+			if old, ok := names[label]; ok && old != r {
+				names[label] = access.Ref{}
+			} else {
+				names[label] = r
+			}
+		case r.Kind == "relation":
+			ends, e := relationNames(tx, r)
+			if e != nil {
+				return e
+			}
+			relations[drawingPair{ends[0], ends[1]}] = true
+		case r.Kind == "field" && strings.HasPrefix(r.Part, "affiliation/"):
+			n, e := field(s.ctx, tx, r)
+			if e != nil {
+				return e
+			}
+			if n.Load == nil || len(n.Sources) < 2 {
+				return access.ErrRestricted
+			}
+			person, org := n.Sources[0], n.Sources[1]
+			membership[drawingPair{person, org}] = true
+			if len(n.Sources) == 3 {
+				team := n.Sources[2]
+				membership[drawingPair{person, team}] = true
+				membership[drawingPair{team, org}] = true
+			}
+		default:
+			quotes[parts[i]] = true
+		}
+	}
+	// Closed set of host captions. Never interpret prose, question substrings
+	// or a count of recognizable names as evidence.
+	caption := func(label string) bool {
+		return label == "组织图" || label == "关系图" || label == "概览" || names[label].ID != ""
+	}
+	if d.Target == "new" && !caption(d.Title) {
 		return errClarify
 	}
-	type link struct {
-		from, to   access.Ref
-		membership bool
-	}
-	needed := map[link]bool{}
 	for _, v := range d.Changes {
+		if v.Parent != "" && !membership[drawingPair{names[v.Label], names[v.Parent]}] {
+			return errClarify
+		}
 		switch v.Action {
 		case "heading":
 			if !caption(v.Label) {
 				return errClarify
 			}
 		case "note", "text":
-			if !quoted(v.Label) {
-				return errClarify
-			}
-		case "rename":
-			if len(names) > 0 || !quoted(v.Value) {
+			if !quotes[v.Label] && names[v.Label].ID == "" {
 				return errClarify
 			}
 		case "group", "node":
-			if len(names) > 0 && names[v.Label].ID == "" {
+			if names[v.Label].ID == "" {
 				return errClarify
 			}
 		case "line":
-			// A manual connector on an ordinary drawing uses the two user-supplied
-			// labels. A fact lookup may only connect the endpoints of a returned edge.
-			if len(names) == 0 && q.LookupOf == "" && v.Value != "" && strings.Contains(q.Question, v.Label) && strings.Contains(q.Question, v.Value) {
-				continue
+			if !relations[drawingPair{names[v.Label], names[v.Value]}] {
+				return errClarify
 			}
-			needed[link{names[v.Label], names[v.Value], false}] = true
-		}
-		if v.Parent != "" {
-			needed[link{names[v.Label], names[v.Parent], true}] = true
-		}
-	}
-	if len(needed) == 0 {
-		return nil
-	}
-	return s.readRecall(func(read *recallRead) error {
-		field := adapters()["field"]
-		for _, r := range q.Sources {
-			switch {
-			case r.Kind == "relation":
-				ends, e := relationNames(read.tx, r)
-				if e != nil {
-					return e
-				}
-				delete(needed, link{ends[0], ends[1], false})
-			case r.Kind == "field" && strings.HasPrefix(r.Part, "affiliation/"):
-				n, e := field(s.ctx, read.tx, r)
-				if e != nil {
-					return e
-				}
-				if n.Load == nil || len(n.Sources) < 2 {
-					return access.ErrRestricted
-				}
-				person, org := n.Sources[0], n.Sources[1]
-				delete(needed, link{person, org, true})
-				if len(n.Sources) == 3 {
-					team := n.Sources[2]
-					delete(needed, link{person, team, true})
-					delete(needed, link{team, org, true})
-				}
-			}
-		}
-		if len(needed) > 0 {
+		case "left", "right", "remove", "removeLine":
+			// Layout and removal do not introduce an assertion.
+			continue
+		default:
+			// Relabelling could silently change existing edges and memberships.
 			return errClarify
 		}
-		return nil
-	})
+	}
+	return nil
 }
 
 // ChatDrawingTx is called in both preview and commit transactions. The
@@ -241,8 +293,18 @@ func ChatDrawingTx(ctx context.Context, db *store.DB, tx *sql.Tx, task string) (
  JOIN agent_chat_session s ON r.session=s.id
  WHERE r.task=? AND r.state='completed' AND r.batch IS NULL AND v.outcome='canvas'`, task).Scan(&session, &channel, &version, &raw, &body, &accepted)
 	opts, has, key, err := modelconfig.TargetTx(tx)
-	if e != nil || err != nil || !has || channelID(opts, key) != channel || json.Unmarshal([]byte(raw), &refs) != nil || json.Unmarshal([]byte(body), &saved) != nil || (!saved.Checked && !accepted && len(refs) > 0) {
+	if e != nil || err != nil || !has || channelID(opts, key) != channel || json.Unmarshal([]byte(raw), &refs) != nil || json.Unmarshal([]byte(body), &saved) != nil {
 		return Drawing{}, "", nil, access.ErrRestricted
+	}
+	if !accepted {
+		prior, e := drawingOrigins(tx, session, saved.Target)
+		if e != nil {
+			return Drawing{}, "", nil, e
+		}
+		proof, e := saved.proof(task, version, refs, prior)
+		if e != nil || !saved.Checked || saved.Proof != proof {
+			return Drawing{}, "", nil, access.ErrRestricted
+		}
 	}
 	owner := access.New(db, adapters(), access.Channel{ID: channel})
 	decisions, err := owner.Decisions().PrivateDecisionsTx(ctx, tx, version, channel, refs, func(access.Ref) bool { return false })

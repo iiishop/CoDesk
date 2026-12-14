@@ -101,6 +101,7 @@ func (a *Agent) Chat(q ChatRequest) (out ChatAnswer, err error) {
 		return ctx.Err() == nil && a.bridge() == bridge && bridge.Alive() && c.s.readRecall(func(r *recallRead) error { return a.checkTurn(r.tx, q, o) }) == nil
 	}
 	var drawing *Drawing
+	var saved storedDrawing
 	var action turnAction
 	var used modelLookup
 	if q.LookupOf != "" || q.ReviewOf != "" {
@@ -177,7 +178,11 @@ func (a *Agent) Chat(q ChatRequest) (out ChatAnswer, err error) {
 				case action.Canvas != nil:
 					drawing, e = parseDrawingWithSources(raw, q.Question, rawParts, q.Sources)
 					if e == nil {
-						e = c.s.checkDrawing(drawing, q, rawParts)
+						e = c.s.readRecall(func(r *recallRead) error {
+							var err error
+							saved, err = c.s.stageDrawing(r.tx, *drawing, q, rawParts, used)
+							return err
+						})
 					}
 				case action.Identity != nil:
 					e = c.identityProposal(*action.Identity)
@@ -319,7 +324,7 @@ func (a *Agent) Chat(q ChatRequest) (out ChatAnswer, err error) {
 			}
 			var payload any
 			if drawing != nil && c.result.ReviewNote == "" {
-				raw, e := json.Marshal(storedDrawing{Drawing: *drawing, Checked: true})
+				raw, e := json.Marshal(saved)
 				if e != nil {
 					return e
 				}

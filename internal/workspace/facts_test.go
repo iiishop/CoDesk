@@ -233,13 +233,20 @@ func TestIdentityAndFullText(t *testing.T) {
 	must(t, e)
 	doc, e := s.SaveDocument(DocumentDraft{Title: "纪要", Markdown: "西岸的工作"})
 	must(t, e)
-	for _, q := range []string{"西岸", "东湾", "旧名"} {
+	for _, q := range []string{"西岸", "东湾", "旧名", "东 湾"} {
 		list, e := s.QueryEntities("organization", q)
 		must(t, e)
 		hits, e := s.Search(q)
 		must(t, e)
 		page, e := a.SearchChat(ChatQuery{Query: q, Kinds: []string{"document", "entity"}})
 		must(t, e)
+		if q == "东 湾" {
+			// Full-text AND can match separate words. No individual name matched.
+			if len(list) != 0 || len(hits) != 1 || hits[0].Ref != org.Ref || len(page.Hits) != 1 || page.Hits[0].Ref.ID != org.Ref.ID || page.Hits[0].identityMatch {
+				t.Fatal(list, hits, page)
+			}
+			continue
+		}
 		if q == "西岸" {
 			if len(list) != 1 || list[0].Ref != org.Ref || len(hits) != 2 || len(page.Hits) != 2 {
 				t.Fatalf("directory=%d search=%d global=%d", len(list), len(hits), len(page.Hits))
