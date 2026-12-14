@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -174,7 +175,27 @@ func TestPrivateCanvasRoundTrip(t *testing.T) {
 		t.Fatal("duplicate creation")
 	}
 	read := func() Board { b, e := s.Get(receipt.CanvasID); must(t, e); return b }
+	focus := func(task string, rev int64, want ...Element) {
+		t.Helper()
+		ids, err := s.ChatCanvasFocus(task, receipt.CanvasID, rev)
+		must(t, err)
+		expected := []string{}
+		for _, item := range want {
+			expected = append(expected, item.ID)
+		}
+		slices.Sort(expected)
+		if !slices.Equal(ids, expected) {
+			t.Fatalf("v%d focus got %v want %v", rev, ids, expected)
+		}
+	}
+	blockedFocus := func(task string, rev int64) {
+		t.Helper()
+		if ids, err := s.ChatCanvasFocus(task, receipt.CanvasID, rev); err == nil || len(ids) != 0 {
+			t.Fatalf("unexpected focus %v at %d", ids, rev)
+		}
+	}
 	before := read()
+	focus("new", 1, before.Elements...)
 	if before.Canvas.Title != "甲公司概览" || before.Elements[0].Kind != "text" || before.Elements[0].Label != "甲公司概览" {
 		t.Fatal(before)
 	}
@@ -202,6 +223,9 @@ func TestPrivateCanvasRoundTrip(t *testing.T) {
 	if after.Canvas.Title != before.Canvas.Title || len(after.Elements) != 5 || !reflect.DeepEqual(after.Elements[:4], expected) || after.Elements[4].Edge == nil || after.Elements[4].Edge.From.NodeID != expected[2].ID || after.Elements[4].Edge.To.NodeID != expected[3].ID {
 		t.Fatal("unexpected element edits", after)
 	}
+	focus("modify", 2, after.Elements[0], after.Elements[2], after.Elements[3], after.Elements[4])
+	blockedFocus("new", 1)
+	blockedFocus("new", 2)
 	remove := ask("remove", "删掉刚才新增的线，保留其他内容")
 	if len(remove.Command.Remove) != 1 || remove.Command.Remove[0] != after.Elements[4].ID || len(remove.Command.Put) != 0 || !reflect.DeepEqual(after, read()) {
 		t.Fatal("wrong edge")
@@ -213,8 +237,19 @@ func TestPrivateCanvasRoundTrip(t *testing.T) {
 	if state.Canvas.Title != before.Canvas.Title || state.Canvas.Revision != 3 || !reflect.DeepEqual(state.Elements, expected) {
 		t.Fatal("incorrect update", state)
 	}
+	focus("remove", 3, expected[2], expected[3])
+	apply(t, s, Command{OpID: "undoLine", CanvasID: last.CanvasID, BaseRevision: 3, Action: "undo"})
+	focus("remove", 4, after.Elements[2], after.Elements[3], after.Elements[4])
+	blockedFocus("remove", 3)
+	apply(t, s, Command{OpID: "redoLine", CanvasID: last.CanvasID, BaseRevision: 4, Action: "redo"})
+	focus("remove", 5, expected[2], expected[3])
+	if again, err := s.ConfirmChatCanvas(remove.Approval); err != nil || again != last {
+		t.Fatal("replayed stale write", again, err)
+	}
+	blockedFocus("remove", 3)
 	conflict := ask("conflict", "把刚才那张图里的研发办公室移到左侧，加一条到甲项目的连线，再把标题改成研发进展")
-	apply(t, s, Command{OpID: "hand", CanvasID: last.CanvasID, Action: "rename", Title: "手动标题", BaseRevision: 3})
+	apply(t, s, Command{OpID: "hand", CanvasID: last.CanvasID, Action: "rename", Title: "手动标题", BaseRevision: 5})
+	blockedFocus("remove", 6)
 	if _, e = s.ConfirmChatCanvas(conflict.Approval); e == nil {
 		t.Fatal("overwritten manual edit")
 	}
@@ -231,6 +266,7 @@ func TestPrivateCanvasRoundTrip(t *testing.T) {
 	}
 	must(t, s.db.Close())
 	s = open(t, root)
+	blockedFocus("remove", 6)
 	again, e := s.ConfirmChatCanvas(remove.Approval)
 	must(t, e)
 	if again != last {
@@ -238,16 +274,16 @@ func TestPrivateCanvasRoundTrip(t *testing.T) {
 	}
 	b, e := s.Get(last.CanvasID)
 	must(t, e)
-	if b.Canvas.Title != "手动标题" || !reflect.DeepEqual(b.Elements, expected) || b.Canvas.Revision != 4 {
+	if b.Canvas.Title != "手动标题" || !reflect.DeepEqual(b.Elements, expected) || b.Canvas.Revision != 6 {
 		t.Fatal(b)
 	}
-	apply(t, s, Command{OpID: "undo", CanvasID: last.CanvasID, BaseRevision: 4, Action: "undo"})
+	apply(t, s, Command{OpID: "undo", CanvasID: last.CanvasID, BaseRevision: 6, Action: "undo"})
 	b, e = s.Get(last.CanvasID)
 	must(t, e)
 	if !reflect.DeepEqual(b.Elements, after.Elements) {
 		t.Fatal("undo lost edge")
 	}
-	apply(t, s, Command{OpID: "redo", CanvasID: last.CanvasID, BaseRevision: 5, Action: "redo"})
+	apply(t, s, Command{OpID: "redo", CanvasID: last.CanvasID, BaseRevision: 7, Action: "redo"})
 	b, e = s.Get(last.CanvasID)
 	must(t, e)
 	if !reflect.DeepEqual(b.Elements, expected) {

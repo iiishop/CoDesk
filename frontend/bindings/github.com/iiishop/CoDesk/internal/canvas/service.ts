@@ -32,6 +32,14 @@ export function Ask(r: $models.AskRequest): $CancellablePromise<$models.Answer> 
     return $Call.ByID(1380826260, r);
 }
 
+/**
+ * ChatCanvasFocus resolves a receipt at open time. The original single focus
+ * remains a compatibility hint only. Never project a cached historical scene.
+ */
+export function ChatCanvasFocus(task: string, canvasID: string, revision: number): $CancellablePromise<string[] | null> {
+    return $Call.ByID(317491743, task, canvasID, revision);
+}
+
 export function ConfirmAction(ticket: string, confirmed: boolean): $CancellablePromise<void> {
     return $Call.ByID(4083610983, ticket, confirmed);
 }
