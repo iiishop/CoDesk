@@ -55,7 +55,7 @@ async function checkArchiveRecovery(page, shot) {
   });
   const prefix = "project".repeat(12);
   const names = ["甲.md", "乙.md"].map(end => prefix + end);
-  await choose(names.map(name => ({ name, mimeType: "text/markdown", buffer: Buffer.from(name) })));
+  await choose(names.map((name, i) => ({ name, mimeType: "text/markdown", buffer: Buffer.from("# Report " + i) })));
   const bar = page.locator(".cd-archive-progress-bar");
   await bar.getByText("待核对", { exact: true }).last().waitFor();
   await shot("archive-drawer");
