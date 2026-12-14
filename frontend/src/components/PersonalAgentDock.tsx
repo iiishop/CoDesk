@@ -1,3 +1,5 @@
+import {nextLookup,verifyPlan,currentPermission,sameAudience} from "./chatLookup";
+import {ChatSourcesUsed,usedSources,type Trace} from "./ChatSourcesUsed";
 import {ChatSearch,type SearchPosition,type SearchKeys} from "./ChatSearch";
 import {conceal} from "./useChatReferences";
 import { ChatMemory, ChatTools } from "./ChatTools";
@@ -7,7 +9,7 @@ import { openLayer, modalLayer, dismissOnEscape } from "./overlay";
 import { AssignmentQuery } from "../assignment/AssignmentQuery";
 import { AccessEntry } from "../access/AccessEntry";
 import type { CanvasClient } from "../services/canvasClient";
-import { emptySources, invalidateLinks, manualSources } from "./chatSources";
+import { emptySources, invalidateLinks, manualSources, removeSource } from "./chatSources";
 import { ChatConsent } from "./ChatConsent";
 import { CaptureCard } from "./CaptureCard";
 import { ChatCapture } from "./ChatCapture";
@@ -26,6 +28,7 @@ import type {
   Batch,
   BatchSummary,
   ChatAnswer,
+  ChatPlan,
   ChatRequest,
   ChatMessage as PersistedChatMessage,
   Citation,
@@ -129,6 +132,9 @@ interface ChatMessage {
   task?: string;
   scopeLabel?: string;
   answer?: ChatAnswer;
+  trace?: Trace[];
+  hiddenTemporary?: boolean;
+  audience?:string[];
   requestSources?: Pick<ChatRequest, "sources" | "excluded" | "manualOnly">;
   review?: ReviewState;
   drawing?: DrawingState;
@@ -529,6 +535,7 @@ export function PersonalAgentDock({
   const [staleChunkIds, setStaleChunkIds] = useState<Record<string, boolean>>({});
   const [retryRoot, setRetryRoot] = useState("");
   const [retryWarning, setRetryWarning] = useState("");
+  const [audience,setAudience]=useState<string[]>([]);
   const [lookup, setLookup] = useState<{task:string; question:string; message:string}>();
   const [lookupDraft,setLookupDraft] = useState(emptySources);
   const [pendingConsentQuestion, setPendingConsentQuestion] = useState<string>("");
@@ -643,6 +650,7 @@ export function PersonalAgentDock({
         pendingCanvasRef.current = null;
         setLookup(undefined);
         setLookupDraft(emptySources);
+        setAudience([]);
         setCanvasConsent(undefined);
         owner.pending = [];
         if (activeTaskRef.current) {
@@ -917,6 +925,18 @@ export function PersonalAgentDock({
         ? {...next,files:next.files.map(f=>f.state==="reading"?{...f,state:"invalid"}:f)} : next;
     });
   },[currentConsentKey]);
+  const priorModel = useRef(currentConsentKey);
+  useLayoutEffect(()=>{
+    if(priorModel.current===currentConsentKey)return;
+    priorModel.current=currentConsentKey;
+    const task=activeTaskRef.current;
+    if(task){
+      activeTaskRef.current=null;
+      setThinking(false);
+      void workspace.cancelChat(task.taskId).catch(()=>{});
+    }
+    setChatMessages(rows=>rows.filter(m=>!m.trace));
+  },[workspace,currentConsentKey]);
   const historyRows = useRef(chatMessages);
   useLayoutEffect(() => {
     historyRows.current = chatMessages;
@@ -931,6 +951,13 @@ export function PersonalAgentDock({
     invalidate();
     function revoke(){
       invalidate();
+      const task=activeTaskRef.current;
+      if(task) {
+        activeTaskRef.current=null;
+        setThinking(false);
+        void workspace.cancelChat(task.taskId).catch(()=>{});
+      }
+      setChatMessages(rows=>rows.filter(row=>row.sender==="user"));
       setSourceDraft(invalidateLinks);
       for(const saved of savedDrafts.current.values())saved.chosen=saved.chosen.map(conceal);
       setReturnSearch(undefined);
@@ -938,7 +965,7 @@ export function PersonalAgentDock({
     }
     window.addEventListener("codesk:access-changed", revoke);
     return () => window.removeEventListener("codesk:access-changed", revoke);
-  }, [draft, currentConsentKey, canvasAction, mode, hasModelKey, nodeReady]);
+  }, [draft, currentConsentKey, canvasAction, mode, hasModelKey, nodeReady,workspace]);
 
   const handleReconcileTask = useCallback(
     async (msgId: string, taskId: string) => {
@@ -1109,13 +1136,17 @@ export function PersonalAgentDock({
   }
 
   const runGlobalChat = useCallback(
-    async (request: ChatRequest) => {
-      const { task: taskId, question: trimmed } = request;
+    async (request: ChatRequest,firstPlan:ChatPlan) => {
+      let taskId=request.task;
+      const trimmed=request.question;
+      const recovery=!!request.lookupOf;
+      const trace:Trace[]=[usedSources(firstPlan)];
       const owner = sessionRef.current;
       if (
         activeTaskRef.current ||
         thinking ||
         owner.id !== request.sessionId ||
+        !sameAudience(request.audience,audience) ||
         (request.lookupOf ? request.lookupOf !== lookup?.task || trimmed !== lookup.question : trimmed !== draft.trim()) ||
         !nodeReady ||
         !hasModelKey ||
@@ -1170,13 +1201,49 @@ export function PersonalAgentDock({
             ),
           );
         }
-        const answer = await workspace.chat(request);
+        const active=()=>!abortFlagRef.current && activeTaskRef.current===task && sessionRef.current===owner;
+        let answer = await workspace.chat(request);
+        while (active() && answer.lookup===true) {
+          // A lookup is not permission to execute a second, conflicting action.
+          if(answer.batch || answer.assignment || answer.canvas || answer.temporary || request.inputIds?.length)
+            throw Error("invalid_reference");
+          setThinkingLabel("正在按模型申请核对资料…");
+          const next=nextLookup(request,selected);
+          let plan:ChatPlan;
+          try {
+            await currentPermission(workspace,next);
+            if(!active())return;
+            plan=await workspace.planChat(next);
+            if(!active())return;
+            verifyPlan(next,plan);
+            if(plan.parts?.some(part=>!part.trim()))throw Error();
+            await currentPermission(workspace,next);
+          } catch {
+            // An expired ticket, a missing pin or a changed permission requires
+            // explicit recovery. Never fall through to a question-only replay.
+            answer={...answer,reviewNote:"自动取材已停止。请核对许可与来源。"};
+            break;
+          }
+          if(!active())return;
+          request={...plan.request,confirmed:true};
+          trace.push(usedSources(plan));
+          taskId=task.taskId=request.task;
+          task.lookupOf=request.lookupOf;
+          task.requestSources.excluded=request.excluded;
+          answer=await workspace.chat(request);
+        }
+        if(!active())return;
+        if(answer.temporary && (audience.length || answer.batch || answer.assignment ||
+          !(answer.temporary==="draft" && !answer.canvas || answer.temporary==="canvas" && answer.canvas===true)))
+          throw Error("invalid_reference");
+        if(audience.length || request.lookupOf || answer.temporary || answer.lookup || request.sources?.length)
+          await currentPermission(workspace,request);
         // Strict taskId & clear-epoch isolation: drop stale responses after cancel, clear, or newer request B
-        if (activeTaskRef.current !== task || sessionRef.current !== owner) {
+        if (!active()) {
           return;
         }
-        const assistantMsgId = createOperationId("a");
-        if (!request.lookupOf) {
+        const assistantMsgId = createOperationId(answer.temporary?"temporary":"a");
+        if (!recovery) {
           setDraft("");
           setChosen([]);
           setSourceDraft(d => d.files?.length
@@ -1194,7 +1261,7 @@ export function PersonalAgentDock({
             text: answer.text,
             task: taskId,
             scopeLabel,
-            answer,
+            answer,trace,audience,
             requestSources: task.requestSources,
             statusNote: truncatedNote,
             canRetry: false,
@@ -1205,7 +1272,7 @@ export function PersonalAgentDock({
         persistDisplayMessage(owner, {
           id: assistantMsgId,
           sender: "assistant",
-          text: answer.text,
+          text: answer.temporary ? "私人临时内容未保存。" : answer.text,
           task: taskId,
           scopeLabel,
           statusNote: truncatedNote,
@@ -1215,7 +1282,7 @@ export function PersonalAgentDock({
         }
       } catch (err) {
         // Strict taskId & clear-epoch isolation: never leak late rejection from task A into task B or post-clear session
-        if (activeTaskRef.current !== task || sessionRef.current !== owner) {
+        if (abortFlagRef.current || activeTaskRef.current !== task || sessionRef.current !== owner) {
           return;
         }
         const classified = classifyAgentError(err);
@@ -1252,7 +1319,7 @@ export function PersonalAgentDock({
           statusNote,
         });
       } finally {
-        if (activeTaskRef.current === task) {
+        if (activeTaskRef.current === task && !abortFlagRef.current) {
           activeTaskRef.current = null;
           setThinking(false);
         }
@@ -1264,6 +1331,7 @@ export function PersonalAgentDock({
       thinking,
       draft,
       retryRoot,
+      audience,
       lookup,
       lookupDraft.checked,
       sourceDraft.checked,
@@ -1392,7 +1460,9 @@ export function PersonalAgentDock({
         scopeLabel,
       });
 
-      const res = await canvasBridge.onSubmitPrompt(trimmed, intent);
+      const res = await canvasBridge.onSubmitPrompt(trimmed, intent).catch(
+        (reason):Awaited<ReturnType<CanvasDockBridge["onSubmitPrompt"]>>=>({status:"error",error:errorMessage(reason)}),
+      );
       if (owner !== sessionRef.current) return;
       if (res.status === "pending_confirm") {
         pendingCanvasRef.current = {owner,intent};
@@ -2413,7 +2483,7 @@ export function PersonalAgentDock({
         <ChatConsent key={lookup.task} workspace={workspace} model={modelStatus}
           sessionId={sessionRef.current.id} question={lookup.question}
           chosen={[]} setChosen={() => {}} draft={lookupDraft} update={setLookupDraft}
-          retryRoot={turnId(lookup.task)} lookupOf={lookup.task}
+          audience={audience} retryRoot={turnId(lookup.task)} lookupOf={lookup.task}
           cancel={() => {
             setChatMessages(rows=>rows.map(row=>row.id === lookup.message
               ? {...row,requestSources:{sources:lookupDraft.checked,excluded:lookupDraft.excluded,manualOnly:lookupDraft.manualOnly}}
@@ -2425,6 +2495,14 @@ export function PersonalAgentDock({
         <ChatConsent key={currentConsentKey} workspace={workspace} model={modelStatus}
           sessionId={sessionRef.current.id} question={pendingConsentQuestion.trim()}
           chosen={chosen} setChosen={setChosen} draft={sourceDraft} update={setSourceDraft}
+          audience={audience} changeAudience={ids=>{
+            setAudience(ids);
+            setChatMessages([]);
+            setChosen([]);
+            setSourceDraft(d=>({...emptySources,excluded:d.excluded,manualOnly:d.manualOnly, files:d.files?.map(f=>({...f,selected:false}))}));
+            setRetryId("");setRetryRoot("");setRetryWarning("");
+            setPosition(undefined);setReturnSearch(undefined);
+          }}
           retryRoot={retryRoot} warning={retryWarning}
           cancel={() => { setPendingConsentQuestion(""); inputRef.current?.focus(); }}
           save={!hasFiles && !chosen.length && !savingAssignment && !clearingChat && !historySyncError
@@ -2505,7 +2583,12 @@ export function PersonalAgentDock({
                       {msg.scopeLabel?.startsWith("参考：") && <small>{msg.scopeLabel}<br /></small>}
                       {msg.text}
                     </div>
-                    {msg.task?.startsWith("chat_") && <ChatMemory workspace={workspace} id={msg.id}/>}
+                    {msg.task?.startsWith("chat_") && <ChatMemory workspace={workspace} id={msg.id}
+                      correct={!draft && !canvasAction && !thinking && !hasFiles && !chosen.length ? ()=>{
+                        setDraft(msg.text);
+                        inputRef.current?.focus();
+                        inputRef.current?.select();
+                      }:undefined}/>}
                   </div>
                 );
               }
@@ -2515,7 +2598,7 @@ export function PersonalAgentDock({
               const batch = msg.answer?.batch ?? null;
               const review = msg.review ?? (msg.task && msg.answer
                 ? reviewFromAnswer(msg.task, msg.answer)
-                : msg.task?.startsWith("chat_") && msg.text
+                : !msg.id.startsWith("temporary_") && msg.task?.startsWith("chat_") && msg.text
                   ? { task: msg.task, pending: true } : undefined);
               const patch = (next: Partial<ChatMessage>) => setChatMessages(rows =>
                 rows.map(row => row.id === msg.id ? {...row,...next} : row));
@@ -2523,7 +2606,13 @@ export function PersonalAgentDock({
                 row.sender === "user" && msg.task && row.task === turnId(msg.task))?.text;
               return (
                 <article key={msg.id} className="cd-dock-chat-card">
-                  {msg.text && (
+                  {msg.answer?.temporary && !msg.drawing?.receipt && !msg.drawing?.unknown && <div>
+                    <strong>私人临时{msg.answer.temporary==="draft"?"草稿":"画布"} · 未写入正式记录</strong>
+                    <button className="cd-chat-action" onClick={()=>patch({hiddenTemporary:!msg.hiddenTemporary})}>
+                      {msg.hiddenTemporary?"恢复临时内容":"撤销临时内容"}</button>
+                    <button className="cd-chat-action" onClick={()=>patch({text:"已丢弃临时内容。",answer:undefined,review:{task:msg.task!},drawing:undefined,trace:undefined})}>丢弃临时内容</button>
+                  </div>}
+                  {!msg.hiddenTemporary && msg.text && (
                     <div className="cd-dock-chat-text">
                       {renderSafeChatText(msg.text, citations, (c) => {
                         void handleLocateCitation(c);
@@ -2531,7 +2620,9 @@ export function PersonalAgentDock({
                     </div>
                   )}
 
-                  {citations.length > 0 && (
+                  {!msg.hiddenTemporary && msg.trace && <ChatSourcesUsed workspace={workspace} trace={msg.trace}
+                    exclude={ref=>setSourceDraft(d=>removeSource(d,ref))} />}
+                  {!msg.hiddenTemporary && citations.length > 0 && (
                     <div className="cd-dock-cite-list" aria-label="原文引文锚点">
                       {visibleCites.map((c, idx) => {
                         const isStale = Boolean(staleChunkIds[c.chunkId]);
@@ -2592,16 +2683,16 @@ export function PersonalAgentDock({
                   {review?.assignment && original && <button className="cd-chat-action"
                     disabled={thinking || clearingChat || !!savingAssignment || !!historySyncError || !!draft || !!chosen.length || hasFiles}
                     onClick={() => prepareAssignment(original)}>按原话整理交办</button>}
-                  {review && !(review.canvas && canvasClient) && <ChatReview workspace={workspace} model={modelStatus} sessionId={sessionRef.current.id}
+                  {!msg.hiddenTemporary && review && !(review.canvas && canvasClient) && <ChatReview audience={audience} workspace={workspace} model={modelStatus} sessionId={sessionRef.current.id}
                     state={review} question={original} disabled={thinking || clearingChat || !!pendingConsentQuestion}
                     update={next=>patch({review:next})} onMutated={onMutated} />}
-                  {review?.canvas && canvasClient && <ChatDrawing client={canvasClient}
+                  {!msg.hiddenTemporary && review?.canvas && canvasClient && <ChatDrawing temporary={msg.answer?.temporary==="canvas"} client={canvasClient}
                     workspace={workspace} task={review.task} proposalNote={review.note} state={msg.drawing} update={drawing=>patch({drawing})}
                     open={(id, focus, revision) => {
                       setChatSheetOpen(false);
                       onNavigate("canvas", { params: { id, focus, chatTask: review.task, chatRevision: String(revision) } });
                     }} />}
-                  {msg.task && (batch?.items?.some(it=>it.source) || (msg.review?.batchId && !batch) || (!msg.answer && msg.text && !msg.reconcileTaskId && !msg.reconciledBatches?.length)) && (
+                  {!msg.id.startsWith("temporary_") && msg.task && (batch?.items?.some(it=>it.source) || (msg.review?.batchId && !batch) || (!msg.answer && msg.text && !msg.reconcileTaskId && !msg.reconciledBatches?.length)) && (
                     <ChatCapture task={review?.task ?? msg.task} knownId={review?.batchId ?? batch?.batchId} workspace={workspace}
                       dock refreshTick={refreshTick} onMutated={onMutated}
                       onNavigate={(route, options) => {

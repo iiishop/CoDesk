@@ -524,11 +524,12 @@ export function stamp(t?: number) {
   return t ? new Date(t * 1000).toLocaleString() : "时间未知";
 }
 export function ChatMemory({
-  workspace,
+  correct,workspace,
   id,
 }: {
   workspace: WorkspaceClient;
   id: string;
+  correct?:()=>void;
 }) {
   const [note, setNote] = useState("");
   const [permission, setPermission] = useState<{
@@ -540,6 +541,7 @@ export function ChatMemory({
     setBusy(true);
     try {
       await workspace.setChatMemory(id, permission?.channel ?? "", mode);
+      if(mode==="forget")window.dispatchEvent(new Event("codesk:access-changed"));
       setNote(
         mode === "allow"
           ? "已允许该模型跨会话召回"
@@ -555,6 +557,8 @@ export function ChatMemory({
   return (
     <details>
       <summary>记忆设置</summary>
+      <p>已授权原话可自动召回，不会自动改为正式事实。更正会作为新消息发出，原文保留。</p>
+      <button className="cd-chat-action" disabled={!correct || busy} onClick={correct}>引用原话更正</button>
       {note && <span role="status">{note}</span>}
       {permission ? (
         <>

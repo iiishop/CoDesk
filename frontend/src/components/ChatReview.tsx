@@ -83,6 +83,7 @@ export function reviewFromAnswer(
   };
 }
 type Props = {
+  audience?: string[];
   workspace: WorkspaceClient;
   model: ModelStatus | null;
   sessionId: string;
@@ -93,6 +94,7 @@ type Props = {
   onMutated: () => void;
 };
 export function ChatReview({
+  audience,
   workspace,
   model,
   sessionId,
@@ -188,6 +190,7 @@ export function ChatReview({
           model={model}
           sessionId={sessionId}
           question={question}
+          audience={audience}
           reviewOf={state.task}
           chosen={chosen}
           setChosen={setChosen}

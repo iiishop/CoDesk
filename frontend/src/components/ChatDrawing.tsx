@@ -1,3 +1,4 @@
+import { TemporaryDiagram } from "./TemporaryDiagram";
 import { chatFocus } from "../canvas/chatFocus";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type {
@@ -21,6 +22,7 @@ export type DrawingState = {
   undone?: boolean;
 };
 type Props = {
+  temporary?: boolean;
   client: CanvasClient;
   workspace: WorkspaceClient;
   task: string;
@@ -45,6 +47,7 @@ function describe(e: DrawingElement, names: Map<string, string>) {
   return (e.label || e.kind) + " (" + e.bounds.x + ", " + e.bounds.y + ")";
 }
 export function ChatDrawing({
+  temporary,
   client,
   workspace,
   task,
@@ -53,6 +56,7 @@ export function ChatDrawing({
   update,
   open,
 }: Props) {
+  const [expanded, setExpanded] = useState(!temporary);
   const [plan, setPlan] = useState<Plan>();
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
@@ -76,6 +80,7 @@ export function ChatDrawing({
     discard();
     setPlan(undefined);
     setBusy(false);
+    if (temporary) setExpanded(false);
   }
   useEffect(() => {
     const revoke = () => {
@@ -114,6 +119,13 @@ export function ChatDrawing({
       }
       ticket.current = data.approval.token;
       const { approval, command } = data;
+      if (
+        temporary &&
+        (command.action !== "create" ||
+          data.choices?.length ||
+          command.remove?.length)
+      )
+        throw Error("restricted");
       if (
         !data.choices?.length &&
         (!approval.token ||
@@ -165,6 +177,9 @@ export function ChatDrawing({
       if (seq.current === n) setBusy(false);
     }
   }
+  useEffect(() => {
+    if (temporary && !state?.receipt && !state?.unknown) void preview();
+  }, [temporary, task]);
   async function confirm(a: ChatApproval) {
     if (!a.token || a.task !== task || lock.current) return;
     lock.current = true;
@@ -245,7 +260,9 @@ export function ChatDrawing({
             ? busy
               ? "正在核对写入结果…"
               : "请核对写入结果。"
-            : proposalNote || "历史画布建议，写入状态待核对。"}
+            : temporary
+              ? "临时预览不会修改正式画布。"
+              : proposalNote || "历史画布建议，写入状态待核对。"}
         </p>
       )}
       {receipt ? (
@@ -282,12 +299,18 @@ export function ChatDrawing({
           className="cd-chat-action"
           disabled={busy}
           ref={trigger}
-          onClick={() => void preview(target.current)}
+          onClick={() => {
+            setExpanded(true);
+            if (!plan) void preview(target.current);
+          }}
         >
-          {busy ? "正在核对…" : "预览画布改动"}
+          {busy ? "正在核对…" : temporary ? "查看临时画布" : "预览画布改动"}
         </button>
       )}
-      {plan && data && cmd && (
+      {temporary && plan && cmd && !expanded && (
+        <TemporaryDiagram elements={cmd.put ?? []} />
+      )}
+      {expanded && plan && data && cmd && (
         <div
           role="dialog"
           aria-modal="true"
@@ -297,7 +320,9 @@ export function ChatDrawing({
           onKeyDown={dismissOnEscape(close)}
         >
           <div className="cd-dock-sheet-head">
-            <strong tabIndex={-1}>确认画布改动</strong>
+            <strong tabIndex={-1}>
+              {temporary ? "保存到正式画布" : "确认画布改动"}
+            </strong>
           </div>
           <div className="cd-dock-sheet-body">
             {data.choices?.length ? (
@@ -316,6 +341,7 @@ export function ChatDrawing({
                   {cmd.title || data.previousTitle}》 · {cmd.canvasId} · v
                   {cmd.baseRevision}
                 </div>
+                {temporary && <TemporaryDiagram elements={cmd.put ?? []} />}
                 <div>依据：{plan.labels.join("、") || "本次原话"}</div>
                 {!!cmd.remove?.length && (
                   <div>将删除 {cmd.remove.length} 个元素</div>

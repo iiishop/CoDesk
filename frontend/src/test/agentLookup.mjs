@@ -79,17 +79,19 @@ await withDockPage(
       await page.getByText("合成答复" + n, { exact: true }).waitFor();
       assert.equal(await count(), n);
     };
-    await input.fill("最近的更正是什么？");
+    await input.fill("上次跟高校聊的联合实验室现在卡在哪，等谁答复？");
     await input.press("Enter");
-    await send(1);
-    await click("预览模型申请的资料");
-    await page.getByText(/未包含全部相关片段/).waitFor();
-    await page.getByText(/查看原片段/).click();
+    assert.equal(await count(), 0);
+    await click("确认授权并发送");
+    await page.getByText("合成答复3", { exact: true }).waitFor();
+    assert.equal(await count(), 3);
+    await page.getByText("本轮取材 · 3 次调用").click();
     await page
       .locator(".cd-plan-question")
       .filter({ hasText: "林晨" })
       .waitFor();
-    await send(2);
+    await page.getByText("合成原话乙", { exact: true }).waitFor();
+    await page.getByText("仅使用了部分资料").waitFor();
     await page.evaluate(() => {
       location.hash = "#/workitems";
     });
@@ -99,11 +101,8 @@ await withDockPage(
       .first()
       .waitFor();
     await input.click();
-    await click("预览模型申请的资料");
-    await page.getByText("合成原话乙", { exact: true }).waitFor();
-    await send(3);
     assert.equal(await page.getByText("预览模型申请的资料").count(), 0);
-    await input.fill("那上一项呢？");
+    await input.fill("那我答应他们什么了？");
     await input.press("Enter");
     await send(4);
     const { plans, sent, searches } = await page.evaluate(() => ({
