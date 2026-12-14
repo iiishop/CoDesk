@@ -256,6 +256,7 @@ describe("CoDesk v0.1.2 Stage 2: Global Agent, Free Canvas, Crop Fix & Batch Rev
 
     await user.click(screen.getByRole("button", { name: "询问画布" }));
     await user.type(input, "按资料画一张发布流程图{Enter}");
+    await user.click(await screen.findByRole("button", { name: "确认画布授权" }));
 
     await waitFor(() => {
       expect(canvasClient.ask).toHaveBeenCalledWith(

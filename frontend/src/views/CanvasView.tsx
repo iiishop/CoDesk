@@ -2710,7 +2710,6 @@ export function CanvasView({
           closed: it.frameKind === "blank" ? false : state.closed,
           masks: [],
           ...(isFreeItem && it.preview.region ? { placement: it.preview.region } : {}),
-          ...(it.frameKind === "blank" ? { search: state.question.trim() } : {}),
         });
         if (!op.isActive()) {
           safeDiscardTicket(preview.ticket, "discard_late_reprepare");
@@ -2742,6 +2741,10 @@ export function CanvasView({
         return { kind: "cancelled", count: 0 };
       }
 
+      if (itemsToAsk.some(({preview})=>preview.evidence?.citations?.length || preview.evidence?.objects?.length)) {
+        for (const item of itemsToAsk) safeDiscardTicket(item.preview.ticket,"unapproved_evidence");
+        throw Error("预览含未授权资料，请返回普通对话手选来源。");
+      }
       const allElements: CanvasElement[] = [];
       const allTickets: string[] = [];
       const ticketByElementId: Record<string, string> = {};
@@ -2782,6 +2785,7 @@ export function CanvasView({
           return { kind: "cancelled", count: 0 };
         }
         if (intent === "widget" && ans.tree) {
+          if (!validateWidgetTree(ans.tree)) throw Error("控件结构无效");
           generatedTree = ans.tree;
           break;
         }
@@ -3079,7 +3083,6 @@ export function CanvasView({
             w: 640,
             h: 400,
           },
-          search: trimmed,
         });
         if (!op.isActive()) {
           safeDiscardTicket(freePreview.ticket, "discard_cancelled_canvas_dock_prompt");
@@ -3146,6 +3149,7 @@ export function CanvasView({
     onCanvasDockBridgeChange({
       canvasId: board.canvas.id,
       canvasTitle: board.canvas.title,
+      revision: board.canvas.revision,
       selectionItems: selectionState?.items ?? [],
       selectionNonce,
       includeMargin: selectionState?.includeMargin ?? false,
@@ -3441,6 +3445,10 @@ export function CanvasView({
         setWidgetCreateUnavailable(true);
         setWidgetGenerating(false);
         return;
+      }
+      if (preview.evidence?.citations?.length || preview.evidence?.objects?.length) {
+        safeDiscardTicket(preview.ticket,"unapproved_widget_evidence");
+        throw Error("预览含未授权资料，未发送控件描述。");
       }
       const ans = await canvasClient.ask({
         ticketId: preview.ticket,

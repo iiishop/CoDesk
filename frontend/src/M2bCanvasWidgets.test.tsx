@@ -1474,6 +1474,8 @@ describe("M2b CanvasView End-to-End Flows", () => {
     holdNextWidgetPrepare = true;
     const askBeforeWidget = askCount;
     await user.click(screen.getByRole("button", { name: "生成预览" }));
+    expect(askCount).toBe(askBeforeWidget);
+    await user.click(screen.getByRole("button", { name: "确认发送控件描述" }));
     await waitFor(() => {
       expect(releaseWidgetPrepare).not.toBeNull();
     });

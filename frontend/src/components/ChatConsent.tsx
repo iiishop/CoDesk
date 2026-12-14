@@ -44,6 +44,7 @@ type Props = {
   retryRoot?: string;
   warning?: string;
   reviewOf?: string;
+  lookupOf?: string;
   chosen: ReferenceChoice[];
   setChosen: Dispatch<SetStateAction<ReferenceChoice[]>>;
   draft: SourceDraft;
@@ -70,6 +71,7 @@ export function ChatConsent({
   retryRoot,
   warning,
   reviewOf,
+  lookupOf,
   chosen,
   setChosen,
   draft,
@@ -123,6 +125,7 @@ export function ChatConsent({
       model.model,
       model.baseUrl,
       reviewOf,
+      lookupOf,
       workspace,
     ],
   );
@@ -221,7 +224,7 @@ export function ChatConsent({
             sources: manual,
             excluded,
             manualOnly,
-            includeHistory: !manualOnly,
+            ...(lookupOf ? { lookupOf, includeHistory: true } : {}),
             ...(inputIds.length ? { inputIds } : {}),
           }),
     };
@@ -268,7 +271,7 @@ export function ChatConsent({
           context.length + (q.sources?.length ?? 0) > 32 ||
           (!reviewOf &&
             (JSON.stringify(supplied) !== JSON.stringify(inputIds) ||
-              (manualOnly && memory.length > 0) ||
+              ((!lookupOf || manualOnly) && memory.length > 0) ||
               memory.some((id) =>
                 excluded.some((r) => r.kind === "chat" && r.id === id),
               ))) ||
@@ -299,6 +302,8 @@ export function ChatConsent({
           q.baseUrl !== req.baseUrl ||
           q.model !== req.model ||
           q.reviewOf !== reviewOf ||
+          q.lookupOf !== lookupOf ||
+          (!reviewOf && !!q.includeHistory !== !!lookupOf) ||
           q.references?.length ||
           q.chunks?.length ||
           (q.sources?.length ?? 0) !== (next.parts?.length ?? 0) ||
@@ -306,9 +311,21 @@ export function ChatConsent({
           (reviewOf
             ? !q.manualOnly
             : !!q.manualOnly !== manualOnly ||
-              JSON.stringify((q.excluded ?? []).map(refKey)) !==
-                JSON.stringify(excluded.map(refKey)) ||
-              !validateSources(manual, q.sources ?? [], excluded, manualOnly))
+              (!lookupOf &&
+                JSON.stringify((q.excluded ?? []).map(refKey)) !==
+                  JSON.stringify(excluded.map(refKey))) ||
+              excluded.some(
+                (r) => !q.excluded?.some((x) => refKey(x) === refKey(r)),
+              ) ||
+              memory.some((id) =>
+                q.excluded?.some((r) => r.kind === "chat" && r.id === id),
+              ) ||
+              !validateSources(
+                manual,
+                q.sources ?? [],
+                q.excluded ?? [],
+                !lookupOf || manualOnly,
+              ))
         )
           throw Error();
         setSnapshot({ key, plan: next });
@@ -338,6 +355,7 @@ export function ChatConsent({
     model.model,
     model.baseUrl,
     reviewOf,
+    lookupOf,
     workspace,
   ]);
   const issues = local.slice();
@@ -454,7 +472,9 @@ export function ChatConsent({
           <strong tabIndex={-1} ref={heading}>
             {reviewOf
               ? "仅整理 · 重新确认模型处理"
-              : "确认向远端模型发送本次提问"}
+              : lookupOf
+                ? "模型申请取材 · 重新核对并授权"
+                : "确认向远端模型发送本次提问"}
           </strong>
           <button
             className="cd-icon-btn"
@@ -532,6 +552,9 @@ export function ChatConsent({
             )}
           </div>
         ))}
+        {lookupOf && ready && !count && (
+          <p>没有选用资料。确认后只发送原问题，请模型澄清。</p>
+        )}
         {ready && !count && <div>授权范围：仅本次提问</div>}
         {refs.map((r, i) => {
           if (issues[i]) return null;
@@ -571,7 +594,9 @@ export function ChatConsent({
                   update((d) => ({ ...d, manualOnly: !manualOnly }))
                 }
               />
-              自动补充获准的相关片段
+              {lookupOf
+                ? "按模型申请自动补充获准的相关片段"
+                : "允许模型申请自动补充（取材后另行确认）"}
             </label>
             {!!excluded.length && (
               <div>本轮已排除 {excluded.length} 项，自动查找不会补回。</div>
@@ -629,7 +654,17 @@ export function ChatConsent({
           )}
         </div>
         <div className="cd-actions">
-          {hint && <span id="plan-hint">{pending ? "请先处理引用" : error ? "预览失败" : limit ? "请核对来源" : hint}</span>}
+          {hint && (
+            <span id="plan-hint">
+              {pending
+                ? "请先处理引用"
+                : error
+                  ? "预览失败"
+                  : limit
+                    ? "请核对来源"
+                    : hint}
+            </span>
+          )}
           <button className="cd-btn cd-btn--ghost cd-btn--sm" onClick={cancel}>
             取消
           </button>

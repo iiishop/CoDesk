@@ -487,7 +487,7 @@ export function renderCanvasScene(opts: RenderOptions): void {
 
       ctx.fillStyle = "#283354";
       ctx.font =
-        `540 ${compact ? 12.8 / camera.zoom : 13.5}px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif`;
+        `540 ${compact ? 12.4 / camera.zoom : 13.5}px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif`;
       const labelWidth = compact ? b.w - 4 / camera.zoom : Math.max(24, b.w - 28);
       const below = compact && ctx.measureText(el.label || "").width > labelWidth;
       drawWrappedText(
@@ -495,7 +495,7 @@ export function renderCanvasScene(opts: RenderOptions): void {
         el.label || "",
         b.x + b.w / 2,
         below ? b.y + b.h + 4 / camera.zoom : b.y + b.h / 2,
-        Math.max(1, labelWidth),
+        Math.max(1, below ? b.w + 6 / camera.zoom : labelWidth),
         compact ? 16 / camera.zoom : 19,
         below ? 4 : el.stencilId === "diamond" ? 2 : 3,
         "center",

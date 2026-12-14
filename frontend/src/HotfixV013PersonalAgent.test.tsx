@@ -323,6 +323,7 @@ describe("DEA-732 Personal Agent hotfix regressions", () => {
     const input = screen.getByLabelText("Personal Agent 指令输入");
     await user.click(screen.getByRole("button", { name: "询问画布" }));
     await user.type(input, "总结当前画布风险{Enter}");
+    await user.click(await screen.findByRole("button", { name: "确认画布授权" }));
 
     await waitFor(() => {
       expect(canvasClient.ask).toHaveBeenCalledTimes(1);
@@ -424,6 +425,7 @@ describe("DEA-732 Personal Agent hotfix regressions", () => {
 
     const input = screen.getByLabelText("Personal Agent 指令输入");
     await user.type(input, "标出风险{Enter}");
+    await user.click(await screen.findByRole("button", { name: "确认画布授权" }));
     await waitFor(() => expect(onSubmitPrompt).toHaveBeenCalledWith("标出风险", "annotate"));
 
     // Detach pill clears canvas selection
@@ -596,20 +598,32 @@ describe("DEA-732 Personal Agent hotfix regressions", () => {
 
     // 1. Canvas ask fails with 401 -> clicking 重试 must re-run canvas ask (NEVER workspace.chat)
     await user.click(screen.getByRole("button", { name: "询问画布" }));
-    await user.type(input, "画一张架构图{Enter}");
+    await user.type(input, "生成实时联动控件{Enter}");
+    expect(canvasClient.prepare).not.toHaveBeenCalled();
+    await user.keyboard("{Escape}");
+    expect(input).toHaveValue("生成实时联动控件");
+    await user.keyboard("{Enter}");
+    await user.click(await screen.findByRole("button", { name: "确认画布授权" }));
     expect(await screen.findByText(/鉴权失败（HTTP 401）/)).toBeInTheDocument();
     expect(canvasClient.ask).toHaveBeenCalledTimes(1);
 
     await user.click(screen.getByRole("button", { name: "重试" }));
+    await user.click(await screen.findByRole("button", { name: "确认画布授权" }));
     await waitFor(() => {
       expect(canvasClient.ask).toHaveBeenCalledTimes(2);
     });
     expect(workspaceClient.chat).not.toHaveBeenCalled();
     expect(screen.queryByText("确认向远端模型发送本次提问")).not.toBeInTheDocument();
 
+    for (const [q] of vi.mocked(canvasClient.prepare).mock.calls) {
+      expect(q.intent).toBe("annotate");
+      expect(q.search).toBeUndefined();
+    }
     // 2. Unselected canvas widget generation from unified dock calls prepare(intent: "widget")
     await user.click(screen.getByRole("button", { name: "询问画布" }));
     await user.type(input, "生成实时联动控件{Enter}");
+    await user.click(await screen.findByRole("button", { name: "改为生成联动控件" }));
+    await user.click(await screen.findByRole("button", { name: "确认画布授权" }));
     await waitFor(() => {
       expect(canvasClient.prepare).toHaveBeenCalledWith(
         expect.objectContaining({ intent: "widget", question: "生成实时联动控件" }),
@@ -803,6 +817,7 @@ describe("DEA-732 Personal Agent hotfix regressions", () => {
 
     const input = screen.getByLabelText("Personal Agent 指令输入");
     await user.type(input, "分析甲区{Enter}");
+    await user.click(await screen.findByRole("button", { name: "确认画布授权" }));
     expect(await screen.findByText(/鉴权失败（HTTP 401）/)).toBeInTheDocument();
     expect(onSubmitPrompt).toHaveBeenCalledTimes(1);
 
@@ -842,6 +857,7 @@ describe("DEA-732 Personal Agent hotfix regressions", () => {
     );
     await user.click(screen.getByRole("button", { name: "询问画布" }));
     await user.type(input, "全画布分析{Enter}");
+    await user.click(await screen.findByRole("button", { name: "确认画布授权" }));
     expect(await screen.findByText(/鉴权失败（HTTP 401）/)).toBeInTheDocument();
     expect(onSubmitPrompt).toHaveBeenCalledTimes(2);
 
@@ -865,9 +881,11 @@ describe("DEA-732 Personal Agent hotfix regressions", () => {
 
     // 3. Same fingerprint unchanged -> retry succeeds
     await user.type(input, "同选区重试{Enter}");
+    await user.click(await screen.findByRole("button", { name: "确认画布授权" }));
     expect(await screen.findByText(/鉴权失败（HTTP 401）/)).toBeInTheDocument();
     expect(onSubmitPrompt).toHaveBeenCalledTimes(3);
     await user.click(screen.getByRole("button", { name: "重试" }));
+    await user.click(await screen.findByRole("button", { name: "确认画布授权" }));
     await waitFor(() => expect(onSubmitPrompt).toHaveBeenCalledTimes(4));
   });
 

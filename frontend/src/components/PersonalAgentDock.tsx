@@ -1,3 +1,4 @@
+import {modalLayer,dismissOnEscape} from "./overlay";
 import {ChatSearch,type SearchPosition,type SearchKeys} from "./ChatSearch";
 import {conceal} from "./useChatReferences";
 import { ChatMemory, ChatTools } from "./ChatTools";
@@ -7,7 +8,7 @@ import { openLayer } from "./overlay";
 import { AssignmentQuery } from "../assignment/AssignmentQuery";
 import { AccessEntry } from "../access/AccessEntry";
 import type { CanvasClient } from "../services/canvasClient";
-import { emptySources, invalidateLinks } from "./chatSources";
+import { emptySources, invalidateLinks, manualSources } from "./chatSources";
 import { ChatConsent } from "./ChatConsent";
 import { CaptureCard } from "./CaptureCard";
 import { ChatCapture } from "./ChatCapture";
@@ -75,6 +76,7 @@ export interface CanvasDockOutcome {
 export interface CanvasDockBridge {
   canvasId: string;
   canvasTitle: string;
+  revision?: number;
   selectionItems: FrameSelectionItem[];
   selectionNonce: number;
   includeMargin: boolean;
@@ -128,6 +130,7 @@ interface ChatMessage {
   task?: string;
   scopeLabel?: string;
   answer?: ChatAnswer;
+  requestSources?: Pick<ChatRequest, "sources" | "excluded" | "manualOnly">;
   review?: ReviewState;
   drawing?: DrawingState;
   statusNote?: string;
@@ -196,10 +199,6 @@ function mapPersistedMessages(
       return [m, {id:"pending-" + m.id, sender:"assistant" as const, text:"", task:m.task,
         statusNote:"本轮结果待核查。", reconcileTaskId:m.task}];
     });
-}
-
-function detectCanvasIntent(question: string): "annotate" | "widget" {
-  return /(联动控件|实时控件|widget)/i.test(question) ? "widget" : "annotate";
 }
 
 function summarizeBatchCounts(batch: Batch): string {
@@ -531,6 +530,8 @@ export function PersonalAgentDock({
   const [staleChunkIds, setStaleChunkIds] = useState<Record<string, boolean>>({});
   const [retryRoot, setRetryRoot] = useState("");
   const [retryWarning, setRetryWarning] = useState("");
+  const [lookup, setLookup] = useState<{task:string; question:string}>();
+  const [lookupDraft,setLookupDraft] = useState(emptySources);
   const [pendingConsentQuestion, setPendingConsentQuestion] = useState<string>("");
   useEffect(() => {
     const body = chatBody.current;
@@ -566,7 +567,16 @@ export function PersonalAgentDock({
   const { chosen, setChosen, sourceDraft, setSourceDraft } = references;
   const abortFlagRef = useRef(false);
   const activeTaskRef = useRef<{ taskId: string; owner: ChatSession } | null>(null);
-  const pendingCanvasRef = useRef<ChatSession | null>(null);
+  const pendingCanvasRef = useRef<{owner:ChatSession; intent:"annotate"|"widget"} | null>(null);
+  const [canvasConsent,setCanvasConsent] = useState<{question:string; intent:"annotate"|"widget"; fingerprint:string; id:string; revision?:number}>();
+  function previewCanvas(question:string, intent:"annotate"|"widget"="annotate") {
+    if(!canvasBridge || !nodeReady || !hasModelKey || canvasBridge.offline) {
+      setOfflineGuideOpen(true);
+      return;
+    }
+    setCanvasConsent({question,intent,fingerprint:computeCanvasSelectionFingerprint(canvasBridge),
+      id:canvasBridge.canvasId,revision:canvasBridge.revision});
+  }
   const lastTriggerNonceRef = useRef<number>(0);
   const lastSelectionNonceRef = useRef<number>(0);
   const lastCanvasOutcomeNonceRef = useRef<number>(0);
@@ -788,11 +798,14 @@ export function PersonalAgentDock({
     const outcome = canvasBridge?.lastOutcome;
     if (!outcome || outcome.nonce === lastCanvasOutcomeNonceRef.current) return;
     lastCanvasOutcomeNonceRef.current = outcome.nonce;
-    const owner = pendingCanvasRef.current;
+    const pending = pendingCanvasRef.current;
+    if (!pending) return;
+    const owner = pending.owner;
     pendingCanvasRef.current = null;
     if (owner !== sessionRef.current) return;
     const msgId = createOperationId("a");
     if (outcome.status === "ok" && outcome.summary) {
+      setCanvasText("");
       const nextMsg: ChatMessage = {
         id: msgId,
         sender: "assistant",
@@ -819,7 +832,7 @@ export function PersonalAgentDock({
         retryMode: "canvas",
         retryCanvasId: canvasBridge?.canvasId,
         retrySelectionFingerprint: computeCanvasSelectionFingerprint(canvasBridge),
-        retryIntent: detectCanvasIntent(outcome.retryQuestion ?? ""),
+        retryIntent: pending.intent,
         showSettings: classified.showSettings,
       };
       setChatMessages((prev) => [...prev, nextMsg]);
@@ -904,6 +917,8 @@ export function PersonalAgentDock({
     function invalidate() {
       preparation.current++;
       setPendingConsentQuestion("");
+      setLookup(undefined);
+      setCanvasConsent(undefined);
     }
     invalidate();
     function revoke(){
@@ -1089,7 +1104,7 @@ export function PersonalAgentDock({
         activeTaskRef.current ||
         thinking ||
           owner.id !== request.sessionId ||
-        trimmed !== draft.trim() ||
+        (request.lookupOf ? request.lookupOf !== lookup?.task || trimmed !== lookup.question : trimmed !== draft.trim()) ||
         !nodeReady ||
         !hasModelKey ||
         clearingChat
@@ -1097,6 +1112,12 @@ export function PersonalAgentDock({
         return;
       setRetryId("");
       const userMsgId = createOperationId("u");
+      const root = request.lookupOf ? turnId(request.lookupOf) : retryRoot;
+      const selected = request.lookupOf ? lookupDraft.checked : manualSources(chosen,sourceDraft.checked);
+      const scopeLabel = request.lookupOf
+        ? `已确认取材 · ${request.sources?.length ?? 0} 项资料 · ${request.memory?.length ?? 0} 条原话`
+        : scopeFor(chosen);
+      setLookup(undefined);
 
       abortFlagRef.current = false;
       const task = { taskId, owner };
@@ -1109,7 +1130,7 @@ export function PersonalAgentDock({
       setThinkingLabel("正在处理本次提问…");
 
       try {
-        if (!retryRoot) {
+        if (!root) {
           const userMessage = {
             id: userMsgId,
             sender: "user" as const,
@@ -1130,7 +1151,7 @@ export function PersonalAgentDock({
           persistDisplayMessage(owner, pending);
           setChatMessages((prev) =>
             prev.filter(
-              (m) => !(m.sender === "assistant" && m.task && turnId(m.task) === retryRoot),
+              (m) => !(m.sender === "assistant" && m.task && turnId(m.task) === root),
             ),
           );
         }
@@ -1140,11 +1161,13 @@ export function PersonalAgentDock({
           return;
         }
         const assistantMsgId = createOperationId("a");
-        setDraft("");
-        setChosen([]);
-        setSourceDraft(d => d.files?.length
-          ? {...emptySources, files:d.files.map(f=>({...f,selected:false}))}
-          : emptySources);
+        if (!request.lookupOf) {
+          setDraft("");
+          setChosen([]);
+          setSourceDraft(d => d.files?.length
+            ? {...emptySources, files:d.files.map(f=>({...f,selected:false}))}
+            : emptySources);
+        }
         const truncatedNote = answer.truncated
           ? "已达到单次检索上限，以上结论基于已查到的部分资料"
           : undefined;
@@ -1157,6 +1180,7 @@ export function PersonalAgentDock({
             task: taskId,
             scopeLabel,
             answer,
+            requestSources: {sources:selected, excluded:request.excluded, manualOnly:request.manualOnly},
             statusNote: truncatedNote,
             canRetry: false,
             retryQuestion: trimmed,
@@ -1223,6 +1247,10 @@ export function PersonalAgentDock({
       thinking,
       draft,
       retryRoot,
+      lookup,
+      lookupDraft.checked,
+      sourceDraft.checked,
+      chosen,
       clearingChat,
       setSourceDraft,
       scopeLabel,
@@ -1322,11 +1350,11 @@ export function PersonalAgentDock({
   }, [externalTrigger, thinking, runAgentGeneration, contextSnapshot?.generation]);
 
   const runCanvasPrompt = useCallback(
-    async (question: string, explicitIntent?: "annotate" | "widget") => {
+    async (question: string, intent: "annotate" | "widget") => {
       if (!canvasBridge) return;
       const trimmed = question.trim();
       if (!trimmed) return;
-      const intent = explicitIntent ?? detectCanvasIntent(trimmed);
+      setCanvasConsent(undefined);
       const owner = sessionRef.current;
       const targetCanvasId = canvasBridge.canvasId;
       const selectionFingerprint = computeCanvasSelectionFingerprint(canvasBridge);
@@ -1350,12 +1378,14 @@ export function PersonalAgentDock({
       const res = await canvasBridge.onSubmitPrompt(trimmed, intent);
       if (owner !== sessionRef.current) return;
       if (res.status === "pending_confirm") {
-        pendingCanvasRef.current = owner;
+        pendingCanvasRef.current = {owner,intent};
         return;
       }
       if (res.status === "cancelled") return;
       const assistantMsgId = createOperationId("a");
       if (res.status === "ok" && res.summary) {
+        setCanvasText(value=>value.trim()===trimmed?"":value);
+        setWholeCanvas("");
         setChatMessages((prev) => [
           ...prev,
           {
@@ -1438,9 +1468,7 @@ export function PersonalAgentDock({
       if (missingSelection || canvasBridge.submitting || canvasBridge.offline) {
         return;
       }
-      setCanvasText("");
-      setWholeCanvas("");
-      void runCanvasPrompt(trimmed);
+      previewCanvas(trimmed);
       return;
     }
     void prepareChat(trimmed);
@@ -2337,6 +2365,40 @@ export function PersonalAgentDock({
         </div>
       )}
 
+      {canvasConsent && canvasBridge && modelStatus && mode === "agent" && (
+        <div ref={modalLayer} role="dialog" aria-label="确认画布提问" aria-modal="true"
+          className="cd-dock-sheet cd-chat-consent cd-plan cd-send-plan"
+          onKeyDown={dismissOnEscape(() => setCanvasConsent(undefined))}>
+          <div className="cd-dock-sheet-head"><strong tabIndex={-1}>确认画布提问</strong></div>
+          <div className="cd-dock-sheet-body">
+            <div>{modelStatus.model} · {modelStatus.baseUrl}</div>
+            <p className="cd-plan-question">{canvasConsent.question}</p>
+            <p>{canvasBridge.canvasTitle} · {canvasConsent.intent === "widget" ? "联动控件" : "标注建议"}</p>
+            {canvasBridge.selectionItems.map(it=><div key={it.frameId || it.frameLabel}>
+              {it.frameLabel}
+              {it.preview.candidates?.filter(c=>it.selectedKeys.includes(c.elementKey)).map(c=><p key={c.elementKey}>{c.excerpt}</p>)}
+              {it.frameKind==="image" && " · 裁片另行确认"}
+            </div>)}
+            {!hasCanvasSelection && canvasConsent.intent==="annotate" &&
+              <button className="cd-chat-action" onClick={()=>setCanvasConsent({...canvasConsent,intent:"widget"})}>改为生成联动控件</button>}
+          </div>
+          <div className="cd-dock-sheet-foot">
+            <button className="cd-btn" onClick={()=>setCanvasConsent(undefined)}>取消</button>
+            <button className="cd-btn cd-btn--primary"
+              disabled={!nodeReady || !hasModelKey || canvasBridge.submitting || canvasBridge.offline ||
+                canvasConsent.id!==canvasBridge.canvasId || canvasConsent.revision!==canvasBridge.revision ||
+                canvasConsent.fingerprint!==computeCanvasSelectionFingerprint(canvasBridge)}
+              onClick={()=>void runCanvasPrompt(canvasConsent.question,canvasConsent.intent)}>确认画布授权</button>
+          </div>
+        </div>
+      )}
+      {mode === "agent" && lookup && modelStatus && (
+        <ChatConsent key={lookup.task} workspace={workspace} model={modelStatus}
+          sessionId={sessionRef.current.id} question={lookup.question}
+          chosen={[]} setChosen={() => {}} draft={lookupDraft} update={setLookupDraft}
+          retryRoot={turnId(lookup.task)} lookupOf={lookup.task}
+          cancel={() => setLookup(undefined)} send={runGlobalChat} />
+      )}
       {mode === "agent" && pendingConsentQuestion && modelStatus && (
         <ChatConsent key={currentConsentKey} workspace={workspace} model={modelStatus}
           sessionId={sessionRef.current.id} question={pendingConsentQuestion.trim()}
@@ -2497,6 +2559,16 @@ export function PersonalAgentDock({
                     </div>
                   )}
 
+                  {review?.lookup && original && <button className="cd-chat-action"
+                    disabled={thinking || clearingChat || !nodeReady || !hasModelKey || !!pendingConsentQuestion}
+                    onClick={() => {
+                      setLookupDraft({...emptySources, checked:msg.requestSources?.sources ?? [],
+                        excluded:msg.requestSources?.excluded ?? [], manualOnly:!!msg.requestSources?.manualOnly});
+                      setLookup({task:review.task,question:original});
+                    }}>预览模型申请的资料</button>}
+                  {review?.assignment && original && <button className="cd-chat-action"
+                    disabled={thinking || clearingChat || !!savingAssignment || !!historySyncError || !!draft || !!chosen.length || hasFiles}
+                    onClick={() => prepareAssignment(original)}>按原话整理交办</button>}
                   {review && !(review.canvas && canvasClient) && <ChatReview workspace={workspace} model={modelStatus} sessionId={sessionRef.current.id}
                     state={review} question={original} disabled={thinking || clearingChat || !!pendingConsentQuestion}
                     update={next=>patch({review:next})} onMutated={onMutated} />}
@@ -2602,10 +2674,7 @@ export function PersonalAgentDock({
                                   onToast?.({ title: expiredMsg, tone: "warn" });
                                   return;
                                 }
-                                void runCanvasPrompt(
-                                  msg.retryQuestion!,
-                                  msg.retryIntent ?? detectCanvasIntent(msg.retryQuestion!),
-                                );
+                                if (msg.retryIntent) previewCanvas(msg.retryQuestion!, msg.retryIntent);
                                 return;
                               }
                               void prepareChat(draft);
@@ -2828,7 +2897,7 @@ export function PersonalAgentDock({
                 <button
                   type="button"
                   className="cd-dock-quick-chip"
-                  onClick={() => void runCanvasPrompt("根据工作空间资料生成实时联动控件", "widget")}
+                  onClick={() => previewCanvas("生成实时联动控件", "widget")}
                 >
                   生成联动控件
                 </button>
