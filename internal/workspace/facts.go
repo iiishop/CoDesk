@@ -3,6 +3,7 @@ package workspace
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -37,7 +38,7 @@ type factAccess struct {
 	allowed []access.Ref
 }
 
-func identities(tx *sql.Tx, term string, kinds []string, exact bool, visibility factAccess) ([]identityMatch, error) {
+func identities(tx *sql.Tx, term string, kinds []string, exact bool, visibility factAccess) (out []identityMatch, err error) {
 	// Restrict the input relation before matching. Never consult the owner
 	// search projection (which also contains contacts, notes and old jobs).
 	query := identityIndex
@@ -60,8 +61,7 @@ func identities(tx *sql.Tx, term string, kinds []string, exact bool, visibility 
 	if e != nil {
 		return nil, e
 	}
-	defer rows.Close()
-	var out []identityMatch
+	defer func() { err = errors.Join(err, rows.Close()) }()
 	term = normalized(term)
 	last := ""
 	for rows.Next() {

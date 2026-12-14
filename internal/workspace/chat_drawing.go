@@ -123,9 +123,14 @@ func ChatDrawingTx(ctx context.Context, db *store.DB, tx *sql.Tx, task string) (
 		return Drawing{}, "", nil, access.ErrRestricted
 	}
 	owner := access.New(db, adapters(), access.Channel{ID: channel})
-	current, err := owner.Decisions().AuthorizeTx(ctx, tx, access.Request{Action: access.Private, Channel: channel}, refs)
-	if err != nil || current != version {
+	decisions, err := owner.Decisions().PrivateDecisionsTx(ctx, tx, version, channel, refs, func(access.Ref) bool { return false })
+	if err != nil {
 		return Drawing{}, "", nil, access.ErrRestricted
+	}
+	for _, decision := range decisions {
+		if !decision.Allowed {
+			return Drawing{}, "", nil, access.ErrRestricted
+		}
 	}
 	if err = New(ctx, db).checkMemoryTx(tx, task, owner); err != nil {
 		return Drawing{}, "", nil, err
@@ -146,26 +151,37 @@ func CheckChatBoardTx(ctx context.Context, db *store.DB, tx *sql.Tx, id string, 
 	if _, err = gate.AuthorizeTx(ctx, tx, access.Request{Action: access.Write}, []access.Ref{board}); err != nil {
 		return err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT r.sources FROM agent_chat_board b JOIN agent_chat_receipt r ON r.task=b.task WHERE b.board=?`, id)
+	// Missing context after history cleanup cannot prove that no forgotten
+	// memory contributed. Keep the native board, but refuse agent reuse.
+	rows, err := tx.QueryContext(ctx, `SELECT b.task,r.channel,r.sources,c.ids
+ FROM agent_chat_board b LEFT JOIN agent_chat_receipt r ON r.task=b.task
+ LEFT JOIN agent_context c ON c.task=b.task WHERE b.board=?`, id)
 	if err != nil {
 		return err
 	}
-	sets, err := collect(rows, func(rows *sql.Rows) ([]access.Ref, error) {
-		var raw string
-		if e := rows.Scan(&raw); e != nil {
-			return nil, e
-		}
-		var refs []access.Ref
-		e := json.Unmarshal([]byte(raw), &refs)
-		return refs, e
+	type origin struct {
+		task               string
+		channel, refs, ids sql.NullString
+	}
+	origins, err := collect(rows, func(row *sql.Rows) (o origin, err error) {
+		err = row.Scan(&o.task, &o.channel, &o.refs, &o.ids)
+		return
 	})
 	if err != nil {
 		return err
 	}
-	var refs []access.Ref
-	for _, set := range sets {
-		refs = append(refs, set...)
+	visible := New(ctx, db).historyVisibility(tx, nil, nil)
+	for _, o := range origins {
+		if !o.ids.Valid || !o.refs.Valid {
+			return access.ErrRestricted
+		}
+		ok, err := visible(o.task, o.channel, o.refs, o.ids)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return access.ErrRestricted
+		}
 	}
-	_, err = gate.AuthorizeTx(ctx, tx, access.Request{Action: access.Private, Channel: channel}, refs)
-	return err
+	return nil
 }

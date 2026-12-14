@@ -1,7 +1,9 @@
 package workspace
 
 import (
+	"fmt"
 	"github.com/iiishop/CoDesk/internal/access"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -266,4 +268,88 @@ func TestFactAudienceAndMemoryPi(t *testing.T) {
 		t.Fatal(p.Parts, p.Context)
 	}
 	d.send(p)
+}
+
+func TestReferenceSearchAcrossPages(t *testing.T) {
+	s := testWorkspace(t)
+	a, e := NewAgent(s, t.TempDir(), nil)
+	must(t, e)
+	want := map[Ref]bool{}
+	for i := range 52 {
+		d, e := s.SaveDocument(DocumentDraft{Title: fmt.Sprintf("谷雨%d", i), Markdown: "合成记录"})
+		must(t, e)
+		want[d.Ref] = true
+	}
+	d, e := s.SaveDocument(DocumentDraft{Title: "正文命中", Markdown: "谷雨材料"})
+	must(t, e)
+	want[d.Ref] = true
+	person, e := s.SaveEntity(EntityDraft{Kind: "person", Name: "参与者"})
+	must(t, e)
+	x, e := s.SaveExchange(ExchangeDraft{Title: "交流", Body: "谷雨记录", Participants: []string{person.Ref.ID}})
+	must(t, e)
+	want[x.Ref] = true
+	other, e := s.SaveEntity(EntityDraft{Kind: "person", Name: "对方"})
+	must(t, e)
+	promise, e := s.SaveCommitment(CommitmentDraft{PromisorID: person.Ref.ID, PromiseeID: other.Ref.ID, Body: "谷雨复核", Status: "tentative"})
+	must(t, e)
+	want[promise.Ref] = true
+	_, e = s.db.Exec("INSERT INTO work_item VALUES('task',1,'合成计划','谷雨目标','',NULL,'blocked','high','2026-11-03T10:00:00Z','2026-11-04T10:00:00Z',0)")
+	must(t, e)
+	want[Ref{Kind: "work_item", ID: "task", Revision: 1}] = true
+	for _, term := range []string{"谷雨", "谷"} {
+		q := ChatQuery{Query: term, Kinds: []string{"document", "exchange", "commitment", "work_item"}}
+		global := map[Ref]bool{}
+
+		var body ChatHit
+		for {
+			page, e := a.SearchChat(q)
+			must(t, e)
+			if page.Incomplete || q.Cursor == "" && (len(page.Hits) != 50 || page.Next == "") {
+				t.Fatal("missing first page")
+			}
+			for _, h := range page.Hits {
+				r := Ref{Kind: h.Ref.Kind, ID: h.Ref.ID, Revision: h.Ref.Revision}
+				if global[r] {
+					t.Fatal("duplicate", r)
+				}
+				global[r] = true
+				if r == d.Ref {
+					body = h
+				}
+			}
+			if page.Next == "" {
+				break
+			}
+			q.Cursor = page.Next
+		}
+		if !maps.Equal(want, global) || !strings.Contains(body.Snippet, "谷雨材料") {
+			t.Fatal("global", len(global), body)
+		}
+		hits, e := s.Search(term)
+		must(t, e)
+		local := map[Ref]bool{}
+		for _, h := range hits {
+			local[h.Ref] = true
+		}
+		if len(hits) != len(global) || !maps.Equal(global, local) {
+			t.Errorf("%s: references %d global %d", term, len(hits), len(global))
+		}
+		_, e = a.OpenChatHit(body.Ref, body.Locator)
+		must(t, e)
+		if term == "谷" {
+			_, e = s.SaveDocument(DocumentDraft{Ref: d.Ref, Title: d.Title, Markdown: "替换材料"})
+			must(t, e)
+			if _, e = a.OpenChatHit(body.Ref, body.Locator); e == nil {
+				t.Fatal("stale locator")
+			}
+			hits, e = s.Search(term)
+			must(t, e)
+			if len(hits) != len(want)-1 || slices.ContainsFunc(hits, func(h SearchHit) bool { return h.Ref.ID == d.Ref.ID }) {
+				t.Fatal("stale reference")
+			}
+			if _, e = a.SearchChat(q); e == nil {
+				t.Fatal("stale cursor")
+			}
+		}
+	}
 }

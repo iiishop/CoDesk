@@ -62,12 +62,7 @@ func (a *Agent) SearchChat(q ChatQuery) (ChatPage, error) {
 		if !exact && !(q.Semantic && (vector || relatedTerms(text, terms))) {
 			return
 		}
-		start := 0
-		if i := strings.Index(strings.ToLower(body), terms[0]); i > 0 {
-			start = max(0, len([]rune(strings.ToLower(body)[:i]))-24)
-		}
-		runes := []rune(body)
-		h.Snippet = string(runes[start:min(len(runes), start+120)])
+		h.Snippet = match.snippet(body)
 		if exact {
 			hits = append(hits, h)
 		} else {
@@ -356,4 +351,13 @@ func semanticDocs(tx *sql.Tx, q ChatQuery, can func(access.Ref) bool) (out map[s
 		}
 	}
 	return out, rows.Err()
+}
+
+func (q factText) snippet(body string) string {
+	start := 0
+	if i := strings.Index(strings.ToLower(body), q.terms[0]); i > 0 {
+		start = max(0, len([]rune(strings.ToLower(body)[:i]))-24)
+	}
+	runes := []rune(body)
+	return string(runes[start:min(len(runes), start+120)])
 }

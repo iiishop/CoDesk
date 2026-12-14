@@ -76,7 +76,7 @@ func (a *Agent) GetChatHistory() (history ChatHistory, err error) {
 	}
 	defer func() { err = errors.Join(err, rows.Close()) }()
 	history.Messages = []ChatMessage{}
-	readable := a.historyVisibility(tx, nil, nil)
+	readable := a.s.historyVisibility(tx, nil, nil)
 	for rows.Next() {
 		var channel, raw, ids sql.NullString
 		var m ChatMessage
@@ -182,7 +182,7 @@ func (a *Agent) ClearChatHistory(sessionID string) (string, error) {
 
 // The history panel and local search check derived answers against the same
 // live channel, fragment permissions and retained memory on this snapshot.
-func (a *Agent) historyVisibility(tx *sql.Tx, can func(access.Ref) bool, omit []access.Ref) func(string, sql.NullString, sql.NullString, sql.NullString) (bool, error) {
+func (s *Service) historyVisibility(tx *sql.Tx, can func(access.Ref) bool, omit []access.Ref) func(string, sql.NullString, sql.NullString, sql.NullString) (bool, error) {
 	var owner *access.Owner
 	var current access.Channel
 	var readable func([]access.Ref) bool
@@ -207,15 +207,15 @@ func (a *Agent) historyVisibility(tx *sql.Tx, can func(access.Ref) bool, omit []
 				if has {
 					current.ID = channelID(opts, key)
 				}
-				owner = access.New(a.s.db, adapters(), current)
-				readable, e = owner.Decisions().HistoryReaderTx(a.s.ctx, tx, current.ID)
+				owner = access.New(s.db, adapters(), current)
+				readable, e = owner.Decisions().HistoryReaderTx(s.ctx, tx, current.ID)
 				if e != nil {
 					return false, e
 				}
 			}
 			visible, known := visibility[task]
 			if !known {
-				visible = channel.String != "" && channel.String == current.ID && readable(refs) && (!ids.Valid || a.s.checkMemoryExceptTx(tx, task, owner, omit) == nil)
+				visible = channel.String != "" && channel.String == current.ID && readable(refs) && (!ids.Valid || s.checkMemoryExceptTx(tx, task, owner, omit) == nil)
 				visibility[task] = visible
 			}
 
@@ -235,7 +235,7 @@ func (a *Agent) searchAnswers(tx *sql.Tx, omit []access.Ref, can func(access.Ref
 		return err
 	}
 	defer func() { err = errors.Join(err, rows.Close()) }()
-	readable := a.historyVisibility(tx, can, omit)
+	readable := a.s.historyVisibility(tx, can, omit)
 	for rows.Next() {
 		var channel, raw, ids, parent sql.NullString
 		var task, body string

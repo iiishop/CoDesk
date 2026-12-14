@@ -3,6 +3,7 @@ package workspace
 import (
 	"database/sql"
 	"errors"
+	"github.com/iiishop/CoDesk/internal/access"
 	"github.com/iiishop/CoDesk/internal/store"
 	"strings"
 	"unicode/utf8"
@@ -40,12 +41,43 @@ func (s *Service) RebuildSearch() error {
 }
 
 func (s *Service) Search(query string) ([]SearchHit, error) {
-	return s.search(query, true)
+	q := strings.TrimSpace(query)
+	if len(q) > 256 || !utf8.ValidString(q) || strings.ContainsRune(q, 0) {
+		return nil, errors.New("invalid search query")
+	}
+	hits := make([]SearchHit, 0)
+	if q == "" {
+		return hits, nil
+	}
+	match := newFactText(q)
+	err := s.transaction(func(tx *sql.Tx) error {
+		can, _, err := access.New(s.db, adapters()).Decisions().LocalReaderTx(s.ctx, tx, func(access.Ref) bool { return false })
+		if err != nil {
+			return err
+		}
+		// Reference pickers consume the complete owner-visible subset of global search.
+		for _, p := range chatProjections {
+			switch p.kind {
+			case "entity", "exchange", "document", "commitment", "work_item":
+			default:
+				continue
+			}
+			if err := p.scan(tx, can, func(h ChatHit, body string, _ bool) {
+				if !match.all(strings.ToLower(h.Title + " " + body)) {
+					return
+				}
+				hits = append(hits, SearchHit{Ref: Ref{Kind: h.Ref.Kind, ID: h.Ref.ID, Revision: h.Ref.Revision}, Title: h.Title, Snippet: match.snippet(body)})
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return hits, err
 }
 
-// Profile fields are searchable locally. Model tools retain name/alias
-// matches only, and never receive an entity body as an implicit snippet.
-func (s *Service) search(query string, includeProfiles bool) ([]SearchHit, error) {
+// Legacy model tools retain their bounded index and name-only entity hits.
+func (s *Service) searchEvidence(query string) ([]SearchHit, error) {
 	q := strings.TrimSpace(query)
 	if len(q) > 256 || !utf8.ValidString(q) || strings.ContainsRune(q, 0) {
 		return nil, errors.New("invalid search query")
@@ -70,14 +102,7 @@ func (s *Service) search(query string, includeProfiles bool) ([]SearchHit, error
 		var results *sql.Rows
 		switch utf8.RuneCountInString(q) {
 		case 1:
-			if !includeProfiles {
-				return nil
-			}
-			// Trigrams and Han pairs cannot represent a single-character tag.
-			results, err = tx.QueryContext(s.ctx, `SELECT 'entity',e.id,e.revision,e.name,t.tag
-                FROM entity_tag t JOIN entity e ON e.id=t.entity_id
-                WHERE t.tag=? COLLATE NOCASE AND e.deleted=0 AND e.redirect_to IS NULL
-                ORDER BY e.name,e.id LIMIT 50`, q)
+			return nil
 		case 2:
 			if store.HanPairs(q) != "" {
 				results, err = tx.QueryContext(s.ctx, `SELECT p.kind,p.id,p.revision,p.title,substr(p.body,max(1,instr(p.body,?)-24),96) FROM business_pair b JOIN search_projection p ON b.kind=p.kind AND b.id=p.id WHERE business_pair MATCH ? ORDER BY rank,p.kind,p.id LIMIT 50`, q, q)
@@ -103,7 +128,7 @@ func (s *Service) search(query string, includeProfiles bool) ([]SearchHit, error
 			return err
 		}
 		for _, hit := range found {
-			if !includeProfiles && hit.Ref.Kind == "entity" {
+			if hit.Ref.Kind == "entity" {
 				if !strings.Contains(strings.ToLower(hit.Title), strings.ToLower(q)) {
 					continue
 				}

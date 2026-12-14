@@ -1,13 +1,16 @@
 package canvas
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -19,6 +22,12 @@ import (
 
 // Replay two Pi turns, with no manual sources, project or documents.
 func TestRosterLookupCanvas(t *testing.T) {
+	testRosterCanvas(t, false)
+}
+func TestDocumentMemoryCanvas(t *testing.T) {
+	testRosterCanvas(t, true)
+}
+func testRosterCanvas(t *testing.T, withMemory bool) {
 	root := t.TempDir()
 	s := open(t, root)
 	w := workspace.New(t.Context(), s.db)
@@ -30,6 +39,15 @@ func TestRosterLookupCanvas(t *testing.T) {
 		must(t, e)
 		refs = append(refs, p.Ref)
 	}
+	expected := 6
+	var paragraph access.Ref
+	if withMemory {
+		d, e := w.SaveDocument(workspace.DocumentDraft{Title: "合成资料", Markdown: "青禾授权段落"})
+		must(t, e)
+		refs = append(refs, d.Ref)
+		expected++
+		paragraph = access.Ref{Kind: "paragraph", ID: d.Ref.ID, Revision: d.Ref.Revision, Part: "1"}
+	}
 	node, e := exec.LookPath("node")
 	must(t, e)
 	script, e := filepath.Abs("../../sidecar/host.mjs")
@@ -40,6 +58,7 @@ func TestRosterLookupCanvas(t *testing.T) {
 	a, e := workspace.NewAgent(w, root, func() *pi.Bridge { return bridge })
 	must(t, e)
 	var calls atomic.Int32
+	var seed atomic.Bool
 	api := httptest.NewServer(http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
 		var req struct{ Messages []json.RawMessage }
 		if json.NewDecoder(r.Body).Decode(&req) != nil || len(req.Messages) != 2 && len(req.Messages) != 4 {
@@ -53,14 +72,20 @@ func TestRosterLookupCanvas(t *testing.T) {
 		}
 		delta := map[string]any{"role": "assistant", "content": "请核对"}
 		finish := "stop"
-		if len(req.Messages) == 2 {
+		if len(req.Messages) == 2 && !seed.Load() {
 			item := `{"item":{"lookup":{"purpose":"private","scope":"workspace","query":"青禾","kinds":["organization","affiliation"]}}}`
 			switch calls.Add(1) {
 			case 1:
+				if withMemory {
+					item = `{"item":{"lookup":{"purpose":"private","scope":"workspace","query":"青禾","history":"合成原话","kinds":["organization","affiliation","paragraph"]}}}`
+				}
 				if strings.Contains(input, "合成农场") {
 					t.Error("implicit context")
 				}
 			case 2:
+				if withMemory && (!strings.Contains(input, "青禾授权段落") || !strings.Contains(input, "合成原话")) {
+					t.Error("missing document or memory")
+				}
 				for _, want := range []string{"合成农场", "林甲", "吴乙", "园艺", "组织见来源"} {
 					if !strings.Contains(input, want) {
 						t.Error("missing", want)
@@ -98,6 +123,19 @@ func TestRosterLookupCanvas(t *testing.T) {
 	cat, e = a.AccessCatalog()
 	must(t, e)
 	q := workspace.ChatRequest{SessionID: h.SessionID, Channel: cat.Channel, Version: cat.Draft.Version, Task: "find", Question: "在画布上画出青禾的组织架构", Scope: "private", Model: "fixture", BaseURL: api.URL}
+	if withMemory {
+		seed.Store(true)
+		q.IncludeHistory = true
+		prior := q
+		prior.Task, prior.Question = "seed", "合成原话"
+		p, e := a.PlanChat(prior)
+		must(t, e)
+		must(t, a.AppendChatMessage(q.SessionID, workspace.ChatMessage{ID: "mseed", Sender: "user", Text: prior.Question, Task: prior.Task}))
+		p.Request.Confirmed = true
+		_, e = a.Chat(p.Request)
+		must(t, e)
+		seed.Store(false)
+	}
 	send := func() workspace.ChatPlan {
 		p, e := a.PlanChat(q)
 		must(t, e)
@@ -114,7 +152,7 @@ func TestRosterLookupCanvas(t *testing.T) {
 	p := send()
 	view, e := s.PreviewChatCanvas(q.Task, "")
 	must(t, e)
-	if len(view.Sources) != 6 || !reflect.DeepEqual(view.Sources, p.Request.Sources) || len(view.Command.Put) != 4 {
+	if len(view.Sources) != expected || !reflect.DeepEqual(view.Sources, p.Request.Sources) || len(view.Command.Put) != 4 {
 		t.Fatal(view)
 	}
 	s.DiscardChatCanvas(view.Approval.Token)
@@ -144,5 +182,26 @@ func TestRosterLookupCanvas(t *testing.T) {
 	}
 	if members != 2 || calls.Load() != 2 {
 		t.Fatal(board)
+	}
+
+	if withMemory {
+		if len(p.Context) != 1 || p.Context[0].ID != "mseed" || !slices.Contains(view.Sources, paragraph) {
+			t.Fatal(p.Context)
+		}
+		check := func() error {
+			return s.transaction(func(tx *sql.Tx) error { return s.checkBoard(tx, receipt.CanvasID, receipt.Revision) })
+		}
+		must(t, check())
+		must(t, a.SetChatMemory("mseed", cat.Channel, "forget"))
+		if err := check(); !errors.Is(err, access.ErrRestricted) {
+			t.Errorf("forgotten memory reused: %v", err)
+		}
+		_, e = a.ClearChatHistory(h.SessionID)
+		must(t, e)
+		if err := check(); !errors.Is(err, access.ErrRestricted) {
+			t.Errorf("cleared memory reused: %v", err)
+		}
+		_, e = s.Get(receipt.CanvasID)
+		must(t, e)
 	}
 }
