@@ -3,7 +3,10 @@ import type { ReferenceChoice } from "./useChatReferences";
 import type { Catalog } from "../access/catalog";
 import { refKey } from "../access/catalog";
 
+import type { ChatInput } from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
+export type FileItem = ChatInput & { key: string; selected?: boolean };
 export type SourceDraft = {
+  files?: FileItem[];
   checked: Ref[];
   excluded: Ref[];
   manualOnly: boolean;

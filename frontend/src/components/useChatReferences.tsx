@@ -1,5 +1,12 @@
-import {emptySources, fragment,removeSource,excludes,inspect,same} from "./chatSources";
-import {catalog} from "../access/catalog";
+import {
+  emptySources,
+  fragment,
+  removeSource,
+  excludes,
+  inspect,
+  same,
+} from "./chatSources";
+import { catalog } from "../access/catalog";
 import {
   useEffect,
   useLayoutEffect,
@@ -21,7 +28,13 @@ export type ReferenceChoice = {
   concealed?: boolean;
 };
 export function conceal(r: ReferenceChoice): ReferenceChoice {
-  return { ...r, title: "手选引用", parent: undefined, expired: true, concealed: true };
+  return {
+    ...r,
+    title: "手选引用",
+    parent: undefined,
+    expired: true,
+    concealed: true,
+  };
 }
 const otherTypes: Record<string, string> = {
   document: "文档",
@@ -119,20 +132,22 @@ export function useChatReferences(
   enabled: boolean,
   locked: boolean,
 ) {
-  const [sourceDraft,setSourceDraft]=useState(emptySources);
+  const [sourceDraft, setSourceDraft] = useState(emptySources);
   const [chosen, setChosen] = useState<ReferenceChoice[]>([]);
   useEffect(() => {
     function revoke() {
       setToken(undefined);
       setOptions([]);
-      setChosen(prev => prev.map(conceal));
+      setChosen((prev) => prev.map(conceal));
     }
     window.addEventListener("codesk:access-changed", revoke);
     return () => window.removeEventListener("codesk:access-changed", revoke);
   }, []);
-  function unpick(list:ReferenceChoice[]){
-    setSourceDraft(prev=>list.reduce((d,c)=>removeSource(d,fragment(c)),prev));
-    setChosen(prev=>prev.filter(c=>!list.includes(c)));
+  function unpick(list: ReferenceChoice[]) {
+    setSourceDraft((prev) =>
+      list.reduce((d, c) => removeSource(d, fragment(c)), prev),
+    );
+    setChosen((prev) => prev.filter((c) => !list.includes(c)));
   }
   const [token, setToken] = useState<{
     start: number;
@@ -205,15 +220,28 @@ export function useChatReferences(
 
   function choose(r: ReferenceChoice) {
     if (!token || locked) return;
-    const ref=fragment(r);
-    setSourceDraft(d=>({...d,excluded:d.excluded.filter(x=>!excludes(x,ref)),checked:d.checked.filter(x=>!same(x,ref))}));
+    const ref = fragment(r);
+    setSourceDraft((d) => ({
+      ...d,
+      excluded: d.excluded.filter((x) => !excludes(x, ref)),
+      checked: d.checked.filter((x) => !same(x, ref)),
+    }));
     function mark(reason: string) {
       if (!reason) return;
-      setChosen(prev => prev.map(x => x !== r ? x :
-        reason === "unavailable" ? conceal(x) : { ...x, expired: true }));
+      setChosen((prev) =>
+        prev.map((x) =>
+          x !== r
+            ? x
+            : reason === "unavailable"
+              ? conceal(x)
+              : { ...x, expired: true },
+        ),
+      );
     }
-    ws.disclosure.AccessCatalog().then(catalog)
-      .then(data => mark(inspect(data, ref).reason))
+    ws.disclosure
+      .AccessCatalog()
+      .then(catalog)
+      .then((data) => mark(inspect(data, ref).reason))
       .catch(() => mark("unavailable"));
     setChosen((prev) =>
       prev.some((c) => key(c) === key(r)) ? prev : [...prev, r],
@@ -296,22 +324,23 @@ export function useChatReferences(
             title={r.concealed ? undefined : label(r) + " · " + r.ref.id}
             className={r.expired ? "cd-ref-expired" : undefined}
             aria-label={
-              r.concealed ? "移除手选引用 " + (index + 1) : "移除引用 " +
-              label(r) +
-              " · " +
-              r.ref.id +
-              (r.expired ? " 已失效" : "")
+              r.concealed
+                ? "移除手选引用 " + (index + 1)
+                : "移除引用 " +
+                  label(r) +
+                  " · " +
+                  r.ref.id +
+                  (r.expired ? " 已失效" : "")
             }
-            onClick={() =>
-              unpick([r])
-            }
+            onClick={() => unpick([r])}
           >
             <span>{r.title}</span>
             {r.parent && <bdi>{branchLabel(r.parent)}</bdi>}
-            {!r.concealed && (r.parent ||
-              chosen.some((x) => x !== r && x.title === r.title)) && (
-              <bdi className="cd-ref-id">{shortId(r)}</bdi>
-            )}
+            {!r.concealed &&
+              (r.parent ||
+                chosen.some((x) => x !== r && x.title === r.title)) && (
+                <bdi className="cd-ref-id">{shortId(r)}</bdi>
+              )}
             {r.expired && <bdi>需处理</bdi>}
             <bdi aria-hidden="true">×</bdi>
           </button>
@@ -325,7 +354,8 @@ export function useChatReferences(
     </div>
   );
   return {
-    sourceDraft, setSourceDraft,
+    sourceDraft,
+    setSourceDraft,
     chosen,
     setChosen,
     handleKey,

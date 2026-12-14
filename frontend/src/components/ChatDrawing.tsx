@@ -27,7 +27,11 @@ type Props = {
   update: (s: DrawingState) => void;
   open: (id: string, focus: string) => void;
 };
-type Plan = { data: ChatPreview; labels: string[]; endpoints: Map<string, string> };
+type Plan = {
+  data: ChatPreview;
+  labels: string[];
+  endpoints: Map<string, string>;
+};
 function describe(e: DrawingElement, names: Map<string, string>) {
   if (e.edge)
     return (
@@ -114,11 +118,17 @@ export function ChatDrawing({
       )
         throw Error("clarification_required");
       const endpoints = new Map<string, string>();
-      if (!data.choices?.length && command.action !== "create" &&
-          [...(data.before ?? []), ...(command.put ?? [])].some(e => e.edge)) {
+      if (
+        !data.choices?.length &&
+        command.action !== "create" &&
+        [...(data.before ?? []), ...(command.put ?? [])].some((e) => e.edge)
+      ) {
         // The diff can omit unchanged nodes at either end of a line.
         const board = await client.get(command.canvasId);
-        if (board.canvas.id !== command.canvasId || board.canvas.revision !== command.baseRevision)
+        if (
+          board.canvas.id !== command.canvasId ||
+          board.canvas.revision !== command.baseRevision
+        )
           throw Error("stale_revision");
         for (const e of board.elements ?? []) {
           if (e.label) endpoints.set(e.id, e.label);
@@ -296,7 +306,9 @@ export function ChatDrawing({
                   {cmd.baseRevision}
                 </div>
                 <div>依据：{plan.labels.join("、") || "本次原话"}</div>
-                {!!cmd.remove?.length && <div>将删除 {cmd.remove.length} 个元素</div>}
+                {!!cmd.remove?.length && (
+                  <div>将删除 {cmd.remove.length} 个元素</div>
+                )}
                 {cmd.put?.map((e) => {
                   const old = before.get(e.id);
                   return (

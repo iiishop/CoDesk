@@ -1,0 +1,577 @@
+import {
+  useEffect,
+  useRef,
+  useState,
+  type Dispatch,
+  type SetStateAction,
+} from "react";
+import type {
+  ChatSession,
+  ChatHit,
+  ChatPage,
+  SearchHit,
+} from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
+import {
+  createOperationId,
+  type WorkspaceClient,
+} from "../services/workspaceClient";
+import type { SourceDraft, FileItem } from "./chatSources";
+import { dismissOnEscape, modalLayer } from "./overlay";
+import { refKey } from "../access/catalog";
+
+type Props = {
+  workspace: WorkspaceClient;
+  session: string;
+  draft: SourceDraft;
+  update: Dispatch<SetStateAction<SourceDraft>>;
+  change: (target: string) => Promise<void>;
+  disabled: boolean;
+};
+const states: Record<string, string> = {
+  pending_vision: "待识图，暂不能发送",
+  invalid: "文件无效或已损坏",
+  unsupported: "暂不支持",
+  too_large: "文件超限",
+  low_confidence: "只读取到部分内容",
+  reading: "读取中",
+  ready: "已就绪",
+  expired: "已过期，请重新选择",
+};
+export const fileStatus = (f: FileItem) =>
+  f.expires && f.expires * 1000 <= Date.now() ? "expired" : f.state;
+export const fileLabel = (f: FileItem) => states[fileStatus(f)] ?? "无法读取";
+function encode(file: File) {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(",")[1]);
+    reader.onerror = reader.onabort = () => reject(Error());
+    reader.readAsDataURL(file);
+  });
+}
+export function ChatTools({
+  workspace,
+  session,
+  draft,
+  update,
+  change,
+  disabled,
+}: Props) {
+  const picker = useRef<HTMLInputElement>(null);
+  const [view, setView] = useState<"files" | "sessions">();
+  const [sessions, setSessions] = useState<ChatSession[]>([]);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const seq = useRef(0);
+  const files = draft.files ?? [];
+  const locked = busy || files.some((f) => f.state === "reading");
+  useEffect(
+    () => () => {
+      seq.current++;
+    },
+    [session],
+  );
+  useEffect(() => {
+    const expiry = files
+      .map((f) => f.expires ?? 0)
+      .filter((t) => t * 1000 > Date.now());
+    if (!expiry.length) return;
+    const timer = setTimeout(
+      () =>
+        update((d) => ({
+          ...d,
+          files: d.files?.map((f) =>
+            fileStatus(f) === "expired"
+              ? { ...f, state: "expired", preview: undefined }
+              : f,
+          ),
+        })),
+      Math.max(0, Math.min(...expiry) * 1000 - Date.now() + 1),
+    );
+    return () => clearTimeout(timer);
+  }, [draft.files]);
+  async function select(target: string) {
+    if (locked || disabled) return;
+    setBusy(true);
+    try {
+      await change(target);
+      setView(undefined);
+    } catch {
+      setError("切换未完成，请先核对本地会话。");
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function prepare(items: File[]) {
+    if (!session || locked || disabled || !items.length) return;
+    setView("files");
+    setError("");
+    const n = seq.current;
+    if (files.length + items.length > 32) {
+      setError("最多选择 32 项。");
+      return;
+    }
+    const rows = items.map((file) => ({
+      key: createOperationId("file"),
+      label: file.name,
+      state: "reading",
+    }));
+    update((d) => ({ ...d, files: [...(d.files ?? []), ...rows] }));
+    for (const [i, file] of items.entries()) {
+      if (n !== seq.current) return;
+      const row = rows[i];
+      let value: FileItem = { ...row, state: "invalid" };
+      try {
+        if (file.size > 18 * 1024 * 1024) value.state = "too_large";
+        else {
+          const data = await encode(file);
+          if (n !== seq.current) return;
+          value = {
+            ...(await workspace.prepareChatInput({
+              sessionId: session,
+              task: row.key,
+              name: file.name,
+              data,
+            })),
+            key: row.key,
+          };
+        }
+      } catch {
+        /* Keep individual failures visible alongside successful inputs. */
+      }
+      if (n !== seq.current) {
+        if (value.id) void workspace.discardChatInput(value.id).catch(() => {});
+        return;
+      }
+      update((d) => ({
+        ...d,
+        files: d.files?.map((f) => (f.key === row.key ? value : f)),
+      }));
+    }
+  }
+  useEffect(() => {
+    const input = document.querySelector(".cd-dock-input");
+    if (!input) return;
+    function receive(event: Event) {
+      const items = Array.from(
+        (event as ClipboardEvent).clipboardData?.files ??
+          (event as DragEvent).dataTransfer?.files ??
+          [],
+      );
+      if (items.length) {
+        event.preventDefault();
+        void prepare(items);
+      }
+    }
+    function over(e: Event) {
+      if ((e as DragEvent).dataTransfer?.types.includes("Files"))
+        e.preventDefault();
+    }
+    input.addEventListener("paste", receive);
+    input.addEventListener("drop", receive);
+    input.addEventListener("dragover", over);
+    return () => {
+      input.removeEventListener("paste", receive);
+      input.removeEventListener("drop", receive);
+      input.removeEventListener("dragover", over);
+    };
+  });
+  function close() {
+    if (!locked) setView(undefined);
+  }
+  return (
+    <>
+      <button
+        aria-haspopup="dialog"
+        className="cd-dock-quick-chip"
+        disabled={disabled}
+        onClick={async () => {
+          setView("sessions");
+          setError("");
+          setSessions([]);
+          try {
+            setSessions((await workspace.chatSessions()) ?? []);
+          } catch {
+            setError("无法读取会话。");
+          }
+        }}
+      >
+        会话
+      </button>
+      <button
+        aria-haspopup="dialog"
+        className="cd-dock-quick-chip"
+        disabled={disabled}
+        onClick={() => {
+          setError("");
+          setView("files");
+        }}
+      >
+        临时文件
+        {files.length
+          ? " · " + files.filter((f) => f.selected !== false).length
+          : ""}
+      </button>
+      {view && (
+        <div
+          className="cd-dock-sheet cd-chat-consent cd-plan"
+          role="dialog"
+          aria-modal="true"
+          aria-label={view === "sessions" ? "切换会话" : "临时文件"}
+          ref={modalLayer}
+          onKeyDown={dismissOnEscape(close)}
+        >
+          <div className="cd-dock-sheet-head">
+            <strong tabIndex={-1}>
+              {view === "sessions" ? "切换会话" : "临时文件"}
+            </strong>
+          </div>
+          <div className="cd-dock-sheet-body">
+            {error && <div role="alert">{error}</div>}
+            {view === "sessions" ? (
+              <>
+                <button disabled={locked} onClick={() => void select("")}>
+                  新建会话
+                </button>
+                {sessions.map((s) => (
+                  <button
+                    key={s.id}
+                    disabled={locked || s.active}
+                    onClick={() => void select(s.id)}
+                  >
+                    {s.active ? "当前会话" : "会话"} · {s.id} ·{" "}
+                    {stamp(s.created)}
+                  </button>
+                ))}
+              </>
+            ) : (
+              <>
+                <div>
+                  仅本会话可用，30
+                  分钟或重启后失效。确认后发送提取的文字，不自动归档。
+                </div>
+                <button
+                  disabled={locked || disabled}
+                  onClick={() => picker.current?.click()}
+                >
+                  添加文件
+                </button>
+                <input
+                  ref={picker}
+                  hidden
+                  aria-label="选择临时文件"
+                  type="file"
+                  multiple
+                  disabled={locked || disabled}
+                  onChange={(e) => {
+                    void prepare(Array.from(e.target.files ?? []));
+                    e.target.value = "";
+                  }}
+                />
+                {files.map((f) => (
+                  <div key={f.key}>
+                    {fileStatus(f) === "ready" && (
+                      <input
+                        type="checkbox"
+                        aria-label={"本轮使用 " + f.label}
+                        checked={f.selected !== false}
+                        onChange={() =>
+                          update((d) => ({
+                            ...d,
+                            files: d.files?.map((v) =>
+                              v.key === f.key
+                                ? { ...v, selected: v.selected === false }
+                                : v,
+                            ),
+                          }))
+                        }
+                      />
+                    )}
+                    {f.label} · {fileLabel(f)}
+                    {fileStatus(f) === "ready" && (
+                      <details>
+                        <summary>核对提取内容</summary>
+                        {f.preview}
+                      </details>
+                    )}
+                    <button
+                      disabled={locked}
+                      onClick={async () => {
+                        setBusy(true);
+                        try {
+                          if (f.id && fileStatus(f) !== "expired")
+                            await workspace.discardChatInput(f.id);
+                          update((d) => ({
+                            ...d,
+                            files: d.files?.filter((x) => x.key !== f.key),
+                          }));
+                        } catch {
+                          setError("无法移除，请重新核对。");
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                    >
+                      移除 {f.label}
+                    </button>
+                  </div>
+                ))}
+              </>
+            )}
+          </div>
+          <div className="cd-dock-sheet-foot">
+            <button className="cd-btn" disabled={locked} onClick={close}>
+              返回提问
+            </button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+export function stamp(t?: number) {
+  return t ? new Date(t * 1000).toLocaleString() : "时间未知";
+}
+export function ChatMemory({
+  workspace,
+  id,
+}: {
+  workspace: WorkspaceClient;
+  id: string;
+}) {
+  const [note, setNote] = useState("");
+  const [permission, setPermission] = useState<{
+    model: string;
+    channel: string;
+  }>();
+  const [busy, setBusy] = useState(false);
+  async function save(mode: "allow" | "forget") {
+    setBusy(true);
+    try {
+      await workspace.setChatMemory(id, permission?.channel ?? "", mode);
+      setNote(
+        mode === "allow"
+          ? "已允许该模型跨会话召回"
+          : "已停止自动召回，原文仍保留",
+      );
+    } catch {
+      setNote("未能更新，请核对模型许可。");
+    } finally {
+      setPermission(undefined);
+      setBusy(false);
+    }
+  }
+  return (
+    <details>
+      <summary>记忆设置</summary>
+      {note && <span role="status">{note}</span>}
+      {permission ? (
+        <>
+          <div>允许 {permission.model} 在其他会话中召回这条原话？</div>
+          <button
+            className="cd-chat-action"
+            disabled={busy}
+            onClick={() => void save("allow")}
+          >
+            确认允许
+          </button>
+          <button
+            className="cd-chat-action"
+            onClick={() => setPermission(undefined)}
+          >
+            取消
+          </button>
+        </>
+      ) : (
+        <button
+          className="cd-chat-action"
+          disabled={busy}
+          onClick={async () => {
+            try {
+              const { model, channel } =
+                await workspace.disclosure.AccessCatalog();
+              if (!channel) throw Error();
+              setPermission({ model, channel });
+            } catch {
+              setNote("请核对模型通道。");
+            }
+          }}
+        >
+          跨会话召回
+        </button>
+      )}
+      <button
+        disabled={busy}
+        className="cd-chat-action"
+        onClick={() => void save("forget")}
+      >
+        忘记这条原话
+      </button>
+    </details>
+  );
+}
+
+export function ChatSearch({
+  workspace,
+  session,
+  query,
+  draft,
+  navigate,
+}: {
+  workspace: WorkspaceClient;
+  session: string;
+  query: string;
+  draft: SourceDraft;
+  navigate: (hit: SearchHit) => void;
+}) {
+  const top = useRef<HTMLElement>(null);
+  const [page, setPage] = useState<ChatPage>();
+  const [busy, setBusy] = useState(false);
+  const [cursor, setCursor] = useState("");
+  const [retry, setRetry] = useState(0);
+  const [error, setError] = useState("");
+  const [previous, setPrevious] = useState<string[]>([]);
+  const version = useRef(0);
+  const params = {
+    sessionId: session,
+    query,
+    excluded: draft.excluded,
+    cursor,
+  };
+  useEffect(() => {
+    const n = ++version.current;
+    setBusy(true);
+    setPage(undefined);
+    setError("");
+    const timer = setTimeout(
+      () =>
+        void workspace
+          .searchChat(params)
+          .then((p) => {
+            if (n === version.current) {
+              setPage(p);
+              top.current?.scrollIntoView?.({ block: "nearest" });
+            }
+          })
+          .catch(() => {
+            if (n === version.current) setError("搜索未完成，请从第一页重查。");
+          })
+          .finally(() => {
+            if (n === version.current) setBusy(false);
+          }),
+      150,
+    );
+    const revoke = () => {
+      version.current++;
+      setBusy(false);
+      setPage(undefined);
+      setError("许可已变化，请重新查询。");
+    };
+    window.addEventListener("codesk:access-changed", revoke);
+    return () => {
+      clearTimeout(timer);
+      version.current++;
+      window.removeEventListener("codesk:access-changed", revoke);
+    };
+  }, [session, query, cursor, retry, draft.excluded, workspace]);
+  async function open(hit: ChatHit) {
+    const n = ++version.current;
+    setBusy(true);
+    try {
+      const p = await workspace.searchChat(params);
+      if (n !== version.current) return;
+      const same = p.items?.find(
+        (v) => refKey(v.ref) === refKey(hit.ref) && v.locator === hit.locator,
+      );
+      if (!same) throw Error();
+      navigate({ ref: same.ref, title: same.label, snippet: same.snippet });
+    } catch {
+      if (n === version.current) {
+        setPage(undefined);
+        setError("内容已变化，请重新查询。");
+      }
+    } finally {
+      if (n === version.current) setBusy(false);
+    }
+  }
+  return (
+    <section ref={top} style={{ flexShrink: 0 }}>
+      <strong>本地资料 · 仅关键词检索</strong>
+      {busy && <div role="status">正在查询…</div>}
+      {error && (
+        <div role="alert">
+          {error}
+          <button
+            onClick={() => {
+              setPrevious([]);
+              setCursor("");
+              setRetry((n) => n + 1);
+            }}
+          >
+            重新查询
+          </button>
+        </div>
+      )}
+      {page && (
+        <>
+          {page.items?.map((h) => (
+            <div key={refKey(h.ref)} className="cd-plan-question">
+              <strong>{h.label}</strong> · 仅本地{" "}
+              {!h.sessionId && h.at ? stamp(h.at) : ""}
+              {h.sessionId && (
+                <div>
+                  会话 {h.sessionId} · {stamp(h.at)}
+                </div>
+              )}
+              <div>{h.snippet}</div>
+              {[
+                "canvas_element",
+                "work_item",
+                "entity",
+                "document",
+                "exchange",
+                "commitment",
+              ].includes(h.ref.kind) && (
+                <button
+                  disabled={busy}
+                  className="cd-chat-action"
+                  onClick={() => void open(h)}
+                >
+                  打开原文
+                </button>
+              )}
+            </div>
+          ))}
+          {page.incomplete ? (
+            <p>搜索未完成</p>
+          ) : (
+            !page.items?.length && !cursor && <p>未找到匹配内容</p>
+          )}
+          {!!previous.length && (
+            <button
+              className="cd-chat-action"
+              disabled={busy}
+              onClick={() => {
+                setCursor(previous.at(-1)!);
+                setPrevious(previous.slice(0, -1));
+              }}
+            >
+              上一页
+            </button>
+          )}
+          {page.nextCursor && (
+            <button
+              className="cd-chat-action"
+              disabled={busy}
+              onClick={() => {
+                setPrevious([...previous, cursor]);
+                setCursor(page.nextCursor!);
+              }}
+            >
+              下一页
+            </button>
+          )}
+        </>
+      )}
+    </section>
+  );
+}

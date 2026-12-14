@@ -1,3 +1,4 @@
+import { fileLabel, fileStatus, stamp } from "./ChatTools";
 import { modalLayer, dismissOnEscape } from "./overlay";
 import {
   useEffect,
@@ -85,18 +86,46 @@ export function ChatConsent({
       : createOperationId("chat"),
   );
   const [data, setData] = useState<Catalog>();
-  const [snapshot, setSnapshot] = useState<{plan:ChatPlan;key:object}>();
+  const [snapshot, setSnapshot] = useState<{ plan: ChatPlan; key: object }>();
   const [error, setError] = useState("");
   const [generation, refresh] = useState(0);
   const [review, setReview] = useState(false);
   const { checked, excluded, manualOnly, query } = draft;
+  const files = useMemo(
+    () => draft.files?.filter((f) => f.selected !== false),
+    [draft.files],
+  );
+  const inputIds = useMemo(
+    () =>
+      files?.flatMap((f) =>
+        fileStatus(f) === "ready" && f.id ? [f.id] : [],
+      ) ?? [],
+    [files],
+  );
+  const invalid = (files?.length ?? 0) !== inputIds.length;
   const docs = chosen.filter((c) => c.ref.kind === "document");
   const expanded = draft.expanded ?? !!docs.length;
   // Redacting the chip label must not request a fresh ticket for the same refs.
   const selection = JSON.stringify(manualSources(chosen, checked));
   const manual = useMemo<Ref[]>(() => JSON.parse(selection), [selection]);
-  const key=useMemo(()=>({}),[data,manual,excluded,manualOnly,task,sessionId,question,model.model,model.baseUrl,reviewOf,workspace]);
-  const plan=snapshot?.key===key?snapshot.plan:undefined;
+  const key = useMemo(
+    () => ({}),
+    [
+      data,
+      manual,
+      inputIds,
+      excluded,
+      manualOnly,
+      task,
+      sessionId,
+      question,
+      model.model,
+      model.baseUrl,
+      reviewOf,
+      workspace,
+    ],
+  );
+  const plan = snapshot?.key === key ? snapshot.plan : undefined;
   const missing = docs.filter(
     (c) =>
       !checked.some(
@@ -110,12 +139,15 @@ export function ChatConsent({
     () => manual.map((r) => (data ? inspect(data, r).reason : "")),
     [data, manual],
   );
-  const limit =
-    manual.length > 32
-      ? "每轮最多选择 32 项来源。"
-      : excluded.length > 128
-        ? "本轮排除已超过 128 项。"
-        : "";
+  const limit = invalid
+    ? "临时文件未就绪，请返回处理或移除。"
+    : !question && !inputIds.length
+      ? "请补充提问或文件。"
+      : manual.length + inputIds.length > 32
+        ? "每轮最多选择 32 项来源。"
+        : excluded.length > 128
+          ? "本轮排除已超过 128 项。"
+          : "";
   const blocked = local.some(Boolean) || !!missing.length || !!limit;
   function reload() {
     setSnapshot(undefined);
@@ -140,14 +172,15 @@ export function ChatConsent({
           const values = prev.map((c) => {
             const { reason, current } = inspect(next, fragment(c));
             const hidden = reason === "unavailable";
-            if (!!reason === !!c.expired && hidden === !!c.concealed)
-              return c;
+            if (!!reason === !!c.expired && hidden === !!c.concealed) return c;
             changed = true;
             if (hidden) return conceal(c);
             return {
               ...c,
               expired: !!reason,
-              ...(c.concealed && current ? { title: current.label, concealed: false } : {}),
+              ...(c.concealed && current
+                ? { title: current.label, concealed: false }
+                : {}),
             };
           });
           return changed ? values : prev;
@@ -156,7 +189,7 @@ export function ChatConsent({
       })
       .catch(() => {
         if (live) {
-          setChosen(prev => prev.map(conceal));
+          setChosen((prev) => prev.map(conceal));
           setError(denied);
         }
       });
@@ -181,30 +214,75 @@ export function ChatConsent({
       baseUrl: model.baseUrl,
       version: data.draft.version,
       channel: data.channel,
-      ...(reviewOf ? { reviewOf } : { sources: manual, excluded, manualOnly }),
+      ...(reviewOf
+        ? { reviewOf }
+        : {
+            sources: manual,
+            excluded,
+            manualOnly,
+            includeHistory: !manualOnly,
+            ...(inputIds.length ? { inputIds } : {}),
+          }),
     };
-    const timeout = window.setTimeout(() => {
-      live = false;
-      setSnapshot(undefined);
-      setError("预览已过期，请重新预览。");
-    }, 300000);
+    const timeout = window.setTimeout(
+      () => {
+        live = false;
+        setSnapshot(undefined);
+        setError("预览已过期，请重新预览。");
+      },
+      Math.min(
+        300000,
+        ...(files ?? []).map((f) =>
+          f.expires ? f.expires * 1000 - Date.now() : 300000,
+        ),
+      ),
+    );
     workspace
       .planChat(req)
       .then((next) => {
         if (!live) return;
         if (next.blocked?.length) {
           if (reviewOf || next.blocked.some((i) => !manual[i])) throw Error();
-          const hidden = next.blocked.filter((_, n) => (next.reasons?.[n] ?? "unavailable") === "unavailable");
-          if (hidden.length) setChosen(prev => {
-            const values = prev.map(c =>
-              !c.concealed && hidden.some(i => same(fragment(c), manual[i])) ? conceal(c) : c
-            );
-            return values.some((c, i) => c !== prev[i]) ? values : prev;
-          });
-          setSnapshot({key,plan:{ ...next, parts: null, request: req }});
+          const hidden = next.blocked.filter(
+            (_, n) => (next.reasons?.[n] ?? "unavailable") === "unavailable",
+          );
+          if (hidden.length)
+            setChosen((prev) => {
+              const values = prev.map((c) =>
+                !c.concealed && hidden.some((i) => same(fragment(c), manual[i]))
+                  ? conceal(c)
+                  : c,
+              );
+              return values.some((c, i) => c !== prev[i]) ? values : prev;
+            });
+          setSnapshot({ key, plan: { ...next, parts: null, request: req } });
           return;
         }
         const q = next.request;
+        const context = next.context ?? [];
+        const supplied = q.inputIds ?? [],
+          memory = q.memory ?? [];
+        if (
+          context.length !== supplied.length + memory.length ||
+          context.length + (q.sources?.length ?? 0) > 32 ||
+          (!reviewOf &&
+            (JSON.stringify(supplied) !== JSON.stringify(inputIds) ||
+              (manualOnly && memory.length > 0) ||
+              memory.some((id) =>
+                excluded.some((r) => r.kind === "chat" && r.id === id),
+              ))) ||
+          context.some(
+            (v, i) =>
+              !v.text ||
+              !v.sessionId ||
+              (i < supplied.length
+                ? v.kind !== "file" ||
+                  v.id !== supplied[i] ||
+                  v.sessionId !== sessionId
+                : v.kind !== "user" || v.id !== memory[i - supplied.length]),
+          )
+        )
+          throw Error();
         if (
           !q.token ||
           q.confirmed ||
@@ -228,7 +306,7 @@ export function ChatConsent({
               !validateSources(manual, q.sources ?? [], excluded, manualOnly))
         )
           throw Error();
-        setSnapshot({key,plan:next});
+        setSnapshot({ key, plan: next });
       })
       .catch((err) => {
         if (live)
@@ -244,6 +322,7 @@ export function ChatConsent({
     };
   }, [
     data,
+    inputIds,
     blocked,
     manual,
     excluded,
@@ -264,16 +343,20 @@ export function ChatConsent({
   const ready =
     !pending && !limit && !error && plan?.request.token ? plan : undefined;
   const refs = ready?.request.sources ?? manual;
-  const count = refs.length - issues.filter(Boolean).length;
+  const count =
+    refs.length - issues.filter(Boolean).length + (ready?.context?.length ?? 0);
   const options = (data?.items ?? []).filter(
-    (i) => i.selectable && !chosen.some((c) => same(fragment(c), i.ref)) &&
+    (i) =>
+      i.selectable &&
+      !chosen.some((c) => same(fragment(c), i.ref)) &&
       !manual.some((r, n) => issues[n] === "unavailable" && same(r, i.ref)),
   );
   const visible = new Set(filterOptions(options, query).map((i) => i.key));
   const hidden = checked.filter((r) => !visible.has(refKey(r))).length;
   function remove(r: Ref) {
     update((d) => removeSource(d, r));
-    if(chosen.some(c=>same(fragment(c),r)))setChosen((prev) => prev.filter((c) => !same(fragment(c), r)));
+    if (chosen.some((c) => same(fragment(c), r)))
+      setChosen((prev) => prev.filter((c) => !same(fragment(c), r)));
     if (refs.length <= 1) setReview(false);
     heading.current?.focus();
   }
@@ -378,7 +461,9 @@ export function ChatConsent({
             <div>
               {model.provider} · {model.model} · {model.baseUrl} · 仅供本人
             </div>
-            <div className="cd-plan-question">本次提问：{question}</div>
+            <div className="cd-plan-question">
+              本次提问：{question || "（仅临时文件，无附加问题）"}
+            </div>
           </>
         )}
         {warning && <div role="alert">{warning}</div>}
@@ -405,7 +490,34 @@ export function ChatConsent({
               })}
           </div>
         )}
-        {ready && !refs.length && <div>授权范围：仅本次提问</div>}
+        {invalid &&
+          files?.map((f) => (
+            <div key={f.key}>
+              {f.label} · {fileLabel(f)}
+            </div>
+          ))}
+        {!!ready?.request.inputIds?.length && (
+          <div>仅发送已核对的文字，不调用工具、不自动归档。</div>
+        )}
+        {ready?.context?.map((v) => (
+          <div key={v.kind + v.id} className="cd-plan-question">
+            <strong>
+              {v.kind === "file" ? "临时文件" : "我的原话"} · {v.source ?? v.id}
+            </strong>
+            <div>
+              {stamp(v.created)} · 会话 {v.sessionId} · {v.id}
+            </div>
+            <div>{v.text}</div>
+            {!reviewOf && v.kind === "user" && (
+              <button
+                onClick={() => remove({ kind: "chat", id: v.id, revision: 1 })}
+              >
+                本轮移除原话
+              </button>
+            )}
+          </div>
+        ))}
+        {ready && !count && <div>授权范围：仅本次提问</div>}
         {refs.map((r, i) => {
           if (issues[i]) return null;
           const label = data?.labels.get(refKey(r)) ?? "来源 " + (i + 1);
@@ -502,11 +614,7 @@ export function ChatConsent({
           )}
         </div>
         <div className="cd-actions">
-          {hint && (
-            <span id="plan-hint">
-              {hint}
-            </span>
-          )}
+          {hint && <span id="plan-hint">{hint}</span>}
           <button className="cd-btn cd-btn--ghost cd-btn--sm" onClick={cancel}>
             取消
           </button>

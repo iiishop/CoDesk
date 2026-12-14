@@ -1,3 +1,5 @@
+import {conceal} from "./useChatReferences";
+import { ChatMemory, ChatSearch, ChatTools } from "./ChatTools";
 import { ChatReview, reviewFromAnswer, type ReviewState } from "./ChatReview";
 import { ChatDrawing, type DrawingState } from "./ChatDrawing";
 import { openLayer } from "./overlay";
@@ -594,6 +596,8 @@ export function PersonalAgentDock({
   const lastSelectionNonceRef = useRef<number>(0);
   const lastCanvasOutcomeNonceRef = useRef<number>(0);
   const sessionRef = useRef(createChatSession());
+  const savedDrafts = useRef(new Map<string, {draft:string; chosen:typeof chosen; sources:typeof sourceDraft}>());
+  const hasFiles = !canvasAction && !!sourceDraft.files?.some(f=>f.selected!==false);
   const preparation = useRef(0);
   const historyLoadPromiseRef = useRef<Promise<void> | null>(null);
   const pendingOpRef = useRef<
@@ -653,10 +657,14 @@ export function PersonalAgentDock({
           setThinking(false);
         }
         setQueue([]);
+        setSearchQuery("");
+        setSearchHits([]);
         setPendingConsentQuestion("");
-        setDraft("");
-        setChosen([]);
-        setSourceDraft(emptySources);
+        const saved = savedDrafts.current.get(id);
+        savedDrafts.current.delete(id);
+        setDraft(saved?.draft ?? "");
+        setChosen(saved?.chosen ?? []);
+        setSourceDraft(saved?.sources ?? emptySources);
         setRetryId("");
         setReconcilingMsgId(null);
         setHistorySyncError("");
@@ -726,6 +734,26 @@ export function PersonalAgentDock({
     }
   }, [clearingChat, drainPersistQueue, readHistory, retryingHistorySync]);
 
+  async function switchSession(target:string) {
+    const owner=sessionRef.current;
+    await historyLoadPromiseRef.current;
+    if (owner!==sessionRef.current || owner.draining || owner.paused || owner.pending.length ||
+        activeTaskRef.current || !owner.id || pendingConsentQuestion || clearingChat) throw Error();
+    preparation.current++;
+    setClearingChat(true);
+    savedDrafts.current.set(owner.id,{draft,chosen,sources:sourceDraft});
+    try {
+      const id=await workspace.switchChatSession(owner.id,target);
+      const history=await workspace.getChatHistory();
+      if(history.sessionId!==id)throw Error();
+      reconcileHistory(owner,id,history.messages);
+    } catch {
+      try { await readHistory(owner); }
+      catch { owner.paused=true; setHistorySyncError("无法读取本地对话历史，请重试同步。"); }
+      throw Error();
+    } finally {setClearingChat(false)}
+  }
+
   const handleClearChatHistory = useCallback(async () => {
     if (clearingChat || retryingHistorySync) return;
     preparation.current++;
@@ -739,6 +767,7 @@ export function PersonalAgentDock({
       if (owner !== sessionRef.current) return;
       owner.paused = true;
       const next = await workspace.clearChatHistory(owner.id);
+      savedDrafts.current.delete(owner.id);
       reconcileHistory(owner, next, []);
     } catch {
       try {
@@ -886,17 +915,20 @@ export function PersonalAgentDock({
       setSearchActiveIdx(0);
       return;
     }
+    let live = true;
+    setSearchHits([]);
     const timer = window.setTimeout(() => {
       workspace
         .search(q)
         .then((hits) => {
-          setSearchHits(hits);
+          if (!live) return;
+          setSearchHits(hits.filter(hit => !sourceDraft.excluded.some(r => r.id === hit.ref.id)));
           setSearchActiveIdx(0);
         })
-        .catch(() => setSearchHits([]));
+        .catch(() => { if (live) setSearchHits([]); });
     }, 150);
-    return () => window.clearTimeout(timer);
-  }, [workspace, mode, searchQuery, refreshTick]);
+    return () => { live=false; window.clearTimeout(timer); };
+  }, [workspace, mode, searchQuery, refreshTick, sourceDraft.excluded]);
 
   const scopeLabel = scopeFor(chosen);
   const currentConsentKey = JSON.stringify([
@@ -914,8 +946,14 @@ export function PersonalAgentDock({
       setPendingConsentQuestion("");
     }
     invalidate();
-    window.addEventListener("codesk:access-changed", invalidate);
-    return () => window.removeEventListener("codesk:access-changed", invalidate);
+    function revoke(){
+      invalidate();
+      for(const saved of savedDrafts.current.values())saved.chosen=saved.chosen.map(conceal);
+      setSearchHits([]);
+      setSearchQuery("");
+    }
+    window.addEventListener("codesk:access-changed", revoke);
+    return () => window.removeEventListener("codesk:access-changed", revoke);
   }, [draft, currentConsentKey, canvasAction, mode, hasModelKey, nodeReady]);
 
   const handleReconcileTask = useCallback(
@@ -1035,7 +1073,7 @@ export function PersonalAgentDock({
   async function prepareChat(question: string) {
     const trimmed = question.trim();
     if (
-      !trimmed ||
+      (!trimmed && !hasFiles) ||
       activeTaskRef.current ||
       thinking ||
       reconcilingMsgId ||
@@ -1055,7 +1093,7 @@ export function PersonalAgentDock({
     if (attempt !== preparation.current) return;
     if (owner !== sessionRef.current || !owner.id || (owner.paused && !owner.pending.length))
       return;
-    const user = [...historyRows.current]
+    const user = hasFiles ? undefined : [...historyRows.current]
       .reverse()
       .find((m) => m.sender === "user" && m.task?.startsWith("chat_") && m.text === trimmed);
     const root = user?.task ?? "";
@@ -1078,7 +1116,8 @@ export function PersonalAgentDock({
     }
     setRetryWarning(warning);
     setRetryRoot(prior && !prior.text ? root : "");
-    setPendingConsentQuestion(trimmed);
+    // A file-only turn opens the panel with an empty model question.
+    setPendingConsentQuestion(trimmed || " ");
   }
 
   const runGlobalChat = useCallback(
@@ -1113,7 +1152,7 @@ export function PersonalAgentDock({
           const userMessage = {
             id: userMsgId,
             sender: "user" as const,
-            text: trimmed,
+            text: trimmed || "仅临时文件",
             task: taskId,
             scopeLabel,
           };
@@ -1142,7 +1181,9 @@ export function PersonalAgentDock({
         const assistantMsgId = createOperationId("a");
         setDraft("");
         setChosen([]);
-        setSourceDraft(emptySources);
+        setSourceDraft(d => d.files?.length
+          ? {...emptySources, files:d.files.map(f=>({...f,selected:false}))}
+          : emptySources);
         const truncatedNote = answer.truncated
           ? "已达到单次检索上限，以上结论基于已查到的部分资料"
           : undefined;
@@ -1424,7 +1465,7 @@ export function PersonalAgentDock({
       setOfflineGuideOpen(true);
       return;
     }
-    if (!trimmed || thinking || references.composing.current || reconcilingMsgId) return;
+    if ((!trimmed && !hasFiles) || thinking || references.composing.current || reconcilingMsgId) return;
     references.close();
     if (canvasBridge && canvasAction) {
       const missingSelection = canvasBridge.selectionItems.some(
@@ -1588,7 +1629,9 @@ export function PersonalAgentDock({
   const handleNavigateHit = async (hit: SearchHit) => {
     setMode("agent");
     setSearchQuery("");
-    if (hit.ref.kind === "work_item") {
+    if (hit.ref.kind === "canvas_element") {
+      onNavigate("canvas", { params: { id: hit.ref.id, focus: "part" in hit.ref ? String(hit.ref.part) : "" } });
+    } else if (hit.ref.kind === "work_item") {
       onNavigate("workitems", { params: { item: hit.ref.id } });
     } else if (hit.ref.kind === "entity") {
       await handleOpenEntityChip(hit.ref.id);
@@ -1735,6 +1778,8 @@ export function PersonalAgentDock({
           aria-label="本地搜索结果"
         >
           <div className="cd-dock-sheet-body">
+            {searchQuery.trim() && <ChatSearch key={searchQuery} workspace={workspace} session={sessionRef.current.id}
+              query={searchQuery.trim()} draft={sourceDraft} navigate={handleNavigateHit} />}
             {!searchQuery.trim() ? (
               <p className="cd-hint" style={{ margin: 0 }}>
                 支持离线全文搜索人物、别名、交流、双向承诺与本地文档。
@@ -1742,7 +1787,7 @@ export function PersonalAgentDock({
             ) : flatVisibleHits.length === 0 ? (
               <div style={{ padding: "6px 4px" }}>
                 <p style={{ margin: 0, fontWeight: 580, fontSize: 13.5 }}>
-                  未找到与「{searchQuery.trim()}」相关的本地记录
+                  快捷结果暂无匹配
                 </p>
                 <p className="cd-hint" style={{ margin: "4px 0 0" }}>
                   试试人物别名、项目名称或更短的关键词
@@ -2422,11 +2467,11 @@ export function PersonalAgentDock({
 
       {mode === "agent" && pendingConsentQuestion && modelStatus && (
         <ChatConsent key={currentConsentKey} workspace={workspace} model={modelStatus}
-          sessionId={sessionRef.current.id} question={pendingConsentQuestion}
+          sessionId={sessionRef.current.id} question={pendingConsentQuestion.trim()}
           chosen={chosen} setChosen={setChosen} draft={sourceDraft} update={setSourceDraft}
           retryRoot={retryRoot} warning={retryWarning}
           cancel={() => { setPendingConsentQuestion(""); inputRef.current?.focus(); }}
-          save={!chosen.length && !savingAssignment && !clearingChat && !historySyncError
+          save={!hasFiles && !chosen.length && !savingAssignment && !clearingChat && !historySyncError
             ? () => prepareAssignment(pendingConsentQuestion) : undefined}
           send={runGlobalChat} />
       )}
@@ -2499,9 +2544,12 @@ export function PersonalAgentDock({
               }
               if (msg.sender === "user") {
                 return (
-                  <div key={msg.id} className="cd-dock-chat-user">
-                    {msg.scopeLabel?.startsWith("参考：") && <small>{msg.scopeLabel}<br /></small>}
-                    {msg.text}
+                  <div key={msg.id} className="cd-chat-turn">
+                    <div className="cd-dock-chat-user">
+                      {msg.scopeLabel?.startsWith("参考：") && <small>{msg.scopeLabel}<br /></small>}
+                      {msg.text}
+                    </div>
+                    {msg.task?.startsWith("chat_") && <ChatMemory workspace={workspace} id={msg.id}/>}
                   </div>
                 );
               }
@@ -2895,6 +2943,9 @@ export function PersonalAgentDock({
 
       {mode === "agent" && !canvasAction && !effectiveThinking && !pendingConsentQuestion && (
         <div className="cd-dock-quick-row access-launch">
+          <ChatTools workspace={workspace} session={sessionRef.current.id} draft={sourceDraft}
+            update={setSourceDraft} change={switchSession}
+            disabled={!!historySyncError || clearingChat || retryingHistorySync || !!savingAssignment || !!reconcilingMsgId} />
           {!inputText && !chatSheetOpen && proposals.length === 0 && (
             <>
               {hasCanvasContext && !hasCanvasSelection && isAgentReady && (
@@ -2917,10 +2968,10 @@ export function PersonalAgentDock({
               )}
             </>
           )}
-          {inputText.trim() && !chosen.length && <button type="button" className="cd-dock-quick-chip assignment-start"
+          {inputText.trim() && !hasFiles && !chosen.length && <button type="button" className="cd-dock-quick-chip assignment-start"
             disabled={!!savingAssignment || clearingChat || !!historySyncError}
             onClick={() => prepareAssignment(inputText)}>整理交办</button>}
-          {inputText.trim() && !chosen.length && <AssignmentQuery workspace={workspace} query={inputText.trim()} tick={refreshTick}
+          {inputText.trim() && !hasFiles && !chosen.length && <AssignmentQuery workspace={workspace} query={inputText.trim()} tick={refreshTick}
             onNavigate={(route, options) => { setChatSheetOpen(false); onNavigate(route, options); }} />}
           <AccessEntry api={workspace.disclosure} />
           <AccessEntry key={refreshTick} api={workspace.disclosure} report />
@@ -3020,7 +3071,7 @@ export function PersonalAgentDock({
                 className="cd-dock-send-btn"
                 aria-label="发送对话"
                 title="发送对话 (Enter)"
-                disabled={!inputText.trim() || !!pendingConsentQuestion}
+                disabled={(!inputText.trim() && !hasFiles) || !!pendingConsentQuestion || clearingChat}
                 onClick={handleSubmitAgent}
               >
                 <SendIcon size={15} />

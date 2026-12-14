@@ -7,7 +7,7 @@
   margin-inline-start: auto;
 }
 @media (max-width: 639px) {
-  .access-launch button:not([aria-haspopup], .assignment-start) {
+  .access-launch > button:not([aria-haspopup], .assignment-start) {
     display: none;
   }
 }

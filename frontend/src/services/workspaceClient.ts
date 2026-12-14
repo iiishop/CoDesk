@@ -125,6 +125,12 @@ export interface WorkspaceClient {
   generate(generation: number, kind: string): Promise<AgentRun>;
   listActiveProposals(): Promise<Proposal[]>;
   decide(decision: ProposalDecision): Promise<Proposal>;
+  chatSessions(...args: Parameters<typeof AgentApi.ChatSessions>): Promise<Awaited<ReturnType<typeof AgentApi.ChatSessions>>>;
+  switchChatSession(...args: Parameters<typeof AgentApi.SwitchChatSession>): Promise<Awaited<ReturnType<typeof AgentApi.SwitchChatSession>>>;
+  setChatMemory(...args: Parameters<typeof AgentApi.SetChatMemory>): Promise<Awaited<ReturnType<typeof AgentApi.SetChatMemory>>>;
+  searchChat(...args: Parameters<typeof AgentApi.SearchChat>): Promise<Awaited<ReturnType<typeof AgentApi.SearchChat>>>;
+  prepareChatInput(...args: Parameters<typeof AgentApi.PrepareChatInput>): Promise<Awaited<ReturnType<typeof AgentApi.PrepareChatInput>>>;
+  discardChatInput(...args: Parameters<typeof AgentApi.DiscardChatInput>): Promise<Awaited<ReturnType<typeof AgentApi.DiscardChatInput>>>;
   planChat(request: ChatRequest): Promise<Awaited<ReturnType<typeof AgentApi.PlanChat>>>;
   chatReviewStatus(task: string): Promise<Awaited<ReturnType<typeof AgentApi.ChatReviewStatus>>>;
   previewChat(request: ChatRequest): Promise<string>;
@@ -651,6 +657,12 @@ export const wailsWorkspaceClient: WorkspaceClient = {
   generate: (generation, kind) => AgentApi.Generate(generation, kind),
   listActiveProposals: async () => (await AgentApi.ListActiveProposals()) ?? [],
   decide: (decision) => AgentApi.Decide(decision),
+  chatSessions: AgentApi.ChatSessions,
+  switchChatSession: AgentApi.SwitchChatSession,
+  setChatMemory: AgentApi.SetChatMemory,
+  searchChat: AgentApi.SearchChat,
+  prepareChatInput: AgentApi.PrepareChatInput,
+  discardChatInput: AgentApi.DiscardChatInput,
   planChat: AgentApi.PlanChat,
   chatReviewStatus: AgentApi.ChatReviewStatus,
   previewChat: AgentApi.PreviewChat,

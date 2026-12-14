@@ -128,7 +128,9 @@ it("removes a proposed fragment, rejects reintroduction and ignores a superseded
   );
   await click("移除 甲项目");
   expect(screen.queryByText("原始依据")).toBeNull();
-  await waitFor(() => expect(plan.mock.calls.map(([q]) => q.excluded)).toEqual([[], [source]]));
+  await waitFor(() =>
+    expect(plan.mock.calls.map(([q]) => q.excluded)).toEqual([[], [source]]),
+  );
   expect(screen.getByRole("button", { name: "确认授权并发送" })).toBeDisabled();
   plan.mockImplementationOnce(async (q) => ({
     request: { ...q, sources: [source], token: "wrong" },
@@ -233,10 +235,12 @@ it("keeps board name, previews a same-ID text edit, discards then recovers the e
     sources: [],
     choices: null,
   };
-  vi.mocked(canvas.previewChatCanvas).mockResolvedValueOnce({
-    ...preview,
-    approval: { ...approval, token: "" },
-  }).mockResolvedValue(preview);
+  vi.mocked(canvas.previewChatCanvas)
+    .mockResolvedValueOnce({
+      ...preview,
+      approval: { ...approval, token: "" },
+    })
+    .mockResolvedValue(preview);
   await click("预览画布改动");
   expect(await screen.findByText(/请说明目标画布/)).toBeVisible();
   expect(screen.queryByRole("button", { name: "确认写入画布" })).toBeNull();
@@ -282,17 +286,146 @@ it("keeps a revoked selection removable without exposing its old name or ID", as
   const { client, user, input, click } = setup();
   await user.type(input, "核实 @甲");
   await user.click(await screen.findByRole("option", { name: /甲项目/ }));
-  vi.mocked(client.planChat).mockImplementation(async request => ({
-    request, blocked: [0], reasons: ["unavailable"], parts: null, incomplete: false,
+  vi.mocked(client.planChat).mockImplementation(async (request) => ({
+    request,
+    blocked: [0],
+    reasons: ["unavailable"],
+    parts: null,
+    incomplete: false,
   }));
   await user.keyboard("{Enter}");
   await screen.findByText(/手选引用 1 · 需处理/);
   await click("取消");
-  const chip = screen.getByRole("button", {name: "移除手选引用 1"});
+  const chip = screen.getByRole("button", { name: "移除手选引用 1" });
   expect(chip).not.toHaveAttribute("title");
   expect(chip).not.toHaveTextContent(/甲项目|demo/);
   expect(client.planChat).toHaveBeenCalledTimes(1);
   await user.click(chip);
   expect(chip).not.toBeInTheDocument();
   expect(client.chat).not.toHaveBeenCalled();
+});
+
+it("isolates drafts by the returned session ID and rechecks the active session", async () => {
+  const { client, user, input, click } = setup();
+  await user.type(input, "草稿甲");
+  await click("会话");
+  await click("新建会话");
+  await waitFor(() => expect(input).toHaveValue(""));
+  await user.type(input, "草稿乙");
+  await click("会话");
+  await user.click(
+    await screen.findByRole("button", { name: /会话 · chat_session_1/ }),
+  );
+  await waitFor(() => expect(input).toHaveValue("草稿甲"));
+  expect(vi.mocked(client.switchChatSession).mock.calls).toEqual([
+    ["chat_session_1", ""],
+    ["chat_session_2", "chat_session_1"],
+  ]);
+  expect(client.chat).not.toHaveBeenCalled();
+});
+
+it("only sends ready file IDs after showing file text, preserving an empty question", async () => {
+  const { client, user, click } = setup();
+  await click("临时文件");
+  await user.upload(screen.getByLabelText("选择临时文件"), [
+    new File(["a"], "broken.pdf"),
+    new File(["合成正文"], "sample.md"),
+  ]);
+  await screen.findByText(/sample.md · 已就绪/);
+  await click("返回提问");
+  await click("发送对话");
+  await screen.findByText(/临时文件未就绪/, { selector: '[role="alert"]' });
+  expect(client.planChat).not.toHaveBeenCalled();
+  await click("取消");
+  await click("临时文件 · 2");
+  await click("移除 broken.pdf");
+  await click("返回提问");
+  await click("发送对话");
+  await screen.findByText("合成正文");
+  const plan = await vi.mocked(client.planChat).mock.results.at(-1)!.value;
+  expect(plan.request.inputIds).toEqual([plan.context[0].id]);
+  expect(plan.request.question).toBe("");
+  expect(client.chat).not.toHaveBeenCalled();
+  await click("确认授权并发送");
+  expect(client.chat).toHaveBeenCalledWith({
+    ...plan.request,
+    confirmed: true,
+  });
+});
+
+it("previews recalled words before exclusion and never supplies memory IDs on planning", async () => {
+  const { client, user, input, click } = setup();
+  const plan = vi.mocked(client.planChat);
+  plan.mockImplementationOnce(async (q) => ({
+    request: { ...q, memory: ["old"], token: "original" },
+    parts: null,
+    context: [
+      {
+        kind: "user",
+        sessionId: "other",
+        id: "old",
+        created: 123,
+        text: "待核对原话",
+      },
+    ],
+    incomplete: false,
+    blocked: null,
+    reasons: null,
+  }));
+  await user.type(input, "追问{Enter}");
+  await screen.findByText("待核对原话");
+  await click("本轮移除原话");
+  await click("确认授权并发送");
+  expect(
+    plan.mock.calls.every(([q]) => q.includeHistory && !("memory" in q)),
+  ).toBe(true);
+  expect(vi.mocked(client.chat).mock.calls[0][0].excluded).toEqual([
+    { kind: "chat", id: "old", revision: 1 },
+  ]);
+  expect(screen.queryByText("待核对原话")).toBeNull();
+  await user.click(await screen.findByText("记忆设置"));
+  await click("跨会话召回");
+  expect(client.setChatMemory).not.toHaveBeenCalled();
+  await click("确认允许");
+  await screen.findByText("已允许该模型跨会话召回");
+  await click("忘记这条原话");
+  await screen.findByText("已停止自动召回，原文仍保留");
+  const id = vi.mocked(client.appendChatMessage).mock.calls[0][1].id;
+  expect(vi.mocked(client.setChatMemory).mock.calls).toEqual([
+    [id, "test-channel", "allow"],
+    [id, "", "forget"],
+  ]);
+});
+
+it("follows the search cursor, marks incomplete local results and never plans a model call", async () => {
+  const { client, user, click } = setup();
+  const search = vi.mocked(client.searchChat);
+  const item = {
+    ref: source,
+    label: "本地结果",
+    snippet: "合成一",
+    state: "local",
+    locator: "field/demo",
+  };
+  search
+    .mockResolvedValueOnce({
+      items: [item],
+      nextCursor: "opaque",
+      incomplete: true,
+    })
+    .mockResolvedValueOnce({
+      items: [{ ...item, snippet: "合成二" }],
+      incomplete: true,
+    });
+  await click("快捷搜索 (⌘K)");
+  await user.type(screen.getByLabelText("本地全文搜索"), "合成");
+  await screen.findByText("合成一");
+  await click("下一页");
+  await screen.findByText("合成二");
+  expect(screen.getByText("搜索未完成")).toBeVisible();
+  expect(search.mock.calls[1][0]).toEqual({
+    ...search.mock.calls[0][0],
+    cursor: "opaque",
+  });
+  expect(client.planChat).not.toHaveBeenCalled();
 });
