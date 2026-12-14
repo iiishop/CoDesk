@@ -480,3 +480,61 @@ func TestPageNoFitAndExhaustion(t *testing.T) {
 		t.Fatal("empty authorized set must not imply restricted hits")
 	}
 }
+
+func TestWorkspaceParagraphBudgetPi(t *testing.T) {
+	t.Parallel()
+	const term = "竹林纪要"
+	const short = term + "短段"
+	boundary := term + strings.Repeat("A", 4096-len(term))
+	tail := strings.Repeat("B", 4200) + term
+	chinese := term + strings.Repeat("项目已完成。", 230)
+	oversized := term + strings.Repeat("A", 21000-len(term))
+	for _, tc := range []struct {
+		name, body                string
+		mixed, exclude, deny, gap bool
+		want                      []string
+	}{
+		{name: "4096", body: boundary, want: []string{boundary}},
+		{name: "4097", body: boundary + "A", want: []string{boundary + "A"}},
+		{name: "match beyond 4096", body: tail, want: []string{tail}},
+		{name: "mixed", body: chinese, mixed: true, want: []string{chinese, short}},
+		{name: "oversized", body: oversized, gap: true},
+		{name: "skip oversized", body: oversized, mixed: true, gap: true, want: []string{short}},
+		{name: "excluded", body: chinese, mixed: true, exclude: true, want: []string{short}},
+		{name: "not granted", body: oversized, mixed: true, deny: true, want: []string{short}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := identityTestDesk(t, false)
+			c, e := d.AccessCatalog()
+			must(t, e)
+			add := func(text string, grant bool) access.Ref {
+				doc, e := d.s.SaveDocument(DocumentDraft{Title: "合成", Markdown: text})
+				must(t, e)
+				ref := access.Ref{Kind: "document", ID: doc.Ref.ID, Revision: doc.Ref.Revision}
+				if grant {
+					c.Draft.Bindings = append(c.Draft.Bindings, AccessBinding{Ref: ref, AI: "models", Models: []string{c.Channel}})
+				}
+				return ref
+			}
+			if tc.mixed {
+				add(short, true)
+			}
+			root := add(tc.body, !tc.deny)
+			preview, e := d.PreviewAccess(c.Draft)
+			must(t, e)
+			must(t, d.ConfirmAccess(preview.Token))
+			q := d.plan("auto", "竹林纪要讲了什么？").Request
+			q.Token = ""
+			if tc.exclude {
+				q.Excluded = []access.Ref{root}
+			}
+			first, e := d.PlanChat(q)
+			must(t, e)
+			p := d.nextLookup(t, first, "result", `{"purpose":"private","scope":"workspace","query":"竹林纪要"}`)
+			d.send(p)
+			if !slices.Equal(p.Parts, tc.want) || len(p.Request.Sources) != len(tc.want) || p.Incomplete != tc.gap || p.page != (lookupPage{Gap: tc.gap}) {
+				t.Fatalf("bytes=%d parts=%d incomplete=%t page=%+v", len(tc.body), len(p.Parts), p.Incomplete, p.page)
+			}
+		})
+	}
+}

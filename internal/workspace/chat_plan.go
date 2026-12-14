@@ -319,7 +319,9 @@ func (a *Agent) recallChat(q ChatRequest, term string, candidates []access.Ref, 
 	pairs := strings.Fields(store.HanPairs(query))
 	return o.MatchChat(a.s.ctx, q.Version, q.processing(), candidates, func(r access.Ref) bool { return excluded(q.Excluded, r) }, func(body string) int {
 		value := normalized(body)
-		if value == "" || len(body) > 4096 {
+		// Rank the entire authorized fragment. Only recallPage can tell if
+		// it fits alongside the fixed inputs or must be reported as a gap.
+		if value == "" {
 			return 0
 		}
 		if strings.Contains(query, value) || strings.Contains(value, query) {
