@@ -151,7 +151,7 @@ func (a *Agent) ClearChatHistory(sessionID string) (string, error) {
 	defer a.inputs.Unlock()
 	for id, v := range a.inputs.items {
 		if v.SessionID == sessionID {
-			delete(a.inputs.items, id)
+			a.inputs.drop(id)
 		}
 	}
 	return next, nil

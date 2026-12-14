@@ -87,6 +87,7 @@ func (a *Agent) ConfirmAccess(token string) error {
 	if e != nil || st.channel != c.ID || st.owner.Confirm(a.s.ctx, st.preview) != nil {
 		return access.ErrRestricted
 	}
+	a.inputs.stopLinks()
 	*st = disclosureState{}
 	return nil
 }

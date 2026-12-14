@@ -23,6 +23,7 @@ type ChatInputRequest struct {
 
 type ChatInput struct {
 	ID      string `json:"id,omitempty"`
+	Token   string `json:"token,omitempty"`
 	State   string `json:"state"`
 	Source  string `json:"label"`
 	Text    string `json:"preview,omitempty"`
@@ -31,12 +32,25 @@ type ChatInput struct {
 
 type chatInputs struct {
 	sync.Mutex
-	items map[string]ChatExcerpt
+	items   map[string]temporaryInput
+	reading bool
 }
 
 const inputLifetime = 30 * time.Minute
 
 func (a *Agent) storeInput(session, kind, source, text string) (ChatInput, error) {
+	return a.keepInput(session, kind, source, text, nil, "")
+}
+
+type temporaryInput struct {
+	ChatExcerpt
+	web  *webRead
+	raw  []byte
+	crop string
+	busy bool
+}
+
+func (a *Agent) keepInput(session, kind, source, text string, raw []byte, crop string) (ChatInput, error) {
 	var out ChatInput
 	err := a.s.readRecall(func(r *recallRead) error {
 		if err := checkChatSession(r.tx, session); err != nil {
@@ -45,20 +59,26 @@ func (a *Agent) storeInput(session, kind, source, text string) (ChatInput, error
 		a.inputs.Lock()
 		defer a.inputs.Unlock()
 		if a.inputs.items == nil {
-			a.inputs.items = map[string]ChatExcerpt{}
+			a.inputs.items = map[string]temporaryInput{}
 		}
 		now := time.Now()
+		total := len(raw) + len(crop)
 		for id, v := range a.inputs.items {
 			if !now.Before(time.Unix(v.Created, 0).Add(inputLifetime)) {
-				delete(a.inputs.items, id)
+				a.inputs.drop(id)
+				continue
 			}
+			total += len(v.raw) + len(v.crop)
 		}
-		if len(a.inputs.items) >= 32 {
+		if total > 64<<20 || len(a.inputs.items) >= 32 {
 			return ErrConflict
 		}
 		id := rand.Text()
-		a.inputs.items[id] = ChatExcerpt{ID: id, Kind: kind, SessionID: session, Created: now.Unix(), Text: text, Source: source}
+		a.inputs.items[id] = temporaryInput{raw: raw, crop: crop, ChatExcerpt: ChatExcerpt{ID: id, Kind: kind, SessionID: session, Created: now.Unix(), Text: text, Source: source}}
 		out = ChatInput{ID: id, State: "ready", Source: source, Text: text, Expires: now.Add(inputLifetime).Unix()}
+		if crop != "" {
+			out.State = "pending_vision"
+		}
 		return nil
 	})
 	return out, err
@@ -70,7 +90,7 @@ func (a *Agent) PrepareChatInput(req ChatInputRequest) (ChatInput, error) {
 		return ChatInput{}, ErrConflict
 	}
 	if req.URL != "" {
-		return ChatInput{State: "unavailable"}, nil
+		return a.prepareLink(req)
 	}
 	session, name, data := req.SessionID, req.Name, req.Data
 	out := ChatInput{Source: name, State: "unsupported"}
@@ -93,9 +113,20 @@ func (a *Agent) PrepareChatInput(req ChatInputRequest) (ChatInput, error) {
 	if err != nil || len(b) == 0 {
 		return out, nil
 	}
+	image := slices.Contains([]string{".png", ".jpg", ".jpeg", ".webp"}, ext)
+	if image {
+		ext = "preview:" + ext
+	}
 	body, state, err := parser.Run(a.s.ctx, ext, b)
 	if err != nil {
 		return out, nil
+	}
+	if image {
+		if body == "" {
+			out.State = "too_large"
+			return out, nil
+		}
+		return a.keepInput(session, "image", name, "", b, body)
 	}
 	if state == "pending_vision" || strings.TrimSpace(body) == "" {
 		out.State = "pending_vision"
@@ -110,7 +141,7 @@ func (a *Agent) PrepareChatInput(req ChatInputRequest) (ChatInput, error) {
 		out.Text = body
 		return out, nil
 	}
-	return a.storeInput(session, "file", name, body)
+	return a.keepInput(session, "file", name, body, b, "")
 }
 
 func (a *Agent) DiscardChatInput(id string) error {
@@ -121,7 +152,7 @@ func (a *Agent) DiscardChatInput(id string) error {
 	if _, ok := a.inputs.items[id]; !ok {
 		return ErrNotFound
 	}
-	delete(a.inputs.items, id)
+	a.inputs.drop(id)
 	a.disclosure.chat = chatPreview{}
 	return nil
 }
@@ -135,10 +166,10 @@ func (a *Agent) inputContext(q ChatRequest) ([]ChatExcerpt, error) {
 	var out []ChatExcerpt
 	for i, id := range q.Inputs {
 		v, ok := a.inputs.items[id]
-		if !ok || v.SessionID != q.SessionID || slices.Contains(q.Inputs[:i], id) || excluded(q.Excluded, access.Ref{Kind: "input", ID: id}) || !time.Now().Before(time.Unix(v.Created, 0).Add(inputLifetime)) {
+		if !ok || v.Text == "" || v.web != nil && v.web.version != q.Version || v.SessionID != q.SessionID || slices.Contains(q.Inputs[:i], id) || excluded(q.Excluded, access.Ref{Kind: "input", ID: id}) || !time.Now().Before(time.Unix(v.Created, 0).Add(inputLifetime)) {
 			return nil, access.ErrRestricted
 		}
-		out = append(out, v)
+		out = append(out, v.ChatExcerpt)
 	}
 	return out, nil
 }
