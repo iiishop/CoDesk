@@ -1,3 +1,4 @@
+import { InsightPanel } from "../reminders/InsightPanel";
 import { ReminderPanel } from "../reminders/ReminderPanel";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
@@ -765,6 +766,7 @@ export function InboxView({
             ))}
           </section>
         )}
+        <InsightPanel key={eventsTick} api={workspace.insights} />
         {reminders}
         {overview}
       </div>

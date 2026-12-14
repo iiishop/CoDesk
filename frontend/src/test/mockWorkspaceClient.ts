@@ -630,6 +630,12 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
       throw Error("invalid_reference:");
   }
   const client: WorkspaceClient = {
+    insights: {
+      GetInsightRule: vi.fn(async () => ({ version: 1, enabled: false, channel: "", frequency: "daily" })),
+      SaveInsightRule: restricted,
+      InsightBoard: vi.fn(async () => null),
+      OpenInsightSource: restricted,
+    },
     disclosure: {
       AccessCatalog: vi.fn(async () => privateCatalog()),
       PreviewAccess: restricted,
