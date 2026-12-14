@@ -228,6 +228,47 @@ withDockPage(
       assert.equal(await input.inputValue(), "下一轮草稿abc");
       completed.push("canvas-" + width);
     }
+    // Default canvas, without forced isolation. The draft keeps focus when
+    // chat closes, so typing a mention need not open the parent sheet.
+    for (const [width, height] of [[420, 642], [1280, 862]]) {
+      await page.setViewportSize({ width, height });
+      await page.goto("http://localhost/documents?mention=" + width + "#/canvas");
+      await btn("询问画布").waitFor();
+      await input.fill("QA");
+      await input.press("Enter");
+      await send.click();
+      await page.getByText("已回复：QA").waitFor();
+      await page.keyboard.press("Escape");
+      const close = btn("收起对话面板");
+      const option = page.getByRole("option", { name: /评审纪要/ });
+      const resting = async (draft) => {
+        assert.equal(await page.locator(".cd-layer-veil").count(), 0);
+        assert.equal(await close.count(), 0);
+        assert.ok(await input.evaluate((el) => el === document.activeElement));
+        assert.equal(await input.inputValue(), draft);
+        assert.equal(await page.evaluate(() => window.chatRequests.length), 1);
+      };
+      await resting("");
+      for (const choose of [false, true]) {
+        await page.keyboard.type(choose ? " @评审" : "@评审");
+        await option.waitFor();
+        await input.click({ position: { x: 100, y: 12 } });
+        await option.waitFor();
+        await settle();
+        await layer(page, input);
+        await layer(page, option);
+        assert.equal(await close.count(), 0);
+        if (choose) {
+          await option.click();
+          await page.getByRole("button", { name: /移除引用.*评审纪要/ }).waitFor();
+          await resting("@评审 ");
+        } else {
+          await page.keyboard.press("Escape");
+          await resting("@评审");
+        }
+      }
+      completed.push("mention-reopen-" + width);
+    }
     const rail = page.locator(".cd-org-rail");
     const trigger = btn("组织目录");
     // Model desktop zoom using the effective CSS viewport and DPR.

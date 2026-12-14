@@ -883,6 +883,7 @@ export function PersonalAgentDock({
     return m;
   }, [entities]);
 
+  const mentioning = Boolean(references.popup);
   const restoringDraft = useRef(false);
   const collapseChat = useCallback(() => {
     restoringDraft.current = true;
@@ -890,7 +891,9 @@ export function PersonalAgentDock({
   }, []);
 
   function activateInput() {
-    if (restoringDraft.current) return;
+    // While choosing a reference, caret clicks belong to the composer.
+    // Opening the parent sheet here would put its veil above the choices.
+    if (restoringDraft.current || mentioning) return;
     if (!isAgentReady && !inputText) {
       setOfflineGuideOpen(true);
     } else if (chatMessages.length > 0 && !chatSheetOpen && !hasCanvasSelection) {
@@ -1768,7 +1771,6 @@ export function PersonalAgentDock({
 
   const anchor = useRef<HTMLDivElement>(null);
   const composer = useRef<HTMLDivElement>(null);
-  const mentioning = Boolean(references.popup);
   const covering = mode === "search" || (chatSheetOpen && chatMessages.length > 0) ||
     proposals.length > 0 || offlineGuideOpen || Boolean(networkError);
   useLayoutEffect(() => {

@@ -124,6 +124,7 @@ export const required = {
     (size) => [size + "-auto", size + "-manual"],
   ),
   layers: [
+    "mention-reopen-420", "mention-reopen-1280",
     "canvas-1280", "canvas-420", "canvas-980",
     ...directory.map((id) => "consent-" + id),
     ...directory
