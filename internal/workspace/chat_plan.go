@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/iiishop/CoDesk/internal/access"
+	"github.com/iiishop/CoDesk/internal/pi"
 	"github.com/iiishop/CoDesk/internal/store"
 	"slices"
 	"strings"
@@ -36,6 +37,16 @@ func chatInput(question string, parts []string, excerpts []ChatExcerpt) (string,
 		return "", errors.New(evidenceBudgetPrefix + "selected fragments exceed limit")
 	}
 	return string(raw), nil
+}
+
+// Use the longest RFC3339 timestamp so local offset changes never shift a page.
+// Files use Generate, which has no tool envelope.
+func lookupInput(q ChatRequest, scope string, parts []string, context []ChatExcerpt) (string, error) {
+	input, err := chatInput(q.Question, parts, context)
+	if err == nil && len(q.Inputs) == 0 && (scope == "workspace" || scope == "project") && !pi.FitsLookup(privatePrompt(q, scope, "2006-01-02T15:04:05+00:00", input)) {
+		return "", errors.New(evidenceBudgetPrefix + "tool request exceeds limit")
+	}
+	return input, err
 }
 
 // A new plan invalidates any previous token, including on partial failure.
@@ -155,14 +166,14 @@ func (a *Agent) PlanChat(q ChatRequest) (ChatPlan, error) {
 			more, plan.Incomplete, e = a.projectRecall(q, requested, candidates, cat.Draft.Bindings, o, ch)
 		} else {
 			more, e = a.recallChat(q, requested.Query, candidates, o)
-			more = more[min(requested.Offset, len(more)):]
+			if e == nil && len(more) > 0 {
+				more, plan.Incomplete, e = a.recallPage(q, requested, o, ch, more, nil, nil)
+			}
 		}
 		if e != nil {
 			return ChatPlan{}, e
 		}
-		take := min(len(more), 32-manual-len(q.Inputs), 8)
-		plan.Incomplete = plan.Incomplete || take < len(more)
-		q.Sources = append(slices.Clone(q.Sources), more[:take]...)
+		q.Sources = append(slices.Clone(q.Sources), more...)
 	}
 	if len(q.Sources) > 0 {
 		_, err = o.ProcessAt(a.s.ctx, q.Version, req, q.Sources, ch, func(parts []string, _ func() bool) (string, error) {
@@ -211,25 +222,26 @@ func (a *Agent) PlanChat(q ChatRequest) (ChatPlan, error) {
 	if err != nil {
 		return ChatPlan{}, err
 	}
-	input, err := chatInput(q.Question, plan.Parts, plan.Context)
+	input, err := lookupInput(q, requested.Scope, plan.Parts, plan.Context)
 	for err != nil && !q.ManualOnly && len(plan.Context) > len(q.Inputs) {
 		plan.Context = plan.Context[:len(plan.Context)-1]
 		plan.Incomplete = true
-		input, err = chatInput(q.Question, plan.Parts, plan.Context)
+		input, err = lookupInput(q, requested.Scope, plan.Parts, plan.Context)
 	}
 	if !q.ManualOnly {
 		for _, v := range plan.Context[len(q.Inputs):] {
 			q.Memory = append(q.Memory, v.ID)
 		}
 	}
-	for err != nil && len(q.Sources) > manual {
+	// A paged source must never be discarded after its offset was consumed.
+	for err != nil && len(q.Sources) > manual && requested.Scope != "workspace" && requested.Scope != "project" {
 		q.Sources = q.Sources[:len(q.Sources)-1]
 		plan.Parts, err = a.s.commitmentParts(q.Sources, original[:len(q.Sources)])
 		if err != nil {
 			return ChatPlan{}, err
 		}
 		plan.Incomplete = true
-		input, err = chatInput(q.Question, plan.Parts, plan.Context)
+		input, err = lookupInput(q, requested.Scope, plan.Parts, plan.Context)
 	}
 	if err != nil {
 		return ChatPlan{}, err

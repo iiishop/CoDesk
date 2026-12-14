@@ -47,11 +47,18 @@ func TestToolSession(t *testing.T) {
 		var q struct {
 			Tools    []struct{ Function struct{ Name string } }
 			Max      int `json:"max_tokens"`
-			Messages []any
+			Messages []struct {
+				Role    string
+				Content json.RawMessage
+			}
 		}
 		if json.NewDecoder(r.Body).Decode(&q) != nil || len(q.Tools) != 3 || q.Max != 2048 || r.URL.Path != "/chat/completions" || r.Header.Get("Authorization") != "Bearer private" {
 			t.Error("wrong gateway request")
 			w.WriteHeader(400)
+			return
+		}
+		if len(q.Messages) < 2 || q.Messages[0].Role != "system" || string(q.Messages[0].Content) != `"system"` {
+			t.Error("tool continuation replaced the approved system instruction")
 			return
 		}
 		i := (len(q.Messages) - 2) / 2

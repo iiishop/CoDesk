@@ -157,17 +157,18 @@ func (a *Agent) projectRecall(q ChatRequest, lookup modelLookup, candidates []ac
 	if err != nil || len(out) == 0 {
 		return
 	}
-	inputs, err := a.inputContext(q)
-	if err != nil {
-		return nil, false, err
-	}
-	return a.projectPage(q, o, ch, inputs, out, parties, names, lookup.Offset)
+	return a.recallPage(q, lookup, o, ch, out, parties, names)
 }
 
 // Replay the same greedy packing for skipped pages. Each offset step of eight
 // consumes only the primary hits that fit, including their authorized names.
 // Measure the encoded request with fixed inputs; optional history yields first.
-func (a *Agent) projectPage(q ChatRequest, o *access.Owner, ch access.Channel, inputs []ChatExcerpt, hits []access.Ref, parties map[access.Ref][2]string, names map[string]access.Ref, offset int) ([]access.Ref, bool, error) {
+func (a *Agent) recallPage(q ChatRequest, lookup modelLookup, o *access.Owner, ch access.Channel, hits []access.Ref, parties map[access.Ref][2]string, names map[string]access.Ref) ([]access.Ref, bool, error) {
+	inputs, err := a.inputContext(q)
+	if err != nil {
+		return nil, false, err
+	}
+	offset := lookup.Offset
 	hits = hits[min(offset%8, len(hits)):]
 	limit := min(8, 32-len(q.Sources)-len(q.Inputs))
 	for page := 0; len(hits) > 0; page++ {
@@ -207,7 +208,7 @@ func (a *Agent) projectPage(q ChatRequest, o *access.Owner, ch access.Channel, i
 			if err != nil {
 				return nil, false, err
 			}
-			if _, err = chatInput(q.Question, parts, inputs); err == nil {
+			if _, err = lookupInput(q, lookup.Scope, parts, inputs); err == nil {
 				break
 			}
 			ends = ends[:len(ends)-1]

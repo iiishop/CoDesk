@@ -231,7 +231,12 @@ async function controlled({ session: id, revision, epoch, task, prompt }) {
     };
     const gateway = async (_, init) => {
       await verify();
-      const data = await authority({ ...ref, args: JSON.parse(init.body) }, "model.request");
+      const args = JSON.parse(init.body);
+      // Pi can rebuild its session instructions after tool execution, adding
+      // the host working directory. Keep every round on the supplied policy.
+      if (args.messages?.[0]?.role !== "system") throw new Error("invalid model request");
+      args.messages[0].content = prompt.system;
+      const data = await authority({ ...ref, args }, "model.request");
       return new Response(Buffer.from(data, "base64"), { headers: { "Content-Type": "text/event-stream" } });
     };
     // Use the session's SDK agent loop directly. No slash command expansion,

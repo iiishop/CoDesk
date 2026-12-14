@@ -302,3 +302,60 @@ func TestAutomaticMemoryLateAppendPi(t *testing.T) {
 		check(0)
 	}
 }
+
+func TestSentinelWorkspacePages(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, suffix string
+		counts       [3]int
+	}{
+		{"short", "", [3]int{8, 1, 0}},
+		{"1100", strings.Repeat("甲", 1100), [3]int{5, 4, 0}},
+		{"1200", strings.Repeat("甲", 1200), [3]int{5, 4, 0}},
+		// Quotes are escaped both in chatInput and in the Pi message.
+		{"quoted", strings.Repeat(`"`, 1000), [3]int{4, 4, 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := identityTestDesk(t, false)
+			c, e := d.AccessCatalog()
+			must(t, e)
+			var excluded access.Ref
+			for i := 0; i < 10; i++ {
+				doc, e := d.s.SaveDocument(DocumentDraft{Title: "资料", Markdown: fmt.Sprintf("合成翻页%02d", i) + tc.suffix})
+				must(t, e)
+				root := access.Ref{Kind: "document", ID: doc.Ref.ID, Revision: doc.Ref.Revision}
+				if i == 3 {
+					excluded = root
+				}
+				c.Draft.Bindings = append(c.Draft.Bindings, AccessBinding{Ref: root, AI: "models", Models: []string{c.Channel}})
+			}
+			v, e := d.PreviewAccess(c.Draft)
+			must(t, e)
+			must(t, d.ConfirmAccess(v.Token))
+			q := d.plan("paging", "帮我逐条列出合成翻页资料。").Request
+			q.Token = ""
+			q.Excluded = []access.Ref{excluded}
+			p, e := d.PlanChat(q)
+			must(t, e)
+			seen := map[string]bool{}
+			for page, count := range tc.counts {
+				p = d.nextLookup(t, p, fmt.Sprint("page", page), fmt.Sprintf(`{"purpose":"private","scope":"workspace","query":"合成翻页","offset":%d}`, 8*page))
+				t.Logf("offset=%d parts=%d incomplete=%v", 8*page, len(p.Parts), p.Incomplete)
+				if len(p.Parts) != count || p.Incomplete != (len(seen)+count < 9) {
+					t.Errorf("offset %d: expected %d parts and incomplete=%v", 8*page, count, len(seen)+count < 9)
+				}
+				for _, part := range p.Parts {
+					id := strings.TrimSuffix(part, tc.suffix)
+					if !strings.HasPrefix(id, "合成翻页") || !strings.HasSuffix(part, tc.suffix) || seen[id] || id == "合成翻页03" {
+						t.Fatal("duplicate or excluded", id)
+					}
+					seen[id] = true
+				}
+			}
+			d.send(p)
+			if len(seen) != 9 {
+				t.Errorf("retrieved %d/9, seen %v", len(seen), seen)
+			}
+		})
+	}
+}
