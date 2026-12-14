@@ -112,6 +112,12 @@ func TestNameQuotationWithoutSaving(t *testing.T) {
 }
 
 func TestNameQuotationSourceRevoked(t *testing.T) {
+	for _, quote := range []string{"我刚才说我叫什么名字？", "请复述刚才更正姓名的原话"} {
+		t.Run(quote, func(t *testing.T) { checkRevokedQuotation(t, quote) })
+	}
+}
+
+func checkRevokedQuotation(t *testing.T, quote string) {
 	d := identityTestDesk(t, false)
 	earlier := d.send(d.plan("earlier", "我叫林丙"))
 	reviewCapture(t, d.s, *earlier.Batch, "reject")
@@ -129,7 +135,11 @@ func TestNameQuotationSourceRevoked(t *testing.T) {
 		must(t, d.ConfirmAccess(v.Token))
 	}
 	set(true)
-	q := d.plan("first", "我叫林甲").Request
+	statement := "我叫林甲"
+	if strings.Contains(quote, "更正") {
+		statement = "我的姓名更正为林甲"
+	}
+	q := d.plan("first", statement).Request
 	q.Token = ""
 	q.Sources = []access.Ref{{Kind: "paragraph", ID: doc.Ref.ID, Revision: doc.Ref.Revision, Part: "1"}}
 	p, e := d.PlanChat(q)
@@ -137,7 +147,7 @@ func TestNameQuotationSourceRevoked(t *testing.T) {
 	if len(p.Parts) != 1 || d.send(p).Batch == nil {
 		t.Fatal(p)
 	}
-	const quote = "我刚才说我叫什么名字？"
+
 	ready := d.plan("show", quote)
 	if len(ready.Context) != 1 {
 		t.Fatal(ready)
@@ -147,7 +157,11 @@ func TestNameQuotationSourceRevoked(t *testing.T) {
 	if _, e = d.Chat(ready.Request); e == nil || len(d.wire) != 0 {
 		t.Fatal("stale preview dispatched", e)
 	}
-	if hidden := d.plan("hidden", quote); len(hidden.Context)+len(hidden.Parts) != 0 {
+	hidden := d.plan("hidden", quote)
+	if len(hidden.Context)+len(hidden.Parts) != 0 {
 		t.Fatal(hidden)
+	}
+	if a := d.send(hidden); a.Batch != nil || !strings.Contains(a.Text, "原话") {
+		t.Fatal(a)
 	}
 }

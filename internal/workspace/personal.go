@@ -56,30 +56,81 @@ func parseIntroduction(text string) introductionIntent {
 
 func selfName(text string) string { return parseIntroduction(text).name }
 
-// A quotation request never authorizes a profile update. A question
-// about the current name must not be satisfied with a pending suggestion.
-var quoteRequest = regexp.MustCompile(`(?:复述|重复|原话)|我(?:刚才|刚刚|刚|之前|先前|上次)(?:说|自报|提到|告诉|报过)|我说过`)
-var correctionTopic = regexp.MustCompile(`更正|改名|改为|纠正|修正|改过`)
-var nameTopic = regexp.MustCompile(`姓名|名字|我叫|本人叫|自报`)
-var originalQuestion = regexp.MustCompile(`说(?:了|过|的|的是)?什么|原话`)
-var currentQuestion = regexp.MustCompile(`(?:现在|目前|当前|档案|生效|已确认).*(?:叫什么|姓名|名字)|(?:姓名|名字).*(?:现在|目前|当前|生效)`)
+// Separate the request to quote from the ability to resolve its subject.
+// An unresolved request stays on the quotation path (no normal recall).
+type quotationScope uint8
 
-func asksQuotation(text string) bool {
-	return strings.Contains(text, "我") && quoteRequest.MatchString(text) && !currentQuestion.MatchString(text) &&
-		(nameTopic.MatchString(text) || originalQuestion.MatchString(text))
+const (
+	ordinaryTurn quotationScope = iota
+	unresolvedQuote
+	recentStatement
+	recentName
+	recentCorrection
+)
+
+var (
+	contextualQuote = regexp.MustCompile(`重复|原文`)
+	directQuote     = regexp.MustCompile(`复述|再说一遍|再讲一遍|原话|原句`)
+	recentTime      = regexp.MustCompile(`刚才|刚刚|刚|上一次|上次|最近一次|最近|之前|先前|上一句|上一条`)
+	speech          = regexp.MustCompile(`说|自报|提到|告诉|报过|讲过`)
+	correctionTopic = regexp.MustCompile(`更正|改名|改为|纠正|修正|修改|改过`)
+	nameTopic       = regexp.MustCompile(`姓名|名字|我叫|本人叫|自报|改名|叫什么`)
+	currentQuestion = regexp.MustCompile(`(?:现在|目前|当前|档案|生效|已确认).*(?:叫什么|姓名|名字)|(?:姓名|名字).*(?:现在|目前|当前|生效)`)
+	// Consume only words that describe the request, speaker or topic. A
+	// remaining name, pronoun, date or qualifier is not implicitly "me".
+	quotationWords = regexp.MustCompile(`请|麻烦|帮我|给我|一下|只|再|我|本人|叫|什么|怎么|哪句|那句|那句话|话|时|候|是|的|了|过|把|将|吗|呢|[，,。？！?!\s]`)
+)
+
+func quotationIntent(text string) quotationScope {
+	text = withoutSaving.ReplaceAllString(strings.TrimSpace(text), "")
+	recent := recentTime.MatchString(text)
+	name := nameTopic.MatchString(text)
+	correction := correctionTopic.MatchString(text)
+	// Repetition or original text can also refer to records and documents.
+	explicit := directQuote.MatchString(text) || contextualQuote.MatchString(text) && (recent || name)
+	self := strings.Contains(text, "我") || strings.Contains(text, "本人")
+	previousSpeech := strings.Contains(text, "我说过")
+	if !explicit {
+		if currentQuestion.MatchString(text) {
+			return ordinaryTurn
+		}
+		asksCorrection := name && correction && strings.ContainsAny(text, "什哪？?")
+		if !previousSpeech && !(recent && (speech.MatchString(text) || asksCorrection)) {
+			return ordinaryTurn
+		}
+	}
+	if !recent && !previousSpeech && !(name && self) {
+		return unresolvedQuote
+	}
+	rest := text
+	for _, words := range []*regexp.Regexp{directQuote, contextualQuote, recentTime, nameTopic, correctionTopic, speech, quotationWords} {
+		rest = words.ReplaceAllString(rest, "")
+	}
+	if rest != "" || correction && !name {
+		return unresolvedQuote
+	}
+	if correction {
+		return recentCorrection
+	}
+	if name {
+		return recentName
+	}
+	return recentStatement
 }
+
+func asksQuotation(text string) bool { return quotationIntent(text) != ordinaryTurn }
 
 // An ambiguous related turn is a boundary, not permission to go
 // looking for a more convenient earlier declaration.
-func quotationTarget(question, body string) (match, ambiguous bool) {
+func (scope quotationScope) target(body string) (match, ambiguous bool) {
 	if asksQuotation(body) {
 		return false, false
 	}
-	if !nameTopic.MatchString(question) {
+	if scope == recentStatement {
 		return true, false
 	}
 	correction := correctionTopic.MatchString(body)
-	if correctionTopic.MatchString(question) && !correction {
+	if scope == recentCorrection && !correction {
 		return false, false
 	}
 	intent := parseIntroduction(body)

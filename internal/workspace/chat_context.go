@@ -156,6 +156,13 @@ func (s *Service) permittedTurn(tx *sql.Tx, q ChatRequest, o *access.Owner, raw 
 // body to find out, and never substitute an older or cross-session turn.
 // Displaying an existing receipt checks only the already pinned message.
 func (s *Service) recentQuotation(tx *sql.Tx, q ChatRequest, o *access.Owner, auto bool, out []ChatExcerpt) (result []ChatExcerpt, err error) {
+	scope := quotationIntent(q.Question)
+	if scope == unresolvedQuote {
+		if !auto {
+			return nil, access.ErrRestricted
+		}
+		return out, nil
+	}
 	pinned := ""
 	if !auto {
 		if len(q.Memory) != 1 {
@@ -201,7 +208,7 @@ func (s *Service) recentQuotation(tx *sql.Tx, q ChatRequest, o *access.Owner, au
 			break
 		}
 		if pinned == "" {
-			match, unclear := quotationTarget(q.Question, v.Text)
+			match, unclear := scope.target(v.Text)
 			if unclear {
 				break
 			}
