@@ -68,6 +68,7 @@ export function ChatSourcesUsed({
   exclude: (ref: Ref) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const [names, setNames] = useState(new Map<string, string>());
   const [error, setError] = useState(false);
   const [removed, setRemoved] = useState<string[]>([]);
   const seq = useRef(0);
@@ -108,7 +109,12 @@ export function ChatSourcesUsed({
           )
             throw Error();
 
-          if (seq.current === n) setOpen(true);
+          if (seq.current === n) {
+            setNames(
+              new Map(access.items?.map((i) => [refKey(i.ref), i.label])),
+            );
+            setOpen(true);
+          }
         } catch {
           if (seq.current === n) setError(true);
         }
@@ -126,7 +132,10 @@ export function ChatSourcesUsed({
             {!items.length && <p>仅问题</p>}
             {items.map(({ ref, text, label }) => (
               <div key={refKey(ref)} className="cd-plan-question">
-                <div>{label}</div>
+                <div>
+                  {names.has(refKey(ref)) && names.get(refKey(ref)) + " · "}
+                  {label}
+                </div>
                 <div>{text}</div>
                 {!["file", "link", "image"].includes(ref.kind) && (
                   <button

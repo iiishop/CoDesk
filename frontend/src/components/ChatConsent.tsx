@@ -555,6 +555,9 @@ export function ChatConsent({
           <p>没有选用资料。确认后只发送原问题，请模型澄清。</p>
         )}
         {ready && !count && <div>授权范围：仅本次提问</div>}
+        {!reviewOf && !manualOnly && !files?.length && (
+          <p>模型可在本次提问中继续查阅已获许可的资料。可停止，也可在答复下查看实际取材。</p>
+        )}
         {refs.map((r, i) => {
           if (issues[i]) return null;
           const label = data?.labels.get(refKey(r)) ?? "来源 " + (i + 1);

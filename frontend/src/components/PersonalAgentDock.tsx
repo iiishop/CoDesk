@@ -582,6 +582,10 @@ export function PersonalAgentDock({
   const pendingCanvasRef = useRef<{owner:ChatSession; intent:"annotate"|"widget"} | null>(null);
   const [canvasConsent,setCanvasConsent] = useState<{question:string; intent:"annotate"|"widget"; fingerprint:string; id:string; revision?:number}>();
   function previewCanvas(question:string, intent:"annotate"|"widget"="annotate") {
+    if (audience.length) {
+      setNetworkError("专用画布提问只支持私人处理。请用普通对话核对共同版受众。");
+      return;
+    }
     if(!canvasBridge || !nodeReady || !hasModelKey || canvasBridge.offline) {
       setOfflineGuideOpen(true);
       return;
@@ -1124,7 +1128,9 @@ export function PersonalAgentDock({
       );
       return;
     }
-    if (prior?.task) {
+    // A completed answer is not an unresolved delivery. The same wording
+    // can start a fresh turn for another audience and must reach the picker.
+    if (prior?.task && !prior.text) {
       const result = await handleReconcileTask(prior.id, prior.task);
       if (!result || owner !== sessionRef.current || attempt !== preparation.current) return;
       warning = result.warning;
@@ -1233,7 +1239,7 @@ export function PersonalAgentDock({
           answer=await workspace.chat(request);
         }
         if(!active())return;
-        if(answer.temporary && (audience.length || answer.batch || answer.assignment ||
+        if(answer.temporary && (audience.length || answer.batch || answer.assignment || answer.retryReview ||
           !(answer.temporary==="draft" && !answer.canvas || answer.temporary==="canvas" && answer.canvas===true)))
           throw Error("invalid_reference");
         if(audience.length || request.lookupOf || answer.temporary || answer.lookup || request.sources?.length)
@@ -1521,6 +1527,9 @@ export function PersonalAgentDock({
   );
 
   function prepareAssignment(text: string) {
+    // SuggestAssignment currently accepts only a private, single-message
+    // source. Never silently strip a shared audience to satisfy that API.
+    if (audience.length) return;
     const owner = sessionRef.current;
     if (!text.trim() || savingAssignment || references.composing.current || chosen.length || clearingChat || historySyncError) return;
     const message = {
@@ -2606,6 +2615,7 @@ export function PersonalAgentDock({
                 row.sender === "user" && msg.task && row.task === turnId(msg.task))?.text;
               return (
                 <article key={msg.id} className="cd-dock-chat-card">
+                  {!!msg.audience?.length && <small>共同版 · {msg.audience.length} 人 · 未对外发送</small>}
                   {msg.answer?.temporary && !msg.drawing?.receipt && !msg.drawing?.unknown && <div>
                     <strong>私人临时{msg.answer.temporary==="draft"?"草稿":"画布"} · 未写入正式记录</strong>
                     <button className="cd-chat-action" onClick={()=>patch({hiddenTemporary:!msg.hiddenTemporary})}>
@@ -2680,7 +2690,8 @@ export function PersonalAgentDock({
                         excluded:msg.requestSources?.excluded ?? [], manualOnly:!!msg.requestSources?.manualOnly});
                       setLookup({task:review.task,question:original,message:msg.id});
                     }}>预览模型申请的资料</button>}
-                  {review?.assignment && original && <button className="cd-chat-action"
+                  {review?.assignment && !!audience.length && <p role="status">交办整理仅支持私人原话，共同版未转交。</p>}
+                  {review?.assignment && !audience.length && original && <button className="cd-chat-action"
                     disabled={thinking || clearingChat || !!savingAssignment || !!historySyncError || !!draft || !!chosen.length || hasFiles}
                     onClick={() => prepareAssignment(original)}>按原话整理交办</button>}
                   {!msg.hiddenTemporary && review && !(review.canvas && canvasClient) && <ChatReview audience={audience} workspace={workspace} model={modelStatus} sessionId={sessionRef.current.id}
@@ -3027,7 +3038,7 @@ export function PersonalAgentDock({
               )}
             </>
           )}
-          {inputText.trim() && !hasFiles && !chosen.length && <button type="button" className="cd-dock-quick-chip assignment-start"
+          {!audience.length && inputText.trim() && !hasFiles && !chosen.length && <button type="button" className="cd-dock-quick-chip assignment-start"
             disabled={!!savingAssignment || clearingChat || !!historySyncError}
             onClick={() => prepareAssignment(inputText)}>整理交办</button>}
           {inputText.trim() && !hasFiles && !chosen.length && <AssignmentQuery workspace={workspace} query={inputText.trim()} tick={refreshTick}

@@ -1341,7 +1341,7 @@ it("freezes the selected department across lookups and clears prior answers on a
     ["a", "b"],
     ["a", "b"],
   ]);
-  await user.type(input, "再问{Enter}");
+  await user.type(input, "给大家整理{Enter}");
   await user.click(await screen.findByText(/选择受众/));
   await user.click(screen.getByRole("checkbox", { name: /乙同事/ }));
   expect(screen.queryByText("共同可见答复")).toBeNull();
@@ -1489,4 +1489,32 @@ it("projects a temporary drawing from a real operation shape and discards its ti
   expect(canvas.apply).not.toHaveBeenCalled();
   expect(canvas.confirmChatCanvas).not.toHaveBeenCalled();
   expect(client.chat).toHaveBeenCalledTimes(1);
+});
+
+it("never falls back to a private assignment or draft when a shared answer is returned", async () => {
+  const { client, user, input, click, mockControls } = setup();
+  const data = await client.disclosure.AccessCatalog();
+  vi.mocked(client.disclosure.AccessCatalog).mockResolvedValue({
+    ...data,
+    identities: [{ selector: { kind: "person", id: "p" }, label: "主管" }],
+  });
+  vi.spyOn(client, "suggestAssignment");
+  mockControls.onChat = () => ({ ...answer, assignment: true });
+  await user.type(input, "安排一下{Enter}");
+  await user.click(await screen.findByText(/选择受众/));
+  await user.click(screen.getByRole("checkbox", { name: /主管/ }));
+  await click("确认授权并发送");
+  await screen.findByText(/共同版未转交/);
+  expect(screen.queryByText("按原话整理交办")).toBeNull();
+  expect(client.suggestAssignment).not.toHaveBeenCalled();
+  mockControls.onChat = () => ({
+    ...answer,
+    text: "不应显示的私人结果",
+    temporary: "draft",
+  });
+  await user.type(input, "换个写法{Enter}");
+  await click("确认授权并发送");
+  await screen.findByText(/请重新核对引用/);
+  expect(input).toHaveValue("换个写法");
+  expect(screen.queryByText("不应显示的私人结果")).toBeNull();
 });
