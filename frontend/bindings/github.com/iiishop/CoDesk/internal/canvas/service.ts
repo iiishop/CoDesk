@@ -36,12 +36,20 @@ export function ConfirmAction(ticket: string, confirmed: boolean): $CancellableP
     return $Call.ByID(4083610983, ticket, confirmed);
 }
 
+export function ConfirmChatCanvas(a: $models.ChatApproval): $CancellablePromise<$models.ChatReceipt> {
+    return $Call.ByID(604162879, a);
+}
+
 export function Design(): $CancellablePromise<string> {
     return $Call.ByID(2534902169);
 }
 
 export function Discard(ticket: string): $CancellablePromise<void> {
     return $Call.ByID(488127831, ticket);
+}
+
+export function DiscardChatCanvas(token: string): $CancellablePromise<void> {
+    return $Call.ByID(10080709, token);
 }
 
 export function Get(id: string): $CancellablePromise<$models.Board> {
@@ -58,6 +66,10 @@ export function PlaceWidget(p: $models.Placement): $CancellablePromise<number> {
 
 export function Prepare(q: $models.Selection): $CancellablePromise<$models.Preview> {
     return $Call.ByID(1020035454, q);
+}
+
+export function PreviewChatCanvas(task: string, targetID: string): $CancellablePromise<$models.ChatPreview> {
+    return $Call.ByID(4148541663, task, targetID);
 }
 
 export function ProposeAction(a: $models.Action): $CancellablePromise<$models.Difference> {

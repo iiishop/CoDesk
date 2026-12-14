@@ -33,6 +33,14 @@ export function Chat(q: $models.ChatRequest): $CancellablePromise<$models.ChatAn
     return $Call.ByID(2635261924, q);
 }
 
+/**
+ * ChatReviewStatus lets the original bubble recover its one successor after
+ * a lost response. It never releases prompts, answers or source contents.
+ */
+export function ChatReviewStatus(task: string): $CancellablePromise<$models.ReviewReceipt> {
+    return $Call.ByID(680241850, task);
+}
+
 export function ChatStatus(task: string): $CancellablePromise<string> {
     return $Call.ByID(2466967502, task);
 }
@@ -92,6 +100,13 @@ export function GetModelConfig(): $CancellablePromise<$models.ModelStatus> {
 
 export function ListActiveProposals(): $CancellablePromise<$models.Proposal[] | null> {
     return $Call.ByID(1810668943);
+}
+
+/**
+ * A new plan invalidates any previous token, including on partial failure.
+ */
+export function PlanChat(q: $models.ChatRequest): $CancellablePromise<$models.ChatPlan> {
+    return $Call.ByID(3459530751, q);
 }
 
 export function PreviewAccess(d: $models.AccessDraft): $CancellablePromise<$models.AccessPreview> {

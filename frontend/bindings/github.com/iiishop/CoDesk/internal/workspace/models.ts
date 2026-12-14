@@ -259,6 +259,9 @@ export interface BatchSummary {
 }
 
 export interface ChatAnswer {
+    "canvas"?: boolean;
+    "reviewNote"?: string;
+    "retryReview"?: boolean;
     "text": string;
     "evidence": AgentEvidence;
     "batch"?: Batch | null;
@@ -283,7 +286,22 @@ export interface ChatMessage {
     "statusNote"?: string;
 }
 
+/**
+ * Blocked contains zero-based positions, never labels or data for rejected refs.
+ * A plan with blocked sources has neither a token nor any model payload.
+ */
+export interface ChatPlan {
+    "request": ChatRequest;
+    "parts": string[] | null;
+    "reasons": string[] | null;
+    "blocked": number[] | null;
+    "incomplete": boolean;
+}
+
 export interface ChatRequest {
+    "manualOnly"?: boolean;
+    "excluded"?: access$0.Ref[] | null;
+    "reviewOf"?: string;
     "sessionId"?: string;
     "version"?: string;
     "channel"?: string;
@@ -708,6 +726,11 @@ export interface Review {
     "digest": string;
     "action": string;
     "skip": string[] | null;
+}
+
+export interface ReviewReceipt {
+    "state": string;
+    "nextTask"?: string;
 }
 
 export interface ScopeSuggestion {

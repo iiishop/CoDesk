@@ -12,8 +12,8 @@ import (
 )
 
 type chatPreview struct {
-	token, digest string
-	until         time.Time
+	token, digest, inputHash string
+	until                    time.Time
 }
 
 func chatDigest(q ChatRequest) (string, error) {
@@ -28,7 +28,16 @@ func (a *Agent) PreviewChat(q ChatRequest) (string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.disclosure.chat = chatPreview{}
-	if a.s.db == nil || q.Scope != "private" || q.Confirmed || q.Token != "" || !logical(q.Task) || len(q.Task) > 128 || !required(q.Question, 4096) || q.SessionID == "" || q.Version == "" || q.Channel == "" || len(q.Sources) > 32 || len(q.Chunks)+len(q.References) != 0 {
+	if len(q.Excluded) > 0 || q.ReviewOf != "" {
+		return "", access.ErrRestricted
+	}
+	return a.previewChat(q)
+}
+func (a *Agent) validChat(q ChatRequest) bool {
+	return !(a.s.db == nil || q.Scope != "private" || q.Confirmed || q.Token != "" || !logical(q.Task) || len(q.Task) > 128 || !required(q.Question, 4096) || q.SessionID == "" || q.Version == "" || q.Channel == "" || len(q.Sources) > 32 || len(q.Chunks)+len(q.References) != 0)
+}
+func (a *Agent) previewChat(q ChatRequest) (string, error) {
+	if !a.validChat(q) {
 		return "", access.ErrRestricted
 	}
 	o, ch, _, err := a.disclosureOwner()
@@ -41,7 +50,12 @@ func (a *Agent) PreviewChat(q ChatRequest) (string, error) {
 			return "", access.ErrRestricted
 		}
 	}
-	if err = a.s.readRecall(func(r *recallRead) error { return a.checkTurn(r.tx, q, o) }); err != nil {
+	if err = a.s.readRecall(func(r *recallRead) error {
+		if err := reviewRetry(r.tx, q); err != nil {
+			return err
+		}
+		return a.checkTurn(r.tx, q, o)
+	}); err != nil {
 		return "", err
 	}
 	digest, err := chatDigest(q)
@@ -49,7 +63,7 @@ func (a *Agent) PreviewChat(q ChatRequest) (string, error) {
 		return "", err
 	}
 	token := rand.Text()
-	a.disclosure.chat = chatPreview{token, digest, time.Now().Add(5 * time.Minute)}
+	a.disclosure.chat = chatPreview{token: token, digest: digest, until: time.Now().Add(5 * time.Minute)}
 	return token, nil
 }
 
@@ -87,8 +101,13 @@ func (a *Agent) checkTurn(tx *sql.Tx, q ChatRequest, o *access.Owner) error {
 	if err != nil || !has || opts.BaseURL != q.BaseURL || opts.Model != q.Model || channelID(opts, key) != q.Channel {
 		return access.ErrRestricted
 	}
-	version, err := o.Decisions().AuthorizeTx(a.s.ctx, tx, access.Request{Action: access.Private, Channel: q.Channel}, q.Sources)
-	if err != nil || version != q.Version {
+	decisions, err := a.privateDecisions(tx, q, o)
+	for _, d := range decisions {
+		if !d.Allowed {
+			return access.ErrRestricted
+		}
+	}
+	if err != nil {
 		return access.ErrRestricted
 	}
 	return nil

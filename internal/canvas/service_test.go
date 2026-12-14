@@ -358,3 +358,35 @@ func TestCollectionFailurePreservesQueue(t *testing.T) {
 		t.Fatal("did not resume")
 	}
 }
+
+func TestAtomicFirstElements(t *testing.T) {
+	root := t.TempDir()
+	s := open(t, root)
+	c := create("a")
+	c.Put = []Element{{ID: "x", Kind: "note", Label: "合成节点", Bounds: Box{1, 2, 100, 80}}}
+	_, err := s.db.Exec("CREATE TEMP TRIGGER stop_first BEFORE INSERT ON canvas_element BEGIN SELECT RAISE(ABORT,'synthetic interruption'); END")
+	must(t, err)
+	if _, err = s.Apply(c); err == nil || !strings.Contains(err.Error(), "synthetic interruption") {
+		t.Fatalf("did not reach element insert: %v", err)
+	}
+	var rows int
+	must(t, s.db.QueryRow("SELECT (SELECT count(*) FROM canvas)+(SELECT count(*) FROM canvas_history)+(SELECT count(*) FROM canvas_op)").Scan(&rows))
+	if rows != 0 {
+		t.Fatal("partial commit", rows)
+	}
+	_, err = s.db.Exec("DROP TRIGGER stop_first")
+	must(t, err)
+	apply(t, s, c)
+	apply(t, s, c)
+	if b := board(t, s); len(b.Elements) != 1 || !b.CanUndo || b.Canvas.Revision != 1 {
+		t.Fatal(b)
+	}
+	apply(t, s, edit("undo", 1, "undo"))
+	if b := board(t, s); len(b.Elements) != 0 || !b.CanRedo {
+		t.Fatal(b)
+	}
+	apply(t, s, edit("redo", 2, "redo"))
+	if b := board(t, s); len(b.Elements) != 1 || b.Elements[0].Label != "合成节点" {
+		t.Fatal(b)
+	}
+}

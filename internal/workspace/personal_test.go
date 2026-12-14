@@ -1,0 +1,334 @@
+package workspace
+
+import (
+	"database/sql"
+	"encoding/json"
+	"github.com/iiishop/CoDesk/internal/access"
+	"github.com/iiishop/CoDesk/internal/pi"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestPersonalNameProposal(t *testing.T) {
+	for _, q := range []string{"本人为林某", "我叫林某", "我的姓名更正为林某"} {
+		c := conversation{question: q, stamp: "2026-12-13T12:00:00+08:00"}
+		tool := c.privateTool(nil)
+		_, e := tool(t.Context(), "codesk_search", json.RawMessage(`{"query":"本人"}`))
+		must(t, e)
+		_, e = tool(t.Context(), "codesk_stage", json.RawMessage(standaloneEvent("姓名", "")))
+		if e != nil {
+			t.Errorf("%s: %v", q, e)
+			continue
+		}
+		if e = c.validatePrivate(); e != nil || len(c.items) != 2 || len(c.items[0].Profile.Aliases) != 1 || c.items[0].Profile.Aliases[0].Text != "林某" {
+			t.Errorf("missing name %v", e)
+		}
+	}
+}
+
+func personalCandidate(t *testing.T, a *Agent, s *Service) access.Ref {
+	people, e := s.ListEntities("person")
+	must(t, e)
+	j := slices.IndexFunc(people, func(p Entity) bool { return p.Name == "本人" })
+	if j < 0 {
+		t.Fatal("missing candidate")
+	}
+	p := people[j]
+	r := access.Ref{Kind: "field", ID: p.Ref.ID, Revision: p.Ref.Revision, Part: "name"}
+	cat, e := a.AccessCatalog()
+	must(t, e)
+	if !slices.ContainsFunc(cat.Items, func(i AccessItem) bool { return i.Ref == r && i.Selectable }) {
+		t.Fatal("accepted self candidate lacks selectable name at same revision")
+	}
+	for _, i := range cat.Items {
+		if i.Ref.ID == r.ID && strings.HasPrefix(i.Ref.Part, "affiliation/") && i.Selectable {
+			t.Fatal("whole affiliation exposed")
+		}
+	}
+	return r
+}
+
+func TestPersonalNoSelfBinding(t *testing.T) {
+	for _, q := range []string{"他叫林某", "本人不是林某", "我叫林某吗？", "我叫他过来", "我叫什么", "请问我叫林某吗", "本人为公司工作", "我叫林某，另一个人叫许某"} {
+		if name := selfName(q); name != "" {
+			t.Errorf("unsafe %s -> %s", q, name)
+		}
+	}
+}
+
+func testPersonalRecovery(t *testing.T, a *Agent, s *Service, makeReq func(string, string) ChatRequest, requests <-chan string) {
+	self := personalCandidate(t, a, s)
+	var origin access.Ref
+	origin.Kind = "conversation_message"
+	origin.Revision = 1
+	must(t, s.db.QueryRow(selfOrigin+" AND v.object=?", self.ID).Scan(&origin.ID))
+	var grants []access.Ref
+	var manual []access.Ref
+	for _, label := range []string{"合成一", "合成二"} {
+		d, e := s.SaveDocument(DocumentDraft{Title: label, Markdown: label + "\n\nNEVER_UNSELECTED"})
+		must(t, e)
+		grants = append(grants, access.Ref{Kind: "document", ID: d.Ref.ID, Revision: d.Ref.Revision})
+		manual = append(manual, access.Ref{Kind: "paragraph", ID: d.Ref.ID, Revision: d.Ref.Revision, Part: "1"})
+	}
+	grant := func(refs []access.Ref) {
+		cat, e := a.AccessCatalog()
+		must(t, e)
+		cat.Draft.Bindings = nil
+		for _, r := range refs {
+			cat.Draft.Bindings = append(cat.Draft.Bindings, AccessBinding{Ref: r, AI: "models", Models: []string{cat.Channel}})
+		}
+		view, e := a.PreviewAccess(cat.Draft)
+		must(t, e)
+		must(t, a.ConfirmAccess(view.Token))
+	}
+	grant(grants)
+	checkPreview := func(allowed bool) {
+		q := makeReq("candidate", "合成预览")
+		q.Sources = []access.Ref{self}
+		_, e := a.PreviewChat(q)
+		if (e == nil) != allowed {
+			t.Fatal("name preview", e)
+		}
+	}
+	checkPreview(false)
+	all := append([]access.Ref{self}, manual...)
+	blocked := func(refs []access.Ref) {
+		q := makeReq("blocked", "合成预览")
+		q.ManualOnly = true
+		q.Sources = refs
+		plan, e := a.PlanChat(q)
+		must(t, e)
+		if !slices.Equal(plan.Blocked, []int{0}) || plan.Request.Token != "" || len(plan.Parts) != 0 || len(requests) != 0 {
+			t.Fatal("invalid plan", plan)
+		}
+	}
+	blocked(all)
+	send := func(task, question string, refs, exclude []access.Ref, parts ...string) ChatAnswer {
+		t.Helper()
+		q := makeReq(task, question)
+		q.ManualOnly = true
+		q.Sources = refs
+		q.Excluded = exclude
+		plan, e := a.PlanChat(q)
+		must(t, e)
+		if !slices.Equal(plan.Parts, parts) || len(requests) != 0 || plan.Request.Token == "" {
+			t.Fatal("preview drift", plan)
+		}
+		q = plan.Request
+		q.Confirmed = true
+		ans, e := a.Chat(q)
+		must(t, e)
+		if len(requests) != 1 {
+			t.Fatalf("requests: %d", len(requests))
+		}
+		var got struct {
+			Question string
+			Sources  []string
+		}
+		must(t, json.Unmarshal([]byte(<-requests), &got))
+		if got.Question != question || !slices.Equal(got.Sources, parts) {
+			t.Fatalf("unexpected model input %+v", got)
+		}
+		if _, e = a.Chat(q); e == nil || len(requests) != 0 {
+			t.Fatal("replayed")
+		}
+		return ans
+	}
+	send("two", "合成预览", manual, nil, "合成一", "合成二")
+	send("remove", "合成预览", manual, []access.Ref{self}, "合成一", "合成二")
+	send("zero", "合成预览", nil, all)
+	grants = append(grants, access.Ref{Kind: "entity", ID: self.ID, Revision: self.Revision})
+	grant(grants)
+	blocked(all)
+	grant(append(grants, origin))
+	checkPreview(true)
+	t.Run("exclude_derived", func(t *testing.T) {
+		q := makeReq("derived", "本人")
+		q.Excluded = []access.Ref{origin}
+		p, err := a.PlanChat(q)
+		must(t, err)
+		if slices.Contains(p.Request.Sources, self) {
+			t.Fatal("automatic exclusion bypass")
+		}
+		q.Sources = []access.Ref{self}
+		p, err = a.PlanChat(q)
+		must(t, err)
+		if p.Request.Token != "" || !slices.Equal(p.Blocked, []int{0}) || !slices.Equal(p.Reasons, []string{"excluded"}) || len(p.Parts) != 0 {
+			t.Fatal("manual exclusion bypass", p.Reasons)
+		}
+	})
+	stale := self
+	stale.Revision++
+	blocked(append([]access.Ref{stale}, manual...))
+	send("three", "合成预览", all, nil, "本人", "合成一", "合成二")
+	before, e := s.ResolveEntity(self.ID)
+	must(t, e)
+	answer := send("introduce", "本人为林某", []access.Ref{self}, nil, "本人")
+	if answer.Batch == nil || answer.Batch.Items[0].Target != self.ID || answer.Batch.Items[0].Base != self.Revision {
+		t.Fatal("unbound identity", answer)
+	}
+	check := func(name string) {
+		p, e := s.ResolveEntity(self.ID)
+		must(t, e)
+		if !slices.Equal(p.Affiliations, before.Affiliations) || len(p.Affiliations) != 1 {
+			t.Fatal("affiliations changed")
+		}
+		var got []string
+		for _, alias := range p.Aliases {
+			if alias.Scope == selfAlias {
+				got = append(got, alias.Text)
+			}
+		}
+		if name == "" && len(got) != 0 || name != "" && !slices.Equal(got, []string{name}) {
+			t.Fatal("alias", got)
+		}
+		var count int
+		must(t, s.db.QueryRow("SELECT count(*) FROM entity WHERE kind='person' AND deleted=0").Scan(&count))
+		if count != 2 {
+			t.Fatal("duplicate identity")
+		}
+	}
+	check("")
+	reviewCapture(t, s, *answer.Batch, "apply")
+	check("林某")
+	blocked(all)
+	fix := send("correct", "我的姓名更正为周某", nil, nil)
+	if fix.Batch == nil {
+		t.Fatal("missing correction", fix)
+	}
+	updated := reviewCapture(t, s, *fix.Batch, "apply")
+	check("周某")
+	reviewCapture(t, s, updated, "revert")
+	check("林某")
+}
+
+func TestManualPersonPlan(t *testing.T) {
+	s := testWorkspace(t)
+	a, e := NewAgent(s, t.TempDir(), func() *pi.Bridge { return nil })
+	must(t, e)
+	h, e := a.GetChatHistory()
+	must(t, e)
+	cfg := ModelSettings{Provider: "openai-compatible", Model: "fixture", APIKey: "synthetic", BaseURL: "http://127.0.0.1:19001"}
+	_, e = a.SetModelConfig(cfg)
+	must(t, e)
+	obj, e := s.SaveEntity(EntityDraft{Name: "本人", Kind: "person", Bio: "NEVER_BIO"})
+	must(t, e)
+	r := personalCandidate(t, a, s)
+	var n int
+	must(t, s.db.QueryRow("SELECT count(*) FROM object_version WHERE object=?", obj.Ref.ID).Scan(&n))
+	if n != 0 {
+		t.Fatal("unexpected generated version")
+	}
+	cat, e := a.AccessCatalog()
+	must(t, e)
+	q := ChatRequest{Scope: "private", Task: "manual", Model: cfg.Model, BaseURL: cfg.BaseURL, Question: "查询本人", Version: cat.Draft.Version, Channel: cat.Channel, SessionID: h.SessionID, Sources: []access.Ref{r}}
+	if _, e = a.PreviewChat(q); e == nil {
+		t.Fatal("manual consent bypass")
+	}
+	for _, mode := range []string{"local", "models"} {
+		b := AccessBinding{Ref: access.Ref{Kind: "entity", ID: r.ID, Revision: r.Revision}, AI: mode}
+		if mode == "models" {
+			b.Models = []string{cat.Channel}
+		}
+		cat.Draft.Bindings = []AccessBinding{b}
+		v, e := a.PreviewAccess(cat.Draft)
+		must(t, e)
+		must(t, a.ConfirmAccess(v.Token))
+		cat, e = a.AccessCatalog()
+		must(t, e)
+		q.Version = cat.Draft.Version
+		_, e = a.PreviewChat(q)
+		if (e == nil) != (mode == "models") {
+			t.Fatal(mode, e)
+		}
+	}
+	q.Sources = nil
+	plan, e := a.PlanChat(q)
+	must(t, e)
+	if !slices.Equal(plan.Parts, []string{"本人"}) {
+		t.Fatal("missing relevant authorized name", plan.Parts)
+	}
+	q.Excluded = []access.Ref{r}
+	plan, e = a.PlanChat(q)
+	must(t, e)
+	if len(plan.Parts) > 0 {
+		t.Fatal("excluded name reappeared")
+	}
+}
+
+func TestNameAmbiguityRollsBackOnlyReview(t *testing.T) {
+	s := testWorkspace(t)
+	for _, name := range []string{"本人", "林某"} {
+		_, e := s.SaveEntity(EntityDraft{Kind: "person", Name: name})
+		must(t, e)
+	}
+	before := jobRows(t, s)
+	c := conversation{s: s, question: "我叫林某", stamp: "2026-12-13T12:00:00+08:00"}
+	c.result.Text = "请核对姓名。"
+	must(t, c.proposeName())
+	must(t, c.validatePrivate())
+	must(t, s.transaction(func(tx *sql.Tx) error {
+		return c.submitReview(tx, "ambiguous-self", true)
+	}))
+	if got := jobRows(t, s); got != before || c.result.Batch != nil || c.result.Text != "请核对姓名。" || c.result.ReviewNote == "" || c.result.RetryReview {
+		t.Fatal("partial review", got, c.result)
+	}
+}
+
+func TestTodayEmploymentThenSelf(t *testing.T) {
+	s := testWorkspace(t)
+	const statement = "我今天入职甲公司研发办公室，岗位是技术管培生"
+	stamp := "2026-12-13T12:00:00+08:00"
+	c := conversation{s: s, question: statement, stamp: stamp}
+	tool := c.privateTool(nil)
+	_, e := tool(t.Context(), "codesk_search", json.RawMessage(`{"query":"甲公司"}`))
+	must(t, e)
+	_, e = tool(t.Context(), "codesk_stage", json.RawMessage(strings.ReplaceAll(secondStage, "2026-12-14", "2026-12-13")))
+	must(t, e)
+	must(t, c.validatePrivate())
+	apply := func(c *conversation, task string) {
+		must(t, s.transaction(func(tx *sql.Tx) error { return c.submitReview(tx, task, true) }))
+		if c.result.Batch == nil {
+			t.Fatal("missing batch", c.result)
+		}
+		reviewCapture(t, s, *c.result.Batch, "apply")
+	}
+	apply(&c, "employment")
+	next := conversation{s: s, question: "本人为林某", stamp: stamp}
+	must(t, next.proposeName())
+	must(t, next.validatePrivate())
+	apply(&next, "identity")
+	var ok bool
+	must(t, s.db.QueryRow(`SELECT (SELECT count(*) FROM entity WHERE kind='person')=1 AND
+ (SELECT count(*) FROM conversation_message WHERE body IN (?,?))=2 AND
+ EXISTS(SELECT 1 FROM entity_alias n JOIN entity_affiliation a ON n.entity_id=a.entity_id
+ JOIN entity d ON d.id=a.department_id JOIN entity o ON o.id=a.organization_id
+ WHERE n.alias='林某' AND a.title='技术管培生' AND o.name='甲公司' AND d.name='研发办公室'
+ AND datetime(a.valid_from)='2026-12-12 16:00:00')`, statement, next.question).Scan(&ok))
+	if !ok {
+		t.Fatal("employment or provenance lost")
+	}
+}
+
+func TestRejectBoardRename(t *testing.T) {
+	for _, body := range []string{
+		`{"target":"last","title":"研发进展","changes":[{"action":"left","label":"办公室"}]}`,
+		`{"target":"last","changes":[{"action":"rename","label":"办公室","value":"研发进展"}]}`,
+	} {
+		if _, e := parseDrawing([]byte(`{"item":{"canvas":`+body+`}}`), "把刚才那张图里的办公室移到左侧，标题改成研发进展", nil); e != errClarify {
+			t.Errorf("missing clarification: %v", e)
+		}
+	}
+}
+
+func TestAmbiguousHeading(t *testing.T) {
+	for _, q := range []string{"把刚才那张图的画布名称改成研发进展", "把刚才那张图的标题或板名改成研发进展", "把刚才那张图标题改成其他内容"} {
+		if _, e := parseDrawing([]byte(`{"item":{"canvas":{"target":"last","changes":[{"action":"heading","label":"研发进展"}]}}}`), q, nil); e != errClarify {
+			t.Fatal(q, e)
+		}
+	}
+	if _, e := parseDrawing([]byte(`{"item":{"canvas":{"target":"new","title":"新板","changes":[{"action":"heading","label":"研发进展"}]}}}`), "把刚才那张图的标题改成研发进展", nil); e != errClarify {
+		t.Fatal("unexpected creation", e)
+	}
+}

@@ -18,6 +18,9 @@ import (
 )
 
 type ChatRequest struct {
+	ManualOnly bool         `json:"manualOnly,omitempty"`
+	Excluded   []access.Ref `json:"excluded,omitempty"`
+	ReviewOf   string       `json:"reviewOf,omitempty"`
 	SessionID  string       `json:"sessionId,omitempty"`
 	Version    string       `json:"version,omitempty"`
 	Channel    string       `json:"channel,omitempty"`
@@ -33,10 +36,13 @@ type ChatRequest struct {
 	Model      string       `json:"model"`
 }
 type ChatAnswer struct {
-	Text      string        `json:"text"`
-	Evidence  AgentEvidence `json:"evidence"`
-	Batch     *Batch        `json:"batch,omitempty"`
-	Truncated bool          `json:"truncated"`
+	Canvas      bool          `json:"canvas,omitempty"`
+	ReviewNote  string        `json:"reviewNote,omitempty"`
+	RetryReview bool          `json:"retryReview,omitempty"`
+	Text        string        `json:"text"`
+	Evidence    AgentEvidence `json:"evidence"`
+	Batch       *Batch        `json:"batch,omitempty"`
+	Truncated   bool          `json:"truncated"`
 }
 type conversation struct {
 	capture  captureIntent

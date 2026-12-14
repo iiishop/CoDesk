@@ -107,6 +107,9 @@ func (c *conversation) validatePrivate() error {
 			return err
 		}
 	}
+	if name := selfName(c.question); name != "" {
+		return c.bindName(name)
+	}
 	if employee == nil {
 		if len(claims) > 0 {
 			return errClarify
@@ -303,7 +306,7 @@ func (c *conversation) validateParticipants(ids []string, job jobEvidence, inter
 			continue
 		}
 		if id == self {
-			if !firstPerson.MatchString(source) {
+			if !firstPerson.MatchString(source) && selfName(c.question) == "" {
 				return errClarify
 			}
 		} else if !strings.Contains(normalized(source), normalized(p.Name)) {
