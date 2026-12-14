@@ -140,7 +140,7 @@ it("removes a proposed fragment, rejects reintroduction and ignores a superseded
   await screen.findByText("预览模型申请的资料");
 
   const initial = vi.mocked(client.chat).mock.calls[0][0];
-  expect(initial.includeHistory).toBeFalsy();
+  expect(initial.includeHistory).toBe(true);
   expect(initial.lookupOf).toBeUndefined();
   expect(initial.sources).toEqual([]);
   expect(initial.memory).toBeUndefined();
@@ -464,6 +464,7 @@ it("only sends ready file IDs after showing file text, preserving an empty quest
   const plan = await vi.mocked(client.planChat).mock.results.at(-1)!.value;
   expect(plan.request.inputIds).toEqual([plan.context[0].id]);
   expect(plan.request.question).toBe("");
+  expect(plan.request.includeHistory).toBeFalsy();
   expect(client.chat).not.toHaveBeenCalled();
   await click("确认授权并发送");
   expect(client.chat).toHaveBeenCalledWith({
@@ -488,7 +489,7 @@ it("previews recalled words before exclusion and never supplies memory IDs on pl
   await screen.findByText("预览模型申请的资料");
 
   const initial = vi.mocked(client.chat).mock.calls[0][0];
-  expect(initial.includeHistory).toBeFalsy();
+  expect(initial.includeHistory).toBe(true);
   expect(initial.lookupOf).toBeUndefined();
   expect(initial.sources).toEqual([]);
   expect(initial.memory).toBeUndefined();
@@ -1156,7 +1157,7 @@ it("does not authorize an empty automatic source", async () => {
   await screen.findByText("预览模型申请的资料");
 
   const initial = vi.mocked(client.chat).mock.calls[0][0];
-  expect(initial.includeHistory).toBeFalsy();
+  expect(initial.includeHistory).toBe(true);
   expect(initial.lookupOf).toBeUndefined();
   expect(initial.sources).toEqual([]);
   expect(initial.memory).toBeUndefined();
@@ -1350,8 +1351,9 @@ it("freezes the selected department across lookups and clears prior answers on a
   expect(sent.slice(2).map(([q]) => q.audience)).toEqual([["a"], ["a"]]);
   expect(sent[2][0].lookupOf).toBeUndefined();
   expect(sent[2][0].memory).toBeUndefined();
+  for (const [q] of sent) expect(q.includeHistory).toBeFalsy();
 });
-it.each(["audience", "version", "channel", "model", "lookupOf", "question"])(
+it.each(["audience", "version", "channel", "model", "lookupOf", "question", "includeHistory"])(
   "does not send a plan with substituted %s",
   async (key) => {
     const { client, user, input, click, mockControls } = setup();
@@ -1366,7 +1368,7 @@ it.each(["audience", "version", "channel", "model", "lookupOf", "question"])(
       request: {
         ...q,
         token: "replacement",
-        [key]: key === "audience" ? ["third"] : "other",
+        [key]: key === "audience" ? ["third"] : key === "includeHistory" ? false : "other",
       },
       blocked: null,
       reasons: null,
@@ -1395,7 +1397,9 @@ it.each(["draft", "canvas"])(
     expect(screen.queryByText("未定稿合成内容")).toBeNull();
     await click("恢复临时内容");
     await screen.findByText("未定稿合成内容");
+    await click("撤销临时内容");
     await click("丢弃临时内容");
+    expect(await screen.findByText("已丢弃临时内容。")).toBeVisible();
     expect(screen.queryByText("未定稿合成内容")).toBeNull();
     expect(screen.queryByText("恢复临时内容")).toBeNull();
     expect(canvas.confirmChatCanvas).not.toHaveBeenCalled();
@@ -1485,6 +1489,8 @@ it("projects a temporary drawing from a real operation shape and discards its ti
     await screen.findByRole("img", { name: "临时画布预览" }),
   ).toHaveTextContent("合成节点");
   await click("丢弃临时内容");
+  expect(screen.queryByRole("img", { name: "临时画布预览" })).toBeNull();
+  expect(screen.queryByText("恢复临时内容")).toBeNull();
   expect(canvas.discardChatCanvas).toHaveBeenCalledWith("draft");
   expect(canvas.apply).not.toHaveBeenCalled();
   expect(canvas.confirmChatCanvas).not.toHaveBeenCalled();
@@ -1517,4 +1523,51 @@ it("never falls back to a private assignment or draft when a shared answer is re
   await screen.findByText(/请重新核对引用/);
   expect(input).toHaveValue("换个写法");
   expect(screen.queryByText("不应显示的私人结果")).toBeNull();
+});
+
+it("accepts empty Go slices without silently changing the signed first request", async () => {
+  const { client, user, input, click } = setup();
+  vi.mocked(client.planChat).mockImplementationOnce(async (q) => {
+    const request = { ...q, token: "empty" };
+    delete request.sources;
+    delete request.excluded;
+    delete request.manualOnly;
+    return { request, parts: null, blocked: null, reasons: null, incomplete: false };
+  });
+  vi.mocked(client.chat).mockResolvedValueOnce(answer);
+  await user.type(input, "首轮{Enter}");
+  await click("确认授权并发送");
+  const signed = (await vi.mocked(client.planChat).mock.results[0].value).request;
+  expect(signed.includeHistory).toBe(true);
+  expect(signed.memory).toBeUndefined();
+  expect(client.chat).toHaveBeenCalledWith({ ...signed, confirmed: true });
+});
+
+it("does not retain a manual-only question or follow a conflicting lookup", async () => {
+  const { client, user, input, click, mockControls } = setup();
+  mockControls.onChat = (q) => q.lookupOf ? answer : { ...answer, lookup: true };
+  await user.type(input, "手选限定{Enter}");
+  await user.click(await screen.findByRole("checkbox", { name: /自动补充/ }));
+  await click("确认授权并发送");
+  await waitFor(() => expect(client.chat).toHaveBeenCalledTimes(1));
+  const first = vi.mocked(client.chat).mock.calls[0][0];
+  expect(first.manualOnly).toBe(true);
+  expect(first.includeHistory).toBeFalsy();
+  expect(
+    vi.mocked(client.planChat).mock.calls.some(([q]) => q.lookupOf),
+  ).toBe(false);
+});
+
+it("rejects unsolicited memory even when the first turn permits later recall", async () => {
+  const { client, user, input } = setup();
+  vi.mocked(client.planChat).mockImplementationOnce(async (q) => ({
+    request: { ...q, token: "injected", memory: ["old"] },
+    context: [{ kind: "user", sessionId: "prior", id: "old", created: 1, text: "意外原话" }],
+    parts: null, blocked: null, reasons: null, incomplete: false,
+  }));
+  await user.type(input, "原话{Enter}");
+  await screen.findByRole("alert");
+  expect(screen.queryByText("意外原话")).toBeNull();
+  expect(screen.getByRole("button", {name:"确认授权并发送"})).toBeDisabled();
+  expect(client.chat).not.toHaveBeenCalled();
 });

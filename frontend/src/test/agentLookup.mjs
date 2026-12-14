@@ -34,7 +34,6 @@ await withDockPage(
           ...q,
           sources: step === 1 ? [source] : q.sources,
           lookupOf: undefined,
-          includeHistory: undefined,
         });
         const memory = step === 2 ? ["prior"] : undefined;
         const result = {
@@ -42,7 +41,7 @@ await withDockPage(
           request: {
             ...next.request,
             ...(q.lookupOf
-              ? { lookupOf: q.lookupOf, includeHistory: true }
+              ? { lookupOf: q.lookupOf }
               : {}),
             memory,
           },
@@ -59,6 +58,16 @@ await withDockPage(
             : [],
           incomplete: step === 1,
         };
+        // Go omits empty request slices and emits null for nil plan slices.
+        if (!result.request.sources?.length) delete result.request.sources;
+        if (!result.request.excluded?.length) delete result.request.excluded;
+        if (!result.request.manualOnly) delete result.request.manualOnly;
+        if (!memory) {
+          delete result.request.memory;
+          delete result.context;
+        }
+        if (!result.parts?.length) result.parts = null;
+        result.blocked = result.reasons = null;
         window.plans.push({ q, result });
         return result;
       };
@@ -122,12 +131,15 @@ await withDockPage(
         q.lookupOf,
         i === 1 || i === 2 ? sent[i - 1].task : undefined,
       );
-      assert.equal(!!q.includeHistory, !!q.lookupOf);
+      assert.equal(q.includeHistory, true);
+      assert.equal(sent[i].includeHistory, true);
       if (i < 3) assert.equal(q.question, sent[0].question);
       assert.deepEqual(sent[i], { ...result.request, confirmed: true });
     }
     assert.deepEqual(sent[2].memory, ["prior"]);
-    assert.deepEqual(sent[2].sources, []);
+    assert.equal(sent[2].sources, undefined);
+    assert.equal(sent[0].memory, undefined);
+    assert.equal(sent[0].sources, undefined);
     console.log(JSON.stringify({ plans, sent, searches }));
   },
   { offline: true, external },

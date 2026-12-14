@@ -47,7 +47,7 @@ export function nextLookup(
     scope: "private",
     confirmed: false,
     lookupOf: previous.task,
-    includeHistory: true,
+    ...(previous.includeHistory ? { includeHistory: true } : {}),
     sources: manual ?? [],
     excluded: excluded ?? [],
     manualOnly: !!manualOnly,
@@ -90,11 +90,12 @@ export function verifyPlan(
   const supplied = q.inputIds ?? [],
     memory = q.memory ?? [];
   if (
+    (q.audience?.length && memory.length) ||
     context.length !== supplied.length + memory.length ||
     context.length + (q.sources?.length ?? 0) > 32 ||
     (!reviewOf &&
       (JSON.stringify(supplied) !== JSON.stringify(inputIds) ||
-        ((!lookupOf || manualOnly) && memory.length > 0) ||
+        ((!lookupOf || !req.includeHistory || manualOnly) && memory.length > 0) ||
         memory.some((id) =>
           excluded.some((r) => r.kind === "chat" && r.id === id),
         ))) ||
@@ -126,7 +127,7 @@ export function verifyPlan(
     q.model !== req.model ||
     q.reviewOf !== reviewOf ||
     q.lookupOf !== lookupOf ||
-    (!reviewOf && !!q.includeHistory !== !!lookupOf) ||
+    (q.includeHistory ?? false) !== (req.includeHistory ?? false) ||
     q.references?.length ||
     q.chunks?.length ||
     (q.sources?.length ?? 0) !== (next.parts?.length ?? 0) ||

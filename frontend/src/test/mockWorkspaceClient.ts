@@ -1579,17 +1579,21 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
     discardChatInput: vi.fn(async(id:string)=>{if(!inputs.delete(id))throw Error("missing");preview=undefined}),
     planChat: vi.fn(async (input: ChatRequest) => {
       preview=undefined;
-      if(input.memory?.length)throw Error("restricted");
+      if(input.memory?.length || (input.includeHistory &&
+          (input.manualOnly || input.reviewOf || input.audience?.length || input.inputIds?.length)))
+        throw Error("restricted");
       let request=input;
       if (input.lookupOf) {
         const prior = lookupInputs.get(input.lookupOf);
-        if (!prior || successors.has(input.lookupOf) || input.reviewOf || !input.includeHistory ||
+        if (!prior || successors.has(input.lookupOf) || input.reviewOf ||
+            (input.includeHistory && !prior.includeHistory) ||
+            JSON.stringify(input.audience??[])!==JSON.stringify(prior.audience??[]) ||
             input.question!==prior.question || input.sessionId!==prior.sessionId ||
             input.channel!==prior.channel || input.version!==prior.version || input.task===prior.task)
           throw Error("restricted");
         request={...input,excluded:[...(prior.excluded??[]),...(input.excluded??[]).filter(r=>
           !prior.excluded?.some(old=>refKey(r)===refKey(old)))]};
-      } else if (input.includeHistory) throw Error("restricted");
+      }
       if(input.reviewOf){
         const frozen=reviewInputs.get(input.reviewOf);
         if(!frozen||successors.has(input.reviewOf)||input.sources||input.excluded||
