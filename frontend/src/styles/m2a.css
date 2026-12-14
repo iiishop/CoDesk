@@ -1246,7 +1246,13 @@
 }
 
 /* The stage width varies with the navigation rail, independently of the window. */
-@container (max-width: 650px) {
+@container (min-width: 470px) and (max-width: 650px) {
+  .cd-canvas-topleft { max-width: calc(100% - 300px); }
+  .cd-canvas-switcher { max-width: 100%; }
+  .cd-canvas-topright .cd-canvas-import-label { display: none; }
+  .cd-canvas-topright .cd-canvas-import-btn { padding-inline: 6px; }
+}
+@container (width < 470px) {
   .cd-canvas-topright {
     top: 60px;
     right: 10px;
@@ -1254,11 +1260,11 @@
   }
   .cd-canvas-topright .cd-canvas-import-label { display: none; }
   .cd-canvas-topright .cd-canvas-import-btn { padding-inline: 6px; }
-  .cd-canvas-toolbar {
-    top: 110px;
-    max-height: calc(100% - 190px);
-  }
-  .cd-canvas-topleft, .cd-canvas-switcher {
+  .cd-canvas-topright { max-width: calc(100% - 68px); }
+  .cd-canvas-topright .cd-canvas-pill-pad { min-width: 0; }
+
+  .cd-canvas-switcher { max-width: 100%; }
+  .cd-canvas-topleft {
     max-width: calc(100% - 28px);
   }
 }

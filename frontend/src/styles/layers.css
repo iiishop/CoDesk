@@ -271,8 +271,8 @@ body:has(dialog[open]) .cd-layer-veil {
 .cd-dock-anchor .cd-dock-quick-row.access-launch {
   flex-wrap: nowrap;
   overflow-x: auto;
-  scrollbar-width: thin;
-  padding: 3px;
+  scrollbar-width: none;
+  padding: 3px 3px 0;
 }
 @media (max-height: 580px) {
   .cd-main-column .cd-dock-anchor {
@@ -322,7 +322,7 @@ body:has(dialog[open]) .cd-layer-veil {
 }
 .cd-send-plan .cd-dock-sheet-foot .cd-actions { gap: 6px; }
 @media (max-width: 536px), (max-height: 520px) {
-  .cd-send-plan .cd-island-header { line-height: 1.15; }
+  .cd-send-plan .cd-island-header { flex-wrap: nowrap; line-height: 1.15; gap: 4px; }
   .cd-send-plan .cd-dock-sheet-foot .cd-btn { padding-inline: 6px; }
   .cd-send-plan .cd-consent-count { line-height: 1.2; }
   .cd-send-plan .cd-consent-count button { flex: 0 0 auto; }
