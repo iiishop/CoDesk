@@ -1075,3 +1075,129 @@ it("restores edit focus as soon as the saved profile renders before the next fra
   await screen.findByText("更新简介");
   expect(button("编辑简介和标签")).toHaveFocus();
 });
+
+const question = "请核对合成任职";
+const consent = { name: "确认远端模型与检索范围授权" };
+const confirmSend = { name: "确认授权并发送" };
+
+async function openSelfConsent(mode: "none" | "valid" | "blocked" | "stale" | "denied") {
+  const ws = await openChat();
+  const { client, choose, mockControls, dock, user } = ws;
+  const self = await client.saveEntity({
+    ...base,
+    name: "本人",
+    affiliations: [{ ...job, organizationName: "合成组织", title: "测试员" }],
+  });
+  // Model the catalog projection of a captured entity with object_version
+  // lineage (resourceSpec.rows). This is distinct from PreviewChat denial.
+  if (mode === "blocked") mockControls.unavailableEntityNames.add(self.ref.id);
+  if (mode === "denied") vi.mocked(client.previewChat).mockRejectedValueOnce(Error("restricted"));
+  if (mode !== "none") await choose("@本人", /本人/);
+  if (mode === "stale") await client.saveEntity({ ...self, bio: "已更正" });
+  fill("Personal Agent 指令输入", question);
+  if (mode === "none") await user.click(button("发送对话"));
+  else fireEvent.keyDown(dock, { key: "Enter" });
+  const fieldRef = (name: string) => ({
+    ...ws.entities.find((e) => e.name === name)!.ref,
+    kind: "field",
+    part: "name",
+  });
+  const extras = ["视觉定位", "仓储导航"];
+  async function selectTwo() {
+    const panel = within(await screen.findByRole("dialog", consent));
+    await user.click(await panel.findByText(/选择参考资料/));
+    const filter = panel.getByRole("searchbox", { name: "筛选来源" });
+    for (const name of extras) {
+      await user.clear(filter);
+      await user.type(filter, name);
+      await user.click(panel.getByRole("checkbox", { name: new RegExp(name) }));
+    }
+    expect(panel.getByRole("checkbox", { name: /仓储导航/ })).toBeChecked();
+    return panel;
+  }
+  async function confirm(includeSelf: boolean, withExtras = true) {
+    const send = await screen.findByRole("button", confirmSend);
+    await waitFor(() => expect(send).toBeEnabled());
+    const preview = vi.mocked(client.previewChat).mock;
+    const request = preview.calls.at(-1)![0];
+    expect(request).toMatchObject({
+      question, confirmed: false, scope: "private",
+      sources: [
+        ...(includeSelf ? [fieldRef("本人")] : []),
+        ...(withExtras ? extras.map(fieldRef) : []),
+      ],
+    });
+    const token = await preview.results.at(-1)!.value;
+    expect(client.chat).not.toHaveBeenCalled();
+    await user.click(send);
+    await waitFor(() => expect(dock).toHaveValue(""));
+    expect(vi.mocked(client.chat).mock.calls).toEqual([
+      [{ ...request, confirmed: true, token }],
+    ]);
+  }
+  return { ...ws, selectTwo, confirm };
+}
+
+it.each(["none", "valid"] as const)(
+  "DEA-763 sends two checked fields with the last preview (mention: %s)",
+  async (mode) => {
+    const { selectTwo, confirm } = await openSelfConsent(mode);
+    await selectTwo();
+    await confirm(mode === "valid");
+  },
+);
+
+it.each([false, true])(
+  "DEA-763 keeps unavailable @本人 actionable until explicit removal (two checked: %s)",
+  async (two) => {
+    const { user, client, dock, selectTwo, confirm } = await openSelfConsent("blocked");
+    const panel = within(await screen.findByRole("dialog", consent));
+    await panel.findByRole("alert");
+    if (two) await selectTwo();
+    expect(client.previewChat).not.toHaveBeenCalled();
+    expect(client.chat).not.toHaveBeenCalled();
+    expect(dock).toHaveValue(question);
+    expect.soft(panel.queryByRole("button", confirmSend)).toBeDisabled();
+    if (two) expect.soft(panel.queryByText(/2 项可用，1 项需处理/)).toBeVisible();
+    await user.click(panel.getByRole("button", { name: /移除.*本人/ }));
+    expect(dock).toHaveValue(question);
+    if (two) expect(panel.getByRole("searchbox")).toHaveValue("仓储导航");
+    await confirm(false, two);
+  },
+);
+
+it("DEA-763 requires explicit replacement of stale @本人 before preview", async () => {
+  const { user, client, dock, selectTwo, confirm } = await openSelfConsent("stale");
+  await screen.findByRole("alert");
+  expect(client.previewChat).not.toHaveBeenCalled();
+  expect(client.chat).not.toHaveBeenCalled();
+  expect(dock).toHaveValue(question);
+  const panel = await selectTwo();
+  await user.click(panel.getByRole("button", { name: /替换.*本人/ }));
+  await confirm(true);
+});
+
+it("DEA-763 never sends on preview denial and rechecks before confirmation", async () => {
+  const { client, user, dock, confirm } = await openSelfConsent("denied");
+  const panel = within(await screen.findByRole("dialog", consent));
+  await panel.findByRole("alert");
+  expect(client.previewChat).toHaveBeenCalledTimes(1);
+  expect(client.chat).not.toHaveBeenCalled();
+  expect.soft(panel.queryByRole("button", confirmSend)).toBeDisabled();
+  await user.click(panel.getByRole("button", { name: "重新预览" }));
+  expect(dock).toHaveValue(question);
+  await confirm(true, false);
+  expect(client.previewChat).toHaveBeenCalledTimes(2);
+});
+
+it("DEA-763 keeps the question on cancel and reopens with a fresh preview", async () => {
+  const { client, user, dock, confirm } = await openSelfConsent("none");
+  const panel = within(await screen.findByRole("dialog", consent));
+  await panel.findByRole("button", confirmSend);
+  await user.click(panel.getByRole("button", { name: "取消" }));
+  expect(dock).toHaveValue(question);
+  expect(client.chat).not.toHaveBeenCalled();
+  await user.click(button("发送对话"));
+  await confirm(false, false);
+  expect(client.previewChat).toHaveBeenCalledTimes(2);
+});

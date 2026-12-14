@@ -288,6 +288,8 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
     manuallyEditedRecordIds,
     conflictBatchIds: new Set<string>(),
     staleCompensationIds: new Set<string>(),
+    // Same fragment availability for the owner catalog, preview and send.
+    unavailableEntityNames: new Set<string>(),
   };
 
   const toBatchSummary = (b: Batch): BatchSummary => ({
@@ -572,7 +574,7 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
           .map((e) => ({
             ref: { ...e.ref, kind: "field", part: "name" },
             label: e.name,
-            selectable: true,
+            selectable: !mockControls.unavailableEntityNames.has(e.ref.id),
           })),
         ...documents.flatMap((d) =>
           d.markdown.split(/\n\n/).map((_, i) => ({
