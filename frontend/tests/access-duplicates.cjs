@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const path = require("node:path");
 const fixture = require("./duplicate-documents.json");
 const model = "workspace-model · https://staging.example.invalid/workspace/v1";
-withDockPage(async (page) => {
+withDockPage(async (page, completed, size) => {
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   page.setDefaultTimeout(4000);
@@ -87,6 +87,7 @@ withDockPage(async (page) => {
       );
       console.log(width, name, sent);
       await click("关闭");
+      completed.push(`${size()}-${tag}-override`);
       await click("知悉范围");
       await click("历史资料");
       if (width === 390)
@@ -101,6 +102,7 @@ withDockPage(async (page) => {
         1,
       );
       await click("关闭");
+      completed.push(`${size()}-${tag}-history`);
     }
   }
   await page.evaluate(
@@ -190,6 +192,7 @@ withDockPage(async (page) => {
           assert.ok(
             text.includes("段落 " + ref.part) && text.includes("继承变化"),
           );
+        completed.push(`${size()}-${tag}-${ref.part || "document"}`);
       }
       await click("关闭");
       await click("知悉范围");
@@ -209,6 +212,7 @@ withDockPage(async (page) => {
         [doc],
       );
       await click("关闭");
+      completed.push(`${size()}-${tag}-history`);
       await click("准备报告");
       await box(new RegExp("纪要 · 段落 1.*" + tag)).check();
       await shot("materials");
@@ -250,10 +254,12 @@ withDockPage(async (page) => {
         new RegExp("纪要 · 段落 1.*" + tag),
       );
       await shot("sources");
+      completed.push(`${size()}-${tag}-report`);
       await click("查看受众视图");
       await dialog.getByText("退出受众视图").waitFor();
       assert.doesNotMatch(await dialog.ariaSnapshot(), /纪要|D3PITG|M74N4M/);
       await click("关闭");
+      completed.push(`${size()}-${tag}-audience`);
     }
   }
   assert.deepEqual(errors, []);

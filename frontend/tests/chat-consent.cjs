@@ -2,7 +2,7 @@
 const assert = require("node:assert/strict");
 const { withDockPage } = require("./canvas-dock.cjs");
 
-withDockPage(async (page) => {
+withDockPage(async (page, completed, size) => {
   const button = (name) => page.getByRole("button", { name, exact: true });
   const input = page.getByLabel("Personal Agent 指令输入");
   const send = button("确认授权并发送");
@@ -40,6 +40,7 @@ withDockPage(async (page) => {
   assert.equal(await dialog.count(), 0);
   assert.equal(await input.inputValue(), "离线草稿");
   assert.deepEqual(await page.evaluate(() => window.chatRequests), []);
+  completed.push(`${size()}-unconfigured`);
   await page.goto("http://localhost/documents?retry#/workspace");
   await page.locator(".cd-workbench").waitFor();
   await page.waitForFunction(() =>
@@ -70,6 +71,7 @@ withDockPage(async (page) => {
   assert.equal(await button("关闭引导").count(), 0);
   await send.click();
   await page.getByText("已回复：重试核对").waitFor();
+  completed.push(`${size()}-retry`);
 
   const shellTop = () =>
     page.locator(".cd-shell").evaluate((el) => el.scrollTop);
@@ -102,6 +104,7 @@ withDockPage(async (page) => {
       await visible(input);
       assert.equal(await shellTop(), 0);
       await shot(workbench + "-initial");
+      completed.push(`${size()}-${workbench}-initial`);
     }
     if (workbench === "delayed") {
       await input.focus();
@@ -124,12 +127,14 @@ withDockPage(async (page) => {
       await page.keyboard.press("Escape");
       assert.ok(await input.evaluate((el) => el === document.activeElement));
       assert.equal(await guide.count(), 0);
+      completed.push(`${size()}-delayed-escape`);
       await input.press("Enter");
       await visible(send);
       await button("取消授权").click();
       assert.ok(await input.evaluate((el) => el === document.activeElement));
       assert.equal(await input.inputValue(), "核对两份资料");
       assert.equal(await guide.count(), 0);
+      completed.push(`${size()}-delayed-cancel`);
     }
     await input.press("Enter");
     await send.waitFor();
@@ -173,6 +178,7 @@ withDockPage(async (page) => {
       await page.evaluate(() => window.chatRequests.map((q) => q.sources)),
       [[{ kind: "paragraph", id: "report", revision: 1, part: "1" }]],
     );
+    completed.push(`${size()}-${workbench || "filter"}`);
   }
   for (const [width, height] of [
     [720, 450],
@@ -200,6 +206,7 @@ withDockPage(async (page) => {
     await visible(send);
     assert.ok(await send.isDisabled());
     assert.deepEqual(await page.evaluate(() => window.chatRequests), []);
+    completed.push(`${size()}-required`);
     const choice = page.getByRole("checkbox", { name: /评审纪要 · 段落 1/ });
     await choice.check();
     await send.waitFor();
@@ -222,10 +229,12 @@ withDockPage(async (page) => {
       assert.ok(
         visited && (await send.evaluate((el) => el === document.activeElement)),
       );
+      completed.push(`${size()}-${key}`);
     }
     assert.deepEqual(await page.evaluate(() => window.chatRequests), []);
     await send.click();
     await page.getByText("已回复：核对这段记录").waitFor();
+    completed.push(`${size()}-send`);
   }
   await page.setViewportSize({ width: 820, height: 720 });
   await input.fill("再问一句");
@@ -236,6 +245,7 @@ withDockPage(async (page) => {
   );
   await send.waitFor({ state: "detached" });
   assert.equal(await input.inputValue(), "再问一句");
+  completed.push(`${size()}-revoke`);
   await page.setViewportSize({ width: 390, height: 720 });
   await input.press("Enter");
   await send.waitFor();
@@ -256,6 +266,7 @@ withDockPage(async (page) => {
       assert.ok(!(key in q));
   }
   assert.notEqual(requests[0].token, requests[1].token);
+  completed.push(`${size()}-resend`);
 }).catch((err) => {
   console.error(err);
   process.exitCode = 1;

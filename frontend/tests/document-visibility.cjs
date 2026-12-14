@@ -5,7 +5,7 @@ const { withDockPage } = require("./canvas-dock.cjs");
 
 const external = [];
 withDockPage(
-  async (page) => {
+  async (page, completed, size) => {
     const failures = [];
     page.on("pageerror", (e) => failures.push(e.message));
     const shot = (name) =>
@@ -112,6 +112,7 @@ withDockPage(
               failures.push(name);
             await page.keyboard.press("Escape");
             await panel.waitFor({ state: "hidden" });
+            completed.push(`${size()}-${collapsed ? "collapsed" : "expanded"}-${mode}-${kind}`);
           }
           await click(mode === "rich" ? "源码" : "排版编辑");
         }
@@ -182,9 +183,11 @@ withDockPage(
       }
       await page.keyboard.press("Control+End");
       assert.match((await checkCaret("end")).text, /第40段/);
+      completed.push(`${size()}-${mode}-end`);
       for (let i = 1; i <= 34; i++) {
         await page.keyboard.press("ArrowUp");
         await checkCaret("up" + i);
+        if (i === 34) completed.push(`${size()}-${mode}-up`);
       }
       await page.keyboard.insertText("定位");
       const input = await checkCaret("input");
@@ -197,11 +200,13 @@ withDockPage(
       );
       await page.getByText("已保存 · v2", { exact: true }).waitFor();
       assert.equal((await checkCaret("saved")).text, input.text);
+      completed.push(`${size()}-${mode}-saved`);
       await shot("820-expanded-" + mode + "-caret");
       for (let i = 1; i <= 34; i++) {
         await page.keyboard.press("ArrowDown");
         const line = await checkCaret("down" + i);
         if (i === 34) assert.match(line.text, /第40段/);
+        if (i === 34) completed.push(`${size()}-${mode}-down`);
       }
     }
     // Populate through the same action that users take from Recent Documents.
@@ -320,6 +325,7 @@ withDockPage(
           await click("关闭通知");
           await toast.waitFor({ state: "hidden" });
           await click(mode === "rich" ? "源码" : "排版编辑");
+          completed.push(name);
         }
       }
     }

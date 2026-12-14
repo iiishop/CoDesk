@@ -4,7 +4,10 @@ const { mkdtemp, rm } = require("node:fs/promises");
 const { join } = require("node:path");
 const { tmpdir } = require("node:os");
 
+const { finishBrowser } = require("./scenarios.js");
+
 async function check() {
+  const completed = [];
   const { build } = await import("vite");
   const outDir = await mkdtemp(join(tmpdir(), "codesk-editor-"));
   const browser = await chromium.launch();
@@ -54,8 +57,10 @@ async function check() {
     await click("排版编辑");
     await page.locator(".cd-diagram img").waitFor();
     assert.deepEqual(edits, []);
+    completed.push("toggle");
     await page.getByRole("checkbox").check();
     assert.match(edits.at(-1), /- \[x\]/);
+    completed.push("task");
     await screenshot("rich");
     await click("源码");
     await screenshot("source");
@@ -67,6 +72,7 @@ async function check() {
     await click("加列");
     assert.equal(await page.locator("tr").count(), 3);
     assert.equal(await page.locator("th").count(), 3);
+    completed.push("grow");
     await page.locator("td").nth(4).click();
     await click("删列");
     await click("删行");
@@ -78,6 +84,7 @@ async function check() {
       "中文  空格 | 示例编辑",
     );
     assert.equal(await page.locator("td code").textContent(), "a|b");
+    completed.push("shrink-roundtrip");
     await page.locator(".cd-diagram img").click();
     await page.keyboard.press("End");
     await page.keyboard.insertText(" [");
@@ -87,8 +94,10 @@ async function check() {
       .filter({ hasText: /第.*行/ })
       .waitFor();
     await screenshot("error");
+    completed.push("diagram-error");
     await click("插入表格");
     assert.equal(await page.locator("table").count(), 2);
+    completed.push("insert");
     await click("源码");
     await page.locator(".cm-content").click();
     await page.keyboard.press("Control+End");
@@ -96,6 +105,7 @@ async function check() {
     await click("排版编辑");
     await page.getByText("回写").waitFor();
     assert.equal(await page.locator("table").count(), 2);
+    completed.push("source-write");
     assert.deepEqual(errors, []);
     assert.deepEqual(external, []);
     console.log(
@@ -107,7 +117,7 @@ async function check() {
     await browser.close();
     await rm(outDir, { recursive: true, force: true });
   }
-  console.log("BROWSER_PASS editor");
+  finishBrowser(completed);
 }
 
 check().catch((e) => {

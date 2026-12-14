@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { build } = require("esbuild");
-const { required, verifyScenarios } = require("./scenarios.js");
+const { required, verifyScenarios, finishBrowser } = require("./scenarios.js");
 const { chromium } = require(process.env.PW || "playwright");
 
 const draft = "请总结当前画布";
@@ -72,7 +72,7 @@ async function checkDraft(page, name, failures, selection = false) {
   }
 }
 
-async function checkNarrowCanvas(page, failures) {
+async function checkNarrowCanvas(page, failures, completed, size) {
   await page.setViewportSize({ width: 640, height: 660 });
   const input = page.getByLabel("Personal Agent 指令输入");
   for (const prefix of ["draft", "long"]) {
@@ -93,6 +93,7 @@ async function checkNarrowCanvas(page, failures) {
       await input.focus();
       await input.press("End");
       await checkDraft(page, prefix + "-" + state, failures);
+      completed.push(`${size()}-${prefix}-${state}`);
     }
   }
   await page.getByRole("button", { name: "圈选提问 (Q)" }).click();
@@ -121,12 +122,14 @@ async function checkNarrowCanvas(page, failures) {
     failures.push("selection toolbar clearance or overflow");
   const selectionIntents = await page.evaluate(() => window.intents);
   assert.deepEqual(selectionIntents, ["annotate"]);
+  completed.push(`${size()}-selection`);
   await detach.click();
   await page.getByRole("button", { name: "询问画布", exact: true }).waitFor();
   assert.equal(await detach.count(), 0);
   assert.equal(await scope.count(), 0);
   assert.equal(await input.inputValue(), draft);
   await checkDraft(page, "selection-cancelled", failures);
+  completed.push(`${size()}-detach`);
 
   await page.getByRole("button", { name: "发送对话" }).click();
   const consent = page.getByRole("dialog", { name: "确认远端模型与检索范围授权" });
@@ -144,17 +147,11 @@ async function checkNarrowCanvas(page, failures) {
   assert.ok(!Object.hasOwn(request, "page"));
   assert.deepEqual(request.references ?? [], []);
   assert.deepEqual(await page.evaluate(() => window.intents), selectionIntents);
-}
-
-// An ESM entry has no require.main and can assert more after withDockPage.
-function reportSuccess(code) {
-  if (code === 0) {
-    const id = path.parse(process.argv[1]).name;
-    fs.writeSync(1, `BROWSER_PASS ${id}\n`);
-  }
+  completed.push(`${size()}-send`);
 }
 
 async function withDockPage(check, { offline = false, external = [] } = {}) {
+  const completed = [];
   const src = path.resolve(__dirname, "../src");
   const styles = fs
     .readFileSync(path.join(src, "main.tsx"), "utf8")
@@ -304,36 +301,47 @@ async function withDockPage(check, { offline = false, external = [] } = {}) {
     });
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
-    const completed = [];
-    await check(page, completed);
-    const id = path.parse(process.argv[1]).name;
-    if (completed.length || Object.hasOwn(required, id)) {
-      assert.ok(Object.hasOwn(required, id), "missing scenario requirements for " + id);
-      verifyScenarios(required[id], completed);
-      console.log(id, "verified scenarios", completed.length);
-    }
+    await check(page, completed, () => {
+      const { width, height } = page.viewportSize();
+      return width + "x" + height;
+    });
     assert.deepEqual(errors, []);
     assert.deepEqual(external, []);
   } finally {
     await browser.close();
   }
-  process.off("exit", reportSuccess);
-  process.once("exit", reportSuccess);
+  finishBrowser(completed);
 }
 
 module.exports = { withDockPage };
 
-if (require.main === module) withDockPage(async (page) => {
-    // Exercise the same gate without starting additional browser processes.
-    for (const [name, cases] of Object.entries(required)) {
-      const partial = cases.slice(0, name === "chat-recovery" ? 2 : 1);
-      const duplicate = [...cases.slice(1), cases[1]];
-      for (const actual of [[], partial, duplicate, [...cases, cases[0]]]) {
-        assert.throws(() => verifyScenarios(cases, actual), assert.AssertionError);
-      }
-    }
-    const repeated = required.layers.map(id => id.replace("320x360", "420x720"));
-    assert.throws(() => verifyScenarios(required.layers, repeated), assert.AssertionError);
+function checkReceiptGate() {
+  const listeners = process.listeners("exit");
+  function reject(id, actual) {
+    assert.throws(() => finishBrowser(actual, id), assert.AssertionError);
+    assert.deepEqual(process.listeners("exit"), listeners);
+  }
+  reject("unregistered", []);
+  reject("unregistered", ["unexpected"]);
+  for (const [id, cases] of Object.entries(required)) {
+    verifyScenarios(cases, [...cases].reverse());
+    reject(id, []);
+    reject(id, cases.slice(1));
+    reject(id, [...cases.slice(1), "unexpected"]);
+    if (cases.length > 1) reject(id, [...cases.slice(1), cases[1]]);
+    reject(id, [...cases, cases[0]]);
+    reject(id, [...cases, "unexpected"]);
+  }
+  reject("chat-routes", required["chat-routes"].slice(0, 1));
+  reject("chat-recovery", required["chat-recovery"].slice(0, 2));
+  reject("layers", required.layers.map(id => id.replace("320x360", "420x720")));
+  reject("capture-dock", required["capture-dock"].filter(id => !/dock|inbox/.test(id)));
+  reject("agentViewport", ["320x568-consent-2x"]);
+  reject("canvas-dock", required["canvas-dock"].filter(id => id.startsWith("640x660-")));
+}
+
+if (require.main === module) withDockPage(async (page, completed, size) => {
+    checkReceiptGate();
     const failures = [];
     for (const [width, height, warning] of [
       [744, 660, false],
@@ -381,10 +389,12 @@ if (require.main === module) withDockPage(async (page) => {
         if (warning && pressed === "true") {
           await page.getByRole("button", { name: "重试同步" }).click();
           await page.getByRole("alert").waitFor({ state: "hidden" });
+          completed.push(`${size()}-retry-${collapsed ? "collapsed" : "expanded"}`);
         }
+        completed.push(`${size()}${alert ? "-warning" : ""}-${collapsed ? "collapsed" : "expanded"}`);
       }
     }
-    await checkNarrowCanvas(page, failures);
+    await checkNarrowCanvas(page, failures, completed, size);
     assert.deepEqual(failures, []);
 }).catch((err) => {
   console.error(err);

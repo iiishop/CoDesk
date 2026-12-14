@@ -5,7 +5,7 @@ import { withDockPage } from "../../tests/canvas-dock.cjs";
 
 const external = [];
 await withDockPage(
-  async (page) => {
+  async (page, completed, size) => {
     const button = (name) => page.getByRole("button", { name, exact: true });
     const fits = (el) => {
       const b = el.getBoundingClientRect();
@@ -95,6 +95,7 @@ await withDockPage(
       assert.equal(await filter.inputValue(), "文档");
       assert.ok(await row.evaluate((el) => document.activeElement === el));
       assert.equal(await scroll(), prior);
+      completed.push(size());
       console.log(width, height, "document", prior);
     }
     await page.setViewportSize({ width: 320, height: 568 });
@@ -136,6 +137,7 @@ await withDockPage(
     await dialog.getByText("2 项可用，1 项需处理").waitFor();
     const send = button("确认授权并发送");
     await button("定位处理项").click();
+    const font = await dialog.evaluate(d => parseFloat(getComputedStyle(d).fontSize));
     await dialog.evaluate((d) => {
       const sizes = [d, ...d.querySelectorAll("*")].map((el) => [
         el,
@@ -147,6 +149,7 @@ await withDockPage(
         if (l) el.style.lineHeight = 2 * l + "px";
       }
     });
+    assert.equal(await dialog.evaluate(d => parseFloat(getComputedStyle(d).fontSize)), 2 * font);
     assert.ok(await send.isDisabled());
     for (const item of [send, button("取消"), button("定位处理项")])
       assert.ok(await item.evaluate(fits));
@@ -170,6 +173,7 @@ await withDockPage(
     assert.equal(requests.length, 1);
     assert.equal(requests[0].sources.length, 2);
     assert.ok(requests[0].sources.every((r) => r.id !== "demo"));
+    completed.push(`${size()}-consent-2x`);
     console.log("320 568 2x consent");
   },
   { offline: true, external },

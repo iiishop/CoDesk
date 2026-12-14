@@ -5,7 +5,7 @@ import { withDockPage } from "../../tests/canvas-dock.cjs";
 
 const external = [];
 await withDockPage(
-  async (page) => {
+  async (page, completed) => {
     page.setDefaultTimeout(5500);
     await page.goto("http://localhost/documents#/workspace");
     const click = (name) =>
@@ -101,6 +101,7 @@ await withDockPage(
       .waitFor();
     await page.getByText("合成原话乙", { exact: true }).waitFor();
     await page.getByText("仅使用了部分资料").waitFor();
+    completed.push("partial");
     await page.evaluate(() => {
       location.hash = "#/workitems";
     });
@@ -111,6 +112,7 @@ await withDockPage(
       .waitFor();
     await input.click();
     assert.equal(await page.getByText("预览模型申请的资料").count(), 0);
+    completed.push("workitems");
     await input.fill("那我答应他们什么了？");
     await input.press("Enter");
     await send(4);
@@ -135,11 +137,13 @@ await withDockPage(
       assert.equal(sent[i].includeHistory, true);
       if (i < 3) assert.equal(q.question, sent[0].question);
       assert.deepEqual(sent[i], { ...result.request, confirmed: true });
+      completed.push(`plan-${i}`);
     }
     assert.deepEqual(sent[2].memory, ["prior"]);
     assert.equal(sent[2].sources, undefined);
     assert.equal(sent[0].memory, undefined);
     assert.equal(sent[0].sources, undefined);
+    completed.push("memory");
     console.log(JSON.stringify({ plans, sent, searches }));
   },
   { offline: true, external },

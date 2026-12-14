@@ -33,7 +33,7 @@ async function checkCellSpacing(page, cell, expected) {
 const external = [],
   errors = [];
 withDockPage(
-  async (page) => {
+  async (page, completed, size) => {
     page.on("pageerror", (err) => {
       errors.push(err.message);
       console.error(err.stack);
@@ -89,6 +89,7 @@ withDockPage(
       await reopenReport();
       assert.equal(await cell.textContent(), "甲 乙");
       assert.equal(await cell.locator("code").textContent(), "乙");
+      completed.push(`${size()}-inline`);
       await page.reload();
       await ready();
       await page.setViewportSize({ width: 820, height: 760 });
@@ -117,6 +118,7 @@ withDockPage(
       await paste("甲  乙");
       await checkCellSpacing(page, cell, "  中文  ");
       await checkCellSpacing(page, codeCell, "a甲  乙|b");
+      completed.push(`${size()}-paste`);
       await page.getByText("已保存 · v2", { exact: true }).waitFor();
       await click("源码");
       await click("排版编辑");
@@ -124,6 +126,7 @@ withDockPage(
       await reopenReport();
       await checkCellSpacing(page, cell, "  中文  ");
       await checkCellSpacing(page, codeCell, "a甲  乙|b");
+      completed.push(`${size()}-reopen`);
       await selectFirstCell();
       await page.keyboard.insertText("甲  乙");
       await checkCellSpacing(page, cell, "甲  乙");
@@ -140,6 +143,7 @@ withDockPage(
           .locator(".ProseMirror")
           .evaluate((el) => el.scrollWidth <= el.clientWidth),
       );
+      completed.push(`${size()}-replace`);
       await page.setViewportSize({ width: 1440, height: 960 });
       await page.reload();
       await ready();
@@ -194,6 +198,7 @@ withDockPage(
               metrics.title > 80,
           );
           await click(mode === "rich" ? "源码" : "排版编辑");
+          completed.push(`${size()}-${collapsed ? "collapsed" : "expanded"}-${mode}`);
         }
       }
       await ready();
@@ -206,6 +211,7 @@ withDockPage(
         .filter({ hasText: /第.*行/ })
         .waitFor();
       await shot("diagram-error");
+      completed.push("diagram-error");
       await title.fill("周报更新");
       await page.evaluate(() => (location.hash = "#/documents?doc=review"));
       await page.waitForFunction(
@@ -217,6 +223,7 @@ withDockPage(
       );
       assert.equal(report.title, "周报更新");
       assert.match(report.markdown, /- \[x\]/);
+      completed.push("save");
       await page.goBack();
       await page.waitForFunction(
         () =>
@@ -233,13 +240,16 @@ withDockPage(
       );
       await click("关闭");
       await click("返回当前编辑");
+      completed.push("history");
       await click("更多文档操作");
       const download = page.waitForEvent("download");
       await page.getByRole("menuitem", { name: "导出为 .md" }).click();
       assert.match((await download).suggestedFilename(), /\.md$/);
+      completed.push("download");
       await click("放入画布");
       await click("+ 新建画布并放入");
       await page.getByText(/^已放入画布/).waitFor();
+      completed.push("canvas");
       await page
         .locator(".cd-doc-rail input[type=file][accept]")
         .setInputFiles({
@@ -255,6 +265,7 @@ withDockPage(
         .first()
         .waitFor();
       assert.match(page.url(), /#\/workspace\?tab=batches&batch=batch_\d+/);
+      completed.push("batch");
       console.log(page.url());
       await shot("batches");
       await page.goBack();
@@ -274,12 +285,15 @@ withDockPage(
         "项目周报",
       );
       await shot("anchor");
+      completed.push("anchor");
       await page.locator(".cd-cm-entity-chip").click();
       await page.waitForURL(/organization.*entity=demo/);
+      completed.push("source-link");
       await page.goBack();
       await click("返回当前编辑");
       await page.locator(".ProseMirror a").click();
       await page.waitForURL(/organization.*entity=demo/);
+      completed.push("rich-link");
       assert.deepEqual(errors, []);
       assert.deepEqual(external, []);
       console.log(page.context().browser().version(), {

@@ -2,7 +2,7 @@
 const assert = require("node:assert/strict");
 const { withDockPage } = require("./canvas-dock.cjs");
 
-withDockPage(async (page) => {
+withDockPage(async (page, completed, size) => {
   // Main can fit even when the old citation spills into the new record.
   await page.setViewportSize({ width: 820, height: 720 });
   await page.goto("http://localhost/conflict#/workspace");
@@ -28,6 +28,7 @@ withDockPage(async (page) => {
       assert.equal(layout.stacked, width === 820);
       assert.ok(layout.baselineVisible);
       assert.equal(layout.checkbox, 16);
+      completed.push(`${view}-${size()}`);
     }
   }
 
@@ -45,6 +46,7 @@ withDockPage(async (page) => {
   const cancel = page.getByRole("button", { name: "取消", exact: true });
   assert.ok(await cancel.evaluate((el) => el === document.activeElement));
   await cancel.click();
+  completed.push(`cancel-${size()}`);
   await page.locator(".capture-dock").getByLabel("编辑面试交流").press("Enter");
   assert.ok(
     await page
@@ -53,6 +55,7 @@ withDockPage(async (page) => {
       .evaluate((el) => el === document.activeElement),
   );
   await page.keyboard.press("Escape");
+  completed.push(`edit-${size()}`);
 
   for (const [width, height, length] of [
     [320, 720, 439],
@@ -106,6 +109,7 @@ withDockPage(async (page) => {
         await page.keyboard.press("Escape");
         await dialog.waitFor({ state: "hidden" });
         assert.ok(await trigger.evaluate((el) => el === document.activeElement));
+        completed.push(`${size()}-${state.length}-${entry}-${attempt}`);
       }
     }
   }

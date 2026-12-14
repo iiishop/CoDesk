@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const { withDockPage } = require("./canvas-dock.cjs");
 
 withDockPage(
-  async (page) => {
+  async (page, completed, size) => {
     await page.setViewportSize({ width: 980, height: 720 });
     const input = page.locator(".cd-dock-input");
     const consent = page.locator(".cd-chat-consent");
@@ -39,6 +39,7 @@ withDockPage(
     });
     assert.ok(await input.evaluate((el) => el === document.activeElement));
     assert.equal(await input.inputValue(), "合成草稿");
+    completed.push(`${size()}-immediate`);
   },
   { offline: true },
 ).catch((e) => {

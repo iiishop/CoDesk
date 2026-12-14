@@ -4,7 +4,7 @@ const path = require("node:path");
 const { withDockPage } = require("./canvas-dock.cjs");
 const external = [];
 withDockPage(
-  async (page) => {
+  async (page, completed, size) => {
     const errors = [];
     page.on("pageerror", (e) => errors.push(e.message));
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -120,6 +120,7 @@ withDockPage(
     await click("确认应用");
     await dlg.getByRole("alert").waitFor();
     assert.doesNotMatch(await dlg.innerHTML(), /DENIED_SECRET|试点计划|沈砚/);
+    completed.push(`${size()}-denied`);
     await click("重新核对");
     await click("历史资料");
     await check(/试点计划/);
@@ -128,6 +129,7 @@ withDockPage(
     assert.ok(
       await btn("知悉范围").evaluate((el) => el === document.activeElement),
     );
+    completed.push(`${size()}-recheck`);
     await click("知悉范围");
     await click("单项例外");
     await page.getByLabel("选择内容").selectOption({ index: 2 });
@@ -136,12 +138,14 @@ withDockPage(
     await click("预览授权变化");
     await btn("确认应用").waitFor();
     await click("关闭");
+    completed.push(`${size()}-exception`);
     await page.setViewportSize({ width: 760, height: 980 });
     await click("准备报告");
     await check(/试点计划/);
     assert.doesNotMatch(await dlg.innerText(), /联系记录/);
     await click("生成私人草稿");
     await dlg.getByText("私人备忘").waitFor();
+    completed.push(`${size()}-private`);
     await click("重新选择");
     await check(/现任 CTO/);
     await check(/市场部/);
@@ -151,6 +155,7 @@ withDockPage(
     await click("查看受众视图");
     await btn("退出受众视图").waitFor();
     assert.doesNotMatch(await dlg.innerHTML(), /私人备忘|沈砚|试点计划/);
+    completed.push(`${size()}-audience`);
     await page.keyboard.press("Escape");
     await click("重新选择");
     await page.getByLabel("生成方式").selectOption("separate");
@@ -158,6 +163,7 @@ withDockPage(
     await click("确认并重新生成");
     await click("方晴");
     await btn("导出当前版").waitFor();
+    completed.push(`${size()}-separate`);
     await page.setViewportSize({ width: 390, height: 844 });
     await click("导出当前版");
     await dlg.getByRole("alert").waitFor();
@@ -166,11 +172,13 @@ withDockPage(
       /DENIED_SECRET|沈砚|方晴|联排|试点计划|导出当前版/,
     );
     await shot("expired");
+    completed.push(`${size()}-expired`);
     await click("重新核对");
     await check(/试点计划/);
     await page.getByLabel("处理方式").selectOption("deny");
     assert.ok(await btn("生成私人草稿").isDisabled());
     await shot("disabled");
+    completed.push(`${size()}-deny`);
     const requests = await page.evaluate(() => window.requests);
     assert.deepEqual(
       requests.map((r) => r.audience),
@@ -193,6 +201,7 @@ withDockPage(
     );
     await file.delete();
     await click("关闭");
+    completed.push(`${size()}-export`);
     assert.deepEqual(await page.evaluate(() => window.chatRequests), []);
     assert.deepEqual(external, []);
     assert.deepEqual(errors, []);

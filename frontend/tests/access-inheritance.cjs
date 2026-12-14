@@ -3,7 +3,7 @@ const { withDockPage } = require("./canvas-dock.cjs");
 const assert = require("node:assert/strict");
 const path = require("node:path");
 const fixture = require("./inherited-preview.json");
-withDockPage(async (page) => {
+withDockPage(async (page, completed, size) => {
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -67,6 +67,7 @@ withDockPage(async (page) => {
     "read",
   ]);
   await click("关闭");
+  completed.push(`${size()}-apply`);
   await page.evaluate(({ catalog, preview }) => {
     const api = window.workspace.disclosure;
     api.AccessCatalog = async () => catalog;
@@ -87,6 +88,7 @@ withDockPage(async (page) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await shot("batch-inherited");
   await click("关闭");
+  completed.push(`${size()}-history`);
   await page.evaluate(({ catalog }) => {
     const api = window.workspace.disclosure;
     const project = {
@@ -122,6 +124,7 @@ withDockPage(async (page) => {
   await dialog.getByText(/已应用/).waitFor();
   await dialog.getByText("当前生效 · 甲").waitFor();
   await shot("project-read");
+  completed.push(`${size()}-add`);
   await check(/^甲/);
   await click("预览授权变化");
   await dialog.getByText(/移除 · 甲/).waitFor();
@@ -140,6 +143,7 @@ withDockPage(async (page) => {
     [],
   ]);
   assert.deepEqual(errors, []);
+  completed.push(`${size()}-remove`);
   console.log(
     "Chromium",
     page.context().browser().version(),
