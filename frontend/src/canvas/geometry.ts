@@ -1137,3 +1137,17 @@ export function hexToHsl(hex: string): { h: number; s: number; l: number } {
     l: Math.round(l * 100),
   };
 }
+
+/** Fit a route target inside the unobstructed stage, including selection handles. */
+export function focusCamera(target: Box, area: Box): Camera {
+  const zoom = clampZoom(Math.min(
+    1,
+    (area.w - 32) / Math.max(1, target.w),
+    (area.h - 32) / Math.max(1, target.h),
+  ));
+  return {
+    zoom,
+    panX: area.x + area.w / 2 - (target.x + target.w / 2) * zoom,
+    panY: area.y + area.h / 2 - (target.y + target.h / 2) * zoom,
+  };
+}

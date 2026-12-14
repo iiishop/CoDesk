@@ -2,6 +2,7 @@ import { modalLayer, menuLayer, dismissOnEscape } from "../components/overlay";
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -62,6 +63,7 @@ import {
   buildRemoveElementsPatch,
   buildResizeNodePatch,
   clampZoom,
+  focusCamera,
   collectSubtreeIds,
   computeAlignmentSnap,
   decodeEdgeToken,
@@ -804,6 +806,25 @@ export function CanvasView({
   const paramBoardId = params.get("id") || "";
   const paramFocusId = params.get("focus") || "";
 
+  const [pendingFocus, setPendingFocus] = useState<Box>();
+  // Consume a route focus once. Later resizes or explicit pans belong to the user.
+  useLayoutEffect(() => {
+    const stage = stageRef.current;
+    if (!stage || !pendingFocus) return;
+    const rect = stage.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const edge = (selector: string) => stage.querySelector(selector)?.getBoundingClientRect();
+    const dock = stage.closest(".cd-main-column")?.querySelector(".cd-dock-anchor")?.getBoundingClientRect();
+    const left = (edge(".cd-canvas-toolbar")?.right ?? rect.left) - rect.left;
+    const top = Math.max(edge(".cd-canvas-topleft")?.bottom ?? rect.top,
+      edge(".cd-canvas-topright")?.bottom ?? rect.top) - rect.top;
+    const bottom = Math.min(rect.bottom, dock?.top ?? rect.bottom) - rect.top;
+    setCamera(focusCamera(pendingFocus, {
+      x: left, y: top, w: rect.width - left, h: bottom - top,
+    }));
+    setPendingFocus(undefined);
+  }, [pendingFocus, stageSize]);
+
   const loadBoardById = useCallback(
     async (id: string) => {
       const ctrl = sessionRef.current;
@@ -845,11 +866,8 @@ export function CanvasView({
           );
           if (focusEl) {
             setSelectedIds([focusEl.id]);
-            setCamera({
-              zoom: 1,
-              panX: stageSize.w / 2 - (focusEl.bounds.x + focusEl.bounds.w / 2),
-              panY: stageSize.h / 2 - (focusEl.bounds.y + focusEl.bounds.h / 2),
-            });
+            const byId = new Map((loaded.elements ?? []).map(e => [e.id, e]));
+            setPendingFocus(getElementWorldBounds(focusEl, byId));
           }
         }
       })

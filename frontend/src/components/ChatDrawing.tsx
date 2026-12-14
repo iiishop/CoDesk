@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   ChatApproval,
   ChatPreview,
@@ -12,7 +12,7 @@ import {
   type WorkspaceClient,
 } from "../services/workspaceClient";
 import { catalog, refKey } from "../access/catalog";
-import { modalLayer, dismissOnEscape } from "./overlay";
+import { openLayer, dismissOnEscape } from "./overlay";
 
 export type DrawingState = {
   receipt?: ChatReceipt;
@@ -55,6 +55,10 @@ export function ChatDrawing({
   const [busy, setBusy] = useState(false);
   const seq = useRef(0);
   const lock = useRef(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const previewLayer = useCallback((panel: HTMLDivElement | null) => {
+    if (panel) return openLayer(panel, undefined, trigger.current);
+  }, []);
   const ticket = useRef("");
   const target = useRef("");
   const receipt = state?.receipt;
@@ -271,6 +275,7 @@ export function ChatDrawing({
         <button
           className="cd-chat-action"
           disabled={busy}
+          ref={trigger}
           onClick={() => void preview(target.current)}
         >
           {busy ? "正在核对…" : "预览画布改动"}
@@ -281,7 +286,7 @@ export function ChatDrawing({
           role="dialog"
           aria-modal="true"
           aria-label="画布改动"
-          ref={modalLayer}
+          ref={previewLayer}
           className="cd-dock-sheet cd-chat-consent cd-plan"
           onKeyDown={dismissOnEscape(close)}
         >

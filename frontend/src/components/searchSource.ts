@@ -22,12 +22,13 @@ export const sourceKinds = {
   项目关联: ["project_link"],
   进度与提醒: ["work_progress", "reminder", "dependency"],
   段落与附件: ["paragraph", "attachment"],
+  工作台: ["workbench"],
   事件与收件箱: ["event", "inbox"],
   临时报告: ["report"],
   文档: ["document"],
   知识记录: ["knowledge_record", "knowledge_field"],
   画布: ["canvas", "canvas_element"],
-  对话原话: ["chat"],
+  对话记录: ["chat"],
 } as const;
 export type SourceKind = keyof typeof sourceKinds;
 export type Destination =
@@ -49,11 +50,11 @@ export function canOpen(hit: ChatHit, session: string) {
       "文档",
       "知识记录",
       "画布",
-      "对话原话",
+      "对话记录",
     ].includes(sourceGroup(kind) ?? "") &&
     !!id &&
     revision > 0 &&
-    (kind !== "chat" || (!!session && session === hit.sessionId))
+    (kind !== "chat" || (hit.state === "user" && !!session && session === hit.sessionId))
   );
 }
 

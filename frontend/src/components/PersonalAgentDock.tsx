@@ -1639,6 +1639,24 @@ export function PersonalAgentDock({
     if (mentioning && composer.current) return openLayer(composer.current);
   }, [mentioning]);
 
+  // Only the resting controls reserve page space. Transient sheets overlay it.
+  useLayoutEffect(() => {
+    const dock = anchor.current;
+    const column = dock?.closest<HTMLElement>(".cd-main-column");
+    if (!dock || !column || covering || mentioning || pendingConsentQuestion) return;
+    const measure = () => {
+      const space = column.getBoundingClientRect().bottom - dock.getBoundingClientRect().top;
+      if (space > 0) column.style.setProperty("--cd-rest-dock", Math.ceil(space + 8) + "px");
+    };
+    measure();
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    observer?.observe(dock);
+    window.addEventListener("resize", measure);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [covering, mentioning, pendingConsentQuestion]);
   const isExpanded = covering || Boolean(pendingConsentQuestion) || hasCanvasSelection;
 
   return (
@@ -2797,6 +2815,7 @@ export function PersonalAgentDock({
 
       {mode === "agent" && !canvasAction && !effectiveThinking && !pendingConsentQuestion && (
         <div className="cd-dock-quick-row access-launch">
+          {returnSearch && <button className="cd-dock-quick-chip cd-search-return" onClick={()=>resumeSearch(returnSearch)}>返回搜索结果</button>}
           <ChatTools key={currentConsentKey} model={modelStatus} archived={onMutated} workspace={workspace} session={sessionRef.current.id} draft={sourceDraft}
             update={setSourceDraft} change={switchSession}
             disabled={!!historySyncError || clearingChat || retryingHistorySync || !!savingAssignment || !!reconcilingMsgId} />
@@ -2830,9 +2849,6 @@ export function PersonalAgentDock({
           <AccessEntry api={workspace.disclosure} />
           <AccessEntry key={refreshTick} api={workspace.disclosure} report />
         </div>
-      )}
-      {returnSearch && mode==="agent" && !pendingConsentQuestion && (
-        <button className="cd-dock-quick-chip" onClick={()=>resumeSearch(returnSearch)}>返回搜索结果</button>
       )}
       {references.chips}
       <div ref={composer} className="cd-composer">
