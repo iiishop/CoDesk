@@ -94,6 +94,7 @@ func (a *Agent) modelStatus(o modelconfig.Options, hasKey bool) ModelStatus {
 func (a *Agent) SetModelConfig(input ModelSettings) (ModelStatus, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.inputs.stopLinks()
 	if a.s.db == nil {
 		return ModelStatus{}, errors.New("model settings are unavailable")
 	}

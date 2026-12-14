@@ -36,7 +36,7 @@ func (a *Agent) PreviewChat(q ChatRequest) (string, error) {
 }
 func (a *Agent) validChat(q ChatRequest) bool {
 	hasInput := required(q.Question, 4096) || q.Question == "" && len(q.Inputs) > 0
-	return a.s.db != nil && q.Scope == "private" && !q.Confirmed && q.Token == "" && logical(q.Task) && len(q.Task) <= 128 && hasInput &&
+	return a.s.db != nil && safeChatURLs(q.Question) && q.Scope == "private" && !q.Confirmed && q.Token == "" && logical(q.Task) && len(q.Task) <= 128 && hasInput &&
 		q.SessionID != "" && q.Version != "" && q.Channel != "" && len(q.Sources)+len(q.Inputs)+len(q.Memory) <= 32 && len(q.Chunks)+len(q.References) == 0
 }
 func (a *Agent) previewChat(q ChatRequest) (string, error) {

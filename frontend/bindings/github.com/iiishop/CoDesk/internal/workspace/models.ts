@@ -295,6 +295,7 @@ export interface ChatHit {
 
 export interface ChatInput {
     "id"?: string;
+    "token"?: string;
     "state": string;
     "label": string;
     "preview"?: string;
@@ -307,6 +308,15 @@ export interface ChatInputRequest {
     "name"?: string;
     "data"?: string;
     "url"?: string;
+}
+
+export interface ChatLinkConsent {
+    "sessionId": string;
+    "task": string;
+    "id": string;
+    "token": string;
+    "url": string;
+    "confirmed": boolean;
 }
 
 /**
@@ -387,6 +397,14 @@ export interface ChatSession {
     "id": string;
     "created": number;
     "active": boolean;
+}
+
+export interface ChatVisionConsent {
+    "sessionId": string;
+    "id": string;
+    "channel": string;
+    "version": string;
+    "confirmed": boolean;
 }
 
 export interface Citation {

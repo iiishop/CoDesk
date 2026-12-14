@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"github.com/iiishop/CoDesk/internal/pi"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
@@ -92,6 +93,10 @@ func TestImageApproval(t *testing.T) {
 	must(t, e)
 	var calls atomic.Int32
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		payload, err := io.ReadAll(req.Body)
+		if err != nil || !bytes.Contains(payload, []byte("data:image/png;base64,")) || bytes.Contains(payload, []byte("临时.png")) {
+			t.Error("invalid image input")
+		}
 		calls.Add(1)
 		w.Header().Set("Content-Type", "text/event-stream")
 		fmt.Fprint(w, `data: {"id":"a","choices":[{"index":0,"delta":{"role":"assistant","content":"入职清单"},"finish_reason":"stop"}]}`+"\n\ndata: [DONE]\n")
@@ -100,6 +105,13 @@ func TestImageApproval(t *testing.T) {
 	on := true
 	_, e = a.SetModelConfig(ModelSettings{Provider: "openai-compatible", BaseURL: api.URL, Model: "deepseek-flash", APIKey: "test-key", SupportsVision: &on})
 	must(t, e)
+	h, e := a.GetChatHistory()
+	must(t, e)
+	input, e := a.PrepareChatInput(ChatInputRequest{SessionID: h.SessionID, Task: "img", Name: "临时.png", Data: base64.StdEncoding.EncodeToString(data)})
+	must(t, e)
+	if input.State != "pending_vision" || input.ID == "" {
+		t.Fatal(input)
+	}
 	q := ImageConsent{Ref: r.Ref, Hash: r.Hash, Model: "deepseek-flash", BaseURL: api.URL}
 	if _, e = a.DescribeImage(q); e == nil || calls.Load() != 0 {
 		t.Fatal("unconfirmed")
@@ -173,4 +185,57 @@ func TestImageApproval(t *testing.T) {
 	if len(hits) != 1 {
 		t.Fatal(hits)
 	}
+	cat, e := a.AccessCatalog()
+	must(t, e)
+	consent := ChatVisionConsent{SessionID: h.SessionID, ID: input.ID, Channel: cat.Channel, Version: cat.Draft.Version}
+	if _, e = a.DescribeChatInput(consent); e == nil || calls.Load() != 1 {
+		t.Fatal("unconfirmed vision")
+	}
+	turn := ChatRequest{SessionID: h.SessionID, Inputs: []string{input.ID}}
+	if _, e = a.inputContext(turn); e == nil {
+		t.Fatal("pending sent")
+	}
+	consent.Confirmed = true
+	consent.Version = "stale"
+	if _, e = a.DescribeChatInput(consent); e == nil || calls.Load() != 1 {
+		t.Fatal("stale vision")
+	}
+	consent.Version = cat.Draft.Version
+	ready, e := a.DescribeChatInput(consent)
+	must(t, e)
+	if ready.ID != input.ID || ready.State != "ready" || !strings.Contains(ready.Text, "入职清单") || calls.Load() != 2 {
+		t.Fatal(ready)
+	}
+	if _, e = a.DescribeChatInput(consent); e == nil || calls.Load() != 2 {
+		t.Fatal("replayed vision")
+	}
+	parts, e := a.inputContext(turn)
+	must(t, e)
+	if len(parts) != 1 || parts[0].Text != ready.Text {
+		t.Fatal(parts)
+	}
+	if _, e = a.ArchiveChatInput(h.SessionID, input.ID, "root", false); e == nil {
+		t.Fatal("unconfirmed archive")
+	}
+	var n int
+	must(t, s.db.QueryRow("SELECT count(*) FROM archive_receipt").Scan(&n))
+	if n != 1 {
+		t.Fatal("implicit archive", n)
+	}
+	stored, e := a.ArchiveChatInput(h.SessionID, input.ID, "root", true)
+	must(t, e)
+	retry, e := a.ArchiveChatInput(h.SessionID, input.ID, "root", true)
+	must(t, e)
+	if stored.Ref != retry.Ref || stored.Hash != sum(data) || stored.State != "pending_vision" {
+		t.Fatal(stored, retry)
+	}
+	must(t, s.db.QueryRow("SELECT count(*) FROM archive_receipt").Scan(&n))
+	if n != 2 {
+		t.Fatal("duplicate archive", n)
+	}
+	must(t, a.DiscardChatInput(input.ID))
+	if _, e = a.inputContext(turn); e == nil {
+		t.Fatal("removed OCR")
+	}
+
 }

@@ -73,6 +73,7 @@ func (a *Agent) SwitchChatSession(current, target string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	a.inputs.stopLinks()
 	return target, nil
 }
 

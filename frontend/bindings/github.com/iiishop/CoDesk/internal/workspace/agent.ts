@@ -21,6 +21,14 @@ export function AppendChatMessage(sessionID: string, m: $models.ChatMessage): $C
     return $Call.ByID(2715937991, sessionID, m);
 }
 
+/**
+ * Serialize with session changes and removal. The archive's operation ledger
+ * reconciles a lost response without creating a second document.
+ */
+export function ArchiveChatInput(sessionID: string, id: string, folder: string, confirmed: boolean): $CancellablePromise<$models.Receipt> {
+    return $Call.ByID(996115370, sessionID, id, folder, confirmed);
+}
+
 export function CancelChat(task: string): $CancellablePromise<boolean> {
     return $Call.ByID(3611980750, task);
 }
@@ -59,6 +67,14 @@ export function ConfirmAccess(token: string): $CancellablePromise<void> {
 
 export function Decide(d: $models.ProposalDecision): $CancellablePromise<$models.Proposal> {
     return $Call.ByID(460950374, d);
+}
+
+/**
+ * Consent to read pixels does not consent to a chat turn or to storage.
+ * The unguessable ID identifies one immutable, locally rendered PNG.
+ */
+export function DescribeChatInput(q: $models.ChatVisionConsent): $CancellablePromise<$models.ChatInput> {
+    return $Call.ByID(843219723, q);
 }
 
 export function DescribeImage(q: $models.ImageConsent): $CancellablePromise<$models.Ref> {
@@ -142,6 +158,10 @@ export function PreviewAccess(d: $models.AccessDraft): $CancellablePromise<$mode
  */
 export function PreviewChat(q: $models.ChatRequest): $CancellablePromise<string> {
     return $Call.ByID(3847678792, q);
+}
+
+export function ReadChatLink(q: $models.ChatLinkConsent): $CancellablePromise<$models.ChatInput> {
+    return $Call.ByID(2988818892, q);
 }
 
 export function RecordAssignment(sessionID: string, messageID: string, at: string, zone: string): $CancellablePromise<access$0.Ref> {
