@@ -109,7 +109,7 @@ func (c *conversation) proposeCore(i BatchItem) (any, error) {
 		// to nominate another person through an alias or target.
 		self := p.Kind == "person" && (i.Title == "本人" || i.Title == "我")
 		if self {
-			if !firstPerson.MatchString(c.question) || i.Target != "" || len(i.Aliases)+len(p.Aliases) != 0 {
+			if (!firstPerson.MatchString(c.question) && selfName(c.question) == "") || i.Target != "" || len(i.Aliases)+len(p.Aliases) != 0 {
 				return nil, errClarify
 			}
 			i.Title = "本人"
@@ -131,7 +131,7 @@ func (c *conversation) proposeCore(i BatchItem) (any, error) {
 			p.Aliases = append(p.Aliases, Alias{Text: a, Source: "chat"})
 		}
 		for _, a := range p.Aliases {
-			if a.Scope == "former_name" {
+			if a.Scope == "former_name" || a.Scope == selfAlias {
 				return nil, ErrConflict
 			}
 		}

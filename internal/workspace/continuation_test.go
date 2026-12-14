@@ -252,6 +252,7 @@ func runPiCorrection(t *testing.T, finalText, standard string, wantItems int) {
 	must(t, a.AppendChatMessage(h.SessionID, ChatMessage{ID: "history", Sender: "user", Text: "NEVER_HISTORY"}))
 	doc, e := s.SaveDocument(DocumentDraft{Title: "NEVER_TITLE", Markdown: "ONLY_SELECTED\n\nNEVER_PARAGRAPH"})
 	must(t, e)
+	requests := make(chan string, 32)
 	var calls atomic.Int32
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -266,6 +267,10 @@ func runPiCorrection(t *testing.T, finalText, standard string, wantItems int) {
 		}
 		calls.Add(1)
 		input := fmt.Sprint(req.Messages[1].Content)
+		personal := strings.Contains(input, "合成预览") || strings.Contains(input, "本人为林某") || strings.Contains(input, "姓名更正为")
+		if personal {
+			requests <- req.Messages[1].Content.([]any)[0].(map[string]any)["text"].(string)
+		}
 		if strings.Contains(input, "中途撤权") {
 			cat, e := a.AccessCatalog()
 			if e != nil {
@@ -289,7 +294,7 @@ func runPiCorrection(t *testing.T, finalText, standard string, wantItems int) {
 		step := (len(req.Messages) - 2) / 2
 		delta := map[string]any{"role": "assistant", "content": "请核对资料"}
 		finish := "stop"
-		if step < 2 && !strings.Contains(input, "复查") {
+		if !personal && step < 2 && !strings.Contains(input, "复查") {
 			name, args := "codesk_search", `{"query":"甲公司"}`
 			if step == 1 {
 				name, args = "codesk_stage", firstStage
@@ -335,6 +340,44 @@ func runPiCorrection(t *testing.T, finalText, standard string, wantItems int) {
 	}
 	if status, e := a.ChatStatus("bad"); e != nil || status != "failed" {
 		t.Fatal(status, e)
+	}
+	if finalText == secondTurn {
+		t.Run("keep_reply", func(t *testing.T) {
+			before := jobRows(t, s)
+			q := makeReq("bad-keep", "错误格式")
+			plan, err := a.PlanChat(q)
+			must(t, err)
+			q = plan.Request
+			q.Confirmed = true
+			answer, err := a.Chat(q)
+			must(t, err)
+			if !answer.RetryReview || answer.ReviewNote == "" || answer.Text != "请核对资料" || answer.Batch != nil || jobRows(t, s) != before {
+				t.Fatal(answer)
+			}
+			status, err := a.ChatStatus(q.Task)
+			must(t, err)
+			if status != "completed" {
+				t.Fatal(status)
+			}
+			retry := makeReq("review-retry", q.Question)
+			retry.ReviewOf = q.Task
+			n := calls.Load()
+			plan, err = a.PlanChat(retry)
+			must(t, err)
+			if calls.Load() != n {
+				t.Fatal("automatic retry")
+			}
+			plan.Request.Confirmed = true
+			answer, err = a.Chat(plan.Request)
+			must(t, err)
+			if answer.Text == "请核对资料" || !answer.RetryReview || jobRows(t, s) != before {
+				t.Fatal("repeated answer", answer)
+			}
+			retry.Task = "second-retry"
+			if _, err = a.PlanChat(retry); !errors.Is(err, ErrConflict) {
+				t.Fatal("reused retry", err)
+			}
+		})
 	}
 	var original interviewSnapshot
 	for j, text := range []string{firstTurn, finalText} {
@@ -497,6 +540,7 @@ func runPiCorrection(t *testing.T, finalText, standard string, wantItems int) {
 		return
 	}
 	assertEmployment(t, s)
+	t.Run("personal_candidate", func(t *testing.T) { personalCandidate(t, a, s) })
 	repeated, e := send(makeReq("duplicate", secondTurn))
 	must(t, e)
 	if repeated.Batch != nil || !strings.Contains(repeated.Text, "已有") {
@@ -530,6 +574,7 @@ func runPiCorrection(t *testing.T, finalText, standard string, wantItems int) {
 	if len(rows) > 0 {
 		t.Fatal("revoked result committed")
 	}
+	t.Run("recovery", func(t *testing.T) { testPersonalRecovery(t, a, s, makeReq, requests) })
 }
 
 func jobRows(t *testing.T, s *Service) [6]int {

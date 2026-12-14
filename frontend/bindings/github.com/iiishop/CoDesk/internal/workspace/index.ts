@@ -36,6 +36,7 @@ export type {
     ChatAnswer,
     ChatHistory,
     ChatMessage,
+    ChatPlan,
     ChatRequest,
     Citation,
     Claim,

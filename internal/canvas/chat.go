@@ -1,0 +1,313 @@
+package canvas
+
+import (
+	"crypto/rand"
+	"database/sql"
+	"errors"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/iiishop/CoDesk/internal/access"
+	"github.com/iiishop/CoDesk/internal/workspace"
+)
+
+type ChatPreview struct {
+	Approval      ChatApproval `json:"approval"`
+	Command       Command      `json:"command"`
+	Before        []Element    `json:"before"`
+	PreviousTitle string       `json:"previousTitle"`
+	Sources       []access.Ref `json:"sources"`
+	Choices       []Summary    `json:"choices"`
+}
+
+type ChatApproval struct {
+	Token        string `json:"token"`
+	Task         string `json:"task"`
+	CanvasID     string `json:"canvasId"`
+	BaseRevision int64  `json:"baseRevision"`
+	Focus        string `json:"focus"`
+}
+type ChatReceipt struct {
+	CanvasID string `json:"canvasId"`
+	Revision int64  `json:"revision"`
+	Focus    string `json:"focus"`
+}
+
+type chatTicket struct {
+	approval ChatApproval
+	command  Command
+	line     string
+	until    time.Time
+}
+
+func (s *Service) PreviewChatCanvas(task, targetID string) (ChatPreview, error) {
+	s.gate.Lock()
+	defer s.gate.Unlock()
+	s.chat = nil
+	var v ChatPreview
+	var line string
+	err := s.transaction(func(tx *sql.Tx) error {
+		d, session, refs, e := workspace.ChatDrawingTx(s.ctx, s.db, tx, task)
+		if e != nil {
+			return e
+		}
+		v.Sources = refs
+		c := Command{Action: "edit", Title: d.Title, OpID: "chat_" + digest([]byte(task))}
+		var lastLine string
+		switch d.Target {
+		case "new":
+			if targetID != "" {
+				return invalid
+			}
+			c.Action = "create"
+			c.CanvasID = rand.Text()
+		case "last":
+			e = tx.QueryRow("SELECT board,line FROM agent_chat_board WHERE session=? ORDER BY rowid DESC LIMIT 1", session).Scan(&c.CanvasID, &lastLine)
+			if e != nil || targetID != "" && targetID != c.CanvasID {
+				return workspace.ErrConflict
+			}
+		default:
+			rows, e := tx.Query("SELECT id,title,revision FROM canvas WHERE title=? ORDER BY id", d.Target)
+			if e != nil {
+				return e
+			}
+			for rows.Next() {
+				var x Summary
+				if e = rows.Scan(&x.ID, &x.Title, &x.Revision); e != nil {
+					return errors.Join(e, rows.Close())
+				}
+				v.Choices = append(v.Choices, x)
+			}
+			if e = rows.Err(); e != nil {
+				return e
+			}
+			if len(v.Choices) == 0 {
+				return workspace.ErrConflict
+			}
+			if targetID == "" && len(v.Choices) > 1 {
+				return nil
+			}
+			if targetID == "" {
+				targetID = v.Choices[0].ID
+			}
+			if !slices.ContainsFunc(v.Choices, func(x Summary) bool { return x.ID == targetID }) {
+				return invalid
+			}
+			v.Choices = nil
+			c.CanvasID = targetID
+		}
+		if c.Action == "edit" {
+			if e = tx.QueryRow("SELECT title,revision FROM canvas WHERE id=?", c.CanvasID).Scan(&v.PreviousTitle, &c.BaseRevision); e != nil {
+				return e
+			}
+			if e = s.checkBoard(tx, c.CanvasID, c.BaseRevision); e != nil {
+				return e
+			}
+		}
+		all, e := load(tx, c.CanvasID)
+		if e != nil {
+			return e
+		}
+		line, e = drawChanges(&c, all, d.Changes, lastLine)
+		if e != nil {
+			return e
+		}
+		for _, item := range c.Put {
+			if old, ok := all[item.ID]; ok {
+				v.Before = append(v.Before, old)
+			}
+		}
+		for _, id := range c.Remove {
+			v.Before = append(v.Before, all[id])
+		}
+		if _, e = (patch{Put: c.Put, Remove: c.Remove}).swap(tx, all, "edit", false); e != nil {
+			return e
+		}
+		v.Command = c
+		v.Approval = ChatApproval{Token: rand.Text(), Task: task, CanvasID: c.CanvasID, BaseRevision: c.BaseRevision}
+		if len(c.Put) > 0 {
+			v.Approval.Focus = c.Put[0].ID
+		}
+		return nil
+	})
+	if err != nil {
+		return ChatPreview{}, err
+	}
+	if v.Approval.Token != "" {
+		s.chat = &chatTicket{v.Approval, v.Command, line, time.Now().Add(5 * time.Minute)}
+	}
+	return v, nil
+}
+
+func (s *Service) checkBoard(tx *sql.Tx, id string, rev int64) error {
+	var ok bool
+	if e := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM canvas WHERE id=? AND revision=?)", id, rev).Scan(&ok); e != nil {
+		return e
+	}
+	if !ok {
+		return workspace.ErrConflict
+	}
+	return workspace.CheckChatBoardTx(s.ctx, s.db, tx, id, rev)
+}
+
+func (s *Service) DiscardChatCanvas(token string) {
+	s.gate.Lock()
+	defer s.gate.Unlock()
+	if s.chat != nil && s.chat.approval.Token == token {
+		s.chat = nil
+	}
+}
+
+func (s *Service) ConfirmChatCanvas(a ChatApproval) (ChatReceipt, error) {
+	s.gate.Lock()
+	defer s.gate.Unlock()
+	c := Command{OpID: "chat_" + digest([]byte(a.Task)), CanvasID: a.CanvasID, BaseRevision: a.BaseRevision}
+	rev, err := s.apply(c, a, func(tx *sql.Tx, c *Command) error {
+		t := s.chat
+		if t == nil || t.approval != a || !time.Now().Before(t.until) {
+			return invalid
+		}
+		_, session, _, e := workspace.ChatDrawingTx(s.ctx, s.db, tx, a.Task)
+		if e != nil {
+			return e
+		}
+		*c = t.command
+		if c.Action == "edit" {
+			if e = s.checkBoard(tx, c.CanvasID, c.BaseRevision); e != nil {
+				return e
+			}
+		}
+		_, e = tx.Exec("INSERT INTO agent_chat_board VALUES(?,?,?,?,?)", a.Task, session, c.CanvasID, c.BaseRevision+1, t.line)
+		return e
+	})
+	if err != nil {
+		return ChatReceipt{}, err
+	}
+	if s.chat != nil && s.chat.approval == a {
+		s.chat = nil
+	}
+	return ChatReceipt{a.CanvasID, rev, a.Focus}, nil
+}
+
+// Resolve labels against the whole scene. Ambiguity must never select the
+// first map entry. Existing anchors, widgets, images and frames are protected.
+func drawChanges(c *Command, original scene, changes []workspace.DrawingChange, lastLine string) (string, error) {
+	all := scene{}
+	for id, e := range original {
+		all[id] = e
+	}
+	find := func(label string) (Element, error) {
+		var out Element
+		for _, e := range all {
+			if e.Label != label || label == "" {
+				continue
+			}
+			if out.ID != "" || e.Anchor != nil || strings.HasPrefix(e.ID, proposalPrefix) || e.Kind != "shape" && e.Kind != "text" && e.Kind != "note" {
+				return Element{}, workspace.ErrConflict
+			}
+			out = e
+		}
+		if out.ID == "" {
+			return out, workspace.ErrConflict
+		}
+		return out, nil
+	}
+	put := func(e Element) {
+		all[e.ID] = e
+		for j, item := range c.Put {
+			if item.ID == e.ID {
+				c.Put[j] = e
+				return
+			}
+		}
+		c.Put = append(c.Put, e)
+	}
+	var line string
+	for _, x := range changes {
+		id := rand.Text()
+		switch x.Action {
+		case "node", "text", "note", "group":
+			n := len(all)
+			e := Element{ID: id, Kind: x.Action, Label: x.Label, Bounds: Box{float64(n%4) * 260, float64(n/4) * 140, 210, 92}, Z: n, Ports: []Port{{"in", 0, .5, "left"}, {"out", 1, .5, "right"}}}
+			if x.Action == "node" || x.Action == "group" {
+				e.Kind = "shape"
+				e.StencilID = "rounded"
+				e.Version = 1
+				if x.Action == "group" {
+					e.StencilID = "group"
+					e.Bounds.W = 980
+					e.Bounds.H = 360
+				}
+			}
+			if x.Parent != "" {
+				parent, err := find(x.Parent)
+				if err != nil {
+					return "", err
+				}
+				e.ParentID = parent.ID
+			}
+			put(e)
+		case "removeLine":
+			if lastLine == "" || all[lastLine].Kind != "edge" {
+				return "", workspace.ErrConflict
+			}
+			c.Remove = append(c.Remove, lastLine)
+			delete(all, lastLine)
+		default:
+			e, err := find(x.Label)
+			if err != nil {
+				return "", err
+			}
+			switch x.Action {
+			case "remove":
+				c.Remove = append(c.Remove, e.ID)
+				delete(all, e.ID)
+			case "rename":
+				if !text(x.Value, 512) {
+					return "", invalid
+				}
+				e.Label = x.Value
+				put(e)
+			case "left", "right":
+				dx := -260.
+				if x.Action == "right" {
+					dx = 260
+				}
+				e.Bounds.X += dx
+				put(e)
+				for _, link := range all {
+					if link.Edge == nil {
+						continue
+					}
+					edge := *link.Edge
+					if edge.From.NodeID != e.ID && edge.To.NodeID != e.ID {
+						continue
+					}
+					if link.Anchor != nil || strings.HasPrefix(link.ID, proposalPrefix) {
+						return "", invalid
+					}
+					if edge.From.NodeID == e.ID {
+						edge.From.X += dx
+					}
+					if edge.To.NodeID == e.ID {
+						edge.To.X += dx
+					}
+					link.Edge = &edge
+					put(link)
+				}
+			case "line":
+				other, err := find(x.Value)
+				if err != nil {
+					return "", err
+				}
+				edge := &Edge{From: End{e.ID, "out", e.Bounds.X + e.Bounds.W, e.Bounds.Y + e.Bounds.H/2}, To: End{other.ID, "in", other.Bounds.X, other.Bounds.Y + other.Bounds.H/2}}
+				put(Element{ID: id, Kind: "edge", Edge: edge, Z: len(all)})
+				line = id
+			default:
+				return "", invalid
+			}
+		}
+	}
+	return line, nil
+}

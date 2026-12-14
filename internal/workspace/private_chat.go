@@ -55,6 +55,7 @@ func (a *Agent) Chat(q ChatRequest) (out ChatAnswer, err error) {
 	if bridge == nil || !bridge.Alive() {
 		return out, errors.New("Agent runtime unavailable")
 	}
+	planned := preview.inputHash != ""
 	refs, err := json.Marshal(q.Sources)
 	if err != nil {
 		return out, err
@@ -63,12 +64,18 @@ func (a *Agent) Chat(q ChatRequest) (out ChatAnswer, err error) {
 		if e := a.checkTurn(tx, q, o); e != nil {
 			return e
 		}
+		if e := reviewRetry(tx, q); e != nil {
+			return e
+		}
 		var task string
 		e := tx.QueryRow(`INSERT INTO agent_chat_receipt(task,state,session,channel,version,sources)
  SELECT ?1,'running',?2,?3,?4,?5 WHERE NOT EXISTS(SELECT 1 FROM proposal_batch WHERE task=?1)
  ON CONFLICT(task) DO NOTHING RETURNING task`, q.Task, q.SessionID, q.Channel, q.Version, string(refs)).Scan(&task)
 		if errors.Is(e, sql.ErrNoRows) {
 			return ErrConflict
+		}
+		if e == nil && planned {
+			_, e = tx.Exec("INSERT INTO agent_chat_review VALUES(?,?,NULLIF(?,''),'running',NULL)", q.Task, sum([]byte(q.Question)), q.ReviewOf)
 		}
 		return e
 	})
@@ -93,17 +100,58 @@ func (a *Agent) Chat(q ChatRequest) (out ChatAnswer, err error) {
 	live := func() bool {
 		return ctx.Err() == nil && a.bridge() == bridge && bridge.Alive() && c.s.readRecall(func(r *recallRead) error { return a.checkTurn(r.tx, q, o) }) == nil
 	}
+	var drawing *Drawing
+	draw := planned && DrawingRequested(q.Question)
 	run := func(parts []string, valid func() bool) (string, error) {
-		input, e := json.Marshal(struct {
-			Question string   `json:"question"`
-			Sources  []string `json:"sources,omitempty"`
-		}{q.Question, parts})
-		if e != nil || len(input) > 20000 {
-			return "", errors.New(evidenceBudgetPrefix + "selected fragments exceed limit")
+		input, e := chatInput(q.Question, parts)
+		if e != nil {
+			return "", e
 		}
-		p := pi.Prompt{System: privatePolicy + "\n" + capturePolicy + "\nLocal time: " + c.stamp, Input: string(input)}
+		if planned && sum([]byte(input)) != preview.inputHash {
+			return "", access.ErrRestricted
+		}
+		p := pi.Prompt{System: privatePolicy + "\n" + capturePolicy + "\nLocal time: " + c.stamp, Input: input}
 		check := func() bool { return live() && valid() }
-		return bridge.Tools(ctx, q.Task, model, p, check, c.privateTool(parts))
+		handler := c.privateTool(parts)
+		if planned {
+			p.System += "\nAnswer independently of staging. A rejected suggestion does not mean a failed conversation. Never claim records have been saved."
+			if q.ReviewOf != "" {
+				p.System += " Only retry organizing the original statement. Do not answer it again."
+			}
+			if selfName(q.Question) != "" {
+				p.System += " The host will handle identity review locally. Do not stage changes."
+			}
+			if draw {
+				p.System = privatePolicy + "\n" + drawingPolicy
+			}
+			original := handler
+			handler = func(ctx context.Context, name string, raw json.RawMessage) (any, error) {
+				if name == "codesk_stage" && (selfName(q.Question) != "" || c.result.ReviewNote != "") {
+					return false, nil
+				}
+				if draw && name == "codesk_stage" {
+					var e error
+					if drawing != nil {
+						e = errProposal
+					} else {
+						drawing, e = parseDrawing(raw, q.Question, parts)
+					}
+					if e != nil {
+						drawing = nil
+						c.reviewFailure(e)
+						return false, nil
+					}
+					return true, nil
+				}
+				v, err := original(ctx, name, raw)
+				if errors.Is(err, errProposal) || errors.Is(err, errClarify) || errors.Is(err, ErrConflict) {
+					c.reviewFailure(err)
+					return false, nil
+				}
+				return v, err
+			}
+		}
+		return bridge.Tools(ctx, q.Task, model, p, check, handler)
 	}
 	if len(q.Sources) == 0 {
 		c.result.Text, err = run(nil, func() bool { return true })
@@ -120,13 +168,29 @@ func (a *Agent) Chat(q ChatRequest) (out ChatAnswer, err error) {
 		}
 		return out, err
 	}
-	if len(c.items) > 0 {
-		if err = c.validatePrivate(); err != nil {
-			return out, err
+	if planned && selfName(q.Question) != "" {
+		if e := c.proposeName(); e != nil {
+			c.reviewFailure(e)
 		}
+	}
+	if len(c.items) > 0 {
+		if e := c.validatePrivate(); e != nil {
+			if !planned {
+				return out, e
+			}
+			c.reviewFailure(e)
+		}
+	}
+	if !planned && len(c.items) > 0 {
 		c.result.Text = "已整理为待核对的建议，请确认后再生效。"
-	} else if internalText.MatchString(c.result.Text) {
-		return out, errProposal
+	} else if internalText.MatchString(c.result.Text) || strings.TrimSpace(c.result.Text) == "" {
+		if !planned {
+			return out, errProposal
+		}
+		c.result.Text = "暂时无法给出可靠答复，请补充问题或稍后重试。"
+	}
+	if q.ReviewOf != "" {
+		c.result.Text = "此次仅重试整理。"
 	}
 	err = c.s.transactionContext(ctx, func(tx *sql.Tx) error {
 		if e := a.checkTurn(tx, q, o); e != nil {
@@ -150,10 +214,35 @@ func (a *Agent) Chat(q ChatRequest) (out ChatAnswer, err error) {
 			}
 		}
 		if len(c.items) > 0 {
-			if e := c.submit(tx, q.Task); e != nil {
+			if e := c.submitReview(tx, q.Task, planned); e != nil {
 				return e
 			}
-			batch = c.result.Batch.ID
+			if c.result.Batch != nil {
+				batch = c.result.Batch.ID
+				if planned {
+					c.result.ReviewNote = "建议待核对，确认后才会生效。"
+				}
+			}
+		}
+		if planned {
+			outcome := "done"
+			if c.result.RetryReview {
+				outcome = "retry"
+			}
+			var payload any
+			if draw && drawing != nil && c.result.ReviewNote == "" {
+				raw, e := json.Marshal(drawing)
+				if e != nil {
+					return e
+				}
+				payload = string(raw)
+				outcome = "canvas"
+				c.result.Canvas = true
+				c.result.ReviewNote = "画布修改尚未生效，请核对后确认。"
+			}
+			if _, e := tx.Exec("UPDATE agent_chat_review SET outcome=?,drawing=? WHERE task=?", outcome, payload, q.Task); e != nil {
+				return e
+			}
 		}
 		_, e := tx.Exec("UPDATE agent_chat_receipt SET state='completed',batch=? WHERE task=?", batch, q.Task)
 		return e
@@ -198,4 +287,35 @@ func (c *conversation) privateTool(parts []string) pi.ToolHandler {
 			return nil, access.ErrRestricted
 		}
 	}
+}
+
+func (c *conversation) reviewFailure(reason error) {
+	c.items = nil
+	c.result.Batch = nil
+	c.result.ReviewNote = "本次整理未完成，未保存建议。可单独重试整理。"
+	c.result.RetryReview = true
+	if errors.Is(reason, errClarify) {
+		c.result.ReviewNote = "请补充需要核对的人物或事实，本次没有保存建议。"
+		c.result.RetryReview = false
+	}
+}
+
+func (c *conversation) submitReview(tx *sql.Tx, task string, planned bool) error {
+	if !planned {
+		return c.submit(tx, task)
+	}
+	if _, err := tx.Exec("SAVEPOINT chat_review"); err != nil {
+		return err
+	}
+	if err := c.submit(tx, task); err != nil {
+		if !errors.Is(err, errClarify) && !errors.Is(err, ErrConflict) && !errors.Is(err, errProposal) {
+			return err
+		}
+		if _, e := tx.Exec("ROLLBACK TO chat_review"); e != nil {
+			return errors.Join(err, e)
+		}
+		c.reviewFailure(err)
+	}
+	_, err := tx.Exec("RELEASE chat_review")
+	return err
 }

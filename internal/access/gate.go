@@ -334,3 +334,49 @@ func (o *Owner) Select(ctx context.Context, version string, q Request, refs []Re
 }
 
 func (v Preview) Version() string { return v.version }
+
+// MatchPrivate evaluates relevance only on host-authorized fragments. Callers
+// get references, never payloads. Dispatch still requires ProcessAt.
+func (o *Owner) MatchPrivate(ctx context.Context, version, channel string, refs []Ref, omit func(Ref) bool, score func(string) int) ([]Ref, error) {
+	type match struct {
+		ref   Ref
+		score int
+	}
+	var found []match
+	err := o.with(ctx, false, func(s *snapshot) error {
+		if version != s.version {
+			return ErrRestricted
+		}
+		var excluded func(Ref) bool
+		excluded = func(r Ref) bool {
+			n := s.nodes[r]
+			return omit(r) || n.Parent != nil && excluded(*n.Parent) || slices.ContainsFunc(n.Sources, excluded)
+		}
+		for _, r := range refs {
+			if !s.allowed(Request{Action: Read}, r) || !s.allowed(Request{Action: Private, Channel: channel}, r) || excluded(r) {
+				continue
+			}
+			n := s.nodes[r]
+			if n.Load == nil {
+				continue
+			}
+			text, e := n.Load()
+			if e != nil {
+				return e
+			}
+			if v := score(text); v > 0 {
+				found = append(found, match{r, v})
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	slices.SortStableFunc(found, func(a, b match) int { return b.score - a.score })
+	out := make([]Ref, len(found))
+	for j, m := range found {
+		out[j] = m.ref
+	}
+	return out, nil
+}
