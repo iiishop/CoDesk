@@ -262,3 +262,43 @@ func TestAutomaticPageExclusionsPi(t *testing.T) {
 		}
 	}
 }
+
+func TestAutomaticMemoryLateAppendPi(t *testing.T) {
+	t.Parallel()
+	d := identityTestDesk(t, false)
+	for j, tc := range []struct{ remember, changed bool }{{true, false}, {false, false}, {true, true}} {
+		q := d.plan(fmt.Sprint("late", j), fmt.Sprint("实验室原话", j)).Request
+		q.Token = ""
+		q.IncludeHistory = tc.remember
+		p, e := d.PlanChat(q)
+		must(t, e)
+		p.Request.Confirmed = true
+		_, e = d.Chat(p.Request)
+		must(t, e)
+		if len(d.wire) != 1 {
+			t.Fatal("unexpected dispatch count")
+		}
+		<-d.wire
+		msg := ChatMessage{ID: "m" + q.Task, Task: q.Task, Sender: "user", Text: q.Question}
+		if tc.changed {
+			msg.Text += "被替换"
+		}
+		must(t, d.AppendChatMessage(q.SessionID, msg))
+		check := func(want int) {
+			t.Helper()
+			var n int
+			must(t, d.s.db.QueryRow("SELECT count(*) FROM agent_memory WHERE message=? AND channel=?", msg.ID, q.Channel).Scan(&n))
+			if n != want {
+				t.Fatalf("case %d: late memory grant count %d want %d", j, n, want)
+			}
+		}
+		if tc.remember && !tc.changed {
+			check(1)
+			must(t, d.SetChatMemory(msg.ID, q.Channel, "forget"))
+			must(t, d.AppendChatMessage(q.SessionID, msg))
+			msg.ID += "copy"
+			must(t, d.AppendChatMessage(q.SessionID, msg))
+		}
+		check(0)
+	}
+}

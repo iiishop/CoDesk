@@ -136,7 +136,10 @@ func (a *Agent) AppendChatMessage(sessionID string, m ChatMessage) error {
 			return err
 		}
 		_, err = tx.Exec("INSERT INTO agent_chat_message(session,id,sender,body,task,scope_label,status_note) VALUES(?,?,?,?,?,?,?)", sessionID, m.ID, m.Sender, m.Text, m.Task, m.ScopeLabel, m.StatusNote)
-		return err
+		if err != nil || m.Sender != "user" || m.Task == "" {
+			return err
+		}
+		return rememberCompletedTurn(tx, sessionID, m.Task)
 	})
 }
 

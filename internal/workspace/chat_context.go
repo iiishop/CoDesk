@@ -21,6 +21,7 @@ type ChatExcerpt struct {
 }
 
 type chatSelection struct {
+	Remember  bool         `json:"remember,omitempty"`
 	Audience  []string     `json:"audience,omitempty"`
 	Lookup    *modelLookup `json:"lookup,omitempty"`
 	Used      modelLookup  `json:"used,omitempty"`
@@ -371,4 +372,29 @@ func mirrorExclusions(excludedRefs []access.Ref, pairs []capturedMessage) []acce
 		}
 	}
 	return out
+}
+
+// The display queue and the model receipt commit independently. Whichever
+// transaction runs last can pair the original message with its approval.
+// Replays cannot grant a second message or overwrite a forget tombstone.
+func rememberCompletedTurn(tx *sql.Tx, session, task string) error {
+	var id, body, hash, channel string
+	err := tx.QueryRow(`SELECT m.id,m.body,v.question_hash,r.channel
+ FROM agent_chat_receipt r JOIN agent_chat_review v ON v.task=r.task
+ JOIN agent_context c ON c.task=r.task
+ JOIN agent_chat_message m ON m.session=r.session AND m.task=r.task
+ WHERE r.session=? AND r.task=? AND r.state='completed' AND v.previous IS NULL
+ AND json_extract(c.ids,'$.remember')=1 AND m.sender='user'
+ ORDER BY m.seq LIMIT 1`, session, task).Scan(&id, &body, &hash, &channel)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if hash != sum([]byte(body)) {
+		return nil
+	}
+	_, err = tx.Exec("INSERT INTO agent_memory(message,channel) VALUES(?,?) ON CONFLICT(message) DO NOTHING", id, channel)
+	return err
 }

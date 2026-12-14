@@ -271,6 +271,7 @@ func (a *Agent) Chat(q ChatRequest) (out ChatAnswer, err error) {
 				c.result.Temporary = action.Temporary
 			}
 			selection := chatSelection{Audience: q.Audience, Used: used, Memory: q.Memory, Inputs: q.Inputs, Quotation: used.quotation()}
+			selection.Remember = q.IncludeHistory && !q.ManualOnly && len(q.Audience) == 0 && len(q.Inputs) == 0 && q.LookupOf == "" && q.ReviewOf == ""
 			if c.result.ReviewNote == "" && action.Lookup != nil {
 				selection.Lookup = action.Lookup
 				selection.Excluded = q.Excluded
@@ -300,11 +301,6 @@ func (a *Agent) Chat(q ChatRequest) (out ChatAnswer, err error) {
 					return e
 				}
 			}
-			if q.IncludeHistory && len(q.Audience) == 0 && len(q.Inputs) == 0 && q.LookupOf == "" && q.ReviewOf == "" {
-				if _, e := tx.Exec("INSERT INTO agent_memory SELECT id,? FROM agent_chat_message WHERE session=? AND task=? AND sender='user' AND body=? ON CONFLICT(message) DO NOTHING", q.Channel, q.SessionID, q.Task, q.Question); e != nil {
-					return e
-				}
-			}
 			if c.result.RetryReview {
 				outcome = "retry"
 				omitted, e := json.Marshal(q.Excluded)
@@ -331,7 +327,10 @@ func (a *Agent) Chat(q ChatRequest) (out ChatAnswer, err error) {
 			}
 		}
 		_, e := tx.Exec("UPDATE agent_chat_receipt SET state='completed',batch=? WHERE task=?", batch, q.Task)
-		return e
+		if e != nil || !planned {
+			return e
+		}
+		return rememberCompletedTurn(tx, q.SessionID, q.Task)
 	})
 	if err != nil {
 		return out, err
