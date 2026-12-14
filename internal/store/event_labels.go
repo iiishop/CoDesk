@@ -1,4 +1,4 @@
-package journal
+package store
 
 var titles = map[string]string{"reminder": "交办事项提醒", "brief": "每日私人简报", "notification": "系统通知未能开启", "due": "一项承诺将在 24 小时内到期", "overdue": "一项承诺已过期，仍待履行", "daily": "有一条交流待整理", "change": "关联事项有了新进展"}
 var reasons = map[string]string{
@@ -23,8 +23,8 @@ var reasons = map[string]string{
 	"unavailable":       "当前环境不支持系统通知。",
 }
 
-// Title returns only the local catalog label, never a provider-supplied value.
-func Title(kind string) string { return titles[kind] }
+// EventTitle returns only the local catalog label, never a provider-supplied value.
+func EventTitle(kind string) string { return titles[kind] }
 
-// Reason translates a trace code without exposing the raw trace.
-func Reason(code string) string { return reasons[code] }
+// EventReason translates a trace code without exposing the raw trace.
+func EventReason(code string) string { return reasons[code] }

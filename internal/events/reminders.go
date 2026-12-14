@@ -10,17 +10,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/iiishop/CoDesk/internal/events/journal"
+	"github.com/iiishop/CoDesk/internal/store"
 )
 
 type ReminderRules struct {
-	Version   int64  `json:"version"`
-	Enabled   bool   `json:"enabled"`
-	Brief     bool   `json:"brief"`
-	BriefTime string `json:"briefTime"`
-	Time      string `json:"time"
-
-"github.com/iiishop/CoDesk/internal/events/journal"`
+	Version    int64    `json:"version"`
+	Enabled    bool     `json:"enabled"`
+	Brief      bool     `json:"brief"`
+	BriefTime  string   `json:"briefTime"`
+	Time       string   `json:"time"`
 	LeadDays   int      `json:"leadDays"`
 	Repeat     string   `json:"repeat"`
 	Scope      string   `json:"scope"`
@@ -69,7 +67,7 @@ func (e *Engine) SaveReminderRules(r ReminderRules) (ReminderRules, error) {
 		return ReminderRules{}, invalid
 	}
 	for i, c := range r.Conditions {
-		if journal.Message(c).Kind == "" || slices.Contains(r.Conditions[:i], c) {
+		if store.ReminderMessage(c).Kind == "" || slices.Contains(r.Conditions[:i], c) {
 			return ReminderRules{}, invalid
 		}
 	}
@@ -143,7 +141,7 @@ func (e *Engine) facts(tx *sql.Tx, r ReminderRules, now time.Time) ([]fact, erro
 	}
 	var out []fact
 	for _, f := range list {
-		msg := journal.Message(f.Condition)
+		msg := store.ReminderMessage(f.Condition)
 		if msg.Kind == "" || !slices.Contains(r.Conditions, f.Condition) {
 			continue
 		}
@@ -174,7 +172,7 @@ func (e *Engine) facts(tx *sql.Tx, r ReminderRules, now time.Time) ([]fact, erro
 				continue
 			}
 		}
-		f.token = journal.Token(f.WorkID, f.Condition, f.part, f.identity)
+		f.token = store.ReminderToken(f.WorkID, f.Condition, f.part, f.identity)
 		out = append(out, f)
 	}
 	return out, nil

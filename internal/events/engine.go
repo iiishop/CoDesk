@@ -10,7 +10,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/iiishop/CoDesk/internal/events/journal"
 	"github.com/iiishop/CoDesk/internal/store"
 )
 
@@ -50,7 +49,7 @@ func (e *Engine) write(fn func(*sql.Tx) error) (err error) {
 	}
 	return tx.Commit()
 }
-func key(fields ...string) string { return journal.Key(fields...) }
+func key(fields ...string) string { return store.EventKey(fields...) }
 
 type slot struct {
 	ID, Revision, Fire, Lease                                          int64

@@ -1,11 +1,11 @@
 package events
 
-import "github.com/iiishop/CoDesk/internal/events/journal"
+import "github.com/iiishop/CoDesk/internal/store"
 
 var rules = map[string]string{"reminder": "交办事项提醒", "brief": "每日私人简报", "notification": "开启系统通知", "due": "承诺到期前一天提醒", "overdue": "提醒我跟进逾期承诺", "daily": "每天汇总待整理的交流", "change": "关注关联事项的变化"}
 
 func explain(v Edge) string {
-	if msg := journal.Reason(v.ReasonCode); msg != "" {
+	if msg := store.EventReason(v.ReasonCode); msg != "" {
 		return msg
 	}
 	switch v.TargetType {

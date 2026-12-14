@@ -7,7 +7,7 @@ import (
 	"strings"
 
 	"github.com/iiishop/CoDesk/internal/access"
-	"github.com/iiishop/CoDesk/internal/events/journal"
+	"github.com/iiishop/CoDesk/internal/store"
 )
 
 // Resolve local labels at the current revision. A historic event is not a
@@ -60,7 +60,7 @@ func searchActivity(tx *sql.Tx, q ChatQuery, proof string, can func(access.Ref) 
 		if excluded(q.Excluded, h.Ref) {
 			continue
 		}
-		h.Title = journal.Title(kind)
+		h.Title = store.EventTitle(kind)
 		anchor.Kind = subject
 		switch subject {
 		case "external":
@@ -118,7 +118,7 @@ func searchActivity(tx *sql.Tx, q ChatQuery, proof string, can func(access.Ref) 
 			if label != "" {
 				body += "\n当前来源 · " + label
 			}
-			if msg := journal.Reason(reason); msg != "" {
+			if msg := store.EventReason(reason); msg != "" {
 				body += "\n" + msg
 			}
 		}
@@ -160,10 +160,10 @@ func reminderLabels(tx *sql.Tx, event, id, slot, kind, proof string, can func(ac
 		if err := rows.Scan(&ref.ID, &ref.Revision, &title, &condition, &part, &identity, &saved); err != nil {
 			return "", err
 		}
-		if kind == "brief" && saved != journal.Key(journal.Token(ref.ID, condition, part, identity), proof) {
+		if kind == "brief" && saved != store.EventKey(store.ReminderToken(ref.ID, condition, part, identity), proof) {
 			continue
 		}
-		msg := journal.Message(condition)
+		msg := store.ReminderMessage(condition)
 		if can(ref) && can(access.Ref{Kind: "work_field", ID: ref.ID, Revision: ref.Revision, Part: "title"}) && can(access.Ref{Kind: msg.Kind, ID: ref.ID, Revision: ref.Revision, Part: part}) {
 			labels = append(labels, title+" · "+msg.Reason+" · "+msg.Next)
 			if kind == "reminder" {

@@ -1,4 +1,4 @@
-package journal
+package store
 
 import (
 	"crypto/sha256"
@@ -8,7 +8,7 @@ import (
 
 type Reminder struct{ Kind, Reason, Next string }
 
-func Message(condition string) Reminder { return messages[condition] }
+func ReminderMessage(condition string) Reminder { return messages[condition] }
 
 var messages = map[string]Reminder{
 	"near":     {"work_due", "事项临近截止", "核对交付进度"},
@@ -18,7 +18,7 @@ var messages = map[string]Reminder{
 	"decision": {"work_evidence", "有待决策的进展", "查看依据并确认下一步"},
 }
 
-func Key(fields ...string) string {
+func EventKey(fields ...string) string {
 	// An array of strings has no unsupported JSON values or ambiguous separators.
 	data, err := json.Marshal(fields)
 	if err != nil {
@@ -28,9 +28,9 @@ func Key(fields ...string) string {
 }
 
 // Blockers and reporters share a clock per condition. Individual waits do not.
-func Token(work, condition, part, identity string) string {
+func ReminderToken(work, condition, part, identity string) string {
 	if condition == "blocked" || condition == "report" {
-		return Key(work, condition, identity)
+		return EventKey(work, condition, identity)
 	}
-	return Key(work, condition, part, identity)
+	return EventKey(work, condition, part, identity)
 }
