@@ -273,6 +273,7 @@ func testRosterCanvas(t *testing.T, withMemory bool, unsupported string) {
 
 	if !withMemory {
 		q.LookupOf = ""
+		board = testRosterContinuation(t, s, w, a, q, org.Ref, board, group, follow)
 		testRosterEdits(t, s, a, q, board, follow)
 		testDirectedCanvas(t, s, w, a, q, org.Ref, follow)
 	}
@@ -420,4 +421,136 @@ func testDirectedCanvas(t *testing.T, s *Service, w *workspace.Service, a *works
 	if line == nil || line.From.NodeID != b.Elements[1].ID || line.To.NodeID != b.Elements[2].ID {
 		t.Fatal("wrong edge", line)
 	}
+}
+
+// Same display name, different employer. Exercise the actual Pi turns and
+// approval boundary for both board selectors and both ends of a connector.
+func testRosterContinuation(t *testing.T, s *Service, w *workspace.Service, a *workspace.Agent, q workspace.ChatRequest, org workspace.Ref, board Board, group string, follow chan string) Board {
+	t.Helper()
+	other, e := w.SaveEntity(workspace.EntityDraft{Kind: "organization", Name: "合成农场", Aliases: []workspace.Alias{{Text: "白露"}}})
+	must(t, e)
+	worker, e := w.SaveEntity(workspace.EntityDraft{Kind: "person", Name: "邱丙", Affiliations: []workspace.Affiliation{{OrganizationID: other.Ref.ID, Title: "植保", IsCurrent: true}}})
+	must(t, e)
+	partner, e := w.SaveEntity(workspace.EntityDraft{Kind: "organization", Name: "南山"})
+	must(t, e)
+	grant := func(refs ...workspace.Ref) {
+		t.Helper()
+		cat, e := a.AccessCatalog()
+		must(t, e)
+		for _, ref := range refs {
+			cat.Draft.Bindings = slices.DeleteFunc(cat.Draft.Bindings, func(b workspace.AccessBinding) bool { return b.Ref.ID == ref.ID })
+			cat.Draft.Bindings = append(cat.Draft.Bindings, workspace.AccessBinding{Ref: access.Ref{Kind: ref.Kind, ID: ref.ID, Revision: ref.Revision}, AI: "models", Models: []string{cat.Channel}})
+		}
+		v, e := a.PreviewAccess(cat.Draft)
+		must(t, e)
+		must(t, a.ConfirmAccess(v.Token))
+	}
+	grant(other.Ref, worker.Ref, partner.Ref)
+	ask := func(task, target, term, kind, changes string, expected workspace.Ref, allow bool) {
+		t.Helper()
+		cat, e := a.AccessCatalog()
+		must(t, e)
+		q.Version, q.Task, q.LookupOf, q.Question = cat.Draft.Version, "lookup-"+task, "", "接着组织图，查一下"+term+"，补画已核实的关系"
+		p, e := a.PlanChat(q)
+		must(t, e)
+		follow <- fmt.Sprintf(`{"item":{"lookup":{"purpose":"private","scope":"workspace","query":%q,"kinds":["organization",%q]}}}`, term, kind)
+		p.Request.Confirmed = true
+		ans, e := a.Chat(p.Request)
+		must(t, e)
+		if !ans.Lookup {
+			t.Fatal(ans)
+		}
+		q.Task, q.LookupOf = task, q.Task
+		p, e = a.PlanChat(q)
+		must(t, e)
+		want := access.Ref{Kind: expected.Kind, ID: expected.ID, Revision: expected.Revision}
+		if want.Kind == "entity" {
+			want.Kind, want.Part = "field", "name"
+		}
+		if !slices.Contains(p.Request.Sources, want) || kind == "affiliation" && !strings.Contains(strings.Join(p.Parts, " "), "邱丙") {
+			t.Fatal(task, p.Request.Sources, p.Parts)
+		}
+		follow <- fmt.Sprintf(`{"item":{"canvas":{"target":%q,"changes":[%s]}}}`, target, changes)
+		p.Request.Confirmed = true
+		ans, e = a.Chat(p.Request)
+		must(t, e)
+		v, err := s.PreviewChatCanvas(task, "")
+		if !allow {
+			if ans.Canvas || ans.RetryReview || ans.ReviewNote == "" || err == nil || v.Approval.Token != "" {
+				t.Errorf("%s: unverified endpoint got proposal=%v ticket=%v", task, ans.Canvas, v.Approval.Token != "")
+			}
+			b, e := s.Get(board.Canvas.ID)
+			must(t, e)
+			if !reflect.DeepEqual(board, b) {
+				t.Fatal("partial write", task)
+			}
+			return
+		}
+		must(t, err)
+		if !ans.Canvas || v.Approval.CanvasID != board.Canvas.ID {
+			t.Fatal(task, ans, v)
+		}
+		r, e := s.ConfirmChatCanvas(v.Approval)
+		must(t, e)
+		if r.Revision != board.Canvas.Revision+1 {
+			t.Fatal(r)
+		}
+		board, e = s.Get(r.CanvasID)
+		must(t, e)
+	}
+	const add = `{"action":"node","label":"邱丙","parent":"合成农场"}`
+	ask("other-last", "last", "白露", "affiliation", add, other.Ref, false)
+	ask("other-named", board.Canvas.Title, "白露", "affiliation", add, other.Ref, false)
+	relation := func(from, to workspace.Ref, label string) workspace.Ref {
+		r, e := w.SaveOrganizationRelation(workspace.OrganizationRelationDraft{Source: from, Target: to, Forward: label, Reverse: "合作方"})
+		must(t, e)
+		return workspace.Ref{Kind: "relation", ID: r.ID, Revision: r.Revision}
+	}
+	from := relation(other.Ref, partner.Ref, "联营")
+	to := relation(partner.Ref, other.Ref, "协作")
+	grant(from, to)
+	const forward = `{"action":"node","label":"南山"},{"action":"line","label":"合成农场","value":"南山"}`
+	const reverse = `{"action":"node","label":"南山"},{"action":"line","label":"南山","value":"合成农场"}`
+	ask("other-from", "last", "白露", "relation", forward, from, false)
+	ask("other-to", board.Canvas.Title, "白露", "relation", reverse, to, false)
+	worker.Affiliations = []workspace.Affiliation{{OrganizationID: org.ID, Title: "育种", IsCurrent: true}}
+	worker, e = w.SaveEntity(worker.EntityDraft)
+	must(t, e)
+	grant(worker.Ref)
+	// Old receipts and a mismatched name version cannot prove the binding.
+	var original string
+	must(t, s.db.QueryRow("SELECT drawing FROM agent_chat_review WHERE task='draw'").Scan(&original))
+	_, e = s.db.Exec("UPDATE agent_chat_review SET drawing=json_remove(?, '$.bindings') WHERE task='draw'", original)
+	must(t, e)
+	ask("legacy", "last", "青禾", "affiliation", add, org, false)
+	_, e = s.db.Exec("UPDATE agent_chat_review SET drawing=json_set(?, '$.bindings[1].source.revision',?) WHERE task='draw'", original, org.Revision+1)
+	must(t, e)
+	ask("wrong-version", "last", "青禾", "affiliation", add, org, false)
+	_, e = s.db.Exec("UPDATE agent_chat_review SET drawing=? WHERE task='draw'", original)
+	must(t, e)
+	ask("same-member", "last", "青禾", "affiliation", add, org, true)
+	if !slices.ContainsFunc(board.Elements, func(x Element) bool { return x.Label == "邱丙" && x.ParentID == group }) {
+		t.Fatal("missing original group", board)
+	}
+	// Removal must not allow a manual replacement to inherit the receipt.
+	member := board.Elements[slices.IndexFunc(board.Elements, func(x Element) bool { return x.Label == "邱丙" })]
+	rev, e := s.Apply(Command{CanvasID: board.Canvas.ID, BaseRevision: board.Canvas.Revision, OpID: "remove-member", Action: "edit", Remove: []string{member.ID}})
+	must(t, e)
+	if _, e = s.Apply(Command{CanvasID: board.Canvas.ID, BaseRevision: rev, OpID: "recycle-member", Action: "edit", Put: []Element{member}}); e == nil {
+		t.Fatal("recycled source identity")
+	}
+	_, e = s.Apply(Command{CanvasID: board.Canvas.ID, BaseRevision: rev, OpID: "restore-member", Action: "undo"})
+	must(t, e)
+	board, e = s.Get(board.Canvas.ID)
+	must(t, e)
+	if !slices.ContainsFunc(board.Elements, func(x Element) bool { return x.ID == member.ID && x.ParentID == group }) {
+		t.Fatal("lost member after undo")
+	}
+	same := relation(org, partner.Ref, "共建")
+	grant(same)
+	ask("same-line", board.Canvas.Title, "青禾", "relation", forward, same, true)
+	if !slices.ContainsFunc(board.Elements, func(x Element) bool { return x.Edge != nil && x.Edge.From.NodeID == group }) {
+		t.Fatal("missing original endpoint", board)
+	}
+	return board
 }

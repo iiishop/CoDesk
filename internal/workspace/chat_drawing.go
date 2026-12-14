@@ -2,8 +2,10 @@ package workspace
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 
@@ -12,18 +14,19 @@ import (
 	"github.com/iiishop/CoDesk/internal/store"
 )
 
-// Model suggestions are declarative. Only the native canvas service can
-// resolve names to IDs, validate geometry and commit an approved patch.
+// Model suggestions are declarative. The host binds factual endpoints.
+// The canvas service verifies the live elements before committing a patch.
 type Drawing struct {
 	Target  string          `json:"target"`
 	Title   string          `json:"title"`
 	Changes []DrawingChange `json:"changes"`
 }
 type DrawingChange struct {
-	Action string `json:"action"`
-	Label  string `json:"label"`
-	Value  string `json:"value"`
-	Parent string `json:"parent"`
+	Binding drawingBinding `json:"-"`
+	Action  string         `json:"action"`
+	Label   string         `json:"label"`
+	Value   string         `json:"value"`
+	Parent  string         `json:"parent"`
 }
 
 const drawingPolicy = `For an explicit canvas request, use codesk_stage once with {"item":{"canvas":{"target":"new","title":"...","changes":[{"action":"heading","label":"Overview"},{"action":"node","label":"..."},{"action":"line","label":"from label","value":"to label"}]}}}. Target is new, last (only explicit follow-up), or a named board title. Use exact names from authorized sources. For factual diagrams, use a neutral title and heading (组织图, 关系图 or 概览) or an exact source name. Use current affiliations only for grouping, never to infer lines. Use only directed, sourced relations for lines. Quote notes exactly or omit them. Actions node, group, note, text add a label with optional parent group name. left/right move a named element. rename changes label to value. remove deletes a named element. removeLine deletes the last added line. The title field names a NEW board only. Always create exactly one heading as separate native text for a new board. To change the title inside a drawing, use {"action":"heading","label":"exact new wording"} on an existing target, never title or rename. Board renaming is a separate management action. Ask for clarification if ambiguous. Never invent records or imply a commit. Do not stage unrelated records.`
@@ -113,6 +116,7 @@ func parseDrawingWithSources(raw []byte, question string, parts []string, refs [
 // its exact operations, source versions and target history. A legacy
 // checked flag alone says nothing about which fields were verified.
 type storedDrawing struct {
+	Bindings []drawingBinding `json:"bindings,omitempty"`
 	Drawing
 	Checked bool   `json:"checked"`
 	Fact    bool   `json:"fact"`
@@ -120,6 +124,8 @@ type storedDrawing struct {
 }
 
 type drawingOrigin struct {
+	Bindings    []drawingBinding
+	Revision    int64 `json:"-"`
 	Board, Task string
 	Fact        bool
 }
@@ -131,22 +137,39 @@ func drawingOrigins(tx *sql.Tx, session, target string) ([]drawingOrigin, error)
 	if target == "new" {
 		return nil, nil
 	}
-	rows, e := tx.Query(`SELECT c.id,coalesce(b.task,''),b.task IS NOT NULL AND coalesce(json_extract(v.drawing,'$.fact'),1)
+	rows, e := tx.Query(`SELECT c.id,c.revision,coalesce(b.task,''),coalesce(v.drawing->'$.bindings','[]'),
+ coalesce(r.sources,'[]'),b.task IS NOT NULL AND coalesce(json_extract(v.drawing,'$.fact'),1)
  FROM canvas c LEFT JOIN agent_chat_board b ON b.board=c.id
  LEFT JOIN agent_chat_review v ON v.task=b.task
+ LEFT JOIN agent_chat_receipt r ON r.task=b.task
  WHERE CASE WHEN ?1='last' THEN c.id=(SELECT board FROM agent_chat_board WHERE session=?2 ORDER BY rowid DESC LIMIT 1)
  ELSE c.title=?1 END ORDER BY c.id,b.rowid`, target, session)
 	if e != nil {
 		return nil, e
 	}
 	return collect(rows, func(row *sql.Rows) (o drawingOrigin, err error) {
-		err = row.Scan(&o.Board, &o.Task, &o.Fact)
+		var raw, sources string
+		if err = row.Scan(&o.Board, &o.Revision, &o.Task, &raw, &sources, &o.Fact); err != nil {
+			return
+		}
+		if err = json.Unmarshal([]byte(raw), &o.Bindings); err != nil || len(o.Bindings) == 0 {
+			return
+		}
+		var refs []access.Ref
+		if err = json.Unmarshal([]byte(sources), &refs); err != nil {
+			return
+		}
+		for i, b := range o.Bindings {
+			if b.Source != nil && !slices.Contains(refs, *b.Source) {
+				o.Bindings[i] = drawingBinding{}
+			}
+		}
 		return
 	})
 }
 
 func (d storedDrawing) proof(task, version string, refs []access.Ref, prior []drawingOrigin) (string, error) {
-	data, e := json.Marshal([]any{"drawing-v2", task, version, refs, prior, d.Fact, d.Drawing})
+	data, e := json.Marshal([]any{"drawing-v3", task, version, refs, prior, d.Fact, d.Drawing, d.Bindings})
 	if e != nil {
 		return "", e
 	}
@@ -169,8 +192,9 @@ func (s *Service) stageDrawing(tx *sql.Tx, d Drawing, q ChatRequest, parts []str
 	fact := used.Scope != "" || q.LookupOf != "" || len(q.Memory) > 0 ||
 		slices.ContainsFunc(q.Sources, func(r access.Ref) bool { return r.Kind != "paragraph" }) ||
 		slices.ContainsFunc(prior, func(o drawingOrigin) bool { return o.Fact })
+	saved = storedDrawing{Drawing: d, Checked: true, Fact: fact}
 	if fact {
-		if e = s.validateFactDrawing(tx, d, q.Sources, parts); e != nil {
+		if e = s.validateFactDrawing(tx, &saved, prior, q.Sources, parts); e != nil {
 			return saved, e
 		}
 	} else if len(parts) > 0 || d.Target != "new" {
@@ -192,7 +216,6 @@ func (s *Service) stageDrawing(tx *sql.Tx, d Drawing, q ChatRequest, parts []str
 			}
 		}
 	}
-	saved = storedDrawing{Drawing: d, Checked: true, Fact: fact}
 	saved.Proof, e = saved.proof(q.Task, q.Version, q.Sources, prior)
 	return saved, e
 }
@@ -201,7 +224,7 @@ func (s *Service) stageDrawing(tx *sql.Tx, d Drawing, q ChatRequest, parts []str
 // Keep identities (including revision) until both endpoints are resolved.
 type drawingPair struct{ from, to access.Ref }
 
-func (s *Service) validateFactDrawing(tx *sql.Tx, d Drawing, refs []access.Ref, parts []string) error {
+func (s *Service) validateFactDrawing(tx *sql.Tx, d *storedDrawing, prior []drawingOrigin, refs []access.Ref, parts []string) error {
 	names := map[string]access.Ref{}
 	quotes := map[string]bool{}
 	membership := map[drawingPair]bool{}
@@ -278,6 +301,107 @@ func (s *Service) validateFactDrawing(tx *sql.Tx, d Drawing, refs []access.Ref, 
 			return errClarify
 		}
 	}
+	return s.bindDrawing(tx, d, prior, names)
+}
+
+// Reserved for shapes created by the host. User edits may move them, but
+// cannot recreate a removed shape under an ID still named in a receipt.
+const FactElementPrefix = "fact_"
+
+// Aligned with Drawing.Changes. These are host-only fields, never model
+// arguments. A creating change records the exact name fragment. Consumers
+// pin the native IDs that the canvas must resolve before issuing a ticket.
+type drawingBinding struct {
+	ID     string      `json:"id,omitempty"`
+	Source *access.Ref `json:"source,omitempty"`
+	Parent string      `json:"parent,omitempty"`
+	From   string      `json:"from,omitempty"`
+	To     string      `json:"to,omitempty"`
+}
+
+func (s *Service) bindDrawing(tx *sql.Tx, saved *storedDrawing, prior []drawingOrigin, names map[string]access.Ref) error {
+	// Only the actual live shape can use its creating receipt. Never infer
+	// identity from co-occurrence of a name and a source on the same board.
+	created := map[string]drawingBinding{}
+	var board string
+	for _, o := range prior {
+		if board != "" && o.Board != board {
+			return errClarify
+		}
+		board = o.Board
+		for _, b := range o.Bindings {
+			if b.ID != "" && b.Source != nil {
+				created[b.ID] = b
+			}
+		}
+	}
+	byLabel := map[string]drawingBinding{}
+	add := func(label string, b drawingBinding) {
+		if _, exists := byLabel[label]; exists {
+			b = drawingBinding{}
+		}
+		byLabel[label] = b
+	}
+	if board != "" {
+		if e := CheckChatBoardTx(s.ctx, s.db, tx, board, prior[0].Revision); e != nil {
+			if errors.Is(e, access.ErrRestricted) {
+				return errClarify
+			}
+			return e
+		}
+		rows, e := tx.Query(`SELECT id,body->>'$.label' FROM canvas_element WHERE canvas_id=? AND coalesce(body->>'$.label','')<>''`, board)
+		if e != nil {
+			return e
+		}
+		type element struct{ id, label string }
+		elements, e := collect(rows, func(row *sql.Rows) (x element, err error) {
+			err = row.Scan(&x.id, &x.label)
+			return
+		})
+		if e != nil {
+			return e
+		}
+		for _, x := range elements {
+			add(x.label, created[x.id])
+		}
+	}
+	resolve := func(label string) string {
+		b := byLabel[label]
+		if b.Source == nil || *b.Source != names[label] {
+			return ""
+		}
+		return b.ID
+	}
+	saved.Bindings = make([]drawingBinding, len(saved.Changes))
+	for i, v := range saved.Changes {
+		b := &saved.Bindings[i]
+		if v.Parent != "" {
+			b.Parent = resolve(v.Parent)
+			if b.Parent == "" {
+				return errClarify
+			}
+		}
+		switch v.Action {
+		case "group", "node":
+			ref := names[v.Label]
+			b.ID, b.Source = FactElementPrefix+rand.Text(), &ref
+			add(v.Label, *b)
+		case "line":
+			b.From, b.To = resolve(v.Label), resolve(v.Value)
+			if b.From == "" || b.To == "" {
+				return errClarify
+			}
+		case "left", "right", "remove":
+			if _, sourced := names[v.Label]; sourced {
+				b.From = resolve(v.Label)
+				if b.From == "" {
+					return errClarify
+				}
+			}
+		case "heading", "note", "text":
+			add(v.Label, drawingBinding{})
+		}
+	}
 	return nil
 }
 
@@ -318,6 +442,14 @@ func ChatDrawingTx(ctx context.Context, db *store.DB, tx *sql.Tx, task string) (
 	}
 	if err = New(ctx, db).checkMemoryTx(tx, task, owner); err != nil {
 		return Drawing{}, "", nil, err
+	}
+	if len(saved.Bindings) > 0 {
+		if len(saved.Bindings) != len(saved.Changes) {
+			return Drawing{}, "", nil, access.ErrRestricted
+		}
+		for i, b := range saved.Bindings {
+			saved.Changes[i].Binding = b
+		}
 	}
 	return saved.Drawing, session, refs, nil
 }

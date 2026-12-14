@@ -216,7 +216,7 @@ func drawChanges(c *Command, original scene, changes []workspace.DrawingChange, 
 	for id, e := range original {
 		all[id] = e
 	}
-	find := func(label string) (Element, error) {
+	find := func(label, expected string) (Element, error) {
 		var out Element
 		for _, e := range all {
 			if e.Label != label || label == "" {
@@ -227,7 +227,7 @@ func drawChanges(c *Command, original scene, changes []workspace.DrawingChange, 
 			}
 			out = e
 		}
-		if out.ID == "" {
+		if out.ID == "" || expected != "" && out.ID != expected {
 			return out, workspace.ErrConflict
 		}
 		return out, nil
@@ -245,7 +245,12 @@ func drawChanges(c *Command, original scene, changes []workspace.DrawingChange, 
 	hasHeading := false
 	var line string
 	for _, x := range changes {
-		id := rand.Text()
+		id := x.Binding.ID
+		if id == "" {
+			id = rand.Text()
+		} else if _, exists := all[id]; exists {
+			return "", workspace.ErrConflict
+		}
 		switch x.Action {
 		case "heading":
 			if hasHeading || heading == "" || !text(x.Label, 512) {
@@ -274,7 +279,7 @@ func drawChanges(c *Command, original scene, changes []workspace.DrawingChange, 
 				}
 			}
 			if x.Parent != "" {
-				parent, err := find(x.Parent)
+				parent, err := find(x.Parent, x.Binding.Parent)
 				if err != nil {
 					return "", err
 				}
@@ -288,7 +293,7 @@ func drawChanges(c *Command, original scene, changes []workspace.DrawingChange, 
 			c.Remove = append(c.Remove, lastLine)
 			delete(all, lastLine)
 		default:
-			e, err := find(x.Label)
+			e, err := find(x.Label, x.Binding.From)
 			if err != nil {
 				return "", err
 			}
@@ -333,7 +338,7 @@ func drawChanges(c *Command, original scene, changes []workspace.DrawingChange, 
 					put(link)
 				}
 			case "line":
-				other, err := find(x.Value)
+				other, err := find(x.Value, x.Binding.To)
 				if err != nil {
 					return "", err
 				}
