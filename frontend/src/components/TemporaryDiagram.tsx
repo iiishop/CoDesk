@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef } from "react";
 import type { CanvasElement } from "../services/canvasClient";
 import { routeOrthogonalEdge } from "../canvas/geometry";
 
@@ -9,19 +10,29 @@ export function TemporaryDiagram({ elements }: { elements: CanvasElement[] }) {
   const nodes = visible.filter(
     (e) => e.kind === "shape" || e.kind === "text" || e.kind === "note",
   );
+  const preview = useRef<SVGSVGElement>(null);
+  useLayoutEffect(() => {
+    const svg = preview.current;
+    if (!svg?.getBBox) return;
+    // Headings have a wide editing box but only paint their centered label.
+    // Include the actual glyphs, node outlines and routed edges at 1:1 scale.
+    const { x, y, width, height } = svg.getBBox();
+    const padding = 12;
+    const w = width + padding * 2;
+    const h = height + padding * 2;
+    svg.setAttribute("viewBox", [x - padding, y - padding, w, h].join(" "));
+    svg.setAttribute("width", String(w));
+    svg.setAttribute("height", String(h));
+  }, [elements]);
+
   if (!nodes.length) return null;
-  const x = Math.min(...nodes.map((e) => e.bounds.x)),
-    y = Math.min(...nodes.map((e) => e.bounds.y));
-  const w = Math.max(...nodes.map((e) => e.bounds.x + e.bounds.w)) - x;
-  const h = Math.max(...nodes.map((e) => e.bounds.y + e.bounds.h)) - y;
   return (
     <div style={{ overflow: "auto" }}>
       <svg
         role="img"
         aria-label="临时画布预览"
-        width={w + 24}
-        height={h + 24}
-        viewBox={[x - 12, y - 12, w + 24, h + 24].join(" ")}
+        ref={preview}
+        style={{ display: "block", marginInline: "auto" }}
       >
         {visible.map(
           (e) =>
