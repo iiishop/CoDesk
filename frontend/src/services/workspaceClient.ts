@@ -64,6 +64,10 @@ import type {
 } from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
 
 export interface WorkspaceClient {
+  insights: {
+    [K in "GetInsightRule" | "SaveInsightRule" | "InsightBoard" | "OpenInsightSource"]:
+      (...args: Parameters<(typeof AgentApi)[K]>) => Promise<Awaited<ReturnType<(typeof AgentApi)[K]>>>;
+  };
   disclosure: {
     [K in "AccessCatalog" | "PreviewAccess" | "ConfirmAccess" | "SuggestScope"
       | "SuggestScopeFrom" | "GenerateBriefReport" | "GenerateReport" | "ViewReport" | "ExportReport"]:
@@ -609,6 +613,7 @@ export function createOperationId(prefix = "op"): string {
 }
 
 export const wailsWorkspaceClient: WorkspaceClient = {
+  insights: AgentApi,
   disclosure: AgentApi,
   recordAssignment: AgentApi.RecordAssignment,
   suggestAssignment: async q => normalizeBatch(await AgentApi.SuggestAssignment(q)),

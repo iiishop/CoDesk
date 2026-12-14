@@ -76,6 +76,8 @@ export type {
     FolderRow,
     ImageConsent,
     ImportFile,
+    Insight,
+    InsightRule,
     LinkDraft,
     MarkdownFile,
     ModelSettings,

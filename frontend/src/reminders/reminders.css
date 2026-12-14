@@ -41,6 +41,10 @@
 .reminders label :is(input:not([type="checkbox"]), select) {
   flex: 1 1 120px;
 }
+.reminders label.insight-frequency select {
+  /* Reserve space for the longer interval plus picker padding and borders. */
+  flex-basis: max(120px, calc(4.5em + 42px));
+}
 .reminders button {
   font-size: 13px;
   transition:
@@ -92,4 +96,17 @@
 }
 .reminders .as-columns {
   margin-top: 16px;
+}
+.reminders button[aria-disabled="true"] {
+  opacity: 0.55;
+  cursor: default;
+}
+@container (max-width: 760px) {
+  .reminders .insight-frequency {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.insight-retry:focus-visible {
+  box-shadow: var(--cd-focus-ring);
 }

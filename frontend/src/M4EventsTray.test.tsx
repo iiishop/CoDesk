@@ -1471,3 +1471,134 @@ describe("Wave 3-Fix C monotonic epoch & sequence guard regressions", () => {
     expect(screen.getByText("新增第 3 条摘要明细")).toBeInTheDocument();
   });
 });
+
+describe("personal work insights", () => {
+  function setup(route: string) {
+    window.location.hash = "#/" + route;
+    const { client } = createMockWorkspaceClient({ modelStatus: {
+      provider: "openai-compatible", baseUrl: "http://127.0.0.1:9876/v1",
+      model: "模拟模型", hasKey: true, state: "ready",
+    } });
+    const events = createMockEventClient();
+    const mount = () => render(
+      <App client={createDesktopClient()} workspaceClient={client} eventClient={events.client} />,
+    );
+    return { client, events, mount, user: userEvent.setup(), api: client.insights };
+  }
+
+  it("requires explicit channel consent and saves frequency and shutdown independently of local reminders", async () => {
+    const { client, events, api, mount, user } = setup("system");
+    const data = await client.disclosure.AccessCatalog();
+    let rule = await api.GetInsightRule();
+    api.GetInsightRule = async () => rule;
+    api.SaveInsightRule = vi.fn(async (next) => {
+      rule = { ...next, version: next.version + 1 };
+      return rule;
+    });
+    mount();
+    const panel = within(await screen.findByRole("region", { name: "个人工作建议" }));
+    await panel.findByText(data.model);
+    await user.selectOptions(panel.getByLabelText("分析频率（至少间隔）"), "hourly");
+    expect(api.SaveInsightRule).not.toHaveBeenCalled();
+    await user.click(panel.getByText("允许并开启"));
+    expect(api.SaveInsightRule).toHaveBeenCalledExactlyOnceWith({
+      version: 1, enabled: true, channel: data.channel, frequency: "hourly",
+    });
+    await panel.findByText("工作建议已开启");
+    expect(panel.getByRole("combobox")).toHaveFocus();
+    await user.selectOptions(panel.getByLabelText("分析频率（至少间隔）"), "daily");
+    await user.click(panel.getByText("保存分析频率"));
+    expect(api.SaveInsightRule).toHaveBeenLastCalledWith({
+      version: 2, enabled: true, channel: data.channel, frequency: "daily",
+    });
+    await waitFor(() => expect(panel.getByText("关闭工作建议")).toBeEnabled());
+    expect(panel.getByRole("combobox")).toHaveFocus();
+    await user.click(panel.getByText("关闭工作建议"));
+    expect(api.SaveInsightRule).toHaveBeenLastCalledWith({
+      version: 3, enabled: false, channel: "", frequency: "daily",
+    });
+    await panel.findByText("允许并开启");
+    expect(panel.getByRole("combobox")).toHaveFocus();
+    expect(events.client.saveReminderRules).not.toHaveBeenCalled();
+    expect(events.client.saveSettings).not.toHaveBeenCalled();
+  });
+
+  it("blocks unconfigured consent and reloads the channel after a conflict without replaying consent", async () => {
+    const { client, api, mount, events, user } = setup("system");
+    const catalog = vi.mocked(client.disclosure.AccessCatalog);
+    const data = await catalog();
+    catalog.mockResolvedValue({ ...data, channel: "", model: "" });
+    api.SaveInsightRule = vi.fn().mockRejectedValue(Error("revision_conflict"));
+    mount();
+    const panel = within(await screen.findByRole("region", { name: "个人工作建议" }));
+    expect(await panel.findByText("允许并开启")).toBeDisabled();
+    catalog.mockResolvedValue(data);
+    act(() => events.emitEvents());
+    await panel.findByText(data.model);
+    await user.click(panel.getByText("允许并开启"));
+    catalog.mockResolvedValue({ ...data, channel: "rotated", model: "新通道" });
+    await user.click(await panel.findByText("重新读取"));
+    expect(await panel.findByText("新通道")).toBeVisible();
+    expect(api.SaveInsightRule).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not pull focus back from another control after a delayed settings save", async () => {
+    const { api, mount, user } = setup("system");
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    api.SaveInsightRule = async next => {
+      await pending;
+      const saved = { ...next, version: next.version + 1 };
+      api.GetInsightRule = async () => saved;
+      return saved;
+    };
+    mount();
+    await user.click(await screen.findByText("允许并开启"));
+    const other = screen.getByLabelText("重复频率");
+    other.focus();
+    await act(async () => release());
+    await screen.findByText("工作建议已开启");
+    expect(other).toHaveFocus();
+  });
+
+  it("withdraws both suggestion and text on access change, stale source response and failed verification", async () => {
+    const { api, events, mount, user } = setup("workspace");
+    const row = {
+      id: "i", kind: "opportunity", reason: "<b>共同需求</b>", next: "核对交期",
+      sources: ["a", "b"].map(id => ({ kind: "exchange", id, revision: 1 })),
+    };
+    const board = vi.mocked(api.InsightBoard).mockResolvedValue([row]);
+    let resolve!: (value: string) => void;
+    const pending = new Promise<string>(r => { resolve = r; });
+    api.OpenInsightSource = vi.fn().mockResolvedValueOnce("原文甲")
+      .mockResolvedValueOnce("原文甲").mockReturnValueOnce(pending)
+      .mockRejectedValueOnce(Error("PRIVATE"));
+    mount();
+    await screen.findByText(row.reason);
+    await user.click(screen.getByText(/出处 1/));
+    expect(api.OpenInsightSource).toHaveBeenCalledWith("i", 0);
+    await screen.findByText("原文甲");
+    expect(screen.getByText(/收起出处 1/)).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(screen.queryByText("原文甲")).toBeNull();
+    await user.keyboard("{Enter}");
+    await screen.findByText("原文甲");
+    act(() => window.dispatchEvent(new Event("codesk:access-changed")));
+    expect(screen.queryByText("原文甲")).toBeNull();
+    await user.click(await screen.findByText(/出处 2/));
+    expect(api.OpenInsightSource).toHaveBeenCalledWith("i", 1);
+    board.mockResolvedValueOnce(null);
+    await act(async () => events.emitEvents());
+    await act(async () => resolve("迟到原文"));
+    expect(screen.queryByText("迟到原文")).toBeNull();
+    expect(screen.queryByText(row.next)).toBeNull();
+    act(() => events.emitEvents());
+    await user.click(await screen.findByText(/出处 1/));
+    await screen.findByText(/无法核验工作建议/);
+    expect(screen.queryByText(row.reason)).toBeNull();
+    expect(screen.queryByText(/PRIVATE/)).toBeNull();
+    expect(screen.getByText("重新读取")).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(await screen.findByText(/出处 1/)).toHaveFocus();
+  });
+});

@@ -7,12 +7,12 @@ export class ModelHTTPError extends Error {
 }
 
 // Use the Pi SDK's model adapter for a bounded, tool-free turn.
-export async function runModel(ModelRuntime, config, prompt, test, image, authorize) {
+export async function runModel(ModelRuntime, config, prompt, test, image, authorize, insight = false) {
   if (!config || typeof config.apiKey !== "string" || typeof config.model !== "string") {
     throw new Error("invalid model configuration");
   }
   const expected = new URL(config.baseUrl.replace(/\/+$/, "") + "/chat/completions");
-  const signal = AbortSignal.timeout(test ? 12000 : 35000);
+  const signal = AbortSignal.timeout(test ? 12000 : insight ? 14000 : 35000);
   let status, attempted = false, revoked = false;
   const restrictedFetch = async (input, init) => {
     const actual = new URL(input instanceof Request ? input.url : input);
@@ -51,7 +51,7 @@ export async function runModel(ModelRuntime, config, prompt, test, image, author
     ] : prompt.input, timestamp: Date.now() }],
   }, {
     apiKey: config.apiKey, signal, fetch: restrictedFetch,
-    maxTokens: test ? 512 : 4096, cacheRetention: "none",
+    maxTokens: test ? 512 : insight ? 500 : 4096, cacheRetention: "none",
   });
   if (revoked) throw Object.assign(new Error("stale revision"), { code: -32001 });
   if (status >= 400 && status <= 599) throw new ModelHTTPError(status);

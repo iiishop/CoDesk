@@ -60,6 +60,7 @@ type Service struct {
 	items      *workitem.Service
 	connectors *connector.Registry
 	engine     *events.Engine
+	insights   chan struct{}
 	updater    *update.Manager
 	install    func(context.Context, *http.Client, string, int, transfer.Progress) error
 	http       *http.Client
@@ -112,6 +113,7 @@ func New(ctx context.Context, root, sidecar, version string, quit func(), ready 
 			}
 		}
 	}
+	s.insights = make(chan struct{}, 1)
 	s.engine = events.New(s.db)
 	s.engine.AuthorizeReminder = workspace.ReminderAccess(s.db)
 	if s.db != nil {
@@ -150,6 +152,10 @@ func New(ctx context.Context, root, sidecar, version string, quit func(), ready 
 		if s.connectors != nil {
 			s.jobs.Add(1)
 			go func() { defer s.jobs.Done(); s.connectors.Run() }()
+		}
+		if s.db != nil && agent != nil {
+			s.jobs.Add(1)
+			go func() { defer s.jobs.Done(); workspace.RunInsights(ctx, agent, s.insights) }()
 		}
 		s.jobs.Add(2)
 		go func() {

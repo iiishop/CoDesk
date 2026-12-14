@@ -1,3 +1,4 @@
+import { InsightSettings } from "../reminders/InsightSettings";
 import { ReminderSettings } from "../reminders/ReminderSettings";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import type { Status } from "../../bindings/github.com/iiishop/CoDesk/internal/desktop/models";
@@ -327,6 +328,7 @@ export function SystemView({
   return (
     <>
       <ReminderSettings workspace={workspace} eventClient={eventClient} tick={eventsTick} onSaved={onEventsMutated} />
+      <InsightSettings workspace={workspace} tick={eventsTick} onSaved={onEventsMutated} />
       {/* 1. 提醒与桌面驻留 */}
       <EventsTraySettingsIsland
         eventClient={eventClient}
@@ -352,7 +354,7 @@ export function SystemView({
         modelStatus={modelStatus}
         workspace={workspace}
         dimmedClass={dimSiblings}
-        onModelStatusChange={onModelStatusChange}
+        onModelStatusChange={(next) => { onModelStatusChange(next); onEventsMutated(); }}
         onToast={onToast}
       />
 

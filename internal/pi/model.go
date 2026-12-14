@@ -43,6 +43,10 @@ func (b *Bridge) TestModel(ctx context.Context, model ModelConfig) error {
 	return b.call(ctx, "model.test", &reference{Model: &model}, nil, nil)
 }
 
+func (b *Bridge) Insight(ctx context.Context, run string, model ModelConfig, prompt Prompt, check func() bool) (string, error) {
+	return b.generate(ctx, "insight.run.v1", run, 1, model, prompt, "", check)
+}
+
 func (b *Bridge) Generate(ctx context.Context, run string, revision int64, model ModelConfig, prompt Prompt, check func() bool) (string, error) {
 	return b.generate(ctx, "model.run", run, revision, model, prompt, "", check)
 }

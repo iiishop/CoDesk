@@ -355,3 +355,44 @@ func (g *Gate) AuthorizeTx(ctx context.Context, tx *sql.Tx, q Request, refs []Re
 	}
 	return s.version, nil
 }
+
+// PrivateStampTx binds a private projection to its complete source graph,
+// current text and policy. No material leaves this transaction.
+func (g *Gate) PrivateStampTx(ctx context.Context, tx *sql.Tx, version, channel string, refs []Ref) (string, error) {
+	s, e := g.snapshotAt(ctx, tx)
+	if e != nil || s.version != version {
+		return "", ErrRestricted
+	}
+	for _, r := range refs {
+		if !s.allowed(Request{Action: Read}, r) {
+			return "", ErrRestricted
+		}
+	}
+	parts, e := s.load(Request{Action: Private, Channel: channel}, refs)
+	if e != nil {
+		return "", ErrRestricted
+	}
+	hash := sha256.New()
+	enc := json.NewEncoder(hash)
+	if e = enc.Encode(parts); e != nil {
+		return "", e
+	}
+	edges := s.edges()
+	seen := map[Ref]bool{}
+	for queue := slices.Clone(refs); len(queue) > 0; {
+		r := queue[0]
+		queue = queue[1:]
+		if seen[r] || r == (Ref{}) {
+			continue
+		}
+		seen[r] = true
+		if e = enc.Encode(r); e != nil {
+			return "", e
+		}
+		if e = enc.Encode(edges[r]); e != nil {
+			return "", e
+		}
+		queue = append(queue, edges[r]...)
+	}
+	return fmt.Sprintf("%x", hash.Sum(nil)), nil
+}

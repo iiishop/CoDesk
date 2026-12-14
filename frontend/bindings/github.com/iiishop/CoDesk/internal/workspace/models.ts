@@ -669,6 +669,21 @@ export interface ImportFile {
     "base": Ref;
 }
 
+export interface Insight {
+    "id": string;
+    "kind": string;
+    "reason": string;
+    "next": string;
+    "sources": access$0.Ref[] | null;
+}
+
+export interface InsightRule {
+    "version": number;
+    "enabled": boolean;
+    "channel": string;
+    "frequency": string;
+}
+
 export interface LinkDraft {
     "source": Ref;
     "target": Ref;

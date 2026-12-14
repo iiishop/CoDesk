@@ -15,7 +15,7 @@ export const refKey = (r: Ref) =>
   JSON.stringify([r.kind, r.id, r.revision, r.part ?? ""]);
 export const selectorKey = (s: Selector) =>
   JSON.stringify([s.kind, s.id, s.title ?? ""]);
-const kinds: Record<string, string> = {
+export const kinds: Record<string, string> = {
   entity: "档案",
   field: "档案字段",
   work_role: "参与角色", work_wait: "等待回复", work_due: "事项截止",

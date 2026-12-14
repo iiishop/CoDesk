@@ -75,6 +75,7 @@ func (a *EventService) SaveSettings(s events.Settings) error {
 type Host struct {
 	api                           *EventService
 	engine                        *events.Engine
+	insights                      chan struct{}
 	app                           *application.App
 	window                        *application.WebviewWindow
 	resident, ready, exit, logout atomic.Bool
@@ -102,6 +103,7 @@ func newHost(engine *events.Engine) *Host {
 func (h *Host) supported() bool { return runtime.GOOS == "darwin" || runtime.GOOS == "windows" }
 func NewHost(s *Service, local *workspace.Service) *Host {
 	h := newHost(s.engine)
+	h.insights = s.insights
 	workspace.OnReminderChange(local, h.engine.Signal)
 	return h
 }
@@ -219,6 +221,10 @@ func (h *Host) run() {
 				default:
 				}
 				h.app.Event.Emit("codesk:events")
+				select {
+				case h.insights <- struct{}{}:
+				default:
+				}
 			}
 		}
 		select {

@@ -5,15 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"time"
-)
 
-func quiet(now time.Time, start, end string) bool {
-	v := now.Format("15:04")
-	if start > end {
-		return v >= start || v < end
-	}
-	return v >= start && v < end
-}
+	"github.com/iiishop/CoDesk/internal/store"
+)
 
 // Publish only when all pages (including any unexpired leases) are complete.
 func (e *Engine) finish(now time.Time) error {
@@ -187,7 +181,7 @@ func (e *Engine) Dispatch(visible func() bool, send func(string, int) string) er
 			if err := tx.QueryRow("SELECT quiet_start,quiet_end,native FROM event_settings").Scan(&start, &end, &native); err != nil {
 				return err
 			}
-			silent := quiet(now, start, end)
+			silent := store.Quiet(now, start, end)
 			err := tx.QueryRow(`SELECT id FROM delivery WHERE state='pending' OR (state='quiet' AND NOT ?) ORDER BY rowid DESC LIMIT 1`, silent && native).Scan(&id)
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil

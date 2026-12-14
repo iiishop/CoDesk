@@ -118,8 +118,20 @@ export function GetContext(): $CancellablePromise<$models.ContextSnapshot> {
     return $Call.ByID(2940822945);
 }
 
+export function GetInsightRule(): $CancellablePromise<$models.InsightRule> {
+    return $Call.ByID(3693757052);
+}
+
 export function GetModelConfig(): $CancellablePromise<$models.ModelStatus> {
     return $Call.ByID(2633581281);
+}
+
+/**
+ * Only the current private highlight is projected. Verify every input,
+ * including retrieved fragments omitted from the shorter citation list.
+ */
+export function InsightBoard(): $CancellablePromise<$models.Insight[] | null> {
+    return $Call.ByID(2775308150);
 }
 
 export function ListActiveProposals(): $CancellablePromise<$models.Proposal[] | null> {
@@ -132,6 +144,10 @@ export function ListActiveProposals(): $CancellablePromise<$models.Proposal[] | 
  */
 export function OpenChatHit(ref: access$0.Ref, locator: string): $CancellablePromise<$models.ChatOriginal> {
     return $Call.ByID(1584943265, ref, locator);
+}
+
+export function OpenInsightSource(id: string, index: number): $CancellablePromise<string> {
+    return $Call.ByID(4093386235, id, index);
 }
 
 /**
@@ -166,6 +182,10 @@ export function ReadChatLink(q: $models.ChatLinkConsent): $CancellablePromise<$m
 
 export function RecordAssignment(sessionID: string, messageID: string, at: string, zone: string): $CancellablePromise<access$0.Ref> {
     return $Call.ByID(849641702, sessionID, messageID, at, zone);
+}
+
+export function SaveInsightRule(r: $models.InsightRule): $CancellablePromise<$models.InsightRule> {
+    return $Call.ByID(1125998299, r);
 }
 
 /**

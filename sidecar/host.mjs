@@ -43,7 +43,7 @@ async function handle(method, params) {
   }
   if (method === "model.test") return await runModel(ModelRuntime, params?.model, null, true);
   if (method === "canvas.vision.v1") return vision(params.model);
-  if (method === "model.run" || method === "canvas.run.v1") {
+  if (method === "insight.run.v1" || method === "model.run" || method === "canvas.run.v1") {
     const { session, revision, epoch, prompt, model } = params ?? {};
     const ref = { session, revision, epoch };
     if (!prompt) {
@@ -63,7 +63,7 @@ async function handle(method, params) {
       }
     } else if (image !== undefined) throw new Error("invalid attachment");
     // Recheck after provider setup, immediately at the HTTP boundary.
-    const text = await runModel(ModelRuntime, model, prompt, false, image, () => authority(ref, "model.check"));
+    const text = await runModel(ModelRuntime, model, prompt, false, image, () => authority(ref, "model.check"), method === "insight.run.v1");
     if (!await authority(ref, "model.check")) throw Object.assign(new Error("stale revision"), { code: -32001 });
     return text;
   }
