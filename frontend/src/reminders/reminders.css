@@ -97,8 +97,11 @@
   opacity: 0.55;
   cursor: default;
 }
-.reminders .insight-frequency select {
-  flex-basis: 100%;
+@container (max-width: 760px) {
+  .reminders .insight-frequency {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 .insight-retry:focus-visible {
   box-shadow: var(--cd-focus-ring);

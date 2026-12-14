@@ -177,7 +177,7 @@ withDockPage(
     assert.deepEqual(errors, []);
     assert.deepEqual(external, []);
     console.log(
-      "reminders 1440x900 and 390x844, insights 320x568, 390x720 and 320x360 passed",
+      "reminders 1440x900 and 390x844, insights 320x568, 350x640, 390x720 and 320x360 passed",
     );
   },
   { external },
@@ -203,6 +203,7 @@ async function checkInsights(page, shot) {
   };
   for (const [width, height] of [
     [320, 568],
+    [350, 640],
     [390, 720],
   ]) {
     await page.setViewportSize({ width, height });
