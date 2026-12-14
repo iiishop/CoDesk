@@ -268,9 +268,44 @@ export interface ChatAnswer {
     "truncated": boolean;
 }
 
+export interface ChatExcerpt {
+    "kind": string;
+    "id": string;
+    "sessionId": string;
+    "created": number;
+    "text": string;
+    "source"?: string;
+}
+
 export interface ChatHistory {
     "sessionId": string;
     "messages": ChatMessage[] | null;
+}
+
+export interface ChatHit {
+    "locator": string;
+    "state": string;
+    "at"?: number;
+    "ref": access$0.Ref;
+    "label": string;
+    "snippet": string;
+    "sessionId"?: string;
+}
+
+export interface ChatInput {
+    "id"?: string;
+    "state": string;
+    "label": string;
+    "preview"?: string;
+    "expires"?: number;
+}
+
+export interface ChatInputRequest {
+    "sessionId": string;
+    "task": string;
+    "name"?: string;
+    "data"?: string;
+    "url"?: string;
 }
 
 /**
@@ -286,11 +321,18 @@ export interface ChatMessage {
     "statusNote"?: string;
 }
 
+export interface ChatPage {
+    "items": ChatHit[] | null;
+    "nextCursor"?: string;
+    "incomplete": boolean;
+}
+
 /**
  * Blocked contains zero-based positions, never labels or data for rejected refs.
  * A plan with blocked sources has neither a token nor any model payload.
  */
 export interface ChatPlan {
+    "context"?: ChatExcerpt[] | null;
     "request": ChatRequest;
     "parts": string[] | null;
     "reasons": string[] | null;
@@ -298,7 +340,20 @@ export interface ChatPlan {
     "incomplete": boolean;
 }
 
+export interface ChatQuery {
+    "query": string;
+    "sessionId"?: string;
+    "excluded"?: access$0.Ref[] | null;
+    "channel"?: string;
+    "version"?: string;
+    "kinds"?: string[] | null;
+    "cursor"?: string;
+}
+
 export interface ChatRequest {
+    "includeHistory"?: boolean;
+    "memory"?: string[] | null;
+    "inputIds"?: string[] | null;
     "manualOnly"?: boolean;
     "excluded"?: access$0.Ref[] | null;
     "reviewOf"?: string;
@@ -315,6 +370,12 @@ export interface ChatRequest {
     "scope": string;
     "baseUrl": string;
     "model": string;
+}
+
+export interface ChatSession {
+    "id": string;
+    "created": number;
+    "active": boolean;
 }
 
 export interface Citation {

@@ -26,7 +26,7 @@ type ChatHistory struct {
 	Messages  []ChatMessage `json:"messages"`
 }
 
-// Additive migration in the agent startup transaction, including upgrades
+// Atomic migration in the agent startup transaction, including upgrades
 // from workspaces created before the desktop had local chat history.
 func initChatHistory(tx *sql.Tx) error {
 	if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS agent_chat_session(
@@ -45,8 +45,10 @@ func initChatHistory(tx *sql.Tx) error {
  body TEXT NOT NULL, task TEXT NOT NULL, scope_label TEXT NOT NULL, status_note TEXT NOT NULL);`); err != nil {
 		return err
 	}
-	_, err := tx.Exec("INSERT INTO agent_chat_session VALUES(1,?) ON CONFLICT(singleton) DO NOTHING", rand.Text())
-	return err
+	if _, err := tx.Exec("INSERT INTO agent_chat_session VALUES(1,?) ON CONFLICT(singleton) DO NOTHING", rand.Text()); err != nil {
+		return err
+	}
+	return initSessions(tx)
 }
 
 func (a *Agent) GetChatHistory() (history ChatHistory, err error) {
@@ -102,9 +104,10 @@ func (a *Agent) AppendChatMessage(sessionID string, m ChatMessage) error {
 			return err
 		}
 		var prior ChatMessage
-		err := tx.QueryRow("SELECT id,sender,body,task,scope_label,status_note FROM agent_chat_message WHERE id=?", m.ID).Scan(&prior.ID, &prior.Sender, &prior.Text, &prior.Task, &prior.ScopeLabel, &prior.StatusNote)
+		var session string
+		err := tx.QueryRow("SELECT session,id,sender,body,task,scope_label,status_note FROM agent_chat_message WHERE id=?", m.ID).Scan(&session, &prior.ID, &prior.Sender, &prior.Text, &prior.Task, &prior.ScopeLabel, &prior.StatusNote)
 		if err == nil {
-			if prior != m {
+			if session != sessionID || prior != m {
 				return ErrConflict
 			}
 			return nil
@@ -118,6 +121,9 @@ func (a *Agent) AppendChatMessage(sessionID string, m ChatMessage) error {
 }
 
 func (a *Agent) ClearChatHistory(sessionID string) (string, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.disclosure.chat = chatPreview{}
 	next := rand.Text()
 	err := a.s.transaction(func(tx *sql.Tx) error {
 		if err := checkChatSession(tx, sessionID); err != nil {
@@ -129,11 +135,24 @@ func (a *Agent) ClearChatHistory(sessionID string) (string, error) {
 		if _, err := tx.Exec("DELETE FROM agent_chat_review WHERE task IN (SELECT task FROM agent_chat_receipt WHERE session=?)", sessionID); err != nil {
 			return err
 		}
+		if _, err := tx.Exec("DELETE FROM agent_sessions WHERE id=?", sessionID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("INSERT INTO agent_sessions(id) VALUES(?)", next); err != nil {
+			return err
+		}
 		_, err := tx.Exec("UPDATE agent_chat_session SET id=? WHERE singleton=1", next)
 		return err
 	})
 	if err != nil {
 		return "", err
+	}
+	a.inputs.Lock()
+	defer a.inputs.Unlock()
+	for id, v := range a.inputs.items {
+		if v.SessionID == sessionID {
+			delete(a.inputs.items, id)
+		}
 	}
 	return next, nil
 }

@@ -406,3 +406,13 @@ func (o *Owner) MatchPrivate(ctx context.Context, version, channel string, refs 
 	}
 	return out, nil
 }
+
+// LocalReaderTx keeps owner search and all recursive source checks on one
+// snapshot. The returned predicate must not escape the transaction.
+func (g *Gate) LocalReaderTx(ctx context.Context, tx *sql.Tx) (func(Ref) bool, error) {
+	s, err := g.snapshotAt(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	return func(r Ref) bool { return s.allowed(Request{Action: Read}, r) }, nil
+}

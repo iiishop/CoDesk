@@ -12,6 +12,7 @@ import (
 )
 
 type chatPreview struct {
+	context                  []ChatExcerpt
 	token, digest, inputHash string
 	until                    time.Time
 }
@@ -28,13 +29,15 @@ func (a *Agent) PreviewChat(q ChatRequest) (string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.disclosure.chat = chatPreview{}
-	if len(q.Excluded) > 0 || q.ReviewOf != "" {
+	if q.IncludeHistory || len(q.Memory)+len(q.Inputs) > 0 || len(q.Excluded) > 0 || q.ReviewOf != "" {
 		return "", access.ErrRestricted
 	}
 	return a.previewChat(q)
 }
 func (a *Agent) validChat(q ChatRequest) bool {
-	return !(a.s.db == nil || q.Scope != "private" || q.Confirmed || q.Token != "" || !logical(q.Task) || len(q.Task) > 128 || !required(q.Question, 4096) || q.SessionID == "" || q.Version == "" || q.Channel == "" || len(q.Sources) > 32 || len(q.Chunks)+len(q.References) != 0)
+	hasInput := required(q.Question, 4096) || q.Question == "" && len(q.Inputs) > 0
+	return a.s.db != nil && q.Scope == "private" && !q.Confirmed && q.Token == "" && logical(q.Task) && len(q.Task) <= 128 && hasInput &&
+		q.SessionID != "" && q.Version != "" && q.Channel != "" && len(q.Sources)+len(q.Inputs)+len(q.Memory) <= 32 && len(q.Chunks)+len(q.References) == 0
 }
 func (a *Agent) previewChat(q ChatRequest) (string, error) {
 	if !a.validChat(q) {
@@ -101,6 +104,9 @@ func (a *Agent) checkTurn(tx *sql.Tx, q ChatRequest, o *access.Owner) error {
 	if err != nil || !has || opts.BaseURL != q.BaseURL || opts.Model != q.Model || channelID(opts, key) != q.Channel {
 		return access.ErrRestricted
 	}
+	if _, err := a.chatContext(tx, q, o, false); err != nil {
+		return err
+	}
 	decisions, err := a.privateDecisions(tx, q, o)
 	for _, d := range decisions {
 		if !d.Allowed {
@@ -116,8 +122,8 @@ func (a *Agent) checkTurn(tx *sql.Tx, q ChatRequest, o *access.Owner) error {
 // Approval never renews the original processing permission. A rejected
 // or reverted proposal remains available locally for auditing.
 func (s *Service) checkChatApproval(tx *sql.Tx, batch string) error {
-	var channel, version, raw string
-	err := tx.QueryRow("SELECT channel,version,sources FROM agent_chat_receipt WHERE batch=?", batch).Scan(&channel, &version, &raw)
+	var task, channel, version, raw string
+	err := tx.QueryRow("SELECT task,channel,version,sources FROM agent_chat_receipt WHERE batch=?", batch).Scan(&task, &channel, &version, &raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -134,5 +140,5 @@ func (s *Service) checkChatApproval(tx *sql.Tx, batch string) error {
 	if err != nil || current != version {
 		return access.ErrRestricted
 	}
-	return nil
+	return s.checkMemoryTx(tx, task, o)
 }

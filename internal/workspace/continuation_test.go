@@ -260,13 +260,20 @@ func runPiCorrection(t *testing.T, finalText, standard string, wantItems int) {
 			Model    string
 			Tools    []any
 		}
-		if r.URL.Path != "/chat/completions" || json.NewDecoder(r.Body).Decode(&req) != nil || req.Model != "fixture" || len(req.Tools) != 3 || len(req.Messages) < 2 {
+		if r.URL.Path != "/chat/completions" || json.NewDecoder(r.Body).Decode(&req) != nil || req.Model != "fixture" || len(req.Messages) < 2 {
 			t.Error("unexpected Pi request")
 			w.WriteHeader(400)
 			return
 		}
 		calls.Add(1)
 		input := fmt.Sprint(req.Messages[1].Content)
+		wantTools := 3
+		if strings.Contains(input, "合成表格内容") {
+			wantTools = 0
+		}
+		if len(req.Tools) != wantTools {
+			t.Errorf("tools %d want %d", len(req.Tools), wantTools)
+		}
 		if strings.Contains(input, "错误格式重试") {
 			var got struct {
 				Question string
@@ -278,7 +285,9 @@ func runPiCorrection(t *testing.T, finalText, standard string, wantItems int) {
 			}
 		}
 		personal := strings.Contains(input, "合成预览") || strings.Contains(input, "本人为林某") || strings.Contains(input, "姓名更正为")
-		if personal {
+		if personal && wantTools == 0 {
+			requests <- req.Messages[1].Content.(string)
+		} else if personal {
 			requests <- req.Messages[1].Content.([]any)[0].(map[string]any)["text"].(string)
 		}
 		if strings.Contains(input, "中途撤权") {
@@ -628,6 +637,7 @@ func runPiCorrection(t *testing.T, finalText, standard string, wantItems int) {
 		t.Fatal("revoked result committed")
 	}
 	t.Run("recovery", func(t *testing.T) { testPersonalRecovery(t, a, s, makeReq, requests) })
+	t.Run("mixed", func(t *testing.T) { testMixedChat(t, a, makeReq, requests) })
 }
 
 func jobRows(t *testing.T, s *Service) [6]int {
