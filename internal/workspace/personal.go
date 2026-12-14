@@ -115,3 +115,16 @@ func nameEvidenceTx(tx *sql.Tx) (out nameEvidence, err error) {
 func asksName(q string) bool {
 	return strings.Contains(q, "叫什么") || strings.Contains(q, "我的姓名") || strings.Contains(q, "我的名字") || strings.Contains(q, "我是谁")
 }
+
+// Rank first-person employment statements as user evidence only. This
+// does not infer a person ID, a verified role or a new access grant.
+func asksEmployment(q string) bool {
+	return strings.Contains(q, "我") && (strings.Contains(q, "岗位") || strings.Contains(q, "部门") || strings.Contains(q, "任职") || strings.Contains(q, "职位"))
+}
+
+func employmentStatement(text string) bool {
+	t := strings.TrimSpace(text)
+	return (strings.HasPrefix(t, "我") || strings.HasPrefix(t, "本人")) &&
+		!inquiry.MatchString(t) && !uncertain.MatchString(t) && !DrawingRequested(t) &&
+		(strings.Contains(t, "入职") || strings.Contains(t, "任职") || strings.Contains(t, "岗位是") || strings.Contains(t, "担任"))
+}

@@ -306,9 +306,9 @@ func drawChanges(c *Command, original scene, changes []workspace.DrawingChange, 
 				e.Label = x.Value
 				put(e)
 			case "left", "right":
-				dx := -260.
-				if x.Action == "right" {
-					dx = 260
+				dx, ok := horizontalMove(all, e, x.Action == "right")
+				if !ok {
+					return "", errClarifyDrawing
 				}
 				e.Bounds.X += dx
 				put(e)
@@ -349,4 +349,35 @@ func drawChanges(c *Command, original scene, changes []workspace.DrawingChange, 
 		return "", errClarifyDrawing
 	}
 	return line, nil
+}
+
+// Move toward the nearest sibling without crossing it. Share the free
+// space between the move and the remaining gap, leaving room for ports.
+func horizontalMove(all scene, moving Element, right bool) (float64, bool) {
+	b := moving.Bounds
+	const stride, clearance = 260.0, 16.0
+	step := stride
+	for _, other := range all {
+		o := other.Bounds
+		if other.ID == moving.ID || other.Kind == "edge" || other.ParentID != moving.ParentID || o.Y >= b.Y+b.H || o.Y+o.H <= b.Y {
+			continue
+		}
+		if right && o.X+o.W <= b.X || !right && o.X >= b.X+b.W {
+			continue
+		}
+		gap := b.X - (o.X + o.W)
+		if right {
+			gap = o.X - (b.X + b.W)
+		}
+		if gap < clearance+1 {
+			return 0, false
+		}
+		if gap < stride+clearance {
+			step = min(step, gap/2, gap-clearance)
+		}
+	}
+	if !right {
+		step = -step
+	}
+	return step, true
 }

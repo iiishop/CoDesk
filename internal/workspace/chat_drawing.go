@@ -29,10 +29,12 @@ type DrawingChange struct {
 const drawingPolicy = `For an explicit canvas request, use codesk_stage once with {"item":{"canvas":{"target":"new","title":"...","changes":[{"action":"heading","label":"Overview"},{"action":"node","label":"..."},{"action":"line","label":"from label","value":"to label"}]}}}. Target is new, last (only explicit follow-up), or a named board title. Use exact names from authorized sources. Actions node, group, note, text add a label with optional parent group name. left/right move a named element. rename changes label to value. remove deletes a named element. removeLine deletes the last added line. The title field names a NEW board only. Always create exactly one heading as separate native text for a new board. To change the title inside a drawing, use {"action":"heading","label":"exact new wording"} on an existing target, never title or rename. Board renaming is a separate management action. Ask for clarification if ambiguous. Never invent records or imply a commit. Do not stage unrelated records.`
 
 var drawingRequest = regexp.MustCompile(`(?:画布|那张图|这张图|刚才.*(?:图|线|节点))`)
-var drawingVerb = regexp.MustCompile(`描述|绘制|画出|新建|创建|添加|加一|移到|移至|移动|改成|改为|删掉|删除|追加|画一|整理|生成`)
+var drawingVerb = regexp.MustCompile(`描述|绘制|画布(?:上|里|中)?\s*画|画出|新建|创建|添加|加一|移到|移至|移动|改成|改为|删掉|删除|追加|画一|整理|生成`)
+
+var drawingProhibition = regexp.MustCompile(`(?:^|请|[，。 ])(?:别|勿|禁止|暂停)|别画|勿画`)
 
 func DrawingRequested(q string) bool {
-	return !inquiry.MatchString(q) && drawingRequest.MatchString(q) && drawingVerb.MatchString(q) && !strings.ContainsAny(q, "？?") && !uncertain.MatchString(q) && !strings.Contains(q, "不要")
+	return !inquiry.MatchString(q) && drawingRequest.MatchString(q) && drawingVerb.MatchString(q) && !strings.ContainsAny(q, "？?") && !uncertain.MatchString(q) && !strings.Contains(q, "不要") && !drawingProhibition.MatchString(q)
 }
 
 func parseDrawing(raw []byte, question string, parts []string) (*Drawing, error) {

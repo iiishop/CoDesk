@@ -366,11 +366,15 @@ func verifyThreeQuestions(t *testing.T, a *Agent, s *Service, makeReq func(strin
 		reviewCapture(t, s, *ans.Batch, "apply")
 	}
 	apply(ask("hire", todayEmployment))
+	brief, e := s.SaveDocument(DocumentDraft{Title: "轮岗", Markdown: "本月有两个轮岗岗位。杏仁17"})
+	must(t, e)
+	_, e = s.SaveEntity(EntityDraft{Kind: "person", Name: "NEVER_岗位"})
+	must(t, e)
 	self := personalCandidate(t, a, s)
 	grant := func() {
 		c, e := a.AccessCatalog()
 		must(t, e)
-		c.Draft.Bindings = nil
+		c.Draft.Bindings = []AccessBinding{{Ref: access.Ref{Kind: "document", ID: brief.Ref.ID, Revision: brief.Ref.Revision}, AI: "models", Models: []string{c.Channel}}}
 		for _, item := range c.Items {
 			if item.Ref.Kind == "conversation_message" || item.Ref.ID == self.ID && item.Ref.Kind == "entity" {
 				c.Draft.Bindings = append(c.Draft.Bindings, AccessBinding{Ref: item.Ref, AI: "models", Models: []string{c.Channel}})
@@ -393,7 +397,7 @@ func verifyThreeQuestions(t *testing.T, a *Agent, s *Service, makeReq func(strin
 		t.Fatal(answer)
 	}
 	raw := <-requests
-	if !strings.Contains(raw, todayEmployment) || !strings.Contains(raw, "本人为林某") || answer.Batch != nil || !strings.Contains(answer.Text, "林某") {
+	if strings.Contains(raw, "杏仁17") || !strings.Contains(raw, todayEmployment) || !strings.Contains(raw, "本人为林某") || answer.Batch != nil || !strings.Contains(answer.Text, "林某") {
 		t.Fatal(raw, answer)
 	}
 }
@@ -534,6 +538,16 @@ func TestIdentityMemoryPi(t *testing.T) {
 	check(forgot, "我的姓名", "林甲")
 	check(forgot, "我的姓名", "林乙")
 	send(forgot)
+	const job = "我是林夏，和甲公司 CTO 面试后入职甲公司研发办公室，任技术管培生。"
+	if ans := send(plan("job", job)); ans.Batch != nil {
+		t.Fatal("automatic binding", ans)
+	}
+	for j, text := range []string{"核对轮岗名额", "部门信息", "我是谁，在哪个部门任职？", "本月岗位", "研发办公室的画布"} {
+		send(plan(fmt.Sprint("noise", j), text))
+	}
+	follow := plan("employment", thirdQuestion)
+	check(follow, job, "林乙")
+	send(follow)
 	page, e := a.SearchChat(ChatQuery{Query: "林乙", Kinds: []string{"chat"}, States: []string{"user"}})
 	must(t, e)
 	if len(page.Hits) != 1 || page.Hits[0].Ref.ID != "mfix" {

@@ -22,6 +22,11 @@ type ChatPlan struct {
 }
 
 func chatInput(question string, parts []string, excerpts []ChatExcerpt) (string, error) {
+	for _, part := range parts {
+		if strings.TrimSpace(part) == "" {
+			return "", access.ErrRestricted
+		}
+	}
 	raw, e := json.Marshal(struct {
 		Question string        `json:"question"`
 		Sources  []string      `json:"sources,omitempty"`
@@ -135,6 +140,21 @@ func (a *Agent) PlanChat(q ChatRequest) (ChatPlan, error) {
 			return ChatPlan{}, err
 		}
 	}
+	// Preserve manual positions so the user can remove just the empty
+	// source. No data or approval token leaves a blocked preview.
+	for j, part := range plan.Parts {
+		if strings.TrimSpace(part) == "" {
+			if j >= manual {
+				return ChatPlan{}, access.ErrRestricted
+			}
+			plan.Blocked = append(plan.Blocked, j)
+			plan.Reasons = append(plan.Reasons, "empty")
+		}
+	}
+	if len(plan.Blocked) > 0 {
+		plan.Parts = nil
+		return plan, nil
+	}
 	err = a.s.readRecall(func(r *recallRead) error {
 		var e error
 		contextQuery := q
@@ -227,11 +247,15 @@ func (a *Agent) recallChat(q ChatRequest, candidates []access.Ref, o *access.Own
 		if strings.Contains(query, value) || strings.Contains(value, query) {
 			return 10000 + len(value)
 		}
-		if selfName(body) != "" && asksName(query) {
+		if selfName(body) != "" && asksName(query) || asksEmployment(query) && employmentStatement(body) {
 			return 1000
 		}
 		n := 0
 		for _, pair := range pairs {
+			// A generic job term alone also matches unrelated vacancies.
+			if asksEmployment(query) && (pair == "岗位" || pair == "部门" || pair == "任职" || pair == "职位") {
+				continue
+			}
 			if strings.Contains(value, pair) {
 				n++
 			}

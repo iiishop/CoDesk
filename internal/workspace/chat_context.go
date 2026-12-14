@@ -92,7 +92,7 @@ func (s *Service) memoryTx(tx *sql.Tx, q ChatRequest, o *access.Owner, auto bool
 		if v.SessionID == q.SessionID {
 			score = 1
 		}
-		if name != "" && asksName(q.Question) {
+		if name != "" && asksName(q.Question) || asksEmployment(q.Question) && employmentStatement(v.Text) {
 			score += 1000
 		}
 		body := normalized(v.Text)

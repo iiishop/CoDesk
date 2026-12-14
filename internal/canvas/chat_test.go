@@ -16,12 +16,12 @@ import (
 )
 
 func TestDrawingIntent(t *testing.T) {
-	for _, q := range []string{"在画布中描述一下目前的甲公司", "把刚才那张图里的研发办公室移到左侧，加一条到甲项目的连线，再把标题改成研发进展", "删掉刚才新增的线，保留其他内容"} {
+	for _, q := range []string{"在新画布画任职图，甲公司下设研发办公室，我叫林夏，在此任职。", "在新画布画出任职图，甲公司下设研发办公室，我叫林夏，在此任职。", "在画布中描述一下目前的甲公司", "把刚才那张图里的研发办公室移到左侧，加一条到甲项目的连线，再把标题改成研发进展", "删掉刚才新增的线，保留其他内容"} {
 		if !workspace.DrawingRequested(q) {
 			t.Errorf("not recognized: %s", q)
 		}
 	}
-	for _, q := range []string{"画布如何创建？", "不要删除画布", "甲公司怎么样", "这张图怎么移动"} {
+	for _, q := range []string{"别在新画布画出任职图", "在新画布别画任职图", "在新画布画任职图可以吗", "画布如何创建？", "不要删除画布", "甲公司怎么样", "这张图怎么移动"} {
 		if workspace.DrawingRequested(q) {
 			t.Errorf("unsafe intent: %s", q)
 		}
@@ -41,7 +41,7 @@ func TestPrivateCanvasRoundTrip(t *testing.T) {
 	w := workspace.New(t.Context(), s.db)
 	a, e := workspace.NewAgent(w, root, func() *pi.Bridge { return bridge })
 	must(t, e)
-	doc, e := w.SaveDocument(workspace.DocumentDraft{Title: "合成", Markdown: "甲公司 研发办公室 甲项目\n\nNEVER_PRIVATE"})
+	doc, e := w.SaveDocument(workspace.DocumentDraft{Title: "合成", Markdown: "甲公司 研发办公室 甲项目\n\n  \n\nNEVER_PRIVATE"})
 	must(t, e)
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -65,6 +65,8 @@ func TestPrivateCanvasRoundTrip(t *testing.T) {
 		if len(req.Messages) == 2 {
 			draft := `{"target":"new","title":"甲公司概览","changes":[{"action":"heading","label":"甲公司概览"},{"action":"node","label":"甲公司"},{"action":"node","label":"研发办公室"},{"action":"node","label":"甲项目"}]}`
 			switch {
+			case strings.Contains(input, "任职图"):
+				draft = strings.ReplaceAll(draft, "甲项目", "林夏")
 			case strings.Contains(input, "删掉"):
 				draft = `{"target":"last","changes":[{"action":"removeLine"}]}`
 			case strings.Contains(input, "移到"):
@@ -93,6 +95,17 @@ func TestPrivateCanvasRoundTrip(t *testing.T) {
 	v, e := a.PreviewAccess(cat.Draft)
 	must(t, e)
 	must(t, a.ConfirmAccess(v.Token))
+	cat, e = a.AccessCatalog()
+	must(t, e)
+	blank := workspace.ChatRequest{SessionID: h.SessionID, Channel: cat.Channel, Version: cat.Draft.Version, Task: "blank", Question: "核对", Scope: "private", Model: "fixture", BaseURL: api.URL, ManualOnly: true}
+	for _, part := range []string{"1", "2"} {
+		blank.Sources = append(blank.Sources, access.Ref{Kind: "paragraph", ID: doc.Ref.ID, Revision: doc.Ref.Revision, Part: part})
+	}
+	blocked, e := a.PlanChat(blank)
+	must(t, e)
+	if !reflect.DeepEqual(blocked.Blocked, []int{1}) || !reflect.DeepEqual(blocked.Reasons, []string{"empty"}) || blocked.Request.Token != "" || len(blocked.Parts) != 0 {
+		t.Errorf("blank selection received payload: %+v", blocked)
+	}
 	ask := func(task, q string) ChatPreview {
 		cat, e := a.AccessCatalog()
 		must(t, e)
@@ -107,6 +120,13 @@ func TestPrivateCanvasRoundTrip(t *testing.T) {
 		view, e := s.PreviewChatCanvas(task, "")
 		must(t, e)
 		return view
+	}
+	for i, verb := range []string{"画", "画出"} {
+		proposal := ask(fmt.Sprint("employment", i), "在新画布"+verb+"任职图，甲公司下设研发办公室，我叫林夏，在此任职。")
+		if proposal.Command.Action != "create" || len(proposal.Command.Put) != 4 || proposal.Command.Put[3].Label != "林夏" {
+			t.Fatal(proposal)
+		}
+		s.DiscardChatCanvas(proposal.Approval.Token)
 	}
 	first := ask("new", "在画布中描述一下目前的甲公司")
 	s.DiscardChatCanvas(first.Approval.Token)
@@ -167,7 +187,18 @@ func TestPrivateCanvasRoundTrip(t *testing.T) {
 	after := read()
 	expected := append([]Element(nil), before.Elements...)
 	expected[0].Label = "研发进展"
-	expected[2].Bounds.X -= 260
+	left, moved, right := before.Elements[1].Bounds, after.Elements[2].Bounds, before.Elements[3].Bounds
+	if moved.X >= before.Elements[2].Bounds.X || moved.X < left.X+left.W+16 || moved.X+moved.W >= right.X {
+		t.Fatal("movement obscured another node", left, moved, right)
+	}
+	expected[2].Bounds.X = moved.X
+	if edit.Command.Put[1].Bounds != moved {
+		t.Fatal("preview differs from committed geometry")
+	}
+	link := after.Elements[4].Edge
+	if link == nil || link.From.X != moved.X+moved.W || link.To.X != right.X || link.From.Y != link.To.Y {
+		t.Fatal("line crosses text", link)
+	}
 	if after.Canvas.Title != before.Canvas.Title || len(after.Elements) != 5 || !reflect.DeepEqual(after.Elements[:4], expected) || after.Elements[4].Edge == nil || after.Elements[4].Edge.From.NodeID != expected[2].ID || after.Elements[4].Edge.To.NodeID != expected[3].ID {
 		t.Fatal("unexpected element edits", after)
 	}
@@ -231,6 +262,25 @@ func TestUnboundHeadingNeverGuesses(t *testing.T) {
 		_, e := drawChanges(&c, original, []workspace.DrawingChange{{Action: "heading", Label: "新标题"}}, "", id)
 		if e == nil || e.Error() != "clarification_required" || len(c.Put) > 0 {
 			t.Fatal("unbound heading", e, c)
+		}
+	}
+}
+
+func TestHorizontalClearance(t *testing.T) {
+	for _, right := range []bool{true, false} {
+		moving := Element{ID: "middle", Bounds: Box{260, 0, 210, 92}}
+		all := scene{"middle": moving, "left": {ID: "left", Bounds: Box{0, 0, 210, 92}}, "right": {ID: "right", Bounds: Box{520, 0, 210, 92}}}
+		dx, ok := horizontalMove(all, moving, right)
+		if !ok || right && dx != 25 || !right && dx != -25 {
+			t.Fatal(dx, ok)
+		}
+		if right {
+			moving.Bounds.X = 294
+		} else {
+			moving.Bounds.X = 226
+		}
+		if _, ok := horizontalMove(all, moving, right); ok {
+			t.Fatal("no room for safe movement")
 		}
 	}
 }
