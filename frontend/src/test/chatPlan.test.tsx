@@ -25,11 +25,30 @@ const answer = {
   evidence: { mode: "keyword", citations: [], objects: [] },
   truncated: false,
 };
-function setup(supportsVision = false) {
+function setup(
+  supportsVision = false,
+  documents: (typeof sourceDoc)[] = [],
+  restored = false,
+) {
   const target = { ...model, supportsVision };
   const user = userEvent.setup();
   const { client, mockControls } = createMockWorkspaceClient({
     modelStatus: target,
+    documents,
+    chatHistory: restored
+      ? {
+          sessionId: "sess_restored",
+          messages: [
+            { id: "q", task: "chat_old", sender: "user", text: "画一张图" },
+            {
+              id: "a",
+              task: "chat_old",
+              sender: "assistant",
+              text: "历史答复",
+            },
+          ],
+        }
+      : undefined,
     entities: [
       {
         ...emptyProfile(),
@@ -207,7 +226,12 @@ it.each(["running", "unknown", "missing", "failed"])(
 
 it("keeps board name, previews a same-ID text edit, discards then recovers the exact approval", async () => {
   const { client, user, input, click, mockControls, canvas, nav } = setup();
-  mockControls.onChat = () => ({ ...answer, canvas: true });
+  const pending = "画布修改尚未生效，请核对后确认。";
+  mockControls.onChat = () => ({
+    ...answer,
+    canvas: true,
+    reviewNote: pending,
+  });
   await user.type(input, "更新图内标题{Enter}");
   await click("确认授权并发送");
   await screen.findByText("保留原答复");
@@ -259,34 +283,76 @@ it("keeps board name, previews a same-ID text edit, discards then recovers the e
   expect(dialog.getByText(/旧标题.*新版标题/)).toBeVisible();
   await user.keyboard("{Escape}");
   expect(screen.getByRole("button", { name: "预览画布改动" })).toHaveFocus();
+  expect(screen.getByText(pending)).toBeVisible();
   expect(canvas.discardChatCanvas).toHaveBeenCalledWith("signed");
   expect(canvas.confirmChatCanvas).not.toHaveBeenCalled();
   expect(canvas.apply).not.toHaveBeenCalled();
-  vi.mocked(canvas.previewChatCanvas).mockResolvedValue({
-    ...preview,
-    approval: { ...approval, token: "fresh" },
-  });
+  vi.mocked(canvas.previewChatCanvas)
+    .mockResolvedValueOnce({
+      ...preview,
+      approval: { ...approval, token: "conflict" },
+    })
+    .mockResolvedValue({
+      ...preview,
+      approval: { ...approval, token: "fresh" },
+    });
   vi.mocked(canvas.confirmChatCanvas)
+    .mockRejectedValueOnce(Error("revision_conflict"))
     .mockRejectedValueOnce(Error("timeout"))
     .mockResolvedValue({ canvasId: "board", revision: 3, focus: title.id });
   await user.keyboard("{Enter}");
   await click("确认写入画布");
+  await screen.findByText(/权限、目标或版本已变更/);
+  expect(screen.queryByText(/画布已更新/)).toBeNull();
+  await click("预览画布改动");
+  await click("确认写入画布");
+  await screen.findByText(/写入结果未知/);
+  expect(screen.queryByText(pending)).toBeNull();
   await click("核对写入结果");
+  await screen.findByText("画布已更新 · v3");
+  expect(screen.queryByText(pending)).toBeNull();
   expect(vi.mocked(canvas.confirmChatCanvas).mock.calls).toEqual([
+    [{ ...approval, token: "conflict" }],
     [{ ...approval, token: "fresh" }],
     [{ ...approval, token: "fresh" }],
   ]);
-  vi.mocked(canvas.get).mockResolvedValue({
+  const board = {
     canvas: { id: "board", title: "保留板名", revision: 3 },
     elements: put,
     canUndo: true,
     canRedo: false,
-  });
+  };
+  vi.mocked(canvas.get).mockResolvedValue(board);
   await click("打开并定位");
   expect(nav).toHaveBeenCalledWith("canvas", {
     params: { id: "board", focus: "heading" },
   });
   expect(canvas.apply).not.toHaveBeenCalled();
+  await user.click(input);
+  expect(await screen.findByText("画布已更新 · v3")).toBeVisible();
+  expect(screen.queryByText(pending)).toBeNull();
+  vi.mocked(canvas.apply).mockResolvedValueOnce(4).mockResolvedValueOnce(5);
+  await click("撤销元素");
+  await screen.findByText("已撤销元素改动 · v4");
+  expect(screen.queryByText(/画布已更新|尚未生效/)).toBeNull();
+  await click("收起对话面板");
+  await user.click(input);
+  vi.mocked(canvas.get).mockResolvedValueOnce({
+    ...board,
+    canvas: { ...board.canvas, revision: 4 },
+    canRedo: true,
+  });
+  await click("重做");
+  await screen.findByText("画布已更新 · v5");
+  expect(screen.queryByText(/已撤销元素改动|尚未生效/)).toBeNull();
+  vi.mocked(canvas.get).mockResolvedValueOnce({
+    ...board,
+    canvas: { ...board.canvas, revision: 5 },
+  });
+  await click("打开并定位");
+  expect(nav).toHaveBeenLastCalledWith("canvas", {
+    params: { id: "board", focus: "heading" },
+  });
 });
 
 it("keeps a revoked selection removable without exposing its old name or ID", async () => {
@@ -953,3 +1019,69 @@ it.each([
     expect(nav).not.toHaveBeenCalled();
   },
 );
+
+it("blocks blank paragraphs and renews consent for the remaining selection", async () => {
+  const { client, user, input, click } = setup(false, [
+    { ...sourceDoc, markdown: "  \n\n# 未命名文档" },
+  ]);
+  const plan = vi.mocked(client.planChat);
+  const original = plan.getMockImplementation()!;
+  plan.mockImplementation(async (q) => ({
+    ...(await original(q)),
+    parts:
+      q.sources?.map((r) => (r.part === "1" ? "  " : "# 未命名文档")) ?? [],
+  }));
+  await user.type(input, "核对两段{Enter}");
+  await user.click(await screen.findByText(/选择参考资料/));
+  for (const n of [2, 1])
+    await user.click(
+      await screen.findByRole("checkbox", {
+        name: new RegExp("定位文档 · 段落 " + n),
+      }),
+    );
+  await screen.findByText("1 项可用，1 项需处理");
+  expect(screen.getByRole("button", { name: "确认授权并发送" })).toBeDisabled();
+  expect(client.chat).not.toHaveBeenCalled();
+  await click(/移除 定位文档 · 段落 1/);
+  await click("确认授权并发送");
+  expect(client.chat).toHaveBeenCalledTimes(1);
+  const req = vi.mocked(client.chat).mock.calls[0][0];
+  expect(req.sources?.map((r) => r.part)).toEqual(["2"]);
+  expect(req.excluded?.map((r) => r.part)).toEqual(["1"]);
+  expect(req).toEqual({
+    ...(await plan.mock.results.at(-1)!.value).request,
+    confirmed: true,
+  });
+});
+
+it("does not infer a pending or applied change from the canvas review kind after restart", async () => {
+  const { client, user, input, click, canvas } = setup(false, [], true);
+  vi.mocked(client.chatStatus).mockResolvedValue("completed");
+  vi.mocked(client.chatReviewStatus).mockResolvedValue({ state: "canvas" });
+  await user.click(input);
+  await click("核对整理结果");
+  expect(await screen.findByText(/写入状态待核对/)).toBeVisible();
+  expect(screen.queryByText(/画布已更新|尚未生效|已撤销元素改动/)).toBeNull();
+  expect(canvas.previewChatCanvas).not.toHaveBeenCalled();
+  expect(canvas.confirmChatCanvas).not.toHaveBeenCalled();
+});
+
+it("does not authorize an empty automatic source", async () => {
+  const { client, user, input, click } = setup();
+  vi.mocked(client.planChat).mockImplementationOnce(async (q) => ({
+    request: { ...q, sources: [source], token: "blank" },
+    parts: [""],
+    incomplete: false,
+    blocked: [],
+    reasons: [],
+  }));
+  await user.type(input, "核对原文{Enter}");
+  await screen.findByText("0 项可用，1 项需处理");
+  expect(screen.getByRole("button", { name: "确认授权并发送" })).toBeDisabled();
+  await click("移除 甲项目");
+  await click("确认授权并发送");
+  expect(client.chat).toHaveBeenCalledTimes(1);
+  expect(client.chat).toHaveBeenCalledWith(
+    expect.objectContaining({ sources: [], excluded: [source] }),
+  );
+});

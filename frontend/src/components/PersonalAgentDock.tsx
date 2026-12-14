@@ -2497,11 +2497,11 @@ export function PersonalAgentDock({
                     </div>
                   )}
 
-                  {review && <ChatReview workspace={workspace} model={modelStatus} sessionId={sessionRef.current.id}
+                  {review && !(review.canvas && canvasClient) && <ChatReview workspace={workspace} model={modelStatus} sessionId={sessionRef.current.id}
                     state={review} question={original} disabled={thinking || clearingChat || !!pendingConsentQuestion}
                     update={next=>patch({review:next})} onMutated={onMutated} />}
                   {review?.canvas && canvasClient && <ChatDrawing client={canvasClient}
-                    workspace={workspace} task={review.task} state={msg.drawing} update={drawing=>patch({drawing})}
+                    workspace={workspace} task={review.task} proposalNote={review.note} state={msg.drawing} update={drawing=>patch({drawing})}
                     open={(id,focus)=>{setChatSheetOpen(false);onNavigate("canvas",{params:{id,focus}})}} />}
                   {msg.task && (batch?.items?.some(it=>it.source) || (msg.review?.batchId && !batch) || (!msg.answer && msg.text && !msg.reconcileTaskId && !msg.reconciledBatches?.length)) && (
                     <ChatCapture task={review?.task ?? msg.task} knownId={review?.batchId ?? batch?.batchId} workspace={workspace}
