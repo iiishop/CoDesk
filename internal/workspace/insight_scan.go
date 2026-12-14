@@ -8,6 +8,7 @@ import (
 	"errors"
 	"log"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -199,19 +200,13 @@ func scanInsights(a *Agent, now time.Time) error {
 	e = a.s.transaction(func(tx *sql.Tx) error {
 		state, body := "failed", ""
 		if runErr == nil {
-			if err := r.verify(a, tx, a.chatClock()); err != nil {
+			if r.verify(a, tx, a.chatClock()) != nil {
 				state = "withdrawn"
 			} else {
-				if _, err := tx.Exec(withdrawInsight); err != nil {
+				var err error
+				state, body, err = publishInsight(tx, result)
+				if err != nil {
 					return err
-				}
-				state = "none"
-				if result != nil {
-					raw, err := json.Marshal(result)
-					if err != nil {
-						return err
-					}
-					state, body = "visible", string(raw)
 				}
 			}
 		}
@@ -220,6 +215,59 @@ func scanInsights(a *Agent, now time.Time) error {
 	})
 	a.s.signalReminder()
 	return errors.Join(e, runErr)
+}
+
+// Publication identity excludes run IDs, uncited inputs and citation order.
+// Preserve the original order on the board because source indexes are public.
+func insightKey(v Insight) string {
+	sources := make([]string, len(v.Sources))
+	for i, ref := range v.Sources {
+		sources[i] = store.EventKey(ref.Kind, ref.ID, strconv.FormatInt(ref.Revision, 10), ref.Part)
+	}
+	slices.Sort(sources)
+	return store.EventKey(append([]string{v.Kind, v.Reason, v.Next}, sources...)...)
+}
+
+// Claim only a verified recommendation, in the same transaction as replacing
+// the board. A lookup is not a review of the retrieved event as a trigger.
+func publishInsight(tx *sql.Tx, v *Insight) (string, string, error) {
+	const claim = `INSERT INTO event_seen(subject_id,upstream) VALUES('insight:v1',?)
+ ON CONFLICT(subject_id,upstream) DO NOTHING`
+	// A board saved before publication receipts were introduced is already seen.
+	var prior string
+	err := tx.QueryRow("SELECT suggestion FROM insight_run WHERE state='visible'").Scan(&prior)
+	if err == nil {
+		var prev Insight
+		if err = json.Unmarshal([]byte(prior), &prev); err != nil {
+			return "", "", err
+		}
+		if _, err = tx.Exec(claim, insightKey(prev)); err != nil {
+			return "", "", err
+		}
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return "", "", err
+	}
+	if v == nil {
+		_, err = tx.Exec(withdrawInsight)
+		return "none", "", err
+	}
+	res, err := tx.Exec(claim, insightKey(*v))
+	if err != nil {
+		return "", "", err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return "", "", err
+	}
+	if n == 0 {
+		return "duplicate", "", nil
+	}
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return "", "", err
+	}
+	_, err = tx.Exec(withdrawInsight)
+	return "visible", string(raw), err
 }
 
 // Reserve space for the serialized part header, index and separators.

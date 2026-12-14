@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -28,7 +29,16 @@ func TestInsightDefault(t *testing.T) {
 	}
 }
 
-func TestInsightLoopback(t *testing.T) {
+type insightFixture struct {
+	open           func() *Service
+	start          func(*Service) *Agent
+	visit          func(*Service, string, string) ExchangeDraft
+	wire, replies  chan string
+	beforeResponse chan func()
+	url            string
+}
+
+func newInsightFixture(t *testing.T) insightFixture {
 	root := t.TempDir()
 	open := func() *Service {
 		db, e := store.Open(t.Context(), filepath.Join(root, store.Filename))
@@ -36,14 +46,16 @@ func TestInsightLoopback(t *testing.T) {
 		t.Cleanup(func() { must(t, db.Close()) })
 		return New(t.Context(), db)
 	}
-	s := open()
 	script, e := filepath.Abs("../../sidecar/host.mjs")
 	must(t, e)
 	bridge, e := pi.Start(t.Context(), "node", script, filepath.Join(root, "pi"))
 	must(t, e)
-	defer bridge.Close()
-	start := func() *Agent { a, e := NewAgent(s, root, func() *pi.Bridge { return bridge }); must(t, e); return a }
-	a := start()
+	t.Cleanup(bridge.Close)
+	start := func(s *Service) *Agent {
+		a, e := NewAgent(s, root, func() *pi.Bridge { return bridge })
+		must(t, e)
+		return a
+	}
 	wire := make(chan string, 10)
 	replies := make(chan string, 10)
 	beforeResponse := make(chan func(), 1)
@@ -76,16 +88,25 @@ func TestInsightLoopback(t *testing.T) {
 			w.WriteHeader(500)
 		}
 	}))
-	defer api.Close()
-	_, e = a.SetModelConfig(ModelSettings{Provider: "openai-compatible", BaseURL: api.URL + "/v1", Model: "fixture", APIKey: "synthetic"})
-	must(t, e)
-	person, e := s.SaveEntity(EntityDraft{Kind: "person", Name: "隐去姓名"})
-	must(t, e)
-	visit := func(body string) ExchangeDraft {
-		x, e := s.SaveExchange(ExchangeDraft{Title: "隐去标题", Body: body, Participants: []string{person.Ref.ID}})
+	t.Cleanup(api.Close)
+	visit := func(s *Service, personID, body string) ExchangeDraft {
+		x, e := s.SaveExchange(ExchangeDraft{Title: "隐去标题", Body: body, Participants: []string{personID}})
 		must(t, e)
 		return x
 	}
+	return insightFixture{open, start, visit, wire, replies, beforeResponse, api.URL}
+}
+
+func TestInsightLoopback(t *testing.T) {
+	f := newInsightFixture(t)
+	s := f.open()
+	a := f.start(s)
+	wire, replies, beforeResponse := f.wire, f.replies, f.beforeResponse
+	_, e := a.SetModelConfig(ModelSettings{Provider: "openai-compatible", BaseURL: f.url + "/v1", Model: "fixture", APIKey: "synthetic"})
+	must(t, e)
+	person, e := s.SaveEntity(EntityDraft{Kind: "person", Name: "隐去姓名"})
+	must(t, e)
+	visit := func(body string) ExchangeDraft { return f.visit(s, person.Ref.ID, body) }
 	old := visit("甲公司希望断网可填单")
 	visit("不准使用的断网记录")
 	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.Local)
@@ -105,17 +126,7 @@ func TestInsightLoopback(t *testing.T) {
 	if len(wire) != 0 {
 		t.Fatal("unauthorized dispatch")
 	}
-	grant := func(visits ...ExchangeDraft) {
-		c, e := a.AccessCatalog()
-		must(t, e)
-		c.Draft.Bindings = nil
-		for _, x := range visits {
-			c.Draft.Bindings = append(c.Draft.Bindings, AccessBinding{Ref: access.Ref{Kind: "exchange", ID: x.Ref.ID, Revision: x.Ref.Revision}, AI: "models", Models: []string{c.Channel}})
-		}
-		p, e := a.PreviewAccess(c.Draft)
-		must(t, e)
-		must(t, a.ConfirmAccess(p.Token))
-	}
+	grant := func(visits ...ExchangeDraft) { grantVisits(t, a, visits...) }
 	grant(old, fresh)
 	now = now.Add(11 * time.Hour)
 	scan()
@@ -135,8 +146,8 @@ func TestInsightLoopback(t *testing.T) {
 		t.Fatal("wrong scope")
 	}
 	must(t, s.db.Close())
-	s = open()
-	a = start()
+	s = f.open()
+	a = f.start(s)
 	a.chatClock = func() time.Time { return now }
 	scan()
 	board, e := a.InsightBoard()
@@ -318,7 +329,7 @@ func TestInsightLoopback(t *testing.T) {
 	if len(wire) != 0 {
 		t.Fatal("reenabled replayed stale backlog")
 	}
-	_, e = a.SetModelConfig(ModelSettings{Provider: "openai-compatible", BaseURL: api.URL + "/v1", Model: "changed", APIKey: "synthetic"})
+	_, e = a.SetModelConfig(ModelSettings{Provider: "openai-compatible", BaseURL: f.url + "/v1", Model: "changed", APIKey: "synthetic"})
 	must(t, e)
 	rule, e = a.GetInsightRule()
 	must(t, e)
@@ -330,5 +341,168 @@ func TestInsightLoopback(t *testing.T) {
 	t.Log("authorized review receipts", receipts)
 	if receipts != 11 {
 		t.Fatal(receipts)
+	}
+}
+
+func grantVisits(t *testing.T, a *Agent, visits ...ExchangeDraft) {
+	c, e := a.AccessCatalog()
+	must(t, e)
+	c.Draft.Bindings = nil
+	for _, x := range visits {
+		c.Draft.Bindings = append(c.Draft.Bindings, AccessBinding{Ref: access.Ref{Kind: "exchange", ID: x.Ref.ID, Revision: x.Ref.Revision}, AI: "models", Models: []string{c.Channel}})
+	}
+	p, e := a.PreviewAccess(c.Draft)
+	must(t, e)
+	must(t, a.ConfirmAccess(p.Token))
+}
+
+func TestInsightCrossBatchPublication(t *testing.T) {
+	for _, different := range []bool{false, true} {
+		t.Run(fmt.Sprintf("differentNext=%t", different), func(t *testing.T) {
+			f := newInsightFixture(t)
+			s := f.open()
+			a := f.start(s)
+			_, e := a.SetModelConfig(ModelSettings{Provider: "openai-compatible", BaseURL: f.url + "/v1", Model: "fixture", APIKey: "synthetic"})
+			must(t, e)
+			person, e := s.SaveEntity(EntityDraft{Kind: "person", Name: "走访人"})
+			must(t, e)
+			c, e := a.AccessCatalog()
+			must(t, e)
+			_, e = a.SaveInsightRule(InsightRule{Version: 1, Enabled: true, Frequency: "daily", Channel: c.Channel})
+			must(t, e)
+			var visits []ExchangeDraft
+			for i := 0; i < 9; i++ {
+				visits = append(visits, f.visit(s, person.Ref.ID, fmt.Sprintf("客户%d需要断网填单", i)))
+			}
+			grantVisits(t, a, visits...)
+			now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.Local)
+			run := func(index int, next string) Insight {
+				a.chatClock = func() time.Time { return now }
+				f.replies <- `{"lookup":{"kind":"exchange","query":"断网"}}`
+				f.replies <- fmt.Sprintf(`{"kind":"opportunity","reason":"两位客户都需要离线录单","next":"%s","evidence":[{"index":1,"quote":"断网填单"},{"index":%d,"quote":"断网填单"}]}`, next, index)
+				must(t, scanInsights(a, now))
+				if len(f.wire) != 2 {
+					t.Fatal("missing seed or lookup request", len(f.wire))
+				}
+				var seed, all []insightPart
+				must(t, json.Unmarshal([]byte(<-f.wire), &seed))
+				must(t, json.Unmarshal([]byte(<-f.wire), &all))
+				if len(seed) != index-1 || len(all) != 9 {
+					t.Fatal(seed, all)
+				}
+				t.Log("cited", seed[0].Text, all[index-1].Text)
+				board, e := a.InsightBoard()
+				must(t, e)
+				if len(board) != 1 || len(board[0].Sources) != 2 {
+					t.Fatal(board)
+				}
+				return board[0]
+			}
+			first := run(9, "核对断网需求")
+			orig, e := a.OpenInsightSource(first.ID, 0)
+			must(t, e)
+			now = now.Add(time.Hour)
+			must(t, scanInsights(a, now))
+			if len(f.wire) != 0 {
+				t.Fatal("daily limit bypassed")
+			}
+			must(t, s.db.Close())
+			s = f.open()
+			a = f.start(s)
+			now = now.Add(23 * time.Hour)
+			next := first.Next
+			if different {
+				next = "评估同步冲突"
+			}
+			second := run(2, next)
+			if different {
+				if second.ID == first.ID || second.Next != next || second.Sources[1] != first.Sources[0] || second.Sources[0] != first.Sources[1] {
+					t.Fatal("different action suppressed", second)
+				}
+				return
+			}
+			if second.ID != first.ID || second.Sources[0] != first.Sources[0] || second.Sources[1] != first.Sources[1] {
+				t.Fatal("unchanged pair reissued", first, second)
+			}
+			got, e := a.OpenInsightSource(first.ID, 0)
+			must(t, e)
+			if got != orig {
+				t.Fatal("citation changed", got)
+			}
+			var pending int
+			must(t, s.db.QueryRow("SELECT count(*) FROM insight_event WHERE pending").Scan(&pending))
+			if pending != 0 {
+				t.Fatal("duplicate left pending")
+			}
+			for i, x := range visits {
+				if x.Ref.ID == first.Sources[1].ID {
+					x.Body += "，新增场景"
+					visits[i], e = s.SaveExchange(x)
+					must(t, e)
+				}
+			}
+			grantVisits(t, a, visits...)
+			now = now.Add(24 * time.Hour)
+			third := run(2, next)
+			if third.ID == first.ID || third.Sources[0].ID != first.Sources[1].ID || third.Sources[0].Revision != 2 {
+				t.Fatal("new revision suppressed", third)
+			}
+		})
+	}
+}
+
+// A previously visible suggestion can predate the receipt. Losing a later
+// transaction must neither erase that board nor claim the replacement.
+func TestInsightPublicationRollback(t *testing.T) {
+	s := testWorkspace(t)
+	a := Insight{ID: "first", Kind: "waiting", Reason: "待回复", Next: "核对", Sources: []access.Ref{{Kind: "work_wait", ID: "w", Revision: 1, Part: "0"}}}
+	raw, e := json.Marshal(a)
+	must(t, e)
+	_, e = s.db.Exec(`INSERT INTO insight_run VALUES('first',1,2,'channel','policy','visible','[]','stamp',?)`, string(raw))
+	must(t, e)
+	publish := func(v *Insight, want string, abort bool) error {
+		t.Helper()
+		return s.transaction(func(tx *sql.Tx) error {
+			state, body, e := publishInsight(tx, v)
+			if e != nil {
+				return e
+			}
+			if state != want || (body != "") != (state == "visible") {
+				t.Fatalf("publication %q, want %q", state, want)
+			}
+			if abort {
+				return ErrConflict
+			}
+			if state == "visible" {
+				_, e = tx.Exec(`INSERT INTO insight_run VALUES(?,2,2,'channel','policy','visible','[]','stamp',?)`, v.ID, body)
+			}
+			return e
+		})
+	}
+	a.ID = "replay"
+	must(t, publish(&a, "duplicate", false))
+	b := a
+	b.ID = "second"
+	b.Sources = []access.Ref{{Kind: "work_wait", ID: "w", Revision: 1, Part: "1"}}
+	if e = publish(&b, "visible", true); e != ErrConflict {
+		t.Fatal(e)
+	}
+	var id string
+	must(t, s.db.QueryRow("SELECT id FROM insight_run WHERE state='visible'").Scan(&id))
+	if id != "first" {
+		t.Fatal("rollback lost first board", id)
+	}
+	must(t, publish(&b, "visible", false))
+	must(t, publish(&a, "duplicate", false))
+	must(t, s.db.QueryRow("SELECT id FROM insight_run WHERE state='visible'").Scan(&id))
+	if id != "second" {
+		t.Fatal("old result displaced current board", id)
+	}
+	must(t, publish(nil, "none", false))
+	must(t, publish(&b, "duplicate", false))
+	var count int
+	must(t, s.db.QueryRow("SELECT count(*) FROM insight_run WHERE suggestion<>''").Scan(&count))
+	if count != 0 {
+		t.Fatal("withdrawn body restored")
 	}
 }
