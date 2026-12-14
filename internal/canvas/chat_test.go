@@ -247,6 +247,28 @@ func TestPrivateCanvasRoundTrip(t *testing.T) {
 		t.Fatal("replayed stale write", again, err)
 	}
 	blockedFocus("remove", 3)
+	// Revoking a source at an otherwise valid revision must invalidate
+	// framing, even if the previous write can still be reconciled.
+	cat, e = a.AccessCatalog()
+	must(t, e)
+	grant := cat.Draft.Bindings
+	cat.Draft.Bindings = nil
+	v, e = a.PreviewAccess(cat.Draft)
+	must(t, e)
+	must(t, a.ConfirmAccess(v.Token))
+	blockedFocus("remove", 5)
+	if again, err := s.ConfirmChatCanvas(remove.Approval); err != nil || again != last {
+		t.Fatal(again, err)
+	}
+	if b := read(); b.Canvas.Revision != 5 || !reflect.DeepEqual(b.Elements, expected) {
+		t.Fatal(b)
+	}
+	cat, e = a.AccessCatalog()
+	must(t, e)
+	cat.Draft.Bindings = grant
+	v, e = a.PreviewAccess(cat.Draft)
+	must(t, e)
+	must(t, a.ConfirmAccess(v.Token))
 	conflict := ask("conflict", "把刚才那张图里的研发办公室移到左侧，加一条到甲项目的连线，再把标题改成研发进展")
 	apply(t, s, Command{OpID: "hand", CanvasID: last.CanvasID, Action: "rename", Title: "手动标题", BaseRevision: 5})
 	blockedFocus("remove", 6)
