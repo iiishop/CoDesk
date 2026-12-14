@@ -4,7 +4,7 @@ import { withDockPage } from "../../tests/canvas-dock.cjs";
 
 const external = [];
 await withDockPage(
-  async (page) => {
+  async (page, completed, size) => {
     const button = (name) => page.getByRole("button", { name, exact: true });
     const input = page.locator(".cd-dock-input");
     const consent = page.locator(".cd-send-plan");
@@ -56,6 +56,7 @@ await withDockPage(
       }
       await escape(initial);
       assert.equal(await page.locator(".cd-layer-veil:visible").count(), 0);
+      completed.push(`${size()}-${click ? "click-escape" : "escape"}`);
     }
     // One intentional offline turn makes a scrollable parent for nested dismissal.
     await input.fill("合成上下文".repeat(180));
@@ -77,6 +78,7 @@ await withDockPage(
     const parent = await state();
     assert.ok(parent.scroll > 0);
     assert.equal(parent.sent, 1);
+    completed.push(`${size()}-parent`);
     await input.press("Enter");
     await consent.getByText(/选择参考资料/).click();
     const filter = consent.getByLabel("筛选来源");
@@ -97,6 +99,7 @@ await withDockPage(
     assert.ok(await focused(filter));
     await escape(parent);
     assert.ok(await button("收起对话面板").isVisible());
+    completed.push(`${size()}-nested`);
     await input.press("Enter");
     await option.waitFor();
     assert.equal(await filter.inputValue(), "评审纪要");
@@ -106,6 +109,7 @@ await withDockPage(
     await button("收起对话面板").waitFor({ state: "detached" });
     assert.equal(await input.inputValue(), parent.draft);
     assert.equal((await state()).sent, 1);
+    completed.push(`${size()}-reopen`);
     // A menu's backdrop still dismisses on click.
     await page.goto("http://localhost/documents?menu#/canvas");
     const switcher = button("切换画布");
@@ -117,6 +121,7 @@ await withDockPage(
     assert.ok(await focused(switcher));
     assert.equal((await state()).route, "#/canvas");
     assert.equal((await state()).sent, 0);
+    completed.push(`${size()}-menu`);
     console.log(JSON.stringify({ initial, parent, menuClosed: true }));
   },
   { offline: true, external },

@@ -4,7 +4,7 @@ const path = require("node:path");
 const { withDockPage } = require("./canvas-dock.cjs");
 const external = [];
 withDockPage(
-  async (page) => {
+  async (page, completed, size) => {
     const errors = [];
     page.on("pageerror", (e) => errors.push(e.message));
     const button = (name) => page.getByRole("button", { name, exact: true });
@@ -151,9 +151,11 @@ withDockPage(
       await page.setViewportSize({ width, height });
       await filter.selectOption("waiting");
       await page.getByText("暂无符合条件的交办事项。").waitFor();
+      completed.push(`${size()}-waiting`);
       await button("清除筛选").click();
       await filter.selectOption("report");
       await button("提交调研方案").first().waitFor();
+      completed.push(`${size()}-report`);
       const input = page.getByLabel("Personal Agent 指令输入");
       await input.fill("哪些做完但未汇报");
       await button("查询交办").click();
@@ -162,6 +164,7 @@ withDockPage(
       await page.keyboard.press("Escape");
       assert.equal(await input.inputValue(), "哪些做完但未汇报");
       await input.fill("");
+      completed.push(`${size()}-query`);
     }
     await button("提交调研方案").first().click();
     await page.waitForURL(/workitems/);
@@ -174,6 +177,7 @@ withDockPage(
     await page.getByLabel("依据", { exact: true }).fill("CTO 改为下周五");
     await button("生成待审建议").click();
     await page.getByText("2026-12-25", { exact: true }).waitFor();
+    completed.push(`${size()}-due`);
     for (const [width, height] of [
       [1440, 900],
       [760, 980],
@@ -182,6 +186,7 @@ withDockPage(
       await page.setViewportSize({ width, height });
       await page.locator(".as-name").first().click();
       await shot("diff-" + width, page.locator(".as-diff").first());
+      completed.push(`${size()}-diff`);
     }
     assert.deepEqual(await page.evaluate(() => window.chatRequests), []);
     assert.deepEqual(errors, []);

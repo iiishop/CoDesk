@@ -5,7 +5,7 @@ const { withDockPage } = require("./canvas-dock.cjs");
 
 const external = [];
 withDockPage(
-  async (page) => {
+  async (page, completed, size) => {
     const failures = [];
     page.on("pageerror", (e) => failures.push(e.message));
     const shot = (name) =>
@@ -48,7 +48,7 @@ withDockPage(
             .waitFor();
           for (const [kind, label, selector, gap, count] of [
             ["canvas", "放入画布", ".cd-send-canvas-popover", 8, 3],
-            ["menu", "更多文档操作", ".cd-doc-topbar .cd-popover-menu", 6, 4],
+            ["menu", "更多文档操作", ".cd-doc-topbar .cd-popover-menu", 6, 5],
           ]) {
             await click(label);
             const panel = page.locator(selector);
@@ -96,6 +96,11 @@ withDockPage(
             console.log(JSON.stringify({ name, ...metrics }));
             await shot(name);
             const [left, right, bottom] = metrics.edges;
+            if (kind === "menu") {
+              assert.deepEqual(metrics.items.map((item) => item.label), [
+                "知悉范围", "导出为 .md", "插入实体引用 (@)", "复制文档稳定 ID", "删除文档",
+              ]);
+            }
             if (
               left < 12 ||
               right < 12 ||
@@ -107,6 +112,7 @@ withDockPage(
               failures.push(name);
             await page.keyboard.press("Escape");
             await panel.waitFor({ state: "hidden" });
+            completed.push(`${size()}-${collapsed ? "collapsed" : "expanded"}-${mode}-${kind}`);
           }
           await click(mode === "rich" ? "源码" : "排版编辑");
         }
@@ -177,9 +183,11 @@ withDockPage(
       }
       await page.keyboard.press("Control+End");
       assert.match((await checkCaret("end")).text, /第40段/);
+      completed.push(`${size()}-${mode}-end`);
       for (let i = 1; i <= 34; i++) {
         await page.keyboard.press("ArrowUp");
         await checkCaret("up" + i);
+        if (i === 34) completed.push(`${size()}-${mode}-up`);
       }
       await page.keyboard.insertText("定位");
       const input = await checkCaret("input");
@@ -192,11 +200,13 @@ withDockPage(
       );
       await page.getByText("已保存 · v2", { exact: true }).waitFor();
       assert.equal((await checkCaret("saved")).text, input.text);
+      completed.push(`${size()}-${mode}-saved`);
       await shot("820-expanded-" + mode + "-caret");
       for (let i = 1; i <= 34; i++) {
         await page.keyboard.press("ArrowDown");
         const line = await checkCaret("down" + i);
         if (i === 34) assert.match(line.text, /第40段/);
+        if (i === 34) completed.push(`${size()}-${mode}-down`);
       }
     }
     // Populate through the same action that users take from Recent Documents.
@@ -315,6 +325,7 @@ withDockPage(
           await click("关闭通知");
           await toast.waitFor({ state: "hidden" });
           await click(mode === "rich" ? "源码" : "排版编辑");
+          completed.push(name);
         }
       }
     }

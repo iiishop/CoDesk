@@ -4,7 +4,7 @@ const path = require("node:path");
 const { withDockPage } = require("./canvas-dock.cjs");
 const external = [];
 withDockPage(
-  async (page) => {
+  async (page, completed, size) => {
     const errors = [];
     page.on("pageerror", (e) => errors.push(e.message));
     const click = (name) =>
@@ -252,6 +252,7 @@ withDockPage(
       .click();
     await page.locator(".cd-batch-panel").getByText("确认交办事项").waitFor();
     await shot("wide");
+    completed.push(`${size()}-consent`);
     async function checkPeople(scope, labels, name) {
       const expected = labels.join("、");
       async function check() {
@@ -275,9 +276,11 @@ withDockPage(
     const panel = page.locator(".cd-batch-panel .assignment");
     async function both(labels, name) {
       await checkPeople(panel, labels, name);
+      completed.push(`panel-${name || "unresolved"}`);
       await click("回到消息");
       const chat = page.locator(".cd-dock-chat-body .assignment");
       await checkPeople(chat, labels);
+      completed.push(`chat-${name || "unresolved"}`);
       await chat.getByRole("button", { name: "待审批与提醒" }).click();
       await chat.waitFor({ state: "hidden" });
     }
@@ -308,6 +311,7 @@ withDockPage(
           ? [expected, expected, expected, "stacked", true]
           : [expected, (expected - 36) / 2, (expected - 36) / 2, 36, false],
       );
+      completed.push(`${size()}-${expected}`);
     }
     await layout(1100, 750);
     await shot("single");
@@ -315,8 +319,10 @@ withDockPage(
     await page.setViewportSize({ width: 1440, height: 900 });
     const adjust = page.getByRole("button", { name: "调整提交调研方案" });
     const primary = page.getByRole("button", { name: "核对所选内容" });
-    for (const button of [adjust, primary])
+    for (const button of [adjust, primary]) {
       assert.ok((await button.boundingBox()).height >= 36);
+      completed.push(`${size()}-${button === adjust ? "adjust" : "primary"}`);
+    }
     const indents = await columns
       .locator(".as-row")
       .evaluateAll((rows) =>
@@ -357,6 +363,7 @@ withDockPage(
       ),
       "a",
     );
+    completed.push(`${size()}-edit`);
     await both(["李工 · 研发部"], "research");
     await click("编辑");
     await dialog.getByLabel("协作人", { exact: true }).selectOption("b");
@@ -369,6 +376,7 @@ withDockPage(
     await both(["李工 · 运营部", "李工 · 研发部"], "both");
     await page.setViewportSize({ width: 760, height: 980 });
     await shot("narrow");
+    completed.push(`${size()}-narrow`);
     await page.setViewportSize({ width: 390, height: 844 });
     await shot("compact");
     await page.locator(".as-name").first().click();
@@ -378,8 +386,10 @@ withDockPage(
         .last()
         .evaluate((e) => e === document.activeElement),
     );
-    for (const button of [adjust, primary])
+    for (const button of [adjust, primary]) {
       assert.ok((await button.boundingBox()).height >= 44);
+      completed.push(`${size()}-${button === adjust ? "adjust" : "primary"}`);
+    }
     await edit.click();
     assert.equal(
       await dialog.evaluate((e) => getComputedStyle(e).paddingTop),
@@ -391,6 +401,7 @@ withDockPage(
     await click("保存到草稿");
     await dialog.getByText("请填写等待内容。").waitFor();
     assert.ok(await body.evaluate((e) => e === document.activeElement));
+    completed.push(`${size()}-validation`);
     if (process.env.SHOTS)
       await page.screenshot({
         path: path.join(process.env.SHOTS, "invalid.png"),
@@ -413,6 +424,7 @@ withDockPage(
     await page.keyboard.press("Escape");
     await dialog.waitFor({ state: "hidden" });
     assert.ok(await edit.evaluate((e) => e === document.activeElement));
+    completed.push(`${size()}-cancel`);
     await click("核对所选内容");
     await page.getByText("确认创建 4 项").waitFor();
     assert.equal(await page.locator(".as-preview > section").count(), 4);
@@ -445,12 +457,14 @@ withDockPage(
     assert.equal(result.rows[3].parent, "prep");
     assert.equal(result.rows[2].parent, "");
     assert.deepEqual(result.rows[2].blockedBy, ["prep"]);
+    completed.push(`${size()}-preview`);
     await click("核对所选内容");
     await click("确认创建 4 项");
     await page.getByText("已生效 · v8").waitFor();
     await click("整批撤销");
     await click("取消");
     assert.deepEqual(await page.evaluate(() => window.actions), ["apply"]);
+    completed.push(`${size()}-apply`);
     await click("整批撤销");
     await click("确认整批撤销");
     await page.getByText("已撤销 · v9").waitFor();
@@ -459,6 +473,7 @@ withDockPage(
       "revert",
     ]);
     assert.deepEqual(errors, []);
+    completed.push(`${size()}-undo`);
     assert.deepEqual(external, []);
   },
   { external },

@@ -12,6 +12,8 @@ import sys
 import tempfile
 import zipfile
 
+import regression
+
 ROOT = Path(__file__).resolve().parent.parent
 VERSION = (ROOT / "VERSION").read_text(encoding="ascii").strip()
 SEMVER = re.compile(r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)"
@@ -58,14 +60,25 @@ def prepare(check):
         content = binding.read_bytes().replace(b"\r\n", b"\n")
         binding.write_bytes(content.rstrip() + b"\n")
     if check:
-        for script in ("lint", "typecheck", "test"):
+        for script in ("lint", "typecheck"):
             run(npm, "run", script, cwd=ROOT / "frontend")
+        with tempfile.TemporaryDirectory() as tmp:
+            report = Path(tmp).resolve() / "vitest.json"
+            run(npm, "run", "test", "--", "--reporter=default", "--reporter=json",
+                f"--outputFile.json={report}", cwd=ROOT / "frontend")
+            files, cases = regression.vitest(report)
+            print(f"L1 Vitest {files} files {cases} passed")
     run(npm, "run", "build", cwd=ROOT / "frontend")
     placeholder.touch()
-    run("go", "test", "-parallel=4", "-count=1", "-v", ".", "./internal/...")
+    if check:
+        regression.service()
+        regression.browsers()
+    else:
+        run("go", "test", "-parallel=4", "-count=1", "-v", ".", "./internal/...")
     return wails
 
 def check():
+    regression.inventory()
     run(sys.executable, "-m", "unittest", "discover", "-s", "scripts")
     run(sys.executable, "scripts/check_document_policy.py")
     run("go", "test", "-count=1", "./scripts/check-cleanup")

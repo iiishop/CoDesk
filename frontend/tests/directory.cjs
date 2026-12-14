@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const { withDockPage } = require("./canvas-dock.cjs");
 
-withDockPage(async (page) => {
+withDockPage(async (page, completed) => {
   const button = (name) => page.getByRole("button", { name, exact: true });
   const rail = page.locator(".cd-org-rail");
   const shot = async (name) => {
@@ -83,6 +83,7 @@ withDockPage(async (page) => {
             el.clientWidth >= 75,
         ),
       );
+      completed.push(`${kind}-${page.viewportSize().width}-${await select.getAttribute("aria-label")}`);
     }
     await search.focus();
     for (let i = 0; i < 4; i++) {
@@ -104,10 +105,12 @@ withDockPage(async (page) => {
         (el) => el === document.activeElement,
       ),
     );
+    completed.push(`${kind}-${page.viewportSize().width}-focus`);
     await button(title + "目录").click();
     await resize(1081);
     await page.locator(".cd-rail-veil").waitFor({ state: "detached" });
     await rail.waitFor();
+    completed.push(`${kind}-${page.viewportSize().width}-wide`);
     await search.focus();
     await resize(640);
     await page.waitForFunction(() =>
@@ -115,6 +118,7 @@ withDockPage(async (page) => {
     );
     await button(title + "目录").click();
     await page.keyboard.press("Escape");
+    completed.push(`${kind}-${page.viewportSize().width}-drawer`);
     await resize(639);
     await page.waitForFunction(
       () => !document.querySelector("#pf-nav-options"),
@@ -129,6 +133,7 @@ withDockPage(async (page) => {
     await button("+ 新建" + title).click();
     await page.getByRole("heading", { name: "新建" + title }).waitFor();
     await rail.waitFor({ state: "hidden" });
+    completed.push(`${kind}-${page.viewportSize().width}-create`);
   }
   for (const [route, selector, create] of [
     ["documents", ".cd-doc-rail", "新建文档"],
@@ -154,11 +159,13 @@ withDockPage(async (page) => {
     await page.keyboard.press("Escape");
     await panel.waitFor({ state: "hidden" });
     assert.ok(await trigger.evaluate((el) => el === document.activeElement));
+    completed.push(`${route}-${page.viewportSize().width}-focus`);
     await trigger.click();
     await resize(1081);
     await page.waitForFunction(
       () => !document.querySelector(".cd-mobile-rail-bar").inert,
     );
+    completed.push(`${route}-${page.viewportSize().width}-wide`);
     await resize(1080);
     await panel.waitFor({ state: "hidden" });
     await trigger.click();
@@ -174,16 +181,21 @@ withDockPage(async (page) => {
           .locator(".cd-doc-title-input")
           .evaluate((el) => el === document.activeElement),
       );
+      completed.push(`${route}-${page.viewportSize().width}-create`);
       await resize(1440);
       await page.keyboard.press("Control+Backslash");
       await panel.waitFor({ state: "detached" });
+      completed.push(`documents-${page.viewportSize().width}-collapse`);
       await resize(820);
       await trigger.click();
       await panel.waitFor();
-    } else
+      completed.push(`documents-${page.viewportSize().width}-reopen`);
+    } else {
       await page.waitForFunction(
         () => document.activeElement.id === "new-wi-title",
       );
+      completed.push(`${route}-${page.viewportSize().width}-create`);
+    }
   }
   await resize(980);
   await page.goto(
@@ -198,6 +210,7 @@ withDockPage(async (page) => {
   assert.ok(
     await button("人物目录").evaluate((el) => el === document.activeElement),
   );
+  completed.push(`${page.viewportSize().width}-close`);
   await page.evaluate(async () => {
     for (let i = 0; i < 26; i++) {
       const [sample] = await window.workspace.listEntities("person");
@@ -232,6 +245,7 @@ withDockPage(async (page) => {
     await select.press("ArrowDown");
     await select.press("Enter");
     assert.ok(await select.inputValue());
+    completed.push(`${page.viewportSize().width}-${select === org ? "org" : select === team ? "team" : "tag"}`);
   }
   await rail.getByText("25 份档案").waitFor();
   await shot("filters");
@@ -244,10 +258,12 @@ withDockPage(async (page) => {
   await button("关闭").click();
   await button("人物目录").click();
   assert.equal(await list.evaluate((el) => el.scrollTop), bottom);
+  completed.push(`${page.viewportSize().width}-scroll`);
   await org.press("ArrowDown");
   assert.equal(await team.inputValue(), "");
   await button("清空筛选").click();
   await button("关闭").click();
+  completed.push(`${page.viewportSize().width}-clear`);
   await resize(320);
   await button("人物目录").click();
   await page.addStyleTag({
@@ -273,6 +289,7 @@ withDockPage(async (page) => {
     ),
   );
   await shot("narrow");
+  completed.push(`${page.viewportSize().width}-narrow`);
 }).catch((err) => {
   console.error(err);
   process.exitCode = 1;
