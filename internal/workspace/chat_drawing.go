@@ -17,6 +17,8 @@ import (
 // Model suggestions are declarative. The host binds factual endpoints.
 // The canvas service verifies the live elements before committing a patch.
 type Drawing struct {
+	Choices []access.Ref    `json:"-"`
+	BoardID string          `json:"-"`
 	Target  string          `json:"target"`
 	Title   string          `json:"title"`
 	Changes []DrawingChange `json:"changes"`
@@ -115,8 +117,16 @@ func parseDrawingWithSources(raw []byte, question string, parts []string, refs [
 // Only the host can construct this envelope. Bind a pending proposal to
 // its exact operations, source versions and target history. A legacy
 // checked flag alone says nothing about which fields were verified.
-type storedDrawing struct {
+type drawingTarget struct {
+	Revision int64            `json:"revision"`
+	History  string           `json:"history,omitempty"`
+	Fact     bool             `json:"fact"`
 	Bindings []drawingBinding `json:"bindings,omitempty"`
+}
+
+type storedDrawing struct {
+	Targets  map[string]drawingTarget `json:"targets,omitempty"`
+	Bindings []drawingBinding         `json:"bindings,omitempty"`
 	Drawing
 	Checked bool   `json:"checked"`
 	Fact    bool   `json:"fact"`
@@ -137,7 +147,7 @@ func drawingOrigins(tx *sql.Tx, session, target string) ([]drawingOrigin, error)
 	if target == "new" {
 		return nil, nil
 	}
-	rows, e := tx.Query(`SELECT c.id,c.revision,coalesce(b.task,''),coalesce(v.drawing->'$.bindings','[]'),
+	rows, e := tx.Query(`SELECT c.id,c.revision,coalesce(b.task,''),coalesce(v.drawing,'{}'),
  coalesce(r.sources,'[]'),b.task IS NOT NULL AND coalesce(json_extract(v.drawing,'$.fact'),1)
  FROM canvas c LEFT JOIN agent_chat_board b ON b.board=c.id
  LEFT JOIN agent_chat_review v ON v.task=b.task
@@ -152,7 +162,21 @@ func drawingOrigins(tx *sql.Tx, session, target string) ([]drawingOrigin, error)
 		if err = row.Scan(&o.Board, &o.Revision, &o.Task, &raw, &sources, &o.Fact); err != nil {
 			return
 		}
-		if err = json.Unmarshal([]byte(raw), &o.Bindings); err != nil || len(o.Bindings) == 0 {
+		// Only the board actually committed by this task owns its bindings.
+		var saved storedDrawing
+		if err = json.Unmarshal([]byte(raw), &saved); err != nil {
+			return
+		}
+		o.Bindings = saved.Bindings
+		if saved.Targets != nil {
+			selected, ok := saved.Targets[o.Board]
+			if !ok || selected.History == "" {
+				err = access.ErrRestricted
+				return
+			}
+			o.Fact, o.Bindings = selected.Fact, selected.Bindings
+		}
+		if len(o.Bindings) == 0 {
 			return
 		}
 		var refs []access.Ref
@@ -169,7 +193,11 @@ func drawingOrigins(tx *sql.Tx, session, target string) ([]drawingOrigin, error)
 }
 
 func (d storedDrawing) proof(task, version string, refs []access.Ref, prior []drawingOrigin) (string, error) {
-	data, e := json.Marshal([]any{"drawing-v3", task, version, refs, prior, d.Fact, d.Drawing, d.Bindings})
+	fields := []any{"drawing-v3", task, version, refs, prior, d.Fact, d.Drawing, d.Bindings}
+	if d.Targets != nil {
+		fields = append(fields, d.Targets)
+	}
+	data, e := json.Marshal(fields)
 	if e != nil {
 		return "", e
 	}
@@ -187,12 +215,65 @@ func (s *Service) stageDrawing(tx *sql.Tx, d Drawing, q ChatRequest, parts []str
 	if e != nil {
 		return saved, e
 	}
+	if d.Target == "new" || d.Target == "last" {
+		plan, err := s.stageBoard(tx, d, q, parts, used, prior)
+		if errors.Is(err, access.ErrRestricted) {
+			return saved, errClarify
+		}
+		return plan, err
+	}
+
+	// A title can identify several boards. Keep authorized but incompatible
+	// choices visible without giving them a usable proof or merging histories.
+	saved = storedDrawing{Drawing: d, Checked: true, Targets: map[string]drawingTarget{}}
+	valid := false
+	for len(prior) > 0 {
+		board, rest := splitBoard(prior)
+		prior = rest
+		id, rev := board[0].Board, board[0].Revision
+		plan, err := s.stageBoard(tx, d, q, parts, used, board)
+		if errors.Is(err, access.ErrRestricted) {
+			continue
+		}
+		if errors.Is(err, errClarify) {
+			saved.Targets[id] = drawingTarget{Revision: rev}
+			continue
+		}
+		if err != nil {
+			return saved, err
+		}
+		saved.Targets[id] = drawingTarget{Revision: rev, History: plan.Proof, Fact: plan.Fact, Bindings: plan.Bindings}
+		valid = true
+	}
+	if !valid {
+		return saved, errClarify
+	}
+	saved.Proof, e = saved.proof(q.Task, q.Version, q.Sources, nil)
+	return saved, e
+}
+
+// drawingOrigins orders receipts by board and then commit order.
+func splitBoard(prior []drawingOrigin) ([]drawingOrigin, []drawingOrigin) {
+	i := 1
+	for i < len(prior) && prior[i].Board == prior[0].Board {
+		i++
+	}
+	return prior[:i], prior[i:]
+}
+
+func (s *Service) stageBoard(tx *sql.Tx, d Drawing, q ChatRequest, parts []string, used modelLookup, prior []drawingOrigin) (storedDrawing, error) {
+	if len(prior) > 0 {
+		if err := CheckChatBoardTx(s.ctx, s.db, tx, prior[0].Board, prior[0].Revision); err != nil {
+			return storedDrawing{}, err
+		}
+	}
+	var e error
 	// Manual illustration from a selected paragraph is supported separately
 	// from lookup-driven, memory-backed and structured fact drawings.
 	fact := used.Scope != "" || q.LookupOf != "" || len(q.Memory) > 0 ||
 		slices.ContainsFunc(q.Sources, func(r access.Ref) bool { return r.Kind != "paragraph" }) ||
 		slices.ContainsFunc(prior, func(o drawingOrigin) bool { return o.Fact })
-	saved = storedDrawing{Drawing: d, Checked: true, Fact: fact}
+	saved := storedDrawing{Drawing: d, Checked: true, Fact: fact}
 	if fact {
 		if e = s.validateFactDrawing(tx, &saved, prior, q.Sources, parts); e != nil {
 			return saved, e
@@ -343,12 +424,6 @@ func (s *Service) bindDrawing(tx *sql.Tx, saved *storedDrawing, prior []drawingO
 		byLabel[label] = b
 	}
 	if board != "" {
-		if e := CheckChatBoardTx(s.ctx, s.db, tx, board, prior[0].Revision); e != nil {
-			if errors.Is(e, access.ErrRestricted) {
-				return errClarify
-			}
-			return e
-		}
 		rows, e := tx.Query(`SELECT id,body->>'$.label' FROM canvas_element WHERE canvas_id=? AND coalesce(body->>'$.label','')<>''`, board)
 		if e != nil {
 			return e
@@ -405,9 +480,60 @@ func (s *Service) bindDrawing(tx *sql.Tx, saved *storedDrawing, prior []drawingO
 	return nil
 }
 
+// Recheck the selected snapshot inside both preview and commit. A stale
+// sibling cannot invalidate a different board or silently select it.
+func (s *Service) selectDrawing(tx *sql.Tx, saved *storedDrawing, prior []drawingOrigin, task, version, target string, refs []access.Ref) error {
+	choosing := target == "" && len(saved.Targets) > 1
+	if target == "" && !choosing {
+		for _, o := range prior {
+			if _, known := saved.Targets[o.Board]; known {
+				continue
+			}
+			err := CheckChatBoardTx(s.ctx, s.db, tx, o.Board, o.Revision)
+			if errors.Is(err, access.ErrRestricted) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			return ErrConflict
+		}
+	}
+	for len(prior) > 0 {
+		board, rest := splitBoard(prior)
+		prior = rest
+		id := board[0].Board
+		choice, ok := saved.Targets[id]
+		if !ok || target != "" && id != target || choice.Revision != board[0].Revision {
+			continue
+		}
+		if err := CheckChatBoardTx(s.ctx, s.db, tx, id, choice.Revision); errors.Is(err, access.ErrRestricted) {
+			continue
+		} else if err != nil {
+			return err
+		}
+		if choosing {
+			saved.Choices = append(saved.Choices, access.Ref{Kind: "canvas", ID: id, Revision: choice.Revision})
+			continue
+		}
+		saved.Targets = nil
+		saved.Fact, saved.Bindings = choice.Fact, choice.Bindings
+		proof, err := saved.proof(task, version, refs, board)
+		if err != nil || proof != choice.History {
+			return access.ErrRestricted
+		}
+		saved.BoardID = id
+		return nil
+	}
+	if len(saved.Choices) > 0 {
+		return nil
+	}
+	return access.ErrRestricted
+}
+
 // ChatDrawingTx is called in both preview and commit transactions. The
 // caller cannot supply a drawing, an actor, a channel or its source list.
-func ChatDrawingTx(ctx context.Context, db *store.DB, tx *sql.Tx, task string) (Drawing, string, []access.Ref, error) {
+func ChatDrawingTx(ctx context.Context, db *store.DB, tx *sql.Tx, task, target string) (Drawing, string, []access.Ref, error) {
 	var session, channel, version, raw, body string
 	var refs []access.Ref
 	var saved storedDrawing
@@ -425,8 +551,20 @@ func ChatDrawingTx(ctx context.Context, db *store.DB, tx *sql.Tx, task string) (
 		if e != nil {
 			return Drawing{}, "", nil, e
 		}
-		proof, e := saved.proof(task, version, refs, prior)
+		history := prior
+		if saved.Targets != nil {
+			history = nil
+		}
+		proof, e := saved.proof(task, version, refs, history)
 		if e != nil || !saved.Checked || saved.Proof != proof {
+			return Drawing{}, "", nil, access.ErrRestricted
+		}
+		if saved.Targets != nil {
+			if e = New(ctx, db).selectDrawing(tx, &saved, prior, task, version, target, refs); e != nil {
+				return Drawing{}, "", nil, e
+			}
+		} else if saved.Target != "new" && saved.Target != "last" {
+			// A legacy named proposal lacks a per-board revision snapshot.
 			return Drawing{}, "", nil, access.ErrRestricted
 		}
 	}

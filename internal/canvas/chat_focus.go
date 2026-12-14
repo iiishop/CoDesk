@@ -17,7 +17,7 @@ func (s *Service) ChatCanvasFocus(task, canvasID string, revision int64) ([]stri
 		if err := s.checkBoard(tx, canvasID, revision); err != nil {
 			return err
 		}
-		if _, _, _, err := workspace.ChatDrawingTx(s.ctx, s.db, tx, task); err != nil {
+		if _, _, _, err := workspace.ChatDrawingTx(s.ctx, s.db, tx, task, canvasID); err != nil {
 			return err
 		}
 		var start int64

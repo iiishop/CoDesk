@@ -4,7 +4,6 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"errors"
-	"slices"
 	"strings"
 	"time"
 
@@ -51,7 +50,7 @@ func (s *Service) PreviewChatCanvas(task, targetID string) (ChatPreview, error) 
 	var v ChatPreview
 	var line, heading string
 	err := s.transaction(func(tx *sql.Tx) error {
-		d, session, refs, e := workspace.ChatDrawingTx(s.ctx, s.db, tx, task)
+		d, session, refs, e := workspace.ChatDrawingTx(s.ctx, s.db, tx, task, targetID)
 		if e != nil {
 			return e
 		}
@@ -71,34 +70,16 @@ func (s *Service) PreviewChatCanvas(task, targetID string) (ChatPreview, error) 
 				return workspace.ErrConflict
 			}
 		default:
-			rows, e := tx.Query("SELECT id,title,revision FROM canvas WHERE title=? ORDER BY id", d.Target)
-			if e != nil {
-				return e
+			for _, choice := range d.Choices {
+				v.Choices = append(v.Choices, Summary{ID: choice.ID, Title: d.Target, Revision: choice.Revision})
 			}
-			for rows.Next() {
-				var x Summary
-				if e = rows.Scan(&x.ID, &x.Title, &x.Revision); e != nil {
-					return errors.Join(e, rows.Close())
-				}
-				v.Choices = append(v.Choices, x)
-			}
-			if e = rows.Err(); e != nil {
-				return e
-			}
-			if len(v.Choices) == 0 {
-				return workspace.ErrConflict
-			}
-			if targetID == "" && len(v.Choices) > 1 {
+			if len(v.Choices) > 0 {
 				return nil
 			}
-			if targetID == "" {
-				targetID = v.Choices[0].ID
+			if d.BoardID == "" {
+				return workspace.ErrConflict
 			}
-			if !slices.ContainsFunc(v.Choices, func(x Summary) bool { return x.ID == targetID }) {
-				return invalid
-			}
-			v.Choices = nil
-			c.CanvasID = targetID
+			c.CanvasID = d.BoardID
 		}
 		if c.Action == "edit" {
 			if e = tx.QueryRow("SELECT title,revision FROM canvas WHERE id=?", c.CanvasID).Scan(&v.PreviousTitle, &c.BaseRevision); e != nil {
@@ -182,7 +163,7 @@ func (s *Service) ConfirmChatCanvas(a ChatApproval) (ChatReceipt, error) {
 		if t == nil || t.approval != a || !time.Now().Before(t.until) {
 			return invalid
 		}
-		_, session, _, e := workspace.ChatDrawingTx(s.ctx, s.db, tx, a.Task)
+		_, session, _, e := workspace.ChatDrawingTx(s.ctx, s.db, tx, a.Task, a.CanvasID)
 		if e != nil {
 			return e
 		}

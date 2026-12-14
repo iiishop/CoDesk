@@ -276,6 +276,7 @@ func testRosterCanvas(t *testing.T, withMemory bool, unsupported string) {
 		board = testRosterContinuation(t, s, w, a, q, org.Ref, board, group, follow)
 		testRosterEdits(t, s, a, q, board, follow)
 		testDirectedCanvas(t, s, w, a, q, org.Ref, follow)
+		testBoardChooser(t, s, a, q, board.Canvas.ID, follow)
 	}
 	if withMemory {
 		if len(p.Context) != 1 || p.Context[0].ID != "mseed" || !slices.Contains(view.Sources, paragraph) {
@@ -487,6 +488,11 @@ func testRosterContinuation(t *testing.T, s *Service, w *workspace.Service, a *w
 			return
 		}
 		must(t, err)
+		if task == "named-member" {
+			checkChoices(t, s, task, v, board.Canvas.ID, "empty")
+			v, e = s.PreviewChatCanvas(task, board.Canvas.ID)
+			must(t, e)
+		}
 		if !ans.Canvas || v.Approval.CanvasID != board.Canvas.ID {
 			t.Fatal(task, ans, v)
 		}
@@ -546,6 +552,21 @@ func testRosterContinuation(t *testing.T, s *Service, w *workspace.Service, a *w
 	if !slices.ContainsFunc(board.Elements, func(x Element) bool { return x.ID == member.ID && x.ParentID == group }) {
 		t.Fatal("lost member after undo")
 	}
+	apply(t, s, Command{CanvasID: "empty", OpID: "extra", Action: "create", Title: board.Canvas.Title})
+	// Re-add the removed employee through the chooser and verify that the
+	// next sourced move resolves the new native ID from the selected receipt.
+	apply(t, s, Command{CanvasID: board.Canvas.ID, BaseRevision: board.Canvas.Revision, OpID: "redo-member", Action: "redo"})
+	board, e = s.Get(board.Canvas.ID)
+	must(t, e)
+	if slices.ContainsFunc(board.Elements, func(x Element) bool { return x.Label == "邱丙" }) {
+		t.Fatal(board)
+	}
+	ask("named-member", board.Canvas.Title, "青禾", "affiliation", add, org, true)
+	if !slices.ContainsFunc(board.Elements, func(x Element) bool { return x.Label == "邱丙" && x.ID != member.ID && x.ParentID == group }) {
+		t.Fatal(board)
+	}
+	ask("selected-binding", "last", "青禾", "affiliation", `{"action":"left","label":"邱丙"}`, org, true)
+	apply(t, s, Command{CanvasID: "empty", OpID: "hide-extra", Action: "rename", BaseRevision: 1, Title: "空白"})
 	same := relation(org, partner.Ref, "共建")
 	grant(same)
 	ask("same-line", board.Canvas.Title, "青禾", "relation", forward, same, true)
@@ -553,4 +574,101 @@ func testRosterContinuation(t *testing.T, s *Service, w *workspace.Service, a *w
 		t.Fatal("missing original endpoint", board)
 	}
 	return board
+}
+
+func checkChoices(t *testing.T, s *Service, task string, v ChatPreview, id, empty string) {
+	t.Helper()
+	if v.Approval.Token != "" || len(v.Choices) != 2 || !slices.ContainsFunc(v.Choices, func(c Summary) bool { return c.ID == id }) || !slices.ContainsFunc(v.Choices, func(c Summary) bool { return c.ID == empty }) {
+		t.Fatal("missing chooser", v)
+	}
+	for _, wrong := range []string{empty, "unknown"} {
+		if preview, err := s.PreviewChatCanvas(task, wrong); err == nil || preview.Approval.Token != "" {
+			t.Fatal("wrong board", preview)
+		}
+	}
+	b, e := s.Get(empty)
+	must(t, e)
+	if len(b.Elements) != 0 {
+		t.Fatal(b)
+	}
+}
+
+func testBoardChooser(t *testing.T, s *Service, a *workspace.Agent, q workspace.ChatRequest, id string, follow chan string) {
+	t.Helper()
+	apply(t, s, Command{CanvasID: "blank", Action: "create", Title: "组织图", OpID: "blank-board"})
+	preview := func(task string) ChatPreview {
+		t.Helper()
+		cat, e := a.AccessCatalog()
+		must(t, e)
+		q.Version, q.Task, q.Question = cat.Draft.Version, task, "把组织图中的林甲往左移"
+		p, e := a.PlanChat(q)
+		must(t, e)
+		follow <- `{"item":{"canvas":{"target":"组织图","changes":[{"action":"left","label":"林甲"}]}}}`
+		p.Request.Confirmed = true
+		ans, e := a.Chat(p.Request)
+		must(t, e)
+		if !ans.Canvas {
+			t.Fatal(ans.ReviewNote)
+		}
+		v, e := s.PreviewChatCanvas(task, "")
+		must(t, e)
+		return v
+	}
+	ask := func(task string) ChatPreview {
+		t.Helper()
+		checkChoices(t, s, task, preview(task), id, "blank")
+		selected, e := s.PreviewChatCanvas(task, id)
+		must(t, e)
+		if selected.Approval.Token == "" || selected.Approval.CanvasID != id || len(selected.Choices) != 0 {
+			t.Fatal(selected)
+		}
+		return selected
+	}
+	before, e := s.Get(id)
+	must(t, e)
+	move := ask("move-one")
+	apply(t, s, Command{CanvasID: "blank", Action: "rename", Title: "空白", BaseRevision: 1, OpID: "unrelated"})
+	receipt, e := s.ConfirmChatCanvas(move.Approval)
+	must(t, e)
+	if receipt.CanvasID != id || receipt.Revision != before.Canvas.Revision+1 {
+		t.Fatal(receipt)
+	}
+	apply(t, s, Command{CanvasID: "blank", Action: "rename", Title: "组织图", BaseRevision: 2, OpID: "restore-blank"})
+	stale := ask("stale-choice")
+	apply(t, s, Command{CanvasID: id, Action: "rename", Title: "改名", BaseRevision: receipt.Revision, OpID: "changed"})
+	apply(t, s, Command{CanvasID: id, Action: "rename", Title: "组织图", BaseRevision: receipt.Revision + 1, OpID: "restored"})
+	if _, e = s.ConfirmChatCanvas(stale.Approval); e == nil {
+		t.Fatal("stale commit")
+	}
+	if v, err := s.PreviewChatCanvas("stale-choice", id); err == nil || v.Approval.Token != "" {
+		t.Fatal("stale selection")
+	}
+	revoked := ask("revoke-choice")
+	cat, e := a.AccessCatalog()
+	must(t, e)
+	cat.Draft.Bindings = nil
+	grant, e := a.PreviewAccess(cat.Draft)
+	must(t, e)
+	must(t, a.ConfirmAccess(grant.Token))
+	if _, e = s.ConfirmChatCanvas(revoked.Approval); e == nil {
+		t.Fatal("commit after revocation")
+	}
+	for _, target := range []string{"", id} {
+		v, err := s.PreviewChatCanvas("revoke-choice", target)
+		if v.Approval.Token != "" || slices.ContainsFunc(v.Choices, func(c Summary) bool { return c.ID == id }) || target != "" && err == nil {
+			t.Fatal("restricted choice", v)
+		}
+	}
+	// A fresh task uses the new access version. The denied board must
+	// disappear even though its title still matches both visible boards.
+	apply(t, s, Command{CanvasID: "visible", Action: "create", Title: "组织图", OpID: "visible-board"})
+	checkChoices(t, s, "filtered", preview("filtered"), "visible", "blank")
+	if v, err := s.PreviewChatCanvas("filtered", id); err == nil || v.Approval.Token != "" {
+		t.Fatal("hidden board selected", v)
+	}
+	after, e := s.Get(id)
+	must(t, e)
+	if after.Canvas.Revision != receipt.Revision+2 {
+		t.Fatal("unexpected write", after)
+	}
 }
