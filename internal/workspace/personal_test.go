@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -431,6 +432,7 @@ func identityTestDesk(t *testing.T, stage bool) *identityDesk {
 	bridge, e := pi.Start(t.Context(), node, script, t.TempDir())
 	must(t, e)
 	t.Cleanup(func() { bridge.Close() })
+	var policy atomic.Pointer[string]
 	wire := make(chan string, 16)
 	reply := make(chan string, 1)
 	respond := make(chan string, 1)
@@ -450,6 +452,11 @@ func identityTestDesk(t *testing.T, stage bool) *identityDesk {
 			return
 		}
 		if len(req.Messages) == 2 {
+			var sys string
+			if json.Unmarshal(req.Messages[0].Content, &sys) != nil {
+				t.Error("missing policy")
+			}
+			policy.Store(&sys)
 			wire <- parts[0].Text
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -506,6 +513,18 @@ func identityTestDesk(t *testing.T, stage bool) *identityDesk {
 		must(t, e)
 		if len(wire) != 1 || <-wire != want {
 			t.Fatal("preview and model input differ")
+		}
+		if q.LookupOf != "" {
+			var raw string
+			must(t, d.s.db.QueryRow("SELECT ids FROM agent_context WHERE task=?", q.Task).Scan(&raw))
+			var receipt chatSelection
+			must(t, json.Unmarshal([]byte(raw), &receipt))
+			if paged(receipt.Used.Scope) {
+				if receipt.Page == nil || *receipt.Page != p.page || p.Incomplete != p.page.incomplete() || !slices.Equal(receipt.Memory, q.Memory) || !strings.Contains(*policy.Load(), p.page.instruction()) {
+					t.Fatal("page preview, Pi and receipt disagree", q.Task)
+				}
+				t.Logf("verified page %s %s %d%s", q.Task, receipt.Used.Scope, receipt.Used.Offset, p.page.instruction())
+			}
 		}
 		t.Logf("preview matched initial Pi input for %s: %s", q.Task, want)
 		return ans

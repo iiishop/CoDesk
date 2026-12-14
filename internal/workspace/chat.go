@@ -76,6 +76,13 @@ Search for existing records by title before staging. If sources disagree with an
 Use existing type IDs before drafts. For synthesis compare new documents and history, preserve opposing evidence as separate fields (fact or inference), and stage the proposal. State missing evidence.`
 
 func (a *Agent) CancelChat(task string) bool {
+	a.mu.Lock()
+	if task != "" && a.disclosure.chat.task == task {
+		a.disclosure.chat = chatPreview{}
+		a.mu.Unlock()
+		return true
+	}
+	a.mu.Unlock()
 	cancel, ok := a.chats.Load(task)
 	if ok {
 		cancel.(context.CancelFunc)()

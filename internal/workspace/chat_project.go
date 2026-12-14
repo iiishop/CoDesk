@@ -11,7 +11,7 @@ import (
 
 // A project relation narrows relevance. It grants no permission to process
 // either endpoint. Only already authorized fragment IDs can enter the plan.
-func (a *Agent) projectRecall(q ChatRequest, lookup modelLookup, candidates []access.Ref, bindings []AccessBinding, o *access.Owner, ch access.Channel) (out []access.Ref, incomplete bool, err error) {
+func (a *Agent) projectRecall(q ChatRequest, lookup modelLookup, candidates []access.Ref, bindings []AccessBinding, o *access.Owner, ch access.Channel) (out []access.Ref, state lookupPage, err error) {
 	var parties map[access.Ref][2]string
 	var names map[string]access.Ref
 	question := normalized(lookup.Query)
@@ -54,7 +54,7 @@ func (a *Agent) projectRecall(q ChatRequest, lookup modelLookup, candidates []ac
 			return nil
 		}
 		if len(matches) > 1 {
-			incomplete = true
+			state.Gap = true
 			return nil
 		}
 		project := matches[0]
@@ -163,18 +163,20 @@ func (a *Agent) projectRecall(q ChatRequest, lookup modelLookup, candidates []ac
 // Replay the same greedy packing for skipped pages. Each offset step of eight
 // consumes only the primary hits that fit, including their authorized names.
 // Measure the encoded request with fixed inputs; optional history yields first.
-func (a *Agent) recallPage(q ChatRequest, lookup modelLookup, o *access.Owner, ch access.Channel, hits []access.Ref, parties map[access.Ref][2]string, names map[string]access.Ref) ([]access.Ref, bool, error) {
+func (a *Agent) recallPage(q ChatRequest, lookup modelLookup, o *access.Owner, ch access.Channel, hits []access.Ref, parties map[access.Ref][2]string, names map[string]access.Ref) ([]access.Ref, lookupPage, error) {
 	inputs, err := a.inputContext(q)
 	if err != nil {
-		return nil, false, err
+		return nil, lookupPage{}, err
 	}
-	offset := lookup.Offset
-	hits = hits[min(offset%8, len(hits)):]
+
 	limit := min(8, 32-len(q.Sources)-len(q.Inputs))
-	for page := 0; len(hits) > 0; page++ {
+	if limit <= 0 {
+		return nil, lookupPage{Gap: len(hits) > 0}, nil
+	}
+	return packPage(len(hits), lookup.Offset, 8, func(start int) ([]access.Ref, int, error) {
 		var refs []access.Ref
 		var ends []int
-		for _, hit := range hits {
+		for _, hit := range hits[start:] {
 			group := append(refs, hit)
 			for _, id := range parties[hit] {
 				if name, ok := names[id]; ok && !slices.Contains(group, name) {
@@ -188,7 +190,7 @@ func (a *Agent) recallPage(q ChatRequest, lookup modelLookup, o *access.Owner, c
 			ends = append(ends, len(refs))
 		}
 		if len(ends) == 0 {
-			return nil, true, nil
+			return nil, 0, nil
 		}
 		// Load once per candidate page through the normal permission gate.
 		// Recompute role labels for each prefix because source indices and
@@ -200,13 +202,13 @@ func (a *Agent) recallPage(q ChatRequest, lookup modelLookup, o *access.Owner, c
 			return "", nil
 		})
 		if err != nil {
-			return nil, false, err
+			return nil, 0, err
 		}
 		for len(ends) > 0 {
 			n := len(q.Sources) + ends[len(ends)-1]
 			parts, err := a.s.commitmentParts(all[:n], raw[:n])
 			if err != nil {
-				return nil, false, err
+				return nil, 0, err
 			}
 			if _, err = lookupInput(q, lookup.Scope, parts, inputs); err == nil {
 				break
@@ -214,14 +216,10 @@ func (a *Agent) recallPage(q ChatRequest, lookup modelLookup, o *access.Owner, c
 			ends = ends[:len(ends)-1]
 		}
 		if len(ends) == 0 {
-			return nil, true, nil
+			return nil, 0, nil
 		}
-		hits = hits[len(ends):]
-		if page == offset/8 {
-			return refs[:ends[len(ends)-1]], len(hits) > 0, nil
-		}
-	}
-	return nil, false, nil
+		return refs[:ends[len(ends)-1]], len(ends), nil
+	})
 }
 
 // Link a disclosed name to its approved commitments by one-based source

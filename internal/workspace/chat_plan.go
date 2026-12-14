@@ -14,6 +14,7 @@ import (
 // Blocked contains zero-based positions, never labels or data for rejected refs.
 // A plan with blocked sources has neither a token nor any model payload.
 type ChatPlan struct {
+	page       lookupPage
 	Context    []ChatExcerpt `json:"context,omitempty"`
 	Request    ChatRequest   `json:"request"`
 	Parts      []string      `json:"parts"`
@@ -43,7 +44,12 @@ func chatInput(question string, parts []string, excerpts []ChatExcerpt) (string,
 // Files use Generate, which has no tool envelope.
 func lookupInput(q ChatRequest, scope string, parts []string, context []ChatExcerpt) (string, error) {
 	input, err := chatInput(q.Question, parts, context)
-	if err == nil && len(q.Inputs) == 0 && (scope == "workspace" || scope == "project") && !pi.FitsLookup(privatePrompt(q, scope, "2006-01-02T15:04:05+00:00", input)) {
+	if err != nil || len(q.Inputs) > 0 || !paged(scope) {
+		return input, err
+	}
+	prompt := privatePrompt(q, scope, "2006-01-02T15:04:05+00:00", input)
+	prompt.System += lookupPage{Next: 100000}.instruction()
+	if !pi.FitsLookup(prompt) {
 		return "", errors.New(evidenceBudgetPrefix + "tool request exceeds limit")
 	}
 	return input, err
@@ -163,11 +169,11 @@ func (a *Agent) PlanChat(q ChatRequest) (ChatPlan, error) {
 		var more []access.Ref
 		var e error
 		if requested.Scope == "project" {
-			more, plan.Incomplete, e = a.projectRecall(q, requested, candidates, cat.Draft.Bindings, o, ch)
+			more, plan.page, e = a.projectRecall(q, requested, candidates, cat.Draft.Bindings, o, ch)
 		} else {
 			more, e = a.recallChat(q, requested.Query, candidates, o)
 			if e == nil && len(more) > 0 {
-				more, plan.Incomplete, e = a.recallPage(q, requested, o, ch, more, nil, nil)
+				more, plan.page, e = a.recallPage(q, requested, o, ch, more, nil, nil)
 			}
 		}
 		if e != nil {
@@ -222,8 +228,23 @@ func (a *Agent) PlanChat(q ChatRequest) (ChatPlan, error) {
 	if err != nil {
 		return ChatPlan{}, err
 	}
+	if !q.ManualOnly && (requested.Scope == "history" || requested.History != "") {
+		var history lookupPage
+		plan.Context, history, err = historyPage(q, requested, plan.Parts, plan.Context)
+		if err != nil {
+			return ChatPlan{}, err
+		}
+		if requested.Scope == "history" {
+			plan.page = history
+		} else {
+			// A supplemental history term has no independent cursor. If it
+			// overflows, the model must request that term with scope history.
+			plan.page.Gap = plan.page.Gap || history.incomplete()
+		}
+	}
+	plan.Incomplete = plan.page.incomplete()
 	input, err := lookupInput(q, requested.Scope, plan.Parts, plan.Context)
-	for err != nil && !q.ManualOnly && len(plan.Context) > len(q.Inputs) {
+	for err != nil && !paged(requested.Scope) && !q.ManualOnly && len(plan.Context) > len(q.Inputs) {
 		plan.Context = plan.Context[:len(plan.Context)-1]
 		plan.Incomplete = true
 		input, err = lookupInput(q, requested.Scope, plan.Parts, plan.Context)
@@ -234,7 +255,7 @@ func (a *Agent) PlanChat(q ChatRequest) (ChatPlan, error) {
 		}
 	}
 	// A paged source must never be discarded after its offset was consumed.
-	for err != nil && len(q.Sources) > manual && requested.Scope != "workspace" && requested.Scope != "project" {
+	for err != nil && len(q.Sources) > manual && !paged(requested.Scope) {
 		q.Sources = q.Sources[:len(q.Sources)-1]
 		plan.Parts, err = a.s.commitmentParts(q.Sources, original[:len(q.Sources)])
 		if err != nil {
@@ -252,6 +273,10 @@ func (a *Agent) PlanChat(q ChatRequest) (ChatPlan, error) {
 	token, err := a.previewChat(q)
 	if err != nil {
 		return ChatPlan{}, err
+	}
+	if paged(requested.Scope) {
+		page := plan.page
+		a.disclosure.chat.page = &page
 	}
 	a.disclosure.chat.context = slices.Clone(plan.Context)
 	a.disclosure.chat.inputHash = sum([]byte(input))

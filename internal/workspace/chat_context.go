@@ -21,6 +21,7 @@ type ChatExcerpt struct {
 }
 
 type chatSelection struct {
+	Page      *lookupPage  `json:"page,omitempty"`
 	Remember  bool         `json:"remember,omitempty"`
 	Audience  []string     `json:"audience,omitempty"`
 	Lookup    *modelLookup `json:"lookup,omitempty"`
@@ -182,7 +183,14 @@ func (s *Service) memoryTx(tx *sql.Tx, q ChatRequest, o *access.Owner, auto bool
 	}
 	if auto {
 		slices.SortStableFunc(matches, func(x, y match) int { return y.rank - x.rank })
-		matches = matches[min(len(matches), lookup.Offset):]
+		// PlanChat packs the authorized ranking after loading manual parts,
+		// so the final JSON and Pi budgets determine the page boundary.
+		if lookup.Scope == "history" {
+			for _, m := range matches {
+				out = append(out, m.v)
+			}
+			return out, nil
+		}
 		budget := 4096
 		for _, m := range matches {
 			if len(out) >= len(q.Inputs)+4 || len(out)+len(q.Sources) >= 32 {

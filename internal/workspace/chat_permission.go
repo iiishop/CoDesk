@@ -13,6 +13,8 @@ import (
 )
 
 type chatPreview struct {
+	page                     *lookupPage
+	task                     string
 	context                  []ChatExcerpt
 	token, digest, inputHash string
 	until                    time.Time
@@ -78,7 +80,7 @@ func (a *Agent) previewChat(q ChatRequest) (string, error) {
 		return "", err
 	}
 	token := rand.Text()
-	a.disclosure.chat = chatPreview{token: token, digest: digest, until: time.Now().Add(5 * time.Minute)}
+	a.disclosure.chat = chatPreview{task: q.Task, token: token, digest: digest, until: time.Now().Add(5 * time.Minute)}
 	return token, nil
 }
 

@@ -135,10 +135,10 @@ func toolReserve(size, messages int) int {
 
 // FitsLookup estimates a four-message tool continuation before signing a
 // preview. The pinned SDK uses 942 bytes for schemas and request fields,
-// plus the two message wrappers. Allow 2 KiB for the stage call, its reply
-// and prior usage. Actual cumulative usage is always enforced in request.
+// plus the two message wrappers. Reserve 6 KiB for prior usage plus space for a lookup
+// exchange. Actual cumulative usage is always enforced in request.
 func FitsLookup(p Prompt) bool {
-	const envelope, continuation = 1152, 2048
+	const envelope, continuation = 1152, 6144 + 256
 	system, _ := json.Marshal(p.System)
 	input, _ := json.Marshal(p.Input)
 	return toolReserve(len(system)+len(input)+envelope+continuation, 4) <= toolBudget

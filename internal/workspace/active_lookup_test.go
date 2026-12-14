@@ -310,10 +310,10 @@ func TestSentinelWorkspacePages(t *testing.T) {
 		counts       [3]int
 	}{
 		{"short", "", [3]int{8, 1, 0}},
-		{"1100", strings.Repeat("甲", 1100), [3]int{5, 4, 0}},
-		{"1200", strings.Repeat("甲", 1200), [3]int{5, 4, 0}},
+		{"1100", strings.Repeat("甲", 1100), [3]int{4, 4, 1}},
+		{"1200", strings.Repeat("甲", 1200), [3]int{4, 4, 1}},
 		// Quotes are escaped both in chatInput and in the Pi message.
-		{"quoted", strings.Repeat(`"`, 1000), [3]int{4, 4, 1}},
+		{"quoted", strings.Repeat(`"`, 1000), [3]int{3, 3, 3}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := identityTestDesk(t, false)
@@ -357,5 +357,126 @@ func TestSentinelWorkspacePages(t *testing.T) {
 				t.Errorf("retrieved %d/9, seen %v", len(seen), seen)
 			}
 		})
+	}
+}
+func TestSentinelHistoryPages(t *testing.T) {
+	t.Parallel()
+	for _, size := range []int{0, 700, -1} {
+		t.Run(fmt.Sprint(size), func(t *testing.T) {
+			d := identityTestDesk(t, false)
+			for j := 0; j < 6; j++ {
+				n := size
+				if n < 0 {
+					n = []int{100, 700, 100, 0, 700, 700}[j]
+				}
+				d.send(d.plan(fmt.Sprint("seed", j), fmt.Sprintf("合成纪要%02d", j)+strings.Repeat("甲", n)))
+			}
+			var e error
+			d.session, e = d.SwitchChatSession(d.session, "")
+			must(t, e)
+			q := d.plan("paging", "请列出此前的合成纪要。").Request
+			q.Token = ""
+			q.Excluded = []access.Ref{{Kind: "chat", ID: "mseed3"}}
+			p, e := d.PlanChat(q)
+			must(t, e)
+			want := []string{"mseed5", "mseed4", "mseed2", "mseed1", "mseed0"}
+			counts := map[int][]int{0: {4, 1}, 700: {1, 1, 1, 1, 1}, -1: {1, 2, 2}}[size]
+			seen := map[string]bool{}
+			for page := 0; page < 6; page++ {
+				p = d.nextLookup(t, p, fmt.Sprint("page", page), fmt.Sprintf(`{"purpose":"private","scope":"history","query":"合成纪要","offset":%d}`, 4*page))
+				t.Logf("offset=%d memory=%v incomplete=%v", page*4, p.Request.Memory, p.Incomplete)
+				count := 0
+				if page < len(counts) {
+					count = counts[page]
+				}
+				if !slices.Equal(p.Request.Memory, want[:count]) || p.Incomplete != (page+1 < len(counts)) || p.page.Gap || (p.Incomplete && p.page.Next != 4*(page+1)) {
+					t.Fatalf("history page %d: %v %+v", page, p.Request.Memory, p.page)
+				}
+				want = want[count:]
+				for _, v := range p.Context {
+					if seen[v.ID] || v.ID == "mseed3" {
+						t.Fatal("duplicate or excluded", v.ID)
+					}
+					seen[v.ID] = true
+				}
+			}
+			d.send(p)
+			if len(seen) != 5 {
+				t.Errorf("retrieved %d/5, seen %v", len(seen), seen)
+			}
+		})
+	}
+}
+
+func TestHistoryFixedSourcesAndStop(t *testing.T) {
+	t.Parallel()
+	d := identityTestDesk(t, false)
+	c, e := d.AccessCatalog()
+	must(t, e)
+	var ids []string
+	for i := 0; i < 4; i++ {
+		doc, e := d.s.SaveDocument(DocumentDraft{Title: "手选", Markdown: fmt.Sprint(i) + strings.Repeat("乙", 1100)})
+		must(t, e)
+		ids = append(ids, doc.Ref.ID)
+		c.Draft.Bindings = append(c.Draft.Bindings, AccessBinding{Ref: access.Ref{Kind: "document", ID: doc.Ref.ID, Revision: doc.Ref.Revision}, AI: "models", Models: []string{c.Channel}})
+	}
+	v, e := d.PreviewAccess(c.Draft)
+	must(t, e)
+	must(t, d.ConfirmAccess(v.Token))
+	c, e = d.AccessCatalog()
+	must(t, e)
+	var manual []access.Ref
+	for _, item := range c.Items {
+		if item.Selectable && item.Ref.Kind == "paragraph" && slices.Contains(ids, item.Ref.ID) {
+			manual = append(manual, item.Ref)
+		}
+	}
+	if len(manual) != 4 {
+		t.Fatal(manual)
+	}
+	for i, n := range []int{200, 800, 200} {
+		d.send(d.plan(fmt.Sprint("prior", i), fmt.Sprint("位移纪要", i)+strings.Repeat("甲", n)))
+	}
+	q := d.plan("start", "请列出位移纪要").Request
+	q.Token = ""
+	q.Sources = manual
+	p, e := d.PlanChat(q)
+	must(t, e)
+	for i, id := range []string{"mprior2", "mprior0"} {
+		ans := d.model(fmt.Sprintf(`{"lookup":{"purpose":"private","scope":"history","query":"位移纪要","offset":%d}}`, 4*i), p)
+		if !ans.Lookup {
+			t.Fatal(ans)
+		}
+		q.LookupOf, q.Task = q.Task, fmt.Sprint("fixed", i)
+		p, e = d.PlanChat(q)
+		must(t, e)
+		if !slices.Equal(p.Request.Sources, manual) || !slices.Equal(p.Request.Memory, []string{id}) || !p.Incomplete || !p.page.Gap || p.page.Next != 4*(1-i) {
+			t.Fatalf("fixed page %d %v %+v", i, p.Request.Memory, p.page)
+		}
+	}
+	d.send(p)
+	stale := d.lookupTerm(t, "stop", "再查位移纪要", `{"scope":"history","query":"位移纪要"}`)
+	if !d.CancelChat(stale.Request.Task) {
+		t.Fatal("pending preview not stopped")
+	}
+	stale.Request.Confirmed = true
+	if _, e = d.Chat(stale.Request); e == nil || len(d.wire) != 0 {
+		t.Fatal("stopped ticket sent")
+	}
+}
+
+func TestPageNoFitAndExhaustion(t *testing.T) {
+	q := ChatRequest{Question: "合成资料", LookupOf: "lookup"}
+	for _, offset := range []int{0, 4, 8} {
+		got, page, e := historyPage(q, modelLookup{Scope: "history", Offset: offset}, nil, []ChatExcerpt{{ID: "large", Text: strings.Repeat("甲", 1400)}})
+		must(t, e)
+		if len(got) != 0 || !page.Gap || page.Next != 0 {
+			t.Fatalf("impossible entry advertised a page or false completion: %+v", page)
+		}
+	}
+	got, page, e := historyPage(q, modelLookup{Scope: "history"}, nil, nil)
+	must(t, e)
+	if len(got) != 0 || page.incomplete() {
+		t.Fatal("empty authorized set must not imply restricted hits")
 	}
 }

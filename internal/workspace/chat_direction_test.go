@@ -87,7 +87,7 @@ func TestProjectOppositeRolesAndDeniedName(t *testing.T) {
 
 func TestProjectLongCommitmentPages(t *testing.T) {
 	t.Parallel()
-	checkProjectPages(t, strings.Repeat("合成材料", 425), 3)
+	checkProjectPages(t, strings.Repeat("合成材料", 425), 5)
 }
 
 func checkProjectPages(t *testing.T, suffix string, pages int) {
