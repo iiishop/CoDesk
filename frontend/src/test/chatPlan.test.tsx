@@ -323,9 +323,25 @@ it("keeps board name, previews a same-ID text edit, discards then recovers the e
     canRedo: false,
   };
   vi.mocked(canvas.get).mockResolvedValue(board);
+  const focus = vi.mocked(canvas.chatCanvasFocus);
+  focus
+    .mockResolvedValueOnce(null)
+    .mockResolvedValueOnce(["removed"])
+    .mockResolvedValue([title.id]);
+  await click("打开并定位");
+  await screen.findByText(/画布已变化或当前不可用/);
+  await click("撤销元素");
+  await waitFor(() => expect(focus).toHaveBeenCalledTimes(2));
+  expect(nav).not.toHaveBeenCalled();
+  expect(canvas.apply).not.toHaveBeenCalled();
   await click("打开并定位");
   expect(nav).toHaveBeenCalledWith("canvas", {
-    params: { id: "board", focus: "heading" },
+    params: {
+      id: "board",
+      focus: "heading",
+      chatTask: task,
+      chatRevision: "3",
+    },
   });
   expect(canvas.apply).not.toHaveBeenCalled();
   await user.click(input);
@@ -350,8 +366,16 @@ it("keeps board name, previews a same-ID text edit, discards then recovers the e
     canvas: { ...board.canvas, revision: 5 },
   });
   await click("打开并定位");
+  expect(focus.mock.calls).toEqual(
+    [3, 3, 3, 3, 4, 5].map((revision) => [task, "board", revision]),
+  );
   expect(nav).toHaveBeenLastCalledWith("canvas", {
-    params: { id: "board", focus: "heading" },
+    params: {
+      id: "board",
+      focus: "heading",
+      chatTask: task,
+      chatRevision: "5",
+    },
   });
 });
 

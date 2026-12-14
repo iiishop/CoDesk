@@ -1,3 +1,4 @@
+import { chatFocus } from "../canvas/chatFocus";
 import { modalLayer, menuLayer, dismissOnEscape } from "../components/overlay";
 import {
   useCallback,
@@ -806,19 +807,21 @@ export function CanvasView({
   const paramBoardId = params.get("id") || "";
   const paramFocusId = params.get("focus") || "";
 
+  const receiptRoute = params.has("chatTask") || params.has("chatRevision") ? params : null;
   const [pendingFocus, setPendingFocus] = useState<Box>();
   // Consume a route focus once. Later resizes or explicit pans belong to the user.
   useLayoutEffect(() => {
     const stage = stageRef.current;
     if (!stage || !pendingFocus) return;
-    const rect = stage.getBoundingClientRect();
-    if (!rect.width || !rect.height) return;
+    const rect = stage.querySelector(".cd-canvas-svg")?.getBoundingClientRect();
+    if (!rect?.width || !rect.height) return;
     const edge = (selector: string) => stage.querySelector(selector)?.getBoundingClientRect();
     const dock = stage.closest(".cd-main-column")?.querySelector(".cd-dock-anchor")?.getBoundingClientRect();
     const left = (edge(".cd-canvas-toolbar")?.right ?? rect.left) - rect.left;
     const top = Math.max(edge(".cd-canvas-topleft")?.bottom ?? rect.top,
       edge(".cd-canvas-topright")?.bottom ?? rect.top) - rect.top;
     const bottom = Math.min(rect.bottom, dock?.top ?? rect.bottom) - rect.top;
+    if (rect.width <= left || bottom <= top) return;
     setCamera(focusCamera(pendingFocus, {
       x: left, y: top, w: rect.width - left, h: bottom - top,
     }));
@@ -853,14 +856,33 @@ export function CanvasView({
     const ctrl = sessionRef.current;
     if (!ctrl) return;
     let active = true;
+    setPendingFocus(undefined);
+    let group: Awaited<ReturnType<typeof chatFocus>> | undefined;
     ctrl
-      .initialize(paramBoardId)
+      .initialize(paramBoardId, receiptRoute ? async (loaded) => {
+        // Revalidate on route entry too: navigation guards, Back or a reload
+        // can separate this Get from the check made in the chat panel.
+        try {
+          group = await chatFocus(canvasClient, {
+            task: receiptRoute.get("chatTask") ?? "",
+            canvasId: paramBoardId,
+            revision: Number(receiptRoute.get("chatRevision")),
+          }, loaded);
+        } catch {
+          throw Error("画布已变化或当前不可用，请重新核对。");
+        }
+      } : undefined)
       .then((loaded) => {
         if (!active || !loaded) return;
         setPreviewElements(null);
         setSelectedIds([]);
         setEditingTextId(null);
-        if (paramFocusId) {
+        if (group) {
+          // Keep the original single selection, never implicitly multi-select
+          // neighbours for destructive edits just because they are in frame.
+          if (group.ids.includes(paramFocusId)) setSelectedIds([paramFocusId]);
+          setPendingFocus(group.bounds);
+        } else if (paramFocusId) {
           const focusEl = (loaded.elements ?? []).find(
             (e) => e.id === paramFocusId,
           );
@@ -883,7 +905,7 @@ export function CanvasView({
     return () => {
       active = false;
     };
-  }, [canvasClient, paramBoardId, paramFocusId]);
+  }, [canvasClient, paramBoardId, paramFocusId, receiptRoute]);
 
   // Load workspace items when Insert panel is open (explicitly report read errors instead of silent empty)
   useEffect(() => {

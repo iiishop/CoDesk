@@ -1,3 +1,4 @@
+import { chatFocus } from "../canvas/chatFocus";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   ChatApproval,
@@ -26,7 +27,7 @@ type Props = {
   proposalNote?: string;
   state?: DrawingState;
   update: (s: DrawingState) => void;
-  open: (id: string, focus: string) => void;
+  open: (id: string, focus: string, revision: number) => void;
 };
 type Plan = {
   data: ChatPreview;
@@ -203,16 +204,11 @@ export function ChatDrawing({
     try {
       const board = await client.get(receipt.canvasId);
       if (seq.current !== n) return;
-      if (
-        board.canvas.revision !== receipt.revision ||
-        board.canvas.id !== receipt.canvasId
-      )
-        throw Error();
+      const { ids } = await chatFocus(client, { ...receipt, task }, board);
+      if (seq.current !== n) return;
       if (!action) {
-        const focus = state?.undone ? "" : receipt.focus;
-        if (focus && !board.elements?.some((e) => e.id === focus))
-          throw Error();
-        open(receipt.canvasId, focus);
+        const focus = ids.includes(receipt.focus) ? receipt.focus : "";
+        open(receipt.canvasId, focus, receipt.revision);
         return;
       }
       if (!(action === "undo" ? board.canUndo : board.canRedo)) throw Error();
