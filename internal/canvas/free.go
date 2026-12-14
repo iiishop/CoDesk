@@ -114,14 +114,7 @@ func (s *Service) free(q Selection, v *Preview, path []Point, elements []Element
 			}
 		}
 	}
-	if len(v.Drawing) == 0 {
-		query := strings.TrimSpace(q.Search)
-		if query == "" {
-			query = strings.TrimSpace(q.Question)
-			if len(query) > 256 {
-				query = string([]rune(query)[:64])
-			}
-		}
+	if query := strings.TrimSpace(q.Search); len(v.Drawing) == 0 && query != "" {
 		evidence, err := workspace.New(s.ctx, s.db).AgentEvidence(query)
 		if err != nil {
 			return Element{}, err
