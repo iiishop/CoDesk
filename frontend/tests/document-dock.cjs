@@ -73,11 +73,31 @@ async function checkArchiveRecovery(page, shot) {
     }
   }
   await page.setViewportSize({ width: 800, height: 800 });
-  const retry = button("重试核对 " + names[1]);
-  for (let i = 0; i < 20 && !await retry.evaluate(el => el === document.activeElement); i++) {
-    await page.keyboard.press("Tab");
-  }
-  assert.ok(await retry.evaluate(el => el === document.activeElement));
+  const tabTo = async target => {
+    for (let i = 0; i < 20 && !await target.evaluate(el => el.matches(":focus-visible")); i++) {
+      await page.keyboard.press("Tab");
+    }
+    assert.ok(await target.evaluate(el => el.matches(":focus-visible")));
+  };
+  const checkRing = async target => {
+    assert.deepEqual(await target.evaluate(el => {
+      const style = getComputedStyle(el);
+      return [style.outlineStyle, style.outlineWidth, style.outlineOffset];
+    }), ["solid", "2px", "2px"]);
+  };
+  await page.mouse.move(0, 0);
+  const first = button("重试核对 " + names[0]);
+  const second = button("重试核对 " + names[1]);
+  await tabTo(first);
+  await shot("archive-focus-first");
+  await checkRing(first);
+  await page.keyboard.press("Tab");
+  assert.ok(await second.evaluate(el => el.matches(":focus-visible")));
+  assert.equal(await first.evaluate(el => getComputedStyle(el).outlineStyle), "none");
+  await checkRing(second);
+  await shot("archive-focus-second");
+  await second.hover();
+  await checkRing(second);
   await page.keyboard.press("Enter");
   await bar.getByText(/已归档 1\/2/).waitFor();
   const requests = await page.evaluate(() => window.imports);
@@ -96,6 +116,10 @@ async function checkArchiveRecovery(page, shot) {
   await bar.getByText(isolation).waitFor();
   assert.equal(await drawer.getAttribute("aria-expanded"), "false");
   assert.equal(await button("重试 " + names[0]).count(), 1);
+  const retry = button("重试 " + names[0]);
+  await tabTo(retry);
+  await retry.hover();
+  await checkRing(retry);
   await shot("archive-isolation");
 }
 
