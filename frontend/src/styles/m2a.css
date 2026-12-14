@@ -1244,3 +1244,21 @@
     outline-offset: 2px;
   }
 }
+
+/* The stage width varies with the navigation rail, independently of the window. */
+@container (max-width: 650px) {
+  .cd-canvas-topright {
+    top: 60px;
+    right: 10px;
+    gap: 4px;
+  }
+  .cd-canvas-topright .cd-canvas-import-label { display: none; }
+  .cd-canvas-topright .cd-canvas-import-btn { padding-inline: 6px; }
+  .cd-canvas-toolbar {
+    top: 110px;
+    max-height: calc(100% - 190px);
+  }
+  .cd-canvas-topleft, .cd-canvas-switcher {
+    max-width: calc(100% - 28px);
+  }
+}

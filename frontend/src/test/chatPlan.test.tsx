@@ -258,6 +258,7 @@ it("keeps board name, previews a same-ID text edit, discards then recovers the e
   expect(dialog.getByText(/保留板名/)).toBeVisible();
   expect(dialog.getByText(/旧标题.*新版标题/)).toBeVisible();
   await user.keyboard("{Escape}");
+  expect(screen.getByRole("button", { name: "预览画布改动" })).toHaveFocus();
   expect(canvas.discardChatCanvas).toHaveBeenCalledWith("signed");
   expect(canvas.confirmChatCanvas).not.toHaveBeenCalled();
   expect(canvas.apply).not.toHaveBeenCalled();
@@ -268,7 +269,7 @@ it("keeps board name, previews a same-ID text edit, discards then recovers the e
   vi.mocked(canvas.confirmChatCanvas)
     .mockRejectedValueOnce(Error("timeout"))
     .mockResolvedValue({ canvasId: "board", revision: 3, focus: title.id });
-  await click("预览画布改动");
+  await user.keyboard("{Enter}");
   await click("确认写入画布");
   await click("核对写入结果");
   expect(vi.mocked(canvas.confirmChatCanvas).mock.calls).toEqual([
@@ -912,3 +913,43 @@ it("keeps scanned PDFs and unavailable vision blocked and replaces only the sele
   expect(client.planChat).not.toHaveBeenCalled();
   expect(client.describeChatInput).not.toHaveBeenCalled();
 });
+
+it.each([
+  ["chat", "assistant", "模型答复（非事实）", "对话记录"],
+  ["chat", "user", "我的原话", "对话记录"],
+  ["workbench", "conflicted", "有冲突", "工作台"],
+  ["inbox", "unread", "未读", "事件与收件箱"],
+  ["event", "read", "已读", "事件与收件箱"],
+])(
+  "reads %s %s in place without adding model context",
+  async (kind, state, label, group) => {
+    const { client, user, click, nav } = setup();
+    const hit = {
+      ...documentHit,
+      ref: { kind, id: "opaque", revision: 1 },
+      state,
+      sessionId: kind === "chat" ? "other-session" : undefined,
+    };
+    vi.mocked(client.searchChat).mockResolvedValue({
+      items: [hit],
+      incomplete: false,
+    });
+    vi.mocked(client.openChatHit).mockResolvedValue({ hit, body: "安全回读" });
+    await click("快捷搜索 (⌘K)");
+    await user.type(screen.getByLabelText("本地全文搜索"), "定位");
+    await user.selectOptions(screen.getByLabelText("筛选来源类型"), group);
+    const row = await screen.findByRole("button", { name: /打开原文/ });
+    expect(row).toHaveTextContent(label);
+    expect(vi.mocked(client.searchChat).mock.calls.at(-1)![0].kinds).toContain(
+      kind,
+    );
+    await user.click(row);
+    await screen.findByText("安全回读");
+    const region = screen.getByRole("region", { name: "本地搜索结果" });
+    expect(region).toHaveTextContent(label);
+    if (kind === "chat") expect(region).toHaveTextContent("other-session");
+    expect(within(region).queryByRole("checkbox")).toBeNull();
+    expect(client.planChat).not.toHaveBeenCalled();
+    expect(nav).not.toHaveBeenCalled();
+  },
+);

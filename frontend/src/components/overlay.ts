@@ -68,12 +68,12 @@ function release(node: HTMLElement) {
 
 // The top layer escapes transformed and clipped ancestors without moving
 // React-owned nodes. The dock already has a shell stacking context.
-export function openLayer(panel: HTMLElement, existingVeil?: HTMLElement) {
+export function openLayer(panel: HTMLElement, existingVeil?: HTMLElement, trigger?: HTMLElement | null) {
   const dock = panel.matches(".cd-dock-anchor");
   const composer = panel.matches(".cd-composer");
-  const previous = panel.matches(".cd-chat-consent")
+  const previous = trigger ?? (panel.matches(".cd-chat-consent")
     ? (panel.parentElement?.querySelector(".cd-dock-input") ?? document.activeElement)
-    : document.activeElement;
+    : document.activeElement);
   const veil = existingVeil ?? document.createElement("div");
   if (!existingVeil) document.body.append(veil);
   const layer = { panel, veil };

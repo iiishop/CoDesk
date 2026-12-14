@@ -437,7 +437,7 @@ export function ChatConsent({
     <div
       ref={modalLayer}
       aria-modal="true"
-      className="cd-dock-sheet cd-chat-consent cd-plan"
+      className="cd-dock-sheet cd-chat-consent cd-plan cd-send-plan"
       role="dialog"
       aria-label="确认远端模型与检索范围授权"
       onKeyDown={dismissOnEscape(cancel)}
@@ -624,7 +624,7 @@ export function ChatConsent({
           )}
         </div>
         <div className="cd-actions">
-          {hint && <span id="plan-hint">{hint}</span>}
+          {hint && <span id="plan-hint">{pending ? "请先处理引用" : error ? "预览失败" : limit ? "请核对来源" : hint}</span>}
           <button className="cd-btn cd-btn--ghost cd-btn--sm" onClick={cancel}>
             取消
           </button>

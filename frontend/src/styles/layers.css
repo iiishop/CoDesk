@@ -260,3 +260,74 @@ body:has(dialog[open]) .cd-layer-veil {
 .cd-dock-anchor--expanded > .cd-dock-sheet {
   min-height: 0;
 }
+
+/* Keep the editor and profile above the measured resting composer. */
+.cd-main-column .cd-scroll--with-dock:not(.cd-scroll--canvas) {
+  --cd-dock-space: var(--cd-rest-dock, 96px);
+}
+.cd-scroll--fluid.cd-scroll--with-dock:not(.cd-scroll--canvas) {
+  padding-bottom: var(--cd-dock-space);
+}
+.cd-dock-anchor .cd-dock-quick-row.access-launch {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  padding: 3px;
+}
+@media (max-height: 580px) {
+  .cd-main-column .cd-dock-anchor {
+    bottom: calc(8px + env(safe-area-inset-bottom));
+    gap: 6px;
+  }
+  .cd-main-column .cd-topbar {
+    flex-wrap: nowrap;
+    min-height: 32px;
+    padding-block: 0;
+  }
+  .cd-topbar .cd-topbar-title { flex: none; }
+  .cd-topbar .cd-status-strip {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .cd-topbar .cd-status-pill { flex: none; }
+  .cd-shell .cd-doc-editor-island:has(.cd-md) {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .cd-doc-editor-island .cd-md,
+  .cd-doc-editor-island .cd-md .cd-doc-cm-scroll {
+    flex: none;
+    overflow: visible;
+  }
+  .cd-doc-editor-island .cd-md-tools { margin-block: 4px; }
+}
+@media (max-width: 639px) and (max-height: 580px) {
+  .cd-shell .cd-sidebar {
+    padding: 4px 8px;
+    flex-wrap: nowrap;
+  }
+  .cd-sidebar .cd-brand { display: none; }
+  .cd-sidebar .cd-nav {
+    min-width: 0;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .cd-sidebar .cd-nav > * { flex: none; }
+}
+.cd-dock-anchor .cd-layer.cd-send-plan {
+  bottom: calc(var(--layer-gap) + env(safe-area-inset-bottom));
+  max-height: min(660px, 100dvh - 2 * var(--layer-gap) - env(safe-area-inset-bottom));
+}
+.cd-send-plan .cd-dock-sheet-foot .cd-actions { gap: 6px; }
+@media (max-width: 536px), (max-height: 520px) {
+  .cd-send-plan .cd-island-header { line-height: 1.15; }
+  .cd-send-plan .cd-dock-sheet-foot .cd-btn { padding-inline: 6px; }
+  .cd-send-plan .cd-consent-count { line-height: 1.2; }
+  .cd-send-plan .cd-consent-count button { flex: 0 0 auto; }
+}
+.cd-dock-anchor .access-launch > button.cd-search-return {
+  display: inline-flex;
+  align-items: center;
+}
