@@ -58,8 +58,8 @@ export async function readReview(
         retry: true,
         note: "未生成建议。仅重试整理需要重新确认模型处理。",
       };
-    if (review.state === "lookup") return {task,lookup:true};
-    if (review.state === "assignment") return {task,assignment:true};
+    if (review.state === "lookup") return { task, lookup: true };
+    if (review.state === "assignment") return { task, assignment: true };
     if (review.state === "canvas") return { task, canvas: true };
     return {
       task,

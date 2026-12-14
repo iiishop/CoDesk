@@ -1,10 +1,9 @@
-import {modalLayer,dismissOnEscape} from "./overlay";
 import {ChatSearch,type SearchPosition,type SearchKeys} from "./ChatSearch";
 import {conceal} from "./useChatReferences";
 import { ChatMemory, ChatTools } from "./ChatTools";
 import { ChatReview, reviewFromAnswer, type ReviewState } from "./ChatReview";
 import { ChatDrawing, type DrawingState } from "./ChatDrawing";
-import { openLayer } from "./overlay";
+import { openLayer, modalLayer, dismissOnEscape } from "./overlay";
 import { AssignmentQuery } from "../assignment/AssignmentQuery";
 import { AccessEntry } from "../access/AccessEntry";
 import type { CanvasClient } from "../services/canvasClient";
@@ -530,7 +529,7 @@ export function PersonalAgentDock({
   const [staleChunkIds, setStaleChunkIds] = useState<Record<string, boolean>>({});
   const [retryRoot, setRetryRoot] = useState("");
   const [retryWarning, setRetryWarning] = useState("");
-  const [lookup, setLookup] = useState<{task:string; question:string}>();
+  const [lookup, setLookup] = useState<{task:string; question:string; message:string}>();
   const [lookupDraft,setLookupDraft] = useState(emptySources);
   const [pendingConsentQuestion, setPendingConsentQuestion] = useState<string>("");
   useEffect(() => {
@@ -566,7 +565,13 @@ export function PersonalAgentDock({
     mode === "agent" && !canvasAction, thinking || !!reconcilingMsgId);
   const { chosen, setChosen, sourceDraft, setSourceDraft } = references;
   const abortFlagRef = useRef(false);
-  const activeTaskRef = useRef<{ taskId: string; owner: ChatSession } | null>(null);
+  const activeTaskRef = useRef<{
+    taskId: string;
+    owner: ChatSession;
+    question: string;
+    lookupOf?: string;
+    requestSources: ChatMessage["requestSources"];
+  } | null>(null);
   const pendingCanvasRef = useRef<{owner:ChatSession; intent:"annotate"|"widget"} | null>(null);
   const [canvasConsent,setCanvasConsent] = useState<{question:string; intent:"annotate"|"widget"; fingerprint:string; id:string; revision?:number}>();
   function previewCanvas(question:string, intent:"annotate"|"widget"="annotate") {
@@ -636,6 +641,9 @@ export function PersonalAgentDock({
       if (owner.id && owner.id !== id) {
         sessionRef.current = createChatSession(id);
         pendingCanvasRef.current = null;
+        setLookup(undefined);
+        setLookupDraft(emptySources);
+        setCanvasConsent(undefined);
         owner.pending = [];
         if (activeTaskRef.current) {
           activeTaskRef.current = null;
@@ -966,6 +974,7 @@ export function PersonalAgentDock({
             statusNote: "本轮已完成，请查看对话记录。",
             canRetry: false,
             reconcileTaskId: undefined,
+            review: {task:taskId, pending:true},
           });
           return;
         }
@@ -980,7 +989,11 @@ export function PersonalAgentDock({
         if (!["failed", "missing", "unknown"].includes(state)) throw Error();
         const warning =
           state === "unknown" ? "上次请求可能已发送，本地未提交。确认后将再次发送。" : "";
-        update({ statusNote: warning || "未查到关联批次，可重新核对并授权。", canRetry: true });
+        const prior = historyRows.current.find(m=>m.id===msgId);
+        update({ statusNote: warning || "未查到关联批次，可重新核对并授权。",
+          canRetry: !prior?.review,
+          reconcileTaskId: undefined,
+        });
         return { warning };
       } catch {
         update({
@@ -1027,11 +1040,10 @@ export function PersonalAgentDock({
         text: "",
         task: taskId,
         statusNote: cancelNote,
-        canRetry: true,
-        retryQuestion:
-          [...prev].reverse().find((m) => m.sender === "user" && m.task === taskId)?.text ??
-          [...prev].reverse().find((m) => m.sender === "user")?.text ??
-          "",
+        canRetry: !task.lookupOf,
+        retryQuestion: task.question,
+        requestSources: task.requestSources,
+        review: task.lookupOf ? {task:task.lookupOf, pending:true} : undefined,
         retryMode: "global",
         ...(confirmedCancelled ? {} : { reconcileTaskId: taskId }),
       },
@@ -1103,7 +1115,7 @@ export function PersonalAgentDock({
       if (
         activeTaskRef.current ||
         thinking ||
-          owner.id !== request.sessionId ||
+        owner.id !== request.sessionId ||
         (request.lookupOf ? request.lookupOf !== lookup?.task || trimmed !== lookup.question : trimmed !== draft.trim()) ||
         !nodeReady ||
         !hasModelKey ||
@@ -1120,7 +1132,10 @@ export function PersonalAgentDock({
       setLookup(undefined);
 
       abortFlagRef.current = false;
-      const task = { taskId, owner };
+      const task = {
+        taskId, owner, question: trimmed, lookupOf: request.lookupOf,
+        requestSources: {sources:selected, excluded:request.excluded, manualOnly:request.manualOnly},
+      };
       activeTaskRef.current = task;
       setPendingConsentQuestion("");
       setOfflineGuideOpen(false);
@@ -1180,7 +1195,7 @@ export function PersonalAgentDock({
             task: taskId,
             scopeLabel,
             answer,
-            requestSources: {sources:selected, excluded:request.excluded, manualOnly:request.manualOnly},
+            requestSources: task.requestSources,
             statusNote: truncatedNote,
             canRetry: false,
             retryQuestion: trimmed,
@@ -1219,7 +1234,9 @@ export function PersonalAgentDock({
             task: taskId,
             scopeLabel,
             statusNote,
-            canRetry: !groupError,
+            canRetry: !groupError && !request.lookupOf,
+            requestSources: task.requestSources,
+            review: request.lookupOf ? {task:request.lookupOf, pending:true} : undefined,
             retryQuestion: trimmed,
             retryMode: "global",
             showSettings: classified.showSettings,
@@ -2397,7 +2414,12 @@ export function PersonalAgentDock({
           sessionId={sessionRef.current.id} question={lookup.question}
           chosen={[]} setChosen={() => {}} draft={lookupDraft} update={setLookupDraft}
           retryRoot={turnId(lookup.task)} lookupOf={lookup.task}
-          cancel={() => setLookup(undefined)} send={runGlobalChat} />
+          cancel={() => {
+            setChatMessages(rows=>rows.map(row=>row.id === lookup.message
+              ? {...row,requestSources:{sources:lookupDraft.checked,excluded:lookupDraft.excluded,manualOnly:lookupDraft.manualOnly}}
+              : row));
+            setLookup(undefined);
+          }} send={runGlobalChat} />
       )}
       {mode === "agent" && pendingConsentQuestion && modelStatus && (
         <ChatConsent key={currentConsentKey} workspace={workspace} model={modelStatus}
@@ -2559,12 +2581,13 @@ export function PersonalAgentDock({
                     </div>
                   )}
 
+                  {review?.lookup && (!nodeReady || !hasModelKey) && <p role="status">模型不可用，原问题已保留。</p>}
                   {review?.lookup && original && <button className="cd-chat-action"
                     disabled={thinking || clearingChat || !nodeReady || !hasModelKey || !!pendingConsentQuestion}
                     onClick={() => {
                       setLookupDraft({...emptySources, checked:msg.requestSources?.sources ?? [],
                         excluded:msg.requestSources?.excluded ?? [], manualOnly:!!msg.requestSources?.manualOnly});
-                      setLookup({task:review.task,question:original});
+                      setLookup({task:review.task,question:original,message:msg.id});
                     }}>预览模型申请的资料</button>}
                   {review?.assignment && original && <button className="cd-chat-action"
                     disabled={thinking || clearingChat || !!savingAssignment || !!historySyncError || !!draft || !!chosen.length || hasFiles}

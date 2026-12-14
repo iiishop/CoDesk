@@ -1199,7 +1199,7 @@ it.each([
   { canvas: "false", lookup: "true" },
 ])("does not derive a card from the same prompt %j", async (flags) => {
   const { client, user, input, click, mockControls, canvas } = setup();
-  vi.spyOn(client,"suggestAssignment");
+  vi.spyOn(client, "suggestAssignment");
   mockControls.onChat = () => ({ ...answer, ...flags }) as typeof answer;
   await user.type(input, "生成实时联动控件，整理交办，画布改名{Enter}");
   await click("确认授权并发送");
@@ -1213,4 +1213,69 @@ it.each([
   expect(canvas.prepare).not.toHaveBeenCalled();
   expect(canvas.confirmChatCanvas).not.toHaveBeenCalled();
   expect(client.suggestAssignment).not.toHaveBeenCalled();
+});
+
+it("retains manual items and exclusions on cancel, then reconciles a failed lookup without replaying the original turn", async () => {
+  const { client, user, input, click, mockControls } = setup();
+  mockControls.onChat = (q) =>
+    q.lookupOf ? { ...answer, text: "新答复" } : { ...answer, lookup: true };
+  await user.type(input, "核对 @甲");
+  await user.click(await screen.findByRole("option", { name: /甲项目/ }));
+  await user.keyboard("{Enter}");
+  await click("确认授权并发送");
+  const first = vi.mocked(client.chat).mock.calls[0][0];
+  await click("预览模型申请的资料");
+  expect(vi.mocked(client.planChat).mock.calls.at(-1)![0].sources).toEqual([
+    source,
+  ]);
+  await click("移除 甲项目");
+  await click("取消");
+  await click("预览模型申请的资料");
+  await screen.findByText(/没有选用资料/);
+  expect(vi.mocked(client.planChat).mock.calls.at(-1)![0]).toMatchObject({
+    sources: [],
+    excluded: [source],
+  });
+  vi.mocked(client.chat).mockRejectedValueOnce(Error("model_unavailable"));
+  await click("确认授权并发送");
+  await click("核对整理结果");
+  await click("预览模型申请的资料");
+  expect(client.chat).toHaveBeenCalledTimes(2);
+  await click("确认授权并发送");
+  await screen.findByText("新答复");
+  const sent = vi.mocked(client.chat).mock.calls.map(([q]) => q);
+  expect(sent[2]).toMatchObject({
+    lookupOf: first.task,
+    question: first.question,
+    sources: [],
+    excluded: [source],
+  });
+  expect(sent[2].task).not.toBe(sent[1].task);
+  expect(
+    vi
+      .mocked(client.appendChatMessage)
+      .mock.calls.filter(([, m]) => m.sender === "user"),
+  ).toHaveLength(1);
+});
+
+it("follows a recovered multi-step lookup without starting another model request", async () => {
+  const { client, user, input, click } = setup(false, [], true);
+  vi.mocked(client.chatStatus).mockResolvedValue("completed");
+  vi.mocked(client.chatReviewStatus)
+    .mockResolvedValueOnce({ state: "continued", nextTask: "task_2" })
+    .mockResolvedValueOnce({ state: "continued", nextTask: "task_3" })
+    .mockResolvedValue({ state: "lookup" });
+  await user.click(input);
+  await click("核对整理结果");
+  await click("预览模型申请的资料");
+  await waitFor(() =>
+    expect(client.planChat).toHaveBeenCalledWith(
+      expect.objectContaining({
+        question: "画一张图",
+        lookupOf: "task_3",
+        includeHistory: true,
+      }),
+    ),
+  );
+  expect(client.chat).not.toHaveBeenCalled();
 });
