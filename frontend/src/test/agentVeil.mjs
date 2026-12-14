@@ -61,7 +61,15 @@ await withDockPage(
     await input.fill("合成上下文".repeat(180));
     await input.press("Enter");
     await send.click();
-    await page.getByText("记忆设置").waitFor();
+    // The memory control belongs to the user message. Wait for the reply
+    // and its scheduled scroll-to-end before setting the parent position.
+    await page.getByText(/^已回复：合成上下文/).waitFor();
+    await page.evaluate(
+      () =>
+        new Promise((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+    );
     await page
       .locator(".cd-dock-chat-body")
       .evaluate((el) => (el.scrollTop = 37));
