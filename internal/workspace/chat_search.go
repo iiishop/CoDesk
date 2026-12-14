@@ -54,6 +54,9 @@ func (a *Agent) SearchChat(q ChatQuery) (ChatPage, error) {
 	var hits, related []ChatHit
 	page.Mode = "keyword"
 	err := a.visitChat(q, &page.Incomplete, func(h ChatHit, body string, vector bool) {
+		if len(q.States) == 0 && !h.defaultCandidate() {
+			return
+		}
 		text := strings.ToLower(h.Title + " " + body)
 		exact := match.all(text)
 		if vector {

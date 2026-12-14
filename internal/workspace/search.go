@@ -40,6 +40,12 @@ func (s *Service) RebuildSearch() error {
 	})
 }
 
+// Match search_projection for default results. Keep the underlying rows
+// available for explicit state filters and opening their exact locators.
+func (h ChatHit) defaultCandidate() bool {
+	return h.State != "cancelled" || (h.Ref.Kind != "work_item" && h.Ref.Kind != "commitment")
+}
+
 func (s *Service) Search(query string) ([]SearchHit, error) {
 	q := strings.TrimSpace(query)
 	if len(q) > 256 || !utf8.ValidString(q) || strings.ContainsRune(q, 0) {
@@ -63,7 +69,7 @@ func (s *Service) Search(query string) ([]SearchHit, error) {
 				continue
 			}
 			if err := p.scan(tx, can, func(h ChatHit, body string, _ bool) {
-				if !match.all(strings.ToLower(h.Title + " " + body)) {
+				if !h.defaultCandidate() || !match.all(strings.ToLower(h.Title+" "+body)) {
 					return
 				}
 				hits = append(hits, SearchHit{Ref: Ref{Kind: h.Ref.Kind, ID: h.Ref.ID, Revision: h.Ref.Revision}, Title: h.Title, Snippet: match.snippet(body)})
