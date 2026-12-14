@@ -42,16 +42,13 @@ func (s *Service) memoryTx(tx *sql.Tx, q ChatRequest, o *access.Owner, auto bool
 		rank int
 	}
 	var matches []match
-	// A quotation is authenticated by its turn and source grants. It
-	// does not require an applied batch or read a live profile.
-	var names nameEvidence
-	if !quotation {
-		names, err = nameEvidenceTx(tx)
-		if err != nil {
-			return nil, err
-		}
+	if quotation {
+		return s.recentQuotation(tx, q, o, auto, out)
 	}
-	nameOnly := quotation && nameTopic.MatchString(q.Question)
+	names, err := nameEvidenceTx(tx)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(`SELECT m.id,m.session,m.created,m.body,v.question_hash,r.sources,r.task
  FROM agent_chat_message m JOIN agent_chat_receipt r ON r.session=m.session AND r.task=m.task
  JOIN agent_chat_review v ON v.task=r.task LEFT JOIN agent_memory g ON m.id=g.message
@@ -77,31 +74,15 @@ func (s *Service) memoryTx(tx *sql.Tx, q ChatRequest, o *access.Owner, auto bool
 		}
 		intent := parseIntroduction(v.Text)
 		name := intent.name
-		if quotation {
-			if v.SessionID != q.SessionID || asksQuotation(v.Text) || nameOnly && name == "" && !intent.statementOnly {
-				continue
-			}
-			v.Source = "本会话原话，非已确认事实"
-		} else if intent.statementOnly || intent.clarify || asksQuotation(v.Text) || name != "" && names.current[task] != name {
+		if intent.statementOnly || intent.clarify || asksQuotation(v.Text) || name != "" && names.current[task] != name {
 			continue
 		}
-		var refs []access.Ref
-		if json.Unmarshal([]byte(raw), &refs) != nil {
-			return nil, ErrConflict
+		allowed, e := s.permittedTurn(tx, q, o, raw)
+		if e != nil {
+			return nil, e
 		}
-		if len(refs) > 0 {
-			ds, e := o.Decisions().PrivateDecisionsTx(s.ctx, tx, q.Version, q.Channel, refs, func(r access.Ref) bool { return excluded(q.Excluded, r) })
-			if e != nil {
-				return nil, e
-			}
-			if len(ds) != len(refs) || slices.ContainsFunc(ds, func(d access.Decision) bool { return !d.Allowed }) {
-				continue
-			}
-		}
-		if quotation {
-			v.Kind = "user"
-			matches = append(matches, match{v, 1})
-			break
+		if !allowed {
+			continue
 		}
 		seen[hash] = true
 		v.Kind = "user"
@@ -151,6 +132,96 @@ func (s *Service) memoryTx(tx *sql.Tx, q ChatRequest, o *access.Owner, auto bool
 			}
 			out = append(out, matches[j].v)
 		}
+	}
+	return out, nil
+}
+
+func (s *Service) permittedTurn(tx *sql.Tx, q ChatRequest, o *access.Owner, raw string) (bool, error) {
+	var refs []access.Ref
+	if json.Unmarshal([]byte(raw), &refs) != nil {
+		return false, ErrConflict
+	}
+	if len(refs) == 0 {
+		return true, nil
+	}
+	ds, err := o.Decisions().PrivateDecisionsTx(s.ctx, tx, q.Version, q.Channel, refs, func(r access.Ref) bool { return excluded(q.Excluded, r) })
+	if err != nil {
+		return false, err
+	}
+	return len(ds) == len(refs) && !slices.ContainsFunc(ds, func(d access.Decision) bool { return !d.Allowed }), nil
+}
+
+// Resolve "just now" in chronological order, not by relevance. Unreadable
+// turns are barriers: they might be the referent. Never read a forgotten
+// body to find out, and never substitute an older or cross-session turn.
+// Displaying an existing receipt checks only the already pinned message.
+func (s *Service) recentQuotation(tx *sql.Tx, q ChatRequest, o *access.Owner, auto bool, out []ChatExcerpt) (result []ChatExcerpt, err error) {
+	pinned := ""
+	if !auto {
+		if len(q.Memory) != 1 {
+			return nil, access.ErrRestricted
+		}
+		if q.Question == "" {
+			pinned = q.Memory[0]
+		}
+	}
+	rows, err := tx.Query(`SELECT m.id,m.created,v.question_hash,r.sources,
+ r.channel=?1 AND (g.channel IS NULL OR g.channel=?1)
+ FROM agent_chat_message m JOIN agent_chat_receipt r ON r.session=m.session AND r.task=m.task
+ JOIN agent_chat_review v ON v.task=r.task LEFT JOIN agent_memory g ON m.id=g.message
+ WHERE m.session=?2 AND m.sender='user' AND r.state='completed' AND v.previous IS NULL
+ AND (?3='' OR m.id=?3)
+ AND m.seq=(SELECT min(seq) FROM agent_chat_message WHERE task=m.task AND session=m.session AND sender='user')
+ ORDER BY m.seq DESC`, q.Channel, q.SessionID, pinned)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, rows.Close()) }()
+	for rows.Next() {
+		v := ChatExcerpt{SessionID: q.SessionID, Kind: "user", Source: "本会话原话，非已确认事实"}
+		var hash, raw string
+		var allowed bool
+		if e := rows.Scan(&v.ID, &v.Created, &hash, &raw, &allowed); e != nil {
+			return nil, e
+		}
+		if !allowed || excluded(q.Excluded, access.Ref{Kind: "chat", ID: v.ID}) {
+			break
+		}
+		ok, e := s.permittedTurn(tx, q, o, raw)
+		if e != nil {
+			return nil, e
+		}
+		if !ok {
+			break
+		}
+		if e = tx.QueryRow("SELECT body FROM agent_chat_message WHERE id=?", v.ID).Scan(&v.Text); e != nil {
+			return nil, e
+		}
+		if hash != sum([]byte(v.Text)) {
+			break
+		}
+		if pinned == "" {
+			match, unclear := quotationTarget(q.Question, v.Text)
+			if unclear {
+				break
+			}
+			if !match {
+				continue
+			}
+		}
+		if !auto && v.ID != q.Memory[0] {
+			return nil, access.ErrRestricted
+		}
+		if len(out)+len(q.Sources) >= 32 || len(v.Text) > 4096 {
+			break
+		}
+		return append(out, v), nil
+	}
+	if e := rows.Err(); e != nil {
+		return nil, e
+	}
+	if !auto {
+		return nil, access.ErrRestricted
 	}
 	return out, nil
 }

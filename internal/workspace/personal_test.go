@@ -486,6 +486,7 @@ func identityTestDesk(t *testing.T, stage bool) *identityDesk {
 		if len(wire) != 1 || <-wire != want {
 			t.Fatal("preview and model input differ")
 		}
+		t.Logf("preview matched initial Pi input for %s: %s", q.Task, want)
 		return ans
 	}
 	return d

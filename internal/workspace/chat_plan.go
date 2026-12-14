@@ -59,6 +59,7 @@ func (a *Agent) PlanChat(q ChatRequest) (ChatPlan, error) {
 	var retryHash string
 	var pairs []capturedMessage
 	var originalExclusions []access.Ref
+	quotation := asksQuotation(q.Question)
 	err = a.s.readRecall(func(r *recallRead) error {
 		if q.ReviewOf != "" {
 			frozen, e := loadReview(r.tx, q)
@@ -69,13 +70,18 @@ func (a *Agent) PlanChat(q ChatRequest) (ChatPlan, error) {
 			q.Memory, q.Inputs = frozen.Memory, frozen.Inputs
 			retryHash = frozen.inputHash
 		}
-		var e error
-		pairs, e = capturedMessages(r.tx, q.Channel)
-		if e != nil {
-			return e
-		}
 		originalExclusions = q.Excluded
-		q.Excluded = mirrorExclusions(q.Excluded, pairs)
+		var e error
+		if !quotation || len(q.Excluded)+len(q.Sources) > 0 {
+			pairs, e = capturedMessages(r.tx, q.Channel)
+			if e != nil {
+				return e
+			}
+			q.Excluded = mirrorExclusions(q.Excluded, pairs)
+		}
+		if quotation && len(q.Sources) == 0 {
+			return nil
+		}
 		names, e := nameEvidenceTx(r.tx)
 		if e != nil {
 			return e
@@ -104,7 +110,7 @@ func (a *Agent) PlanChat(q ChatRequest) (ChatPlan, error) {
 		return plan, nil
 	}
 	manual := len(q.Sources)
-	if !q.ManualOnly && !asksQuotation(q.Question) {
+	if !q.ManualOnly && !quotation {
 		for _, pair := range pairs {
 			if pair.forgotten {
 				q.Excluded = append(q.Excluded, pair.source)

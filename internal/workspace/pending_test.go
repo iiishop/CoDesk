@@ -113,6 +113,8 @@ func TestNameQuotationWithoutSaving(t *testing.T) {
 
 func TestNameQuotationSourceRevoked(t *testing.T) {
 	d := identityTestDesk(t, false)
+	earlier := d.send(d.plan("earlier", "我叫林丙"))
+	reviewCapture(t, d.s, *earlier.Batch, "reject")
 	doc, e := d.s.SaveDocument(DocumentDraft{Title: "合成", Markdown: "合成提示"})
 	must(t, e)
 	set := func(allow bool) {

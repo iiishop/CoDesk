@@ -45,18 +45,22 @@ func TestSentinelActions(t *testing.T) {
 // Construct a legacy pending review as it would have been stored before
 // the intent check. The signed payload itself is consistent.
 func TestLegacyAmbiguousNameCannotBeApplied(t *testing.T) {
+	checkLegacyAlias(t, "张三走")
+}
+
+func checkLegacyAlias(t *testing.T, name string) {
 	s := testWorkspace(t)
 	me, e := s.SaveEntity(EntityDraft{Kind: "person", Name: "本人"})
 	must(t, e)
 	c := conversation{s: s, question: "我叫林甲", stamp: "2026-12-13T12:00:00+08:00"}
 	must(t, c.proposeName())
-	c.question = "我叫张三走"
+	c.question = "我叫" + name
 	src := c.items[1].Source
 	src.Body = c.question
 	src.End = len(c.question)
 	src.QuoteHash = sum([]byte(c.question))
 	c.items[1].Body = c.question
-	must(t, c.bindName("张三走"))
+	must(t, c.bindName(name))
 	must(t, s.transaction(func(tx *sql.Tx) error { return c.submit(tx, "legacy") }))
 	b := c.result.Batch
 	_, err := s.ReviewBatch(Review{ID: b.ID, Rev: b.Rev, Digest: b.Digest, Action: "apply", Operation: "legacyapply"})
