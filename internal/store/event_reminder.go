@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"time"
 )
 
 type Reminder struct{ Kind, Reason, Next string }
@@ -33,4 +34,12 @@ func ReminderToken(work, condition, part, identity string) string {
 		return EventKey(work, condition, identity)
 	}
 	return EventKey(work, condition, part, identity)
+}
+
+func Quiet(now time.Time, start, end string) bool {
+	v := now.Format("15:04")
+	if start > end {
+		return v >= start || v < end
+	}
+	return v >= start && v < end
 }

@@ -96,7 +96,51 @@ var reminderSchema string
 //go:embed migrations/016-chat.sql
 var chatSchema string
 
-var migrations = []migration{script(initial), script(workspace), script(work), migrateEvents, migrateConnectors, migratePairs, script(archive), migrateBatch, script(fields), script(profiles), script(organizationRelations), script(accessSchema), script(assignmentSchema), script(followupSchema), script(reminderSchema), script(chatSchema)}
+//go:embed migrations/017-insights.sql
+var insightSchema string
+
+func migrateInsights(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx, insightSchema); err != nil {
+		return err
+	}
+	for _, table := range []string{"exchange", "commitment", "work_item", "document", "entity"} {
+		if _, err := tx.ExecContext(ctx, fmt.Sprintf(`CREATE TRIGGER insight_retire_%[1]s AFTER UPDATE ON %[1]s
+ WHEN new.revision<>old.revision OR new.deleted<>old.deleted
+ BEGIN
+ UPDATE insight_event SET pending=0 WHERE kind='%[1]s' AND object=old.id AND revision=old.revision;
+ UPDATE insight_run SET state='withdrawn',suggestion='' WHERE state='visible'
+ AND EXISTS(SELECT 1 FROM json_each(refs) WHERE value->>'$.id'=old.id);
+ END`, table)); err != nil {
+			return err
+		}
+		for _, action := range []string{"INSERT", "UPDATE"} {
+			condition := "new.deleted=0"
+			if action == "UPDATE" {
+				condition += " AND new.revision>old.revision"
+			}
+			switch table {
+			case "entity":
+				condition += " AND new.kind='project'"
+			case "work_item":
+				condition += " AND new.status NOT IN ('done','cancelled')"
+			case "commitment":
+				condition += " AND new.status IN ('tentative','agreed')"
+			}
+			query := fmt.Sprintf(`CREATE TRIGGER insight_%[1]s_%[2]s AFTER %[2]s ON %[1]s
+ WHEN (SELECT enabled FROM insight_rule)=1 AND %[3]s
+ BEGIN
+ INSERT INTO insight_event VALUES('%[1]s',new.id,new.revision,1)
+ ON CONFLICT(kind,object) DO UPDATE SET revision=excluded.revision,pending=1 WHERE excluded.revision>insight_event.revision;
+ END`, table, action, condition)
+			if _, err := tx.ExecContext(ctx, query); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+var migrations = []migration{script(initial), script(workspace), script(work), migrateEvents, migrateConnectors, migratePairs, script(archive), migrateBatch, script(fields), script(profiles), script(organizationRelations), script(accessSchema), script(assignmentSchema), script(followupSchema), script(reminderSchema), script(chatSchema), migrateInsights}
 
 const Filename = "workspace.sqlite"
 

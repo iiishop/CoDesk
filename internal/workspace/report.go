@@ -89,6 +89,7 @@ func (a *Agent) ConfirmAccess(token string) error {
 	}
 	a.inputs.stopLinks()
 	*st = disclosureState{}
+	a.s.signalReminder()
 	return nil
 }
 
