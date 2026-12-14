@@ -50,7 +50,7 @@ it("matches reordered receipts, preserves successes and retries only the missing
   const row = screen.getByText("乙.md").closest(".cd-archive-detail-row")!;
   expect(within(row as HTMLElement).getByText(encoding)).toBeVisible();
   expect(fill[0]).toHaveStyle({ transform: "scaleX(" + 1/3 + ")" });
-  await user.click(screen.getByRole("button", { name: "重试核对" }));
+  await user.click(screen.getByRole("button", { name: "重试核对 丙.md" }));
   await screen.findByText(/已归档 2\/3/);
   expect(archive.mock.calls[1][0]).toEqual([archive.mock.calls[0][0][2]]);
   expect(client.embed).not.toHaveBeenCalled();
@@ -62,10 +62,10 @@ it("redacts transport and storage failures and rechecks the identical request", 
   archive.mockRejectedValueOnce(new Error("/private/secret"))
     .mockImplementationOnce(async ([file]) => [{ operationId: file.operationId, error: "open /private/secret" }]);
   await upload(markdown("甲"));
-  await user.click(await screen.findByRole("button", { name: "重试核对" }));
+  await user.click(await screen.findByRole("button", { name: "重试核对 甲.md" }));
   await screen.findByText("未归档");
   expect(document.body).not.toHaveTextContent("secret");
-  await user.click(screen.getByRole("button", { name: "重试" }));
+  await user.click(screen.getByRole("button", { name: "重试 甲.md" }));
   await screen.findByText("已归档 1 份资料");
   expect(archive.mock.calls[2]).toEqual(archive.mock.calls[0]);
 });

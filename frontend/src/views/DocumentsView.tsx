@@ -622,7 +622,9 @@ export function DocumentsView({
 
   const handleImportFiles = (fileList: FileList | File[]) => {
     const files = Array.from(fileList);
-    if (files.length) return runArchive(planArchive(files), files);
+    if (!files.length) return;
+    if (drawerOpen) dismissDrawer();
+    return runArchive(planArchive(files), files);
   };
 
   const retryArchive = (target: ArchiveItem) => runArchive(archiveItems.map(item =>
@@ -1712,7 +1714,13 @@ export function DocumentsView({
                         {it.ext}
                       </span>
                       <div style={{ minWidth: 0 }}>
-                        <div style={{ fontSize: 13, fontWeight: 540, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        <div style={{
+                          fontSize: 13,
+                          fontWeight: 540,
+                          ...(it.error
+                            ? { overflowWrap: "anywhere" }
+                            : { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }),
+                        }}>
                           {it.name}
                         </div>
                         {it.status === "low_confidence" && (
@@ -1761,6 +1769,7 @@ export function DocumentsView({
                         <button
                           type="button"
                           className="cd-btn cd-btn--ghost cd-btn--sm"
+                          aria-label={`${it.status === "unknown" ? "重试核对" : "重试"} ${it.name}`}
                           disabled={archiveRunning || synthesizing || synthConsentOpen || !!pausedWindows}
                           onClick={() => void retryArchive(it)}
                         >

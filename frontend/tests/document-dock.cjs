@@ -30,6 +30,75 @@ async function checkCellSpacing(page, cell, expected) {
   }
 }
 
+async function checkArchiveRecovery(page, shot) {
+  await page.goto("http://localhost/documents?archive#/workspace");
+  await page.getByText("研发周报", { exact: true }).click();
+  await page.setViewportSize({ width: 800, height: 800 });
+  const button = name => page.getByRole("button", { name, exact: true });
+  const choose = async files => {
+    const chooser = page.waitForEvent("filechooser");
+    await button("批量导入多格式资料").click();
+    await (await chooser).setFiles(files);
+  };
+  const drawer = page.locator(".cd-doc-layout .cd-mobile-rail-bar button[aria-expanded]");
+  await drawer.click();
+  await choose([]);
+  assert.equal(await drawer.getAttribute("aria-expanded"), "true");
+  await page.evaluate(() => {
+    const archive = window.workspace.archiveBatch;
+    window.imports = [];
+    window.workspace.archiveBatch = async files => {
+      window.imports.push(structuredClone(files));
+      if (window.imports.length === 1) return [];
+      return archive(files);
+    };
+  });
+  const prefix = "project".repeat(12);
+  const names = ["甲.md", "乙.md"].map(end => prefix + end);
+  await choose(names.map(name => ({ name, mimeType: "text/markdown", buffer: Buffer.from(name) })));
+  const bar = page.locator(".cd-archive-progress-bar");
+  await bar.getByText("待核对", { exact: true }).last().waitFor();
+  await shot("archive-drawer");
+  assert.equal(await page.locator(".cd-rail-veil").count(), 0);
+  assert.equal(await bar.evaluate(el => !!el.closest("[inert]")), false);
+  assert.equal(await drawer.evaluate(el => el === document.activeElement), true);
+  for (const width of [800, 1280]) {
+    await page.setViewportSize({ width, height: 800 });
+    await shot("archive-names-" + width);
+    for (const name of names) {
+      const label = bar.getByText(name, { exact: true });
+      assert.ok(await label.evaluate(el => el.scrollWidth <= el.clientWidth &&
+        el.scrollHeight <= el.clientHeight && getComputedStyle(el).overflowWrap === "anywhere"));
+      assert.equal(await button("重试核对 " + name).count(), 1);
+    }
+  }
+  await page.setViewportSize({ width: 800, height: 800 });
+  const retry = button("重试核对 " + names[1]);
+  for (let i = 0; i < 20 && !await retry.evaluate(el => el === document.activeElement); i++) {
+    await page.keyboard.press("Tab");
+  }
+  assert.ok(await retry.evaluate(el => el === document.activeElement));
+  await page.keyboard.press("Enter");
+  await bar.getByText(/已归档 1\/2/).waitFor();
+  const requests = await page.evaluate(() => window.imports);
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[1], [requests[0][1]]);
+  assert.equal(await button("重试核对 " + names[0]).count(), 1);
+  assert.equal(await bar.getByText("待核对", { exact: true }).count(), 1);
+  await shot("archive-retried");
+
+  await drawer.click();
+  const isolation = "无法启动文档隔离环境，请重启应用并检查系统安全设置后重试";
+  await page.evaluate(error => {
+    window.workspace.archiveBatch = async ([file]) => [{ operationId: file.operationId, error }];
+  }, isolation);
+  await choose([{ name: names[0], mimeType: "text/markdown", buffer: Buffer.from("# 示例") }]);
+  await bar.getByText(isolation).waitFor();
+  assert.equal(await drawer.getAttribute("aria-expanded"), "false");
+  assert.equal(await button("重试 " + names[0]).count(), 1);
+  await shot("archive-isolation");
+}
+
 const external = [],
   errors = [];
 withDockPage(
@@ -294,6 +363,8 @@ withDockPage(
       await page.locator(".ProseMirror a").click();
       await page.waitForURL(/organization.*entity=demo/);
       completed.push("rich-link");
+      await checkArchiveRecovery(page, shot);
+      completed.push("archive-recovery");
       assert.deepEqual(errors, []);
       assert.deepEqual(external, []);
       console.log(page.context().browser().version(), {
