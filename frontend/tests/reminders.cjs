@@ -177,7 +177,7 @@ withDockPage(
     assert.deepEqual(errors, []);
     assert.deepEqual(external, []);
     console.log(
-      "reminders 1440x900 and 390x844, insights 320x568, 350x640, 390x720 and 320x360 passed",
+      "reminders 1440x900 and 390x844, insights 320x568, 350x640, 390x720, 1230x800 and 320x360 passed",
     );
   },
   { external },
@@ -201,10 +201,11 @@ async function checkInsights(page, shot) {
       "focused and visible: " + (await control.innerText()),
     );
   };
-  for (const [width, height] of [
+  for (const [width, height, scaleLabel = false] of [
     [320, 568],
     [350, 640],
     [390, 720],
+    [1230, 800, true],
   ]) {
     await page.setViewportSize({ width, height });
     await page.goto(
@@ -226,15 +227,22 @@ async function checkInsights(page, shot) {
         return (rule = { ...next, version: next.version + 1 });
       };
     });
+    // Double the competing label too in the two-column layout, including remounts.
+    const controls = scaleLabel
+      ? ".reminders .insight-frequency, .reminders select"
+      : ".reminders select";
     await page.addStyleTag({
-      content: ".reminders select { font-size: 28px !important }",
+      content: `${controls} { font-size: 28px !important }`,
     });
     const fits = async (name) => {
       await select.evaluate((el) => el.scrollIntoView({ block: "center" }));
       await shot(name + width, select);
       assert.ok(
-        await select.evaluate((el) => {
+        await select.evaluate((el, checkLabel) => {
           const style = getComputedStyle(el);
+          if (style.fontSize !== "28px") return false;
+          if (checkLabel && getComputedStyle(el.labels[0]).fontSize !== "28px")
+            return false;
           const ctx = document.createElement("canvas").getContext("2d");
           ctx.font = style.fontSize + " " + style.fontFamily;
           return (
@@ -243,8 +251,8 @@ async function checkInsights(page, shot) {
               parseFloat(style.paddingLeft) -
               parseFloat(style.paddingRight)
           );
-        }),
-        name + " selected text must fit including the dropdown arrow",
+        }, scaleLabel),
+        name + width + " selected text must fit including the dropdown arrow",
       );
     };
     await fits("daily");
