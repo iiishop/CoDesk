@@ -409,12 +409,12 @@ func (s *snapshot) omitted(r Ref, omit func(Ref) bool) bool {
 
 // LocalReaderTx keeps owner search and all recursive source checks on one
 // snapshot. The returned predicate must not escape the transaction.
-func (g *Gate) LocalReaderTx(ctx context.Context, tx *sql.Tx, omit func(Ref) bool) (func(Ref) bool, error) {
+func (g *Gate) LocalReaderTx(ctx context.Context, tx *sql.Tx, omit func(Ref) bool) (func(Ref) bool, string, error) {
 	s, err := g.snapshotAt(ctx, tx)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return func(r Ref) bool { return s.allowed(Request{Action: Read}, r) && !s.omitted(r, omit) }, nil
+	return func(r Ref) bool { return s.allowed(Request{Action: Read}, r) && !s.omitted(r, omit) }, s.version, nil
 }
 
 // HistoryReaderTx verifies each original fragment on one live policy snapshot.

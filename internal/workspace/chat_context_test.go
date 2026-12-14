@@ -35,6 +35,11 @@ func TestChatContextBoundary(t *testing.T) {
 		return p
 	}
 	check(0)
+	hidden, e := a.SearchChat(ChatQuery{Query: "项目猜测", Kinds: []string{"chat"}})
+	must(t, e)
+	if hidden.Incomplete || len(hidden.Hits) != 0 {
+		t.Fatal(hidden)
+	}
 	_, e = s.db.Exec("INSERT INTO agent_chat_receipt VALUES(?,?,?,?,?,?,NULL)", m.Task, "completed", h.SessionID, q.Channel, q.Version, "[]")
 	must(t, e)
 	_, e = s.db.Exec("INSERT INTO agent_chat_review VALUES(?,?,NULL,'answer',NULL)", m.Task, sum([]byte(m.Text)))
@@ -50,6 +55,11 @@ func TestChatContextBoundary(t *testing.T) {
 	q.ManualOnly = false
 	next, e := a.SwitchChatSession(h.SessionID, "")
 	must(t, e)
+	prior, e := a.SearchChat(ChatQuery{SessionID: next, Query: "项目猜测", Kinds: []string{"chat"}})
+	must(t, e)
+	if prior.Incomplete || len(prior.Hits) != 1 || prior.Hits[0].SessionID != h.SessionID || prior.Hits[0].State != "assistant" {
+		t.Fatal(prior)
+	}
 	if next == h.SessionID {
 		t.Fatal("reused session")
 	}
@@ -127,7 +137,7 @@ func TestChatSearchPaging(t *testing.T) {
 	}
 	full, e := a.SearchChat(ChatQuery{Query: "关键字"})
 	must(t, e)
-	if !full.Incomplete || full.Next == "" {
+	if full.Incomplete || full.Next == "" {
 		t.Fatal("unqualified full search")
 	}
 	q := ChatQuery{Query: "检 关键字", Kinds: []string{"document"}}
@@ -273,8 +283,37 @@ func TestHistoryMasksRevokedAnswer(t *testing.T) {
 		}
 	}
 	check(true)
+	q := ChatQuery{Kinds: []string{"chat"}, Query: d.Markdown}
+	page, e := a.SearchChat(q)
+	must(t, e)
+	if page.Incomplete || len(page.Hits) != 1 || page.Hits[0].State != "assistant" || !strings.Contains(page.Hits[0].Title, "非事实") {
+		t.Fatal(page)
+	}
+	hit := page.Hits[0]
+	original, e := a.OpenChatHit(hit.Ref, hit.Locator)
+	must(t, e)
+	if original.Body != d.Markdown {
+		t.Fatal(original)
+	}
+	for _, x := range []access.Ref{{ID: d.Ref.ID, Kind: "document"}, {ID: "user", Kind: "chat"}} {
+		q.Excluded = []access.Ref{x}
+		page, e = a.SearchChat(q)
+		must(t, e)
+		if page.Incomplete || len(page.Hits) != 0 {
+			t.Fatal(page)
+		}
+	}
 	grant(false)
 	check(false)
+	q.Excluded = nil
+	page, e = a.SearchChat(q)
+	must(t, e)
+	if page.Incomplete || len(page.Hits) != 0 {
+		t.Fatal(page)
+	}
+	if _, e = a.OpenChatHit(hit.Ref, hit.Locator); e != access.ErrRestricted {
+		t.Fatal(e)
+	}
 }
 
 func TestHistoryCaptureExclusion(t *testing.T) {

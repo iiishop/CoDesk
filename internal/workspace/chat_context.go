@@ -130,7 +130,11 @@ func (s *Service) memoryTx(tx *sql.Tx, q ChatRequest, o *access.Owner, auto bool
 // A pending operation that used history must still have its original memory
 // permission when opened or applied. No message body is stored in a receipt.
 func (s *Service) checkMemoryTx(tx *sql.Tx, task string, o *access.Owner) error {
-	var q ChatRequest
+	return s.checkMemoryExceptTx(tx, task, o, nil)
+}
+
+func (s *Service) checkMemoryExceptTx(tx *sql.Tx, task string, o *access.Owner, omit []access.Ref) error {
+	q := ChatRequest{Excluded: omit}
 	var raw string
 	err := tx.QueryRow(`SELECT r.session,r.channel,r.version,c.ids FROM agent_context c JOIN agent_chat_receipt r ON c.task=r.task WHERE c.task=?`, task).Scan(&q.SessionID, &q.Channel, &q.Version, &raw)
 	if err == sql.ErrNoRows {
@@ -139,6 +143,11 @@ func (s *Service) checkMemoryTx(tx *sql.Tx, task string, o *access.Owner) error 
 	var selection chatSelection
 	if err != nil || json.Unmarshal([]byte(raw), &selection) != nil {
 		return access.ErrRestricted
+	}
+	for _, id := range selection.Inputs {
+		if excluded(omit, access.Ref{ID: id}) {
+			return access.ErrRestricted
+		}
 	}
 	q.Memory = selection.Memory
 	if len(q.Memory) == 0 {

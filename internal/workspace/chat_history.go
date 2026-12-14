@@ -76,46 +76,22 @@ func (a *Agent) GetChatHistory() (history ChatHistory, err error) {
 	}
 	defer func() { err = errors.Join(err, rows.Close()) }()
 	history.Messages = []ChatMessage{}
-	var owner *access.Owner
-	var current access.Channel
-	var readable func([]access.Ref) bool
-	visibility := map[string]bool{}
+	readable := a.historyVisibility(tx, nil, nil)
 	for rows.Next() {
 		var channel, raw, ids sql.NullString
 		var m ChatMessage
 		if err = rows.Scan(&m.ID, &m.Sender, &m.Text, &m.Task, &m.ScopeLabel, &m.StatusNote, &channel, &raw, &ids); err != nil {
 			return ChatHistory{}, err
 		}
-		var refs []access.Ref
-		if raw.Valid && json.Unmarshal([]byte(raw.String), &refs) != nil {
-			return ChatHistory{}, ErrConflict
+		visible, e := readable(m.Task, channel, raw, ids)
+		if e != nil {
+			return ChatHistory{}, e
 		}
-		if len(refs) > 0 || ids.Valid {
-			if owner == nil {
-				opts, has, key, e := modelconfig.TargetTx(tx)
-				if e != nil {
-					return ChatHistory{}, e
-				}
-				if has {
-					current.ID = channelID(opts, key)
-				}
-				owner = access.New(a.s.db, adapters(), current)
-				readable, e = owner.Decisions().HistoryReaderTx(a.s.ctx, tx, current.ID)
-				if e != nil {
-					return ChatHistory{}, e
-				}
-			}
-			visible, known := visibility[m.Task]
-			if !known {
-				visible = channel.String != "" && channel.String == current.ID && readable(refs) && (!ids.Valid || a.s.checkMemoryTx(tx, m.Task, owner) == nil)
-				visibility[m.Task] = visible
-			}
-			if !visible {
-				m.ScopeLabel = ""
-				m.StatusNote = ""
-				if m.Sender == "assistant" {
-					m.Text = "来源已失效，无法显示这条答复。"
-				}
+		if !visible {
+			m.ScopeLabel = ""
+			m.StatusNote = ""
+			if m.Sender == "assistant" {
+				m.Text = "来源已失效，无法显示这条答复。"
 			}
 		}
 		history.Messages = append(history.Messages, m)
@@ -199,4 +175,81 @@ func (a *Agent) ClearChatHistory(sessionID string) (string, error) {
 		}
 	}
 	return next, nil
+}
+
+// The history panel and local search check derived answers against the same
+// live channel, fragment permissions and retained memory on this snapshot.
+func (a *Agent) historyVisibility(tx *sql.Tx, can func(access.Ref) bool, omit []access.Ref) func(string, sql.NullString, sql.NullString, sql.NullString) (bool, error) {
+	var owner *access.Owner
+	var current access.Channel
+	var readable func([]access.Ref) bool
+	visibility := map[string]bool{}
+
+	return func(task string, channel, raw, ids sql.NullString) (bool, error) {
+		var refs []access.Ref
+		if raw.Valid && json.Unmarshal([]byte(raw.String), &refs) != nil {
+			return false, ErrConflict
+		}
+		for _, ref := range refs {
+			if can != nil && !can(ref) {
+				return false, nil
+			}
+		}
+		if len(refs) > 0 || ids.Valid {
+			if owner == nil {
+				opts, has, key, e := modelconfig.TargetTx(tx)
+				if e != nil {
+					return false, e
+				}
+				if has {
+					current.ID = channelID(opts, key)
+				}
+				owner = access.New(a.s.db, adapters(), current)
+				readable, e = owner.Decisions().HistoryReaderTx(a.s.ctx, tx, current.ID)
+				if e != nil {
+					return false, e
+				}
+			}
+			visible, known := visibility[task]
+			if !known {
+				visible = channel.String != "" && channel.String == current.ID && readable(refs) && (!ids.Valid || a.s.checkMemoryExceptTx(tx, task, owner, omit) == nil)
+				visibility[task] = visible
+			}
+
+			return visible, nil
+		}
+		return true, nil
+	}
+}
+
+func (a *Agent) searchAnswers(tx *sql.Tx, omit []access.Ref, can func(access.Ref) bool, add chatVisitor) (err error) {
+	rows, err := tx.Query(`SELECT m.id,m.session,m.task,m.body,m.created,r.channel,r.sources,c.ids,
+ (SELECT id FROM agent_chat_message u WHERE u.session=m.session AND u.task=m.task AND u.sender='user' ORDER BY u.seq LIMIT 1)
+ FROM agent_chat_message m JOIN agent_chat_receipt r ON r.task=m.task AND r.session=m.session
+ LEFT JOIN agent_context c ON c.task=r.task
+ WHERE m.sender='assistant' AND r.state='completed' AND trim(m.body)<>'' ORDER BY m.seq`)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, rows.Close()) }()
+	readable := a.historyVisibility(tx, can, omit)
+	for rows.Next() {
+		var channel, raw, ids, parent sql.NullString
+		var task, body string
+		h := ChatHit{Title: "模型答复（非事实）", State: "assistant", Ref: access.Ref{Kind: "chat", Revision: 1}}
+		if err := rows.Scan(&h.Ref.ID, &h.SessionID, &task, &body, &h.At, &channel, &raw, &ids, &parent); err != nil {
+			return err
+		}
+		if excluded(omit, access.Ref{Kind: "chat", ID: parent.String}) {
+			continue
+		}
+		ok, e := readable(task, channel, raw, ids)
+		if e != nil {
+			return e
+		}
+		if ok {
+			add(h, body, false)
+		}
+	}
+	return rows.Err()
 }

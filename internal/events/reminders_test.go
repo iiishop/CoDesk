@@ -574,3 +574,28 @@ func TestBriefReplacementRollback(t *testing.T) {
 	check(t, e.Scan())
 	assert(1)
 }
+
+func TestSearchReminderAuthority(t *testing.T) {
+	e := assignmentEngine(t, ":memory:")
+	a, err := workspace.NewAgent(workspace.New(t.Context(), e.db), t.TempDir(), nil)
+	check(t, err)
+	configure(t, e, true)
+	check(t, e.Scan())
+	q := workspace.ChatQuery{Query: "SECRET", Kinds: []string{"event"}}
+	p, err := a.SearchChat(q)
+	check(t, err)
+	if len(p.Hits) != 3 || p.Incomplete {
+		t.Fatal(p)
+	}
+	execSQL(t, e, "INSERT INTO access_policy(version,policy,actor) VALUES(2,'{}','owner')")
+	after, err := a.SearchChat(q)
+	check(t, err)
+	if len(after.Hits) != 0 || after.Incomplete {
+		t.Fatalf("revoked event hits %d", len(after.Hits))
+	}
+	for _, h := range p.Hits {
+		if _, err := a.OpenChatHit(h.Ref, h.Locator); err == nil {
+			t.Fatal("revoked reminder")
+		}
+	}
+}

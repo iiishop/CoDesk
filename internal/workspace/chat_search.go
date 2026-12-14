@@ -52,7 +52,7 @@ func (a *Agent) SearchChat(q ChatQuery) (ChatPage, error) {
 
 	var hits, related []ChatHit
 	page.Mode = "keyword"
-	err := a.visitChat(q, func(h ChatHit, body string, vector bool) {
+	err := a.visitChat(q, &page.Incomplete, func(h ChatHit, body string, vector bool) {
 		text := strings.ToLower(h.Title + " " + body)
 		exact := true
 		for _, term := range terms {
@@ -85,7 +85,7 @@ func (a *Agent) SearchChat(q ChatQuery) (ChatPage, error) {
 	hits = append(hits, related...)
 	cursor := q.Cursor
 	q.Cursor = ""
-	data, err := json.Marshal([]any{q, hits})
+	data, err := json.Marshal([]any{q, hits, page.Incomplete})
 	if err != nil {
 		return ChatPage{}, err
 	}
@@ -103,10 +103,6 @@ func (a *Agent) SearchChat(q ChatQuery) (ChatPage, error) {
 	if end < len(hits) {
 		page.Next = digest + "." + strconv.Itoa(end)
 	}
-	// Event snapshots may contain external fields. Never search their raw JSON.
-	page.Incomplete = len(q.Kinds) == 0 || slices.ContainsFunc(q.Kinds, func(k string) bool {
-		return k == "event" || k == "inbox" || k != "report" && k != "paragraph" && !slices.ContainsFunc(chatProjections, func(p chatProjection) bool { return p.kind == k })
-	})
 	return page, nil
 }
 
@@ -122,7 +118,7 @@ func (a *Agent) OpenChatHit(ref access.Ref, locator string) (ChatOriginal, error
 	if len(locator) != 64 || ref.ID == "" {
 		return out, ErrConflict
 	}
-	err := a.visitChat(ChatQuery{Kinds: []string{ref.Kind}}, func(h ChatHit, body string, _ bool) {
+	err := a.visitChat(ChatQuery{Kinds: []string{ref.Kind}}, new(bool), func(h ChatHit, body string, _ bool) {
 		if h.Ref == ref && h.Locator == locator {
 			out = ChatOriginal{h, body}
 		}
@@ -138,8 +134,17 @@ func (a *Agent) OpenChatHit(ref access.Ref, locator string) (ChatOriginal, error
 
 type chatVisitor func(ChatHit, string, bool)
 
-func (a *Agent) visitChat(q ChatQuery, visit chatVisitor) error {
+func (a *Agent) visitChat(q ChatQuery, partial *bool, visit chatVisitor) error {
 	has := func(k string) bool { return len(q.Kinds) == 0 || slices.Contains(q.Kinds, k) }
+	for _, k := range q.Kinds {
+		switch k {
+		case "report", "paragraph", "event", "inbox":
+		default:
+			if !slices.ContainsFunc(chatProjections, func(p chatProjection) bool { return p.kind == k }) {
+				*partial = true
+			}
+		}
+	}
 	var reports []savedReport
 	if has("report") {
 		a.mu.Lock()
@@ -155,11 +160,17 @@ func (a *Agent) visitChat(q ChatQuery, visit chatVisitor) error {
 			masked[x.ID] = true
 		}
 	}
-	add := func(h ChatHit, body string, semantic bool) {
+	eligible := func(h ChatHit) bool {
 		if excluded(q.Excluded, h.Ref) || len(q.States) > 0 && !slices.Contains(q.States, h.State) || q.From != 0 && h.At < q.From || q.Until != 0 && (h.At == 0 || h.At >= q.Until) {
-			return
+			return false
 		}
 		if encodeErr != nil || masked[h.Ref.ID] && (h.Ref.Part == "" || h.Ref.Kind == "attachment") || h.Anchor != nil && masked[h.Anchor.ID] {
+			return false
+		}
+		return true
+	}
+	add := func(h ChatHit, body string, semantic bool) {
+		if !eligible(h) {
 			return
 		}
 		key, err := json.Marshal([]any{epoch, policy, h, sum([]byte(body))})
@@ -186,9 +197,26 @@ func (a *Agent) visitChat(q ChatQuery, visit chatVisitor) error {
 			}
 			q.Excluded = mirrorExclusions(q.Excluded, pairs)
 		}
-		can, e := access.New(a.s.db, adapters()).Decisions().LocalReaderTx(a.s.ctx, r.tx, func(ref access.Ref) bool { return excluded(q.Excluded, ref) })
+		can, proof, e := access.New(a.s.db, adapters()).Decisions().LocalReaderTx(a.s.ctx, r.tx, func(ref access.Ref) bool { return excluded(q.Excluded, ref) })
 		if e != nil {
 			return e
+		}
+		if has("chat") {
+			if err := a.searchAnswers(r.tx, q.Excluded, can, add); err != nil {
+				return err
+			}
+		}
+		if has("event") || has("inbox") {
+			if err := searchActivity(r.tx, q, proof, can, has, func(h ChatHit, body string, gap bool) {
+				if gap && eligible(h) {
+					*partial = true
+				}
+				if body != "" {
+					add(h, body, false)
+				}
+			}); err != nil {
+				return err
+			}
 		}
 		reports = slices.DeleteFunc(reports, func(saved savedReport) bool {
 			return slices.ContainsFunc(saved.metadata.Sources, func(r access.Ref) bool { return !can(r) })

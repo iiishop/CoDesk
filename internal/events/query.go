@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/iiishop/CoDesk/internal/events/journal"
 )
 
 type Event struct {
@@ -101,7 +103,7 @@ const workOrigin = "CASE WHEN e.subject_type='work_item' THEN e.subject_id ELSE 
 const eventCols = "SELECT " + workOrigin + ",e.id,e.provider_id,e.source_type,e.source_key,e.schema_version,e.kind,e.subject_type,e.subject_id,e.revision,CASE WHEN e.subject_type='external' AND NOT EXISTS(SELECT 1 FROM event_cursor c WHERE c.subject_id=e.subject_id AND c.authorized=1) THEN '' ELSE e.snapshot END,e.occurred_at,e.received_at,e.outcome FROM local_event e "
 
 func readEvent(r interface{ Scan(...any) error }, v *Event) error {
-	defer func() { v.Title = titles[v.Kind] }()
+	defer func() { v.Title = journal.Title(v.Kind) }()
 	return r.Scan(&v.WorkItemID, &v.ID, &v.ProviderID, &v.SourceType, &v.SourceKey, &v.SchemaVersion, &v.Kind, &v.SubjectType, &v.SubjectID, &v.Revision, &v.Snapshot, &v.OccurredAt, &v.ReceivedAt, &v.Outcome)
 }
 func (e *Engine) Timeline(f Filter) ([]Event, error) {
@@ -137,7 +139,7 @@ const itemCols = "SELECT effect_key,coalesce(event_id,''),created_at,read_at,sum
 func readItem(r *sql.Rows, i *Item) error {
 	var kind string
 	defer func() {
-		i.Title = titles[kind]
+		i.Title = journal.Title(kind)
 		if i.Count > 1 {
 			i.Title = fmt.Sprintf("你有 %d 条新提醒", i.Count)
 		}

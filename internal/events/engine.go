@@ -4,14 +4,13 @@ package events
 
 import (
 	"crypto/rand"
-	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"sync"
 	"time"
 
+	"github.com/iiishop/CoDesk/internal/events/journal"
 	"github.com/iiishop/CoDesk/internal/store"
 )
 
@@ -51,14 +50,7 @@ func (e *Engine) write(fn func(*sql.Tx) error) (err error) {
 	}
 	return tx.Commit()
 }
-func key(fields ...string) string {
-	// An array of strings has no unsupported JSON values or ambiguous separators.
-	data, err := json.Marshal(fields)
-	if err != nil {
-		panic(err)
-	}
-	return fmt.Sprintf("%x", sha256.Sum256(data))
-}
+func key(fields ...string) string { return journal.Key(fields...) }
 
 type slot struct {
 	ID, Revision, Fire, Lease                                          int64

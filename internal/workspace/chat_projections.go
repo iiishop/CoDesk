@@ -28,19 +28,13 @@ var chatProjections = func() []chatProjection {
 		{"canvas_element", "canvas_element", `SELECT c.id,c.revision,e.id,c.title,e.body->>'$.label',0,e.body->>'$.kind' FROM canvas c JOIN canvas_element e ON c.id=e.canvas_id WHERE coalesce(e.body->>'$.hidden',0)=0 AND coalesce(e.body->>'$.stale',0)=0`},
 		{"knowledge_record", "knowledge_record", `SELECT id,rev,'',title,body_md,0,state FROM knowledge_record WHERE state='active'`},
 		{"knowledge_field", "knowledge_field", `SELECT r.id,r.rev,f.key,r.title||' · '||f.key,f.value,0,f.layer FROM field_value f JOIN knowledge_record r ON r.id=f.record_id AND r.rev=f.rev WHERE r.state='active'`},
+		{"workbench", "", `SELECT id,rev,'','工作台 · 待审批',CASE state WHEN 'draft' THEN '草稿' WHEN 'pending' THEN '待确认' ELSE '有冲突' END||' · '||(SELECT count(*) FROM proposal_item WHERE batch=b.id)||' 项',0,state FROM proposal_batch b WHERE state IN ('pending','draft','conflicted')`},
 		{"chat", "", `SELECT id,1,'','原话',body,created,'user',session FROM agent_chat_message WHERE sender='user'`},
 		{"evidence", "", `WITH sources(kind,id,revision,title,body) AS (
  SELECT 'exchange',id,revision,title,body FROM exchange WHERE deleted=0
  UNION ALL SELECT 'conversation_message',id,1,'原话',body FROM conversation_message
  UNION ALL SELECT 'document',d.id,d.revision,v.title,v.markdown FROM document d JOIN document_revision v ON d.id=v.document_id AND d.revision=v.revision WHERE d.deleted=0)
  SELECT e.id,1,'',s.title,cast(substr(cast(s.body AS blob),e.start_byte+1,e.end_byte-e.start_byte) AS TEXT),unixepoch(e.recorded_at),'quote',s.kind,s.id,s.revision FROM evidence e JOIN sources s ON e.source_kind=s.kind AND e.source_id=s.id AND e.source_revision=s.revision WHERE e.end_byte<=length(cast(s.body AS blob))`},
-	}
-	for _, k := range []string{"event", "inbox"} {
-		join := ""
-		if k == "inbox" {
-			join = " JOIN inbox i ON i.event_id=e.id"
-		}
-		p = append(p, chatProjection{k, "", `SELECT DISTINCT e.id,p.revision,'',p.title,e.kind,e.occurred_at,e.outcome,p.kind,p.id,p.revision FROM local_event e JOIN search_projection p ON p.kind=e.subject_type AND p.id=e.subject_id` + join})
 	}
 	for _, spec := range resourceSpecs {
 		skip := spec.kind == "summary"

@@ -399,3 +399,45 @@ func TestSeenStateAdvancesObservation(t *testing.T) {
 		t.Fatalf("unchanged replay created events: %v", list)
 	}
 }
+
+func TestSearchClosedActivity(t *testing.T) {
+	dir := t.TempDir()
+	e := open(t, filepath.Join(dir, "events.db"))
+	seed(t, e, 2)
+	check(t, e.Scan())
+	a, err := workspace.NewAgent(workspace.New(t.Context(), e.db), dir, nil)
+	check(t, err)
+	box, err := e.Inbox()
+	check(t, err)
+	if len(box.Items) != 1 || box.Items[0].Count != 2 {
+		t.Fatal(box)
+	}
+	q := workspace.ChatQuery{Query: "承诺 private", Kinds: []string{"event", "inbox"}}
+	p, err := a.SearchChat(q)
+	check(t, err)
+	if len(p.Hits) != 3 || p.Incomplete {
+		t.Fatal(p)
+	}
+	for _, hit := range p.Hits {
+		v, err := a.OpenChatHit(hit.Ref, hit.Locator)
+		check(t, err)
+		if !strings.Contains(v.Body, "private") {
+			t.Fatal(v)
+		}
+		if hit.Ref.Kind == "inbox" {
+			if hit.Title != box.Items[0].Title || hit.State != "unread" {
+				t.Fatal(hit)
+			}
+			check(t, e.MarkRead(box.Items[0].ID))
+			if _, err := a.OpenChatHit(hit.Ref, hit.Locator); err == nil {
+				t.Fatal("stale unread")
+			}
+		}
+	}
+	q.States = []string{"read"}
+	p, err = a.SearchChat(q)
+	check(t, err)
+	if len(p.Hits) != 1 || p.Incomplete {
+		t.Fatal(p)
+	}
+}
