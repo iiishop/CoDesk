@@ -353,13 +353,21 @@ func (s *snapshot) privateDecision(channel string, r Ref, omit func(Ref) bool) D
 // PrivateDecisionsTx preserves request order for a partial selection and
 // reuses the same test at dispatch, during the run and before commit.
 func (g *Gate) PrivateDecisionsTx(ctx context.Context, tx *sql.Tx, version, channel string, refs []Ref, omit func(Ref) bool) ([]Decision, error) {
+	return g.ChatDecisionsTx(ctx, tx, version, Request{Action: Private, Channel: channel}, refs, omit)
+}
+
+// ChatDecisionsTx intersects owner read, model processing and every audience member before loading a fragment.
+func (g *Gate) ChatDecisionsTx(ctx context.Context, tx *sql.Tx, version string, q Request, refs []Ref, omit func(Ref) bool) ([]Decision, error) {
 	s, e := g.snapshotAt(ctx, tx)
-	if e != nil || s.version != version || omit == nil {
+	if e != nil || s.version != version || omit == nil || q.Action != Private && q.Action != Report {
 		return nil, ErrRestricted
 	}
 	out := make([]Decision, len(refs))
 	for j, r := range refs {
-		out[j] = s.privateDecision(channel, r, omit)
+		out[j] = s.privateDecision(q.Channel, r, omit)
+		if !s.allowed(q, r) {
+			out[j] = Decision{Version: version, Reason: "restricted"}
+		}
 	}
 	return out, nil
 }
@@ -367,6 +375,12 @@ func (g *Gate) PrivateDecisionsTx(ctx context.Context, tx *sql.Tx, version, chan
 // MatchPrivate evaluates relevance only on host-authorized fragments. Callers
 // get references, never payloads. Dispatch still requires ProcessAt.
 func (o *Owner) MatchPrivate(ctx context.Context, version, channel string, refs []Ref, omit func(Ref) bool, score func(string) int) ([]Ref, error) {
+	return o.MatchChat(ctx, version, Request{Action: Private, Channel: channel}, refs, omit, score)
+}
+func (o *Owner) MatchChat(ctx context.Context, version string, q Request, refs []Ref, omit func(Ref) bool, score func(string) int) ([]Ref, error) {
+	if q.Action != Private && q.Action != Report {
+		return nil, ErrRestricted
+	}
 	type match struct {
 		ref   Ref
 		score int
@@ -377,7 +391,7 @@ func (o *Owner) MatchPrivate(ctx context.Context, version, channel string, refs 
 			return ErrRestricted
 		}
 		for _, r := range refs {
-			if !s.privateDecision(channel, r, omit).Allowed {
+			if !s.privateDecision(q.Channel, r, omit).Allowed || !s.allowed(q, r) {
 				continue
 			}
 			n := s.nodes[r]

@@ -1,0 +1,264 @@
+package workspace
+
+import (
+	"fmt"
+	"github.com/iiishop/CoDesk/internal/access"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// Model fixtures supply a tool request, not a result. All data, permissions,
+// continuations and receipts go through the same service as the desktop.
+func (d *identityDesk) nextLookup(t *testing.T, p ChatPlan, task, item string) ChatPlan {
+	t.Helper()
+	ans := d.model(`{"lookup":`+item+`}`, p)
+	if !ans.Lookup || ans.Batch != nil || ans.Canvas {
+		t.Fatal(ans)
+	}
+	q := p.Request
+	q.Task, q.LookupOf, q.Token = task, q.Task, ""
+	q.Sources = nil
+	q.Memory = nil
+	next, e := d.PlanChat(q)
+	must(t, e)
+	if next.Request.Token == "" || len(d.wire) > 0 {
+		t.Fatal("lookup dispatch drift", next)
+	}
+	return next
+}
+func TestActiveAudiencePi(t *testing.T) {
+	t.Parallel()
+	d := identityTestDesk(t, false)
+	cto, e := d.s.SaveEntity(EntityDraft{Kind: "person", Name: "合成技术负责人"})
+	must(t, e)
+	team, e := d.s.SaveEntity(EntityDraft{Kind: "person", Name: "合成部门成员"})
+	must(t, e)
+	shared := []string{cto.Ref.ID, team.Ref.ID}
+	people := [][]string{nil, {cto.Ref.ID}, shared}
+	cat, e := d.AccessCatalog()
+	must(t, e)
+	var bindings []AccessBinding
+	for i, ids := range people {
+		doc, e := d.s.SaveDocument(DocumentDraft{Title: "合成范围", Markdown: fmt.Sprintf("联验资料%d", i)})
+		must(t, e)
+		bindings = append(bindings, AccessBinding{Ref: access.Ref{Kind: "document", ID: doc.Ref.ID, Revision: doc.Ref.Revision}, Override: &ids, AI: "models", Models: []string{cat.Channel}})
+	}
+	grant := func(b []AccessBinding) {
+		c, e := d.AccessCatalog()
+		must(t, e)
+		c.Draft.Bindings = b
+		v, e := d.PreviewAccess(c.Draft)
+		must(t, e)
+		must(t, d.ConfirmAccess(v.Token))
+	}
+	grant(bindings)
+	d.send(d.plan("privateHistory", "联验资料私人原话"))
+	var stale ChatPlan
+	for j, ids := range [][]string{nil, {cto.Ref.ID}, {team.Ref.ID}, shared} {
+		task := fmt.Sprint("scope", j)
+		q := d.plan(task, "联验资料如何？").Request
+		q.Token = ""
+		q.Audience = ids
+		p, e := d.PlanChat(q)
+		must(t, e)
+		if len(p.Parts)+len(p.Context) > 0 {
+			t.Fatal("silent first search")
+		}
+		purpose := "selected"
+		if j == 0 {
+			purpose = "private"
+		}
+		next := d.nextLookup(t, p, task+"next", `{"scope":"workspace","purpose":"`+purpose+`","query":"联验资料","history":"联验资料"}`)
+		raw, e := chatInput(q.Question, next.Parts, next.Context)
+		must(t, e)
+		if strings.Contains(raw, "私人原话") != (j == 0) {
+			t.Fatal(raw)
+		}
+		for k := range people {
+			if strings.Contains(raw, fmt.Sprint("联验资料", k)) != (k == 2 || j == 0 || j == 1 && k == 1) {
+				t.Fatal(j, k, raw)
+			}
+		}
+		wrong := next.Request
+		wrong.Audience = []string{d.person}
+		wrong.Confirmed = true
+		if _, e = d.Chat(wrong); e == nil || len(d.wire) != 0 {
+			t.Fatal("audience swap dispatched")
+		}
+		wrong.Confirmed = false
+		wrong.Token = ""
+		wrong.Memory = nil
+		wrong.Sources = nil
+		if _, e = d.PlanChat(wrong); e == nil {
+			t.Fatal("audience swap continued")
+		}
+		q = next.Request
+		q.Token = ""
+		q.Memory = nil
+		q.Sources = nil
+		next, e = d.PlanChat(q)
+		must(t, e)
+		if j < 3 {
+			d.send(next)
+		} else {
+			stale = next
+		}
+	}
+	grant(nil)
+	stale.Request.Confirmed = true
+	if _, e = d.Chat(stale.Request); e == nil || len(d.wire) > 0 {
+		t.Fatal("revoked stale result dispatched")
+	}
+}
+
+func TestActiveProjectPi(t *testing.T) {
+	t.Parallel()
+	d := identityTestDesk(t, false)
+	org, e := d.s.SaveEntity(EntityDraft{Kind: "organization", Name: "合成大学", Aliases: []Alias{{Text: "高校联络处"}}})
+	must(t, e)
+	p, e := d.s.SaveEntity(EntityDraft{Kind: "project", Name: "联合实验室"})
+	must(t, e)
+	who, e := d.s.SaveEntity(EntityDraft{Kind: "person", Name: "校方林某"})
+	must(t, e)
+	members := []string{who.Ref.ID, d.person}
+	meeting, e := d.s.SaveExchange(ExchangeDraft{Title: "合成会议", Body: "高校联络处联合实验室，等校方林某答复", Participants: members, OccurredAt: "2026-11-03T10:00:00Z"})
+	must(t, e)
+	_, e = d.s.db.Exec("INSERT INTO work_item VALUES('lab',1,'卡在场地审批','跟进','',NULL,'blocked','high','2026-11-03T10:00:00Z','2026-11-04T10:00:00Z',0)")
+	must(t, e)
+	refs := []Ref{meeting.Ref, {"work_item", "lab", 1}}
+	for j, body := range []string{"校方核实场地", "本人补交预算表"} {
+		c, e := d.s.SaveCommitment(CommitmentDraft{PromisorID: members[j], PromiseeID: members[1-j], Body: body, Status: "agreed", ExchangeID: meeting.Ref.ID})
+		must(t, e)
+		refs = append(refs, c.Ref)
+	}
+	for _, r := range refs {
+		_, e = d.s.LinkObjects(LinkDraft{p.Ref, r, "evidence"})
+		must(t, e)
+	}
+	cat, e := d.AccessCatalog()
+	must(t, e)
+	for _, r := range append(refs, org.Ref, p.Ref, who.Ref, Ref{"entity", d.person, 1}) {
+		cat.Draft.Bindings = append(cat.Draft.Bindings, AccessBinding{Ref: access.Ref{Kind: r.Kind, ID: r.ID, Revision: r.Revision}, AI: "models", Models: []string{cat.Channel}})
+	}
+	v, e := d.PreviewAccess(cat.Draft)
+	must(t, e)
+	must(t, d.ConfirmAccess(v.Token))
+	d.send(d.plan("origin", "联合实验室由高校联络处对接，最初预计春季开工。"))
+	d.session, e = d.SwitchChatSession(d.session, "")
+	must(t, e)
+	const question = "上次跟高校聊的联合实验室现在卡在哪，等谁答复？"
+	h := d.nextLookup(t, d.plan("question", question), "memory", `{"purpose":"private","scope":"history","query":"联合实验室"}`)
+	if len(h.Context) != 1 || h.Context[0].ID != "morigin" {
+		t.Fatal(h)
+	}
+	a := d.nextLookup(t, h, "alias", `{"purpose":"private","scope":"workspace","query":"高校联络处"}`)
+	if !slices.Contains(a.Parts, "高校联络处") || slices.Contains(a.Parts, "卡在场地审批") {
+		t.Fatal(a.Parts)
+	}
+	w := d.nextLookup(t, a, "progress", `{"purpose":"private","scope":"project","query":"联合实验室","kinds":["work","meetings"]}`)
+	if !slices.Contains(w.Parts, "卡在场地审批") || !strings.Contains(strings.Join(w.Parts, ""), "等校方林某") {
+		t.Fatal(w.Parts)
+	}
+	d.send(w)
+	const follow = "那我答应他们什么了？"
+	old := d.nextLookup(t, d.plan("follow", follow), "resolve", `{"purpose":"private","scope":"history","query":"联合实验室"}`)
+	if !slices.ContainsFunc(old.Context, func(x ChatExcerpt) bool { return x.Text == question }) {
+		t.Fatal(old)
+	}
+	promises := d.nextLookup(t, old, "promises", `{"purpose":"private","scope":"project","query":"联合实验室","kinds":["commitments","people"]}`)
+	if !slices.Contains(promises.Parts, "本人补交预算表") || !slices.Contains(promises.Parts, "校方核实场地") {
+		t.Fatal(promises)
+	}
+	d.send(promises)
+	must(t, d.SetChatMemory("morigin", h.Request.Channel, "forget"))
+	last := d.lookupTerm(t, "forgotten", "春季计划", "{\"scope\":\"history\",\"query\":\"春季开工\"}")
+	if len(last.Context) > 0 {
+		t.Fatal(last)
+	}
+}
+
+func TestPrivateTemporaryAndIllegal(t *testing.T) {
+	t.Parallel()
+	d := identityTestDesk(t, false)
+	before := jobRows(t, d.s)
+	const q = "请起草联合实验室示意图"
+	for idx, tc := range []struct{ item, want string }{
+		{`{"temporary":"draft"}`, "draft"},
+		{`{"temporary":"canvas","canvas":{"target":"new","title":"预览","changes":[{"action":"heading","label":"预览"},{"action":"node","label":"联合实验室"}]}}`, "canvas"},
+		{`{"temporary":"canvas","canvas":{"target":"last","changes":[{"action":"removeLine"}]}}`, ""},
+		{`{"assignment":true,"temporary":"draft"}`, ""},
+		{`{"lookup":{"scope":"history","query":"联合实验室"}}`, ""},
+		{`{"identity":{"action":"correct","name":"没有证据"}}`, ""},
+	} {
+		a := d.model(tc.item, d.plan(fmt.Sprint("temp", idx), q))
+		if a.Temporary != tc.want || a.Canvas != (tc.want == "canvas") || a.Lookup || a.Assignment || a.Batch != nil || a.RetryReview != (tc.want == "") {
+			t.Fatal(idx, a)
+		}
+	}
+	if a := d.model(`{"assignment":true}`, d.plan("assign", q)); !a.Assignment || a.Canvas || a.Batch != nil {
+		t.Fatal(a)
+	}
+	if jobRows(t, d.s) != before {
+		t.Fatal("unconfirmed business write")
+	}
+	var n int
+	must(t, d.s.db.QueryRow("SELECT count(*) FROM canvas").Scan(&n))
+	if n != 0 {
+		t.Fatal(n)
+	}
+}
+
+func TestAutomaticPageExclusionsPi(t *testing.T) {
+	t.Parallel()
+	d := identityTestDesk(t, false)
+	c, e := d.AccessCatalog()
+	must(t, e)
+	var excluded access.Ref
+	for i := 0; i < 10; i++ {
+		doc, e := d.s.SaveDocument(DocumentDraft{Title: "资料", Markdown: fmt.Sprintf("合成翻页%02d", i)})
+		must(t, e)
+		root := access.Ref{Kind: "document", ID: doc.Ref.ID, Revision: doc.Ref.Revision}
+		if i == 3 {
+			excluded = root
+		}
+		c.Draft.Bindings = append(c.Draft.Bindings, AccessBinding{Ref: root, AI: "models", Models: []string{c.Channel}})
+	}
+	v, e := d.PreviewAccess(c.Draft)
+	must(t, e)
+	must(t, d.ConfirmAccess(v.Token))
+	q := d.plan("paging", "看看资料").Request
+	q.Token = ""
+	q.Excluded = []access.Ref{excluded}
+	p, e := d.PlanChat(q)
+	must(t, e)
+	first := d.nextLookup(t, p, "page1", `{"purpose":"private","scope":"workspace","query":"合成翻页"}`)
+	if len(first.Parts) != 8 || !first.Incomplete {
+		t.Fatal(first)
+	}
+	second := d.nextLookup(t, first, "page2", `{"purpose":"private","scope":"workspace","query":"合成翻页","offset":8}`)
+	q = second.Request
+	q.Token = ""
+	q.Excluded = nil
+	q.Sources = nil
+	second, e = d.PlanChat(q)
+	must(t, e)
+	if len(second.Parts) != 1 || second.Incomplete || !slices.Contains(second.Request.Excluded, excluded) {
+		t.Fatal(second)
+	}
+	seen := map[string]bool{}
+	for _, part := range append(slices.Clone(first.Parts), second.Parts...) {
+		if seen[part] || part == "合成翻页03" {
+			t.Fatal(part)
+		}
+		seen[part] = true
+	}
+	d.send(second)
+	for task, next := range map[string]string{"paging": "page1", "page1": "page2"} {
+		r, e := d.ChatReviewStatus(task)
+		must(t, e)
+		if r.State != "continued" || r.NextTask != next {
+			t.Fatal(r)
+		}
+	}
+}

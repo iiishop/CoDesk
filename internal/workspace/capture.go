@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"regexp"
+
 	"slices"
 	"strings"
 )
@@ -15,7 +15,7 @@ const capturePolicy = `For questions alone, quoted commands, lookup and small ta
 {"id":"p","kind":"entity","title":"name","profile":{"kind":"person","affiliations":[{"organizationId":"@o","title":"CTO","isCurrent":true}]}}
 {"id":"e","kind":"exchange","title":"meeting","participants":["@p","@o"],"reason":"basis"}
 {"id":"r","kind":"claim","title":"role","subjectId":"@p","predicate":"position","value":"CTO","layer":"fact"}
-Use entity items even for existing names (Go binds aliases); profile may include tags,bio,contacts,attributes,team with organizationId,departmentId on affiliations. Never infer employment from an interview. Capture actual position, works_at (objectId instead of value), interview (value includes date and applicant role) separately. Other predicates: decision,preference,knows_about,responsible_for,reports_to. layer fact or inference, optional validFrom/validTo RFC3339. Exactly one exchange or document, body defaults to verbatim, optional occurredAt RFC3339 only if known. Only for an affirmative, unambiguous promise with both parties and action in the same clause (never a denial, question, or hypothetical): commitment with promisorId,promiseeId,verbatim body,optional dueAt. For new knowledge_record fields sourced from the user omit chunkId and quoteHash. Never invent people, actions or dates.`
+Use entity items even for existing names (Go binds aliases); profile may include tags,bio,contacts,attributes,team with organizationId,departmentId on affiliations. Never infer employment from an interview. Capture actual position, works_at (objectId instead of value), interview (value includes date and applicant role) separately. Other predicates: decision,preference,knows_about,responsible_for,reports_to. layer fact or inference, optional validFrom/validTo RFC3339. Exactly one exchange or document, body defaults to verbatim, optional occurredAt RFC3339 only if known. Only for an affirmative, unambiguous promise with both parties and action in the same clause (never a denial, question, or hypothetical): include a sibling of items named promises mapping each commitment id to {"from":"promisor name","to":"promisee name"} and a commitment with promisorId,promiseeId,verbatim body,optional dueAt. For new knowledge_record fields sourced from the user omit chunkId and quoteHash. Never invent people, actions or dates.`
 
 func coreItem(k string) bool {
 	switch k {
@@ -47,8 +47,6 @@ func entityRefs(i BatchItem) []string {
 	return slices.DeleteFunc(refs, func(id string) bool { return id == "" })
 }
 
-var approximateDate = regexp.MustCompile(`[0-9一二三四五六七八九十]{1,2}\s*月\s*(初|中旬|中|底|末|上旬|下旬)`)
-
 func (c *conversation) stageTool(raw []byte) (any, error) {
 	var q struct {
 		Item json.RawMessage `json:"item"`
@@ -57,7 +55,9 @@ func (c *conversation) stageTool(raw []byte) (any, error) {
 		return nil, ErrConflict
 	}
 	var group struct {
-		Items []BatchItem `json:"items"`
+		Items    []BatchItem                          `json:"items"`
+		Basis    *captureBasis                        `json:"basis"`
+		Promises map[string]struct{ From, To string } `json:"promises"`
 	}
 	if decodeArgs(q.Item, &group) != nil {
 		var one BatchItem
@@ -69,12 +69,6 @@ func (c *conversation) stageTool(raw []byte) (any, error) {
 	if len(group.Items) == 0 {
 		return nil, ErrConflict
 	}
-	if c.capture.raw != c.question {
-		c.capture = classifyCapture(c.question)
-	}
-	if c.question != "" && c.capture.carrier == "" {
-		return map[string]bool{"answerOnly": true}, nil
-	}
 	start := len(c.items)
 	var result any
 	for _, i := range group.Items {
@@ -83,17 +77,27 @@ func (c *conversation) stageTool(raw []byte) (any, error) {
 			c.items = c.items[:start]
 			return nil, ErrConflict
 		}
+		if i.Kind == "commitment" {
+			proof, ok := group.Promises[i.ID]
+			if !ok || proof.From != c.partyName(i.PromisorID) || proof.To != c.partyName(i.PromiseeID) {
+				c.items = c.items[:start]
+				return nil, ErrConflict
+			}
+		}
 		result, err = c.propose(i)
 		if err != nil {
 			c.items = c.items[:start]
 			return nil, err
 		}
 	}
+	if group.Basis != nil {
+		c.basis = group.Basis
+	}
 	return result, nil
 }
 
 func (c *conversation) proposeCore(i BatchItem) (any, error) {
-	if c.question == "" || len(c.searches) == 0 || i.Base != 0 && i.Target == "" || i.Source != nil || i.PriorClaim != nil || i.References != nil || i.Type != "" || i.Entry != "" || i.Folder != "" || len(i.Fields)+len(i.Values) > 0 || len(i.Reason) > 1024 {
+	if c.question == "" || i.Base != 0 && i.Target == "" || i.Source != nil || i.PriorClaim != nil || i.References != nil || i.Type != "" || i.Entry != "" || i.Folder != "" || len(i.Fields)+len(i.Values) > 0 || len(i.Reason) > 1024 {
 		return nil, ErrConflict
 	}
 	if i.Kind != "entity" && (i.Profile != nil || len(i.Aliases) > 0) {
@@ -109,7 +113,7 @@ func (c *conversation) proposeCore(i BatchItem) (any, error) {
 		// to nominate another person through an alias or target.
 		self := p.Kind == "person" && (i.Title == "本人" || i.Title == "我")
 		if self {
-			if (!firstPerson.MatchString(c.question) && selfName(c.question) == "") || i.Target != "" || len(i.Aliases)+len(p.Aliases) != 0 {
+			if i.Target != "" || len(i.Aliases)+len(p.Aliases) != 0 {
 				return nil, errClarify
 			}
 			i.Title = "本人"
@@ -123,7 +127,7 @@ func (c *conversation) proposeCore(i BatchItem) (any, error) {
 		p.Name = i.Title
 		i.Body = p.Bio
 		for _, a := range p.Affiliations {
-			if a.OrganizationID == "" || a.OrganizationName != "" || a.DepartmentName != "" || applicantRole(c.question, a.Title) {
+			if a.OrganizationID == "" || a.OrganizationName != "" || a.DepartmentName != "" {
 				return nil, ErrConflict
 			}
 		}
@@ -139,7 +143,7 @@ func (c *conversation) proposeCore(i BatchItem) (any, error) {
 		if slices.ContainsFunc(c.items, func(j BatchItem) bool { return j.Source != nil }) {
 			return nil, ErrConflict
 		}
-		i.Kind = c.capture.carrier
+
 		if i.Markdown != "" {
 			i.Body = i.Markdown
 		}
@@ -153,13 +157,6 @@ func (c *conversation) proposeCore(i BatchItem) (any, error) {
 		if i.Kind == "document" {
 			i.Markdown = i.Body
 		}
-		// Preserve approximate dates as user text, never as a guessed instant.
-		if label := approximateDate.FindString(c.question); label != "" {
-			i.OccurredAt = ""
-			if !strings.Contains(i.Context, label) {
-				i.Context = strings.TrimSpace(label + " " + i.Context)
-			}
-		}
 		i.Source = &Citation{ID: "chat:" + rand.Text(), Rev: 1, Body: c.question, Section: c.stamp, End: len(c.question), QuoteHash: sum([]byte(c.question))}
 	case "claim":
 		i.Body = i.Value
@@ -168,8 +165,15 @@ func (c *conversation) proposeCore(i BatchItem) (any, error) {
 		}
 		switch i.Predicate {
 		case "position", "works_at":
-			if applicantRole(c.question, i.Value) {
+			if !strings.Contains(normalized(c.question), normalized(i.Value)) {
 				return nil, ErrConflict
+			}
+			if i.Predicate == "position" {
+				for _, entity := range c.items {
+					if entity.Profile != nil && "@"+entity.ID == i.SubjectID && len(entity.Profile.Affiliations) == 1 && entity.Profile.Affiliations[0].Title != i.Value {
+						return nil, ErrConflict
+					}
+				}
 			}
 		case "interview", "preference", "knows_about", "responsible_for", "decision", "reports_to":
 		default:
@@ -195,25 +199,6 @@ func (c *conversation) proposeCore(i BatchItem) (any, error) {
 	}
 	c.items = append(c.items, i)
 	return map[string]string{"pendingReview": i.ID}, nil
-}
-
-func applicantRole(text, title string) bool {
-	if !strings.Contains(text, "面试") && !strings.Contains(text, "应聘") {
-		return false
-	}
-	role := normalized(title)
-	if role == "" {
-		return false
-	}
-	for _, marker := range []string{"岗位为", "岗位是", "应聘", "面试岗位", "应聘职位为", "面试的是"} {
-		if _, after, ok := strings.Cut(normalized(text), marker); ok && strings.HasPrefix(strings.TrimLeft(after, "：:"), role) {
-			rest := strings.TrimPrefix(strings.TrimLeft(after, "：:"), role)
-			if rest == "" || strings.ContainsRune(",.，。！？；、", []rune(rest)[0]) {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // Resolve through merge chains. A new ambiguity or a late alias match must

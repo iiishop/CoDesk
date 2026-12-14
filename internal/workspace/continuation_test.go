@@ -59,6 +59,7 @@ func foldedJob() string {
 }
 
 func TestContinuation(t *testing.T) {
+	t.Parallel()
 	s := testWorkspace(t)
 	for j, q := range []string{firstTurn, secondTurn} {
 		c := conversation{s: s, question: q, stamp: time.Date(2026, 12, 13, 12, 0, 0, 0, time.FixedZone("CST", 8*3600)).Format(time.RFC3339), sources: map[string]Citation{}}
@@ -74,6 +75,7 @@ func TestContinuation(t *testing.T) {
 	}
 }
 func TestChatPreviewBound(t *testing.T) {
+	t.Parallel()
 	a, err := NewAgent(testWorkspace(t), t.TempDir(), nil)
 	must(t, err)
 	if _, err = a.PreviewChat(ChatRequest{Question: "你好"}); err == nil {
@@ -82,10 +84,12 @@ func TestChatPreviewBound(t *testing.T) {
 }
 
 func TestPrivatePiTurns(t *testing.T) {
+	t.Parallel()
 	runPiCorrection(t, secondTurn, secondStage, 4)
 }
 
 func TestEmploymentCorrection(t *testing.T) {
+	t.Parallel()
 	t.Run("comma", func(t *testing.T) { runPiCorrection(t, commaTurn, jobClaims(secondStage), 6) })
 	t.Run("undated", func(t *testing.T) { runPiCorrection(t, undatedTurn, jobClaims(undated(secondStage)), 6) })
 }
@@ -108,6 +112,7 @@ func actorStage(job bool, participants []string, date string) string {
 }
 
 func TestEventParticipants(t *testing.T) {
+	t.Parallel()
 	for _, path := range []struct {
 		name string
 		job  bool
@@ -133,7 +138,7 @@ func TestEventParticipants(t *testing.T) {
 				t.Run(path.name+"/"+actors.name+"/"+date.name, func(t *testing.T) {
 					s := testWorkspace(t)
 					c := conversation{s: s, question: commaTurn, stamp: "2026-12-13T12:00:00+08:00", searches: []string{"甲公司"}}
-					_, err := c.privateTool(nil)(t.Context(), "codesk_stage", []byte(actorStage(path.job, actors.ids, date.value)))
+					_, err := c.privateTool(nil)(t.Context(), "codesk_stage", []byte(grounded(actorStage(path.job, actors.ids, date.value), hireFacts("2026-12-14", "工作记录"))))
 					must(t, err)
 					var want error
 					if !actors.valid || !date.valid {
@@ -186,6 +191,7 @@ func assertParticipants(t *testing.T, s *Service, body, want string) {
 }
 
 func TestStandaloneEventCorrection(t *testing.T) {
+	t.Parallel()
 	t.Run("actor", func(t *testing.T) {
 		runPiCorrection(t, commaTurn, standaloneEvent("入职", ""), 2)
 	})
@@ -206,6 +212,7 @@ func workplaceEvent(refs []string, drafts string) string {
 }
 
 func TestEventOrganizations(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		refs []string
@@ -236,6 +243,21 @@ func interviewGraph(t *testing.T, s *Service) interviewSnapshot {
 func runPiCorrection(t *testing.T, finalText, standard string, wantItems int) {
 	var suggestion atomic.Pointer[string]
 
+	day, event := "2026-12-14", "入职"
+	if finalText == todayEmployment {
+		day = "2026-12-13"
+	}
+	if finalText == undatedTurn {
+		day = ""
+	}
+	if wantItems == 2 && finalText == secondTurn {
+		event = "到岗"
+	}
+	if finalText == orgTurn {
+		event = "工作记录"
+	}
+	basis := hireFacts(day, event)
+	standard = grounded(standard, basis)
 	suggestion.Store(&standard)
 	s := testWorkspace(t)
 	node, e := exec.LookPath("node")
@@ -287,9 +309,9 @@ func runPiCorrection(t *testing.T, finalText, standard string, wantItems int) {
 			}
 		}
 		personal := strings.Contains(input, thirdQuestion) || strings.Contains(input, "合成预览") || strings.Contains(input, "本人为林某") || strings.Contains(input, "姓名更正为")
-		if personal && wantTools == 0 {
+		if personal && len(req.Messages) == 2 && wantTools == 0 {
 			requests <- req.Messages[1].Content.(string)
-		} else if personal {
+		} else if personal && len(req.Messages) == 2 {
 			requests <- req.Messages[1].Content.([]any)[0].(map[string]any)["text"].(string)
 		}
 		if strings.Contains(input, "中途撤权") {
@@ -321,7 +343,7 @@ func runPiCorrection(t *testing.T, finalText, standard string, wantItems int) {
 		if !personal && step < 2 && !strings.Contains(input, "复查") {
 			name, args := "codesk_search", `{"query":"甲公司"}`
 			if step == 1 {
-				name, args = "codesk_stage", firstStage
+				name, args = "codesk_stage", grounded(firstStage, interviewFacts())
 				if strings.Contains(input, "岗位是") {
 					args = *suggestion.Load()
 				}
@@ -332,6 +354,33 @@ func runPiCorrection(t *testing.T, finalText, standard string, wantItems int) {
 			finish = "tool_calls"
 			delete(delta, "content")
 			delta["tool_calls"] = []any{map[string]any{"index": 0, "id": fmt.Sprint("call", step), "type": "function", "function": map[string]any{"name": name, "arguments": args}}}
+		}
+		if personal && step == 0 {
+			var in struct {
+				Question string
+				Context  []ChatExcerpt
+			}
+			if wantTools > 0 {
+				if e := json.Unmarshal([]byte(req.Messages[1].Content.([]any)[0].(map[string]any)["text"].(string)), &in); e != nil {
+					t.Error(e)
+				}
+			}
+			args := ""
+			switch in.Question {
+			case "本人为林某":
+				args = `{"item":{"identity":{"action":"introduce","name":"林某"}}}`
+			case "我的姓名更正为周某":
+				args = `{"item":{"identity":{"action":"correct","name":"周某"}}}`
+			case thirdQuestion:
+				if len(in.Context) == 0 {
+					args = `{"item":{"lookup":{"purpose":"private","scope":"profile"}}}`
+				}
+			}
+			if args != "" {
+				finish = "tool_calls"
+				delete(delta, "content")
+				delta["tool_calls"] = []any{map[string]any{"index": 0, "id": "choice", "type": "function", "function": map[string]any{"name": "codesk_stage", "arguments": args}}}
+			}
 		}
 		data, err := json.Marshal(delta)
 		if err != nil {
@@ -431,7 +480,7 @@ func runPiCorrection(t *testing.T, finalText, standard string, wantItems int) {
 			plan.Request.Confirmed = true
 			answer, err = a.Chat(plan.Request)
 			must(t, err)
-			if answer.Text == "请核对资料" || !answer.RetryReview || jobRows(t, s) != before {
+			if answer.Text != "请核对资料" || !answer.RetryReview || jobRows(t, s) != before {
 				t.Fatal("repeated answer", answer)
 			}
 			after, e := a.GetChatHistory()
@@ -509,7 +558,8 @@ func runPiCorrection(t *testing.T, finalText, standard string, wantItems int) {
 				}
 				t.Run(tc.name, func(t *testing.T) {
 					before := jobRows(t, s)
-					suggestion.Store(&tc.stage)
+					stage := grounded(tc.stage, basis)
+					suggestion.Store(&stage)
 					answer, err := send(makeReq(tc.name, tc.question))
 					if !errors.Is(err, errClarify) || answer.Batch != nil {
 						t.Fatalf("expected clarification without review, got %v", err)
@@ -614,7 +664,7 @@ func runPiCorrection(t *testing.T, finalText, standard string, wantItems int) {
 	t.Run("personal_candidate", func(t *testing.T) { personalCandidate(t, a, s) })
 	repeated, e := send(makeReq("duplicate", secondTurn))
 	must(t, e)
-	if repeated.Batch != nil || !strings.Contains(repeated.Text, "已有") {
+	if repeated.Batch != nil || !strings.Contains(repeated.ReviewNote, "已有") || repeated.Text != "请核对资料" {
 		t.Fatal("duplicate proposal")
 	}
 	q = makeReq("third", "复查")
@@ -674,6 +724,7 @@ func assertEmployment(t *testing.T, s *Service) {
 }
 
 func TestPrivateJobSafety(t *testing.T) {
+	t.Parallel()
 	withOther := strings.Replace(jobClaims(secondStage), `{"id":"e"`, `{"id":"other","kind":"entity","title":"张某","profile":{"kind":"person"}},{"id":"e"`, 1)
 	wrongClaim := strings.Replace(withOther, `"subjectId":"@p"`, `"subjectId":"@other"`, 1)
 	wrongEvent := strings.Replace(withOther, `"participants":["@p"]`, `"participants":["@other"]`, 1)
@@ -725,7 +776,7 @@ func TestPrivateJobSafety(t *testing.T) {
 		{"wrong organization", secondTurn, strings.Replace(secondStage, "甲公司", "公司", 1), errClarify},
 		{"year conflict", strings.Replace(secondTurn, "12月", "2027年12月", 1), secondStage, errClarify},
 		{"alias collision", secondTurn, secondStage, errClarify},
-		{"interview job", "我在甲公司面试，岗位是技术管培生，研发办公室", secondStage, errProposal},
+		{"interview job", "我在甲公司面试，岗位是技术管培生，研发办公室", secondStage, errClarify},
 		{"bad fields", secondTurn, strings.Replace(secondStage, "departmentId", "department", 1), errProposal},
 		{"missing day", strings.Replace(secondTurn, "明天", "", 1), secondStage, errClarify},
 		{"inconsistent title", secondTurn, strings.Replace(secondStage, "技术管培生", "研发", 1), errClarify},
@@ -755,7 +806,22 @@ func TestPrivateJobSafety(t *testing.T) {
 				must(t, e)
 			}
 			c := conversation{s: s, question: tc.question, stamp: "2026-12-13T12:00:00+08:00", searches: []string{"甲公司"}}
-			_, e = c.privateTool(nil)(t.Context(), "codesk_stage", json.RawMessage(tc.stage))
+			basis := hireFacts("2026-12-14", "入职")
+			switch tc.name {
+			case "today correct":
+				basis.Day = "2026-12-13"
+			case "undated", "statement punctuation", "unrelated tomorrow", "missing day":
+				basis.Day = ""
+			case "year conflict":
+				basis.Day = "2027-12-14"
+			case "unresolved subject", "unrelated role", "negated affiliation", "multiple workplaces", "contradictory roles", "ambiguous organization":
+				basis.Actor = ""
+			case "another person after subject":
+				basis.Actor = "张某"
+			case "interview job":
+				basis = interviewFacts()
+			}
+			_, e = c.privateTool(nil)(t.Context(), "codesk_stage", json.RawMessage(grounded(tc.stage, basis)))
 			if e == nil {
 				e = c.validatePrivate()
 			}
@@ -789,6 +855,7 @@ func TestPrivateJobSafety(t *testing.T) {
 }
 
 func TestPreviewInvalidationAndApproval(t *testing.T) {
+	t.Parallel()
 	s := testWorkspace(t)
 	a, e := NewAgent(s, t.TempDir(), func() *pi.Bridge { return nil })
 	must(t, e)
@@ -843,6 +910,7 @@ func TestPreviewInvalidationAndApproval(t *testing.T) {
 }
 
 func TestChatRevocation(t *testing.T) {
+	t.Parallel()
 	s := testWorkspace(t)
 	a, e := NewAgent(s, t.TempDir(), func() *pi.Bridge { return nil })
 	must(t, e)
@@ -880,6 +948,7 @@ func TestChatRevocation(t *testing.T) {
 	}
 }
 func TestInterviewDates(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, text, stage string
 		want              error
@@ -895,7 +964,16 @@ func TestInterviewDates(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := conversation{question: tc.text, stamp: "2026-12-13T12:00:00+08:00", searches: []string{"甲公司"}}
-			_, e := c.privateTool(nil)(t.Context(), "codesk_stage", []byte(tc.stage))
+			basis := interviewFacts()
+			switch tc.name {
+			case "year-given":
+				basis.Day = "2025-12-03"
+			case "company suffix":
+				basis.Organization = "大甲公司"
+			case "company prefix", "company prefix unlinked":
+				basis.Organization = "甲公司集团"
+			}
+			_, e := c.privateTool(nil)(t.Context(), "codesk_stage", []byte(grounded(tc.stage, basis)))
 			if e == nil {
 				e = c.validatePrivate()
 			}
@@ -907,9 +985,10 @@ func TestInterviewDates(t *testing.T) {
 }
 
 func TestPrivateEventEvidence(t *testing.T) {
+	t.Parallel()
 	t.Run("bare exchange", func(t *testing.T) {
 		c := conversation{question: secondTurn, stamp: "2026-12-13T12:00:00+08:00", searches: []string{"甲公司"}}
-		_, err := c.privateTool(nil)(t.Context(), "codesk_stage", []byte(`{"item":{"items":[{"id":"e","kind":"exchange","title":"记录","occurredAt":"2026-12-13T16:00:00Z"}]}}`))
+		_, err := c.privateTool(nil)(t.Context(), "codesk_stage", []byte(grounded(`{"item":{"items":[{"id":"e","kind":"exchange","title":"记录","occurredAt":"2026-12-13T16:00:00Z"}]}}`, hireFacts("2026-12-14", "记录"))))
 		must(t, err)
 		must(t, c.validatePrivate())
 		if len(c.items) != 1 || c.items[0].OccurredAt != "2026-12-13T16:00:00Z" {
@@ -934,7 +1013,18 @@ func TestPrivateEventEvidence(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := conversation{question: tc.text, stamp: "2026-12-13T12:00:00+08:00", searches: []string{"甲公司"}}
-			_, err := c.privateTool(nil)(t.Context(), "codesk_stage", []byte(standaloneEvent(tc.title, tc.when)))
+			basis := captureBasis{Actor: "本人", Event: tc.title, Day: "2026-12-14"}
+			switch tc.name {
+			case "other event", "wrong other event":
+				basis.Day = "2026-12-12"
+			case "borrowed date", "absent date", "no evidence", "ambiguous events":
+				basis.Day = ""
+			case "interview as onboarding":
+				basis = interviewFacts()
+			case "onboarding as interview":
+				basis.Event = "入职"
+			}
+			_, err := c.privateTool(nil)(t.Context(), "codesk_stage", []byte(grounded(standaloneEvent(tc.title, tc.when), basis)))
 			if err == nil {
 				err = c.validatePrivate()
 			}
@@ -946,4 +1036,20 @@ func TestPrivateEventEvidence(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Independent model facts, kept separate from the proposed graph so that
+// altering a participant, date or role cannot also change its witness.
+func grounded(stage string, b captureBasis) string {
+	data, e := json.Marshal(b)
+	if e != nil {
+		panic(e)
+	}
+	return strings.Replace(stage, `"items":`, `"basis":`+string(data)+`,"items":`, 1)
+}
+func hireFacts(day, event string) captureBasis {
+	return captureBasis{"本人", "甲公司", "研发办公室", "技术管培生", day, event}
+}
+func interviewFacts() captureBasis {
+	return captureBasis{"张某", "甲公司", "", "CTO", "2026-12-03", "面试"}
 }

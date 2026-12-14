@@ -21,38 +21,71 @@ type ChatExcerpt struct {
 }
 
 type chatSelection struct {
-	Quotation bool     `json:"quotation,omitempty"`
-	Memory    []string `json:"memory,omitempty"`
-	Inputs    []string `json:"inputs,omitempty"`
+	Audience  []string     `json:"audience,omitempty"`
+	Lookup    *modelLookup `json:"lookup,omitempty"`
+	Used      modelLookup  `json:"used,omitempty"`
+	Excluded  []access.Ref `json:"excluded,omitempty"`
+	Topic     string       `json:"topic,omitempty"`
+	NameHash  string       `json:"nameHash,omitempty"`
+	Quotation bool         `json:"quotation,omitempty"`
+	Memory    []string     `json:"memory,omitempty"`
+	Inputs    []string     `json:"inputs,omitempty"`
 }
 
 // A displayed bubble is not evidence. Only the user's exact statement in a
 // completed turn on this channel may qualify. Never replay model output.
 func (a *Agent) chatContext(tx *sql.Tx, q ChatRequest, o *access.Owner, auto bool) ([]ChatExcerpt, error) {
+	lookup, err := readLookup(tx, q)
+	if err != nil {
+		return nil, err
+	}
+	if q.ReviewOf != "" {
+		frozen, e := loadReview(tx, q)
+		if e != nil {
+			return nil, e
+		}
+		lookup = frozen.Used
+	}
 	out, err := a.inputContext(q)
-	if err != nil || !auto && len(q.Memory) == 0 {
+	if err != nil || !auto && len(q.Memory) == 0 || lookup.Scope == "" && len(q.Memory) == 0 {
 		return out, err
 	}
-	return a.s.memoryTx(tx, q, o, auto, out, q.IncludeHistory && asksQuotation(q.Question))
+
+	return a.s.memoryTx(tx, q, o, auto, out, lookup)
 }
 
-func (s *Service) memoryTx(tx *sql.Tx, q ChatRequest, o *access.Owner, auto bool, out []ChatExcerpt, quotation bool) (result []ChatExcerpt, err error) {
+func (s *Service) memoryTx(tx *sql.Tx, q ChatRequest, o *access.Owner, auto bool, out []ChatExcerpt, lookup modelLookup) (result []ChatExcerpt, err error) {
+	if len(q.Audience) > 0 {
+		if len(q.Memory) != 0 {
+			return nil, access.ErrRestricted
+		}
+		return out, nil
+	}
+	if lookup.Scope == "project" || lookup.Scope == "workspace" {
+		if lookup.History == "" {
+			if len(q.Memory) > 0 {
+				return nil, access.ErrRestricted
+			}
+			return out, nil
+		}
+		lookup = modelLookup{Scope: "history", Query: lookup.History}
+	}
 	type match struct {
 		v    ChatExcerpt
 		rank int
 	}
 	var matches []match
-	if quotation {
-		return s.recentQuotation(tx, q, o, auto, out)
+	if lookup.quotation() {
+		return s.recentQuotation(tx, q, o, auto, out, lookup)
 	}
 	names, err := nameEvidenceTx(tx)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := tx.Query(`SELECT m.id,m.session,m.created,m.body,v.question_hash,r.sources,r.task
+	rows, err := tx.Query(`SELECT m.id,m.session,m.created,v.question_hash,r.sources,r.task,coalesce(json_extract(c.ids,'$.topic'),''),b.state IS 'applied'
  FROM agent_chat_message m JOIN agent_chat_receipt r ON r.session=m.session AND r.task=m.task
  JOIN agent_chat_review v ON v.task=r.task LEFT JOIN agent_memory g ON m.id=g.message
- WHERE m.sender='user' AND r.state='completed' AND r.channel=? AND v.previous IS NULL
+ LEFT JOIN agent_context c ON c.task=r.task LEFT JOIN proposal_batch b ON b.id=r.batch WHERE m.sender='user' AND r.state='completed' AND r.channel=? AND v.previous IS NULL AND json_extract(c.ids,'$.audience') IS NULL
  AND m.seq=(SELECT min(seq) FROM agent_chat_message WHERE task=m.task AND session=m.session AND sender='user')
  AND ((m.session=? AND g.channel IS NULL) OR g.channel=?)
  ORDER BY m.seq DESC`, q.Channel, q.SessionID, q.Channel)
@@ -61,21 +94,42 @@ func (s *Service) memoryTx(tx *sql.Tx, q ChatRequest, o *access.Owner, auto bool
 	}
 	defer func() { err = errors.Join(err, rows.Close()) }()
 	seen := map[string]bool{}
-	pairs := strings.Fields(store.HanPairs(normalized(q.Question)))
-	terms := strings.Fields(strings.ToLower(q.Question))
+	pairs := strings.Fields(store.HanPairs(normalized(lookup.Query)))
+	terms := strings.Fields(strings.ToLower(lookup.Query))
 	for rows.Next() {
 		var v ChatExcerpt
-		var hash, raw, task string
-		if err := rows.Scan(&v.ID, &v.SessionID, &v.Created, &v.Text, &hash, &raw, &task); err != nil {
+		var hash, raw, task, topic string
+		var applied bool
+		if err := rows.Scan(&v.ID, &v.SessionID, &v.Created, &hash, &raw, &task, &topic, &applied); err != nil {
 			return nil, err
 		}
-		if !auto && !slices.Contains(q.Memory, v.ID) || excluded(q.Excluded, access.Ref{Kind: "chat", ID: v.ID}) || hash != sum([]byte(v.Text)) || seen[hash] {
+		if !auto && !slices.Contains(q.Memory, v.ID) || excluded(q.Excluded, access.Ref{Kind: "chat", ID: v.ID}) || seen[hash] || hash == sum([]byte(q.Question)) {
 			continue
 		}
-		intent := parseIntroduction(v.Text)
-		name := intent.name
-		if intent.statementOnly || intent.clarify || asksQuotation(v.Text) || name != "" && names.current[task] != name {
+		isName := topic == "correct" || topic == "introduce"
+		if isName && names.current[task] == "" || topic == "mention" || topic == "mentionCorrection" {
 			continue
+		}
+		switch lookup.Scope {
+		case "profile":
+			if !isName && !(topic == "employment" && applied) {
+				continue
+			}
+		case "currentName":
+			if !isName {
+				continue
+			}
+		case "employment":
+			if topic != "employment" || !applied {
+				continue
+			}
+		case "history":
+		case "":
+			if auto {
+				return nil, access.ErrRestricted
+			}
+		default:
+			return nil, access.ErrRestricted
 		}
 		allowed, e := s.permittedTurn(tx, q, o, raw)
 		if e != nil {
@@ -84,14 +138,17 @@ func (s *Service) memoryTx(tx *sql.Tx, q ChatRequest, o *access.Owner, auto bool
 		if !allowed {
 			continue
 		}
+		if e = tx.QueryRow("SELECT body FROM agent_chat_message WHERE id=?", v.ID).Scan(&v.Text); e != nil {
+			return nil, e
+		}
+		if hash != sum([]byte(v.Text)) {
+			continue
+		}
 		seen[hash] = true
 		v.Kind = "user"
 		score := 0
-		if v.SessionID == q.SessionID {
+		if lookup.Scope != "history" {
 			score = 1
-		}
-		if name != "" && asksName(q.Question) || asksEmployment(q.Question) && employmentStatement(v.Text) {
-			score += 1000
 		}
 		body := normalized(v.Text)
 		for _, pair := range pairs {
@@ -104,7 +161,7 @@ func (s *Service) memoryTx(tx *sql.Tx, q ChatRequest, o *access.Owner, auto bool
 				score += 4
 			}
 		}
-		if auto && score == 0 {
+		if score == 0 {
 			continue
 		}
 		matches = append(matches, match{v, score})
@@ -114,6 +171,7 @@ func (s *Service) memoryTx(tx *sql.Tx, q ChatRequest, o *access.Owner, auto bool
 	}
 	if auto {
 		slices.SortStableFunc(matches, func(x, y match) int { return y.rank - x.rank })
+		matches = matches[min(len(matches), lookup.Offset):]
 		budget := 4096
 		for _, m := range matches {
 			if len(out) >= len(q.Inputs)+4 || len(out)+len(q.Sources) >= 32 {
@@ -155,14 +213,7 @@ func (s *Service) permittedTurn(tx *sql.Tx, q ChatRequest, o *access.Owner, raw 
 // turns are barriers: they might be the referent. Never read a forgotten
 // body to find out, and never substitute an older or cross-session turn.
 // Displaying an existing receipt checks only the already pinned message.
-func (s *Service) recentQuotation(tx *sql.Tx, q ChatRequest, o *access.Owner, auto bool, out []ChatExcerpt) (result []ChatExcerpt, err error) {
-	scope := quotationIntent(q.Question)
-	if scope == unresolvedQuote {
-		if !auto {
-			return nil, access.ErrRestricted
-		}
-		return out, nil
-	}
+func (s *Service) recentQuotation(tx *sql.Tx, q ChatRequest, o *access.Owner, auto bool, out []ChatExcerpt, lookup modelLookup) (result []ChatExcerpt, err error) {
 	pinned := ""
 	if !auto {
 		if len(q.Memory) != 1 {
@@ -172,11 +223,11 @@ func (s *Service) recentQuotation(tx *sql.Tx, q ChatRequest, o *access.Owner, au
 			pinned = q.Memory[0]
 		}
 	}
-	rows, err := tx.Query(`SELECT m.id,m.created,v.question_hash,r.sources,
+	rows, err := tx.Query(`SELECT m.id,m.created,v.question_hash,r.sources,coalesce(json_extract(meta.ids,'$.topic'),''),v.outcome,
  r.channel=?1 AND (g.channel IS NULL OR g.channel=?1)
  FROM agent_chat_message m JOIN agent_chat_receipt r ON r.session=m.session AND r.task=m.task
  JOIN agent_chat_review v ON v.task=r.task LEFT JOIN agent_memory g ON m.id=g.message
- WHERE m.session=?2 AND m.sender='user' AND r.state='completed' AND v.previous IS NULL
+ LEFT JOIN agent_context meta ON meta.task=r.task WHERE m.session=?2 AND m.sender='user' AND r.state='completed' AND v.previous IS NULL AND json_extract(meta.ids,'$.audience') IS NULL
  AND (?3='' OR m.id=?3)
  AND m.seq=(SELECT min(seq) FROM agent_chat_message WHERE task=m.task AND session=m.session AND sender='user')
  ORDER BY m.seq DESC`, q.Channel, q.SessionID, pinned)
@@ -186,10 +237,13 @@ func (s *Service) recentQuotation(tx *sql.Tx, q ChatRequest, o *access.Owner, au
 	defer func() { err = errors.Join(err, rows.Close()) }()
 	for rows.Next() {
 		v := ChatExcerpt{SessionID: q.SessionID, Kind: "user", Source: "本会话原话，非已确认事实"}
-		var hash, raw string
+		var hash, raw, topic, outcome string
 		var allowed bool
-		if e := rows.Scan(&v.ID, &v.Created, &hash, &raw, &allowed); e != nil {
+		if e := rows.Scan(&v.ID, &v.Created, &hash, &raw, &topic, &outcome, &allowed); e != nil {
 			return nil, e
+		}
+		if outcome == "lookup" {
+			continue
 		}
 		if !allowed || excluded(q.Excluded, access.Ref{Kind: "chat", ID: v.ID}) {
 			break
@@ -208,12 +262,15 @@ func (s *Service) recentQuotation(tx *sql.Tx, q ChatRequest, o *access.Owner, au
 			break
 		}
 		if pinned == "" {
-			match, unclear := scope.target(v.Text)
-			if unclear {
-				break
-			}
-			if !match {
-				continue
+			switch lookup.Scope {
+			case "lastCorrection":
+				if topic != "correct" && topic != "mentionCorrection" {
+					continue
+				}
+			case "lastName":
+				if topic != "correct" && topic != "introduce" && topic != "mention" && topic != "mentionCorrection" {
+					continue
+				}
 			}
 		}
 		if !auto && v.ID != q.Memory[0] {
@@ -241,14 +298,24 @@ func (s *Service) checkMemoryTx(tx *sql.Tx, task string, o *access.Owner) error 
 
 func (s *Service) checkMemoryExceptTx(tx *sql.Tx, task string, o *access.Owner, omit []access.Ref) error {
 	q := ChatRequest{Excluded: omit}
-	var raw string
-	err := tx.QueryRow(`SELECT r.session,r.channel,r.version,c.ids FROM agent_context c JOIN agent_chat_receipt r ON c.task=r.task WHERE c.task=?`, task).Scan(&q.SessionID, &q.Channel, &q.Version, &raw)
+	var raw, sources string
+	err := tx.QueryRow(`SELECT r.session,r.channel,r.version,c.ids,r.sources FROM agent_context c JOIN agent_chat_receipt r ON c.task=r.task WHERE c.task=?`, task).Scan(&q.SessionID, &q.Channel, &q.Version, &raw, &sources)
 	if err == sql.ErrNoRows {
 		return nil
 	}
 	var selection chatSelection
 	if err != nil || json.Unmarshal([]byte(raw), &selection) != nil {
 		return access.ErrRestricted
+	}
+	if len(selection.Audience) > 0 {
+		q.Audience = selection.Audience
+		if json.Unmarshal([]byte(sources), &q.Sources) != nil {
+			return access.ErrRestricted
+		}
+		current, e := o.Decisions().AuthorizeTx(s.ctx, tx, q.processing(), q.Sources)
+		if e != nil || current != q.Version {
+			return access.ErrRestricted
+		}
 	}
 	for _, id := range selection.Inputs {
 		if excluded(omit, access.Ref{ID: id}) {
@@ -259,7 +326,10 @@ func (s *Service) checkMemoryExceptTx(tx *sql.Tx, task string, o *access.Owner, 
 	if len(q.Memory) == 0 {
 		return nil
 	}
-	_, err = s.memoryTx(tx, q, o, false, nil, selection.Quotation)
+	if selection.Quotation {
+		selection.Used.Scope = "lastStatement"
+	}
+	_, err = s.memoryTx(tx, q, o, false, nil, selection.Used)
 	return err
 }
 

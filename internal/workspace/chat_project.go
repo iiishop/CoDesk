@@ -3,18 +3,14 @@ package workspace
 import (
 	"database/sql"
 	"slices"
-	"strings"
 
 	"github.com/iiishop/CoDesk/internal/access"
 )
 
 // A project relation narrows relevance. It grants no permission to process
 // either endpoint. Only already authorized fragment IDs can enter the plan.
-func (a *Agent) projectRecall(q ChatRequest, candidates []access.Ref, bindings []AccessBinding, o *access.Owner) (out []access.Ref, scoped, ambiguous bool, err error) {
-	question := normalized(q.Question)
-	if !strings.Contains(question, "项目") && !slices.ContainsFunc(q.Sources, func(r access.Ref) bool { return r.Kind == "field" && r.Part == "name" }) {
-		return
-	}
+func (a *Agent) projectRecall(q ChatRequest, lookup modelLookup, candidates []access.Ref, bindings []AccessBinding, o *access.Owner) (out []access.Ref, scoped, ambiguous bool, err error) {
+	question := normalized(lookup.Query)
 	err = a.s.readRecall(func(read *recallRead) error {
 		tx := read.tx
 		check := q
@@ -43,7 +39,7 @@ func (a *Agent) projectRecall(q ChatRequest, candidates []access.Ref, bindings [
 			}
 			if j < len(q.Sources) {
 				manual = append(manual, r)
-			} else if strings.Contains(question, normalized(name)) {
+			} else if question == normalized(name) {
 				matches = append(matches, r)
 			}
 		}
@@ -78,14 +74,12 @@ func (a *Agent) projectRecall(q ChatRequest, candidates []access.Ref, bindings [
 			return e
 		}
 		people := map[string]bool{}
-		mentions := func(terms ...string) bool {
-			return slices.ContainsFunc(terms, func(s string) bool { return strings.Contains(question, s) })
-		}
-		promises := mentions("答应", "约定", "承诺", "承办")
-		meetings := mentions("会上", "会议", "开会", "纪要", "交流")
-		work := mentions("事项", "工作", "交办", "任务", "回复", "进度")
+		has := func(k string) bool { return slices.Contains(lookup.Kinds, k) }
+		promises := has("commitments")
+		meetings := has("meetings")
+		work := has("work") || has("waits")
 		latest := ""
-		if meetings && mentions("上次", "最近", "最新") {
+		if lookup.Latest {
 			var last string
 			for _, link := range edges {
 				if link.Kind != "exchange" || !slices.Contains(allowed, access.Ref{Kind: "exchange", ID: link.ID, Revision: link.Revision}) {
@@ -117,7 +111,7 @@ func (a *Agent) projectRecall(q ChatRequest, candidates []access.Ref, bindings [
 					if status != "agreed" && status != "fulfilled" || latest != "" && meeting != latest {
 						continue
 					}
-					if mentions("谁", "人员", "负责人") {
+					if has("people") {
 						var from, to string
 						if e := tx.QueryRow("SELECT promisor_id,promisee_id FROM commitment WHERE id=? AND revision=? AND deleted=0", r.ID, r.Revision).Scan(&from, &to); e != nil {
 							return e
@@ -129,7 +123,7 @@ func (a *Agent) projectRecall(q ChatRequest, candidates []access.Ref, bindings [
 						continue
 					}
 				case "work_item":
-					if !work || !(r.Kind == "work_field" && r.Part == "title" || r.Kind == "work_wait" && mentions("回复", "等", "等待")) {
+					if !work || !(r.Kind == "work_field" && r.Part == "title" || r.Kind == "work_wait" && has("waits")) {
 						continue
 					}
 				case "document":
@@ -138,7 +132,7 @@ func (a *Agent) projectRecall(q ChatRequest, candidates []access.Ref, bindings [
 					if !slices.ContainsFunc(bindings, func(b AccessBinding) bool { return b.Ref == r }) {
 						continue
 					}
-					if r.Kind != "paragraph" || link.role != "evidence" || !(meetings || promises || mentions("文档", "证据")) {
+					if r.Kind != "paragraph" || link.role != "evidence" || !has("documents") {
 						continue
 					}
 				default:

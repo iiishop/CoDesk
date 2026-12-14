@@ -24,16 +24,16 @@ func loadReview(tx *sql.Tx, q ChatRequest) (reviewEvidence, error) {
  FROM agent_chat_review v JOIN agent_chat_receipt r ON r.task=v.task
  JOIN agent_chat_retry t ON t.task=r.task
  WHERE r.task=? AND r.session=? AND v.question_hash=? AND r.state='completed' AND r.batch IS NULL
- AND v.outcome='retry' AND NOT EXISTS(SELECT 1 FROM agent_chat_review x WHERE x.previous=r.task)
+ AND v.outcome='retry' AND NOT EXISTS(SELECT 1 FROM agent_chat_review x WHERE x.previous=r.task AND x.task<>?)
  AND NOT EXISTS(SELECT 1 FROM proposal_batch b WHERE b.task=r.task)`,
-		q.ReviewOf, q.SessionID, sum([]byte(q.Question))).Scan(&sources, &omitted, &frozen.inputHash, &ids)
+		q.ReviewOf, q.SessionID, sum([]byte(q.Question)), q.Task).Scan(&sources, &omitted, &frozen.inputHash, &ids)
 	if errors.Is(err, sql.ErrNoRows) {
 		return frozen, ErrConflict
 	}
 	if err != nil {
 		return frozen, err
 	}
-	if json.Unmarshal([]byte(ids), &frozen.chatSelection) != nil || len(q.Inputs) > 0 && !slices.Equal(q.Inputs, frozen.Inputs) || json.Unmarshal([]byte(sources), &frozen.sources) != nil || json.Unmarshal([]byte(omitted), &frozen.excluded) != nil ||
+	if json.Unmarshal([]byte(ids), &frozen.chatSelection) != nil || !slices.Equal(q.Audience, frozen.Audience) || len(q.Inputs) > 0 && !slices.Equal(q.Inputs, frozen.Inputs) || json.Unmarshal([]byte(sources), &frozen.sources) != nil || json.Unmarshal([]byte(omitted), &frozen.excluded) != nil ||
 		len(q.Sources) > 0 && !slices.Equal(q.Sources, frozen.sources) || len(q.Excluded) > 0 && !slices.Equal(q.Excluded, frozen.excluded) {
 		return frozen, ErrConflict
 	}

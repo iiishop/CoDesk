@@ -452,7 +452,7 @@ func TestFollowWaitSelection(t *testing.T) {
 				if scenario == "ambiguous" {
 					msg = "王工回复：" + value
 				}
-				b := localAssignment(t, s, "feedback", msg, []AssignmentRow{{ID: "r", Kind: "work", Title: "方案", Quote: msg, Change: &AssignmentChange{Kind: kind, Value: value}}})
+				b := localAssignment(t, s, "feedback", msg, []AssignmentRow{{ID: "r", Kind: "work", Title: "方案", Quote: msg, Change: &AssignmentChange{Kind: kind, Value: value, Recipient: "王工"}}})
 				q := editAssignment(b)
 				if len(q.Rows[0].Matches) != 2 || q.Rows[0].Change.Target != nil {
 					t.Fatal("expected two candidates")

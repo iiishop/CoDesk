@@ -184,9 +184,9 @@ async function controlled({ session: id, revision, epoch, task, prompt }) {
   const ref = { session: id, revision, epoch, task };
   if (!await authority(ref)) throw Object.assign(new Error("stale revision"), { code: -32001 });
   const schemas = {
-    codesk_search: ["Search local evidence and approved objects by keyword", "query", "string"],
+    codesk_search: ["Search supplied evidence by explicit keyword. For additional authorized retrieval use codesk_stage with item.lookup.", "query", "string"],
     codesk_read: ["Read a returned citation by chunkId", "chunkId", "string"],
-    codesk_stage: ["Propose one item or {items:[...]} in dependency order for human review. Search before capturing conversation facts.", "item", "object"],
+    codesk_stage: ["Request retrieval or propose an action as defined in the system prompt. Never claim a write.", "item", "object"],
   };
   const tools = Object.keys(schemas).sort();
   const customTools = tools.map(name => {

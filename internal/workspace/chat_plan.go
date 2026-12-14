@@ -59,8 +59,16 @@ func (a *Agent) PlanChat(q ChatRequest) (ChatPlan, error) {
 	var retryHash string
 	var pairs []capturedMessage
 	var originalExclusions []access.Ref
-	quotation := asksQuotation(q.Question)
+	var requested modelLookup
+	var nameSource access.Ref
 	err = a.s.readRecall(func(r *recallRead) error {
+		if q.LookupOf != "" {
+			var e error
+			requested, e = lookupRequest(r.tx, &q, true)
+			if e != nil {
+				return e
+			}
+		}
 		if q.ReviewOf != "" {
 			frozen, e := loadReview(r.tx, q)
 			if e != nil {
@@ -72,14 +80,14 @@ func (a *Agent) PlanChat(q ChatRequest) (ChatPlan, error) {
 		}
 		originalExclusions = q.Excluded
 		var e error
-		if !quotation || len(q.Excluded)+len(q.Sources) > 0 {
+		if !requested.quotation() || len(q.Excluded)+len(q.Sources) > 0 {
 			pairs, e = capturedMessages(r.tx, q.Channel)
 			if e != nil {
 				return e
 			}
 			q.Excluded = mirrorExclusions(q.Excluded, pairs)
 		}
-		if quotation && len(q.Sources) == 0 {
+		if requested.quotation() && len(q.Sources) == 0 {
 			return nil
 		}
 		names, e := nameEvidenceTx(r.tx)
@@ -87,13 +95,25 @@ func (a *Agent) PlanChat(q ChatRequest) (ChatPlan, error) {
 			return e
 		}
 		q.Excluded = append(q.Excluded, names.obsolete...)
+		if !q.ManualOnly && (requested.Scope == "profile" || requested.Scope == "currentName") && len(q.Audience) == 0 && q.IncludeHistory {
+			for _, pair := range pairs {
+				if pair.forgotten || excluded(q.Excluded, pair.source) || slices.Contains(q.Sources, pair.source) {
+					continue
+				}
+				for _, r := range names.originals {
+					if pair.source == r {
+						nameSource = r
+					}
+				}
+			}
+		}
 		decisions, e = a.privateDecisions(r.tx, q, o)
 		return e
 	})
 	if err != nil {
 		return plan, err
 	}
-	req := access.Request{Action: access.Private, Channel: ch.ID}
+	req := q.processing()
 	for j, r := range q.Sources {
 		if !decisions[j].Allowed || slices.Contains(q.Sources[:j], r) {
 			reason := blockedReason(cat.Items, r)
@@ -110,7 +130,14 @@ func (a *Agent) PlanChat(q ChatRequest) (ChatPlan, error) {
 		return plan, nil
 	}
 	manual := len(q.Sources)
-	if !q.ManualOnly && !quotation {
+	if nameSource.ID != "" && manual+len(q.Inputs) < 32 {
+		// The confirmed capture is an independently granted, revisioned source.
+		// Prefer it over an obsolete manual mention on the original chat turn.
+		if selected, e := o.Select(a.s.ctx, q.Version, req, []access.Ref{nameSource}); e == nil && len(selected) == 1 {
+			q.Sources = append(slices.Clone(q.Sources), nameSource)
+		}
+	}
+	if !q.ManualOnly && (requested.Scope == "workspace" || requested.Scope == "project") {
 		for _, pair := range pairs {
 			if pair.forgotten {
 				q.Excluded = append(q.Excluded, pair.source)
@@ -122,17 +149,19 @@ func (a *Agent) PlanChat(q ChatRequest) (ChatPlan, error) {
 				candidates = append(candidates, item.Ref)
 			}
 		}
-		more, scoped, ambiguous, e := a.projectRecall(q, candidates, cat.Draft.Bindings, o)
-		if e == nil && !scoped {
-			more, e = a.recallChat(q, candidates, o)
-		}
-		if ambiguous {
-			q.ManualOnly = true
-			plan.Incomplete = true
+		var more []access.Ref
+		var e error
+		if requested.Scope == "project" {
+			var ambiguous bool
+			more, _, ambiguous, e = a.projectRecall(q, requested, candidates, cat.Draft.Bindings, o)
+			plan.Incomplete = ambiguous
+		} else {
+			more, e = a.recallChat(q, requested.Query, candidates, o)
 		}
 		if e != nil {
 			return ChatPlan{}, e
 		}
+		more = more[min(requested.Offset, len(more)):]
 		take := min(len(more), 32-manual-len(q.Inputs), 8)
 		plan.Incomplete = plan.Incomplete || take < len(more)
 		q.Sources = append(slices.Clone(q.Sources), more[:take]...)
@@ -223,7 +252,7 @@ func excluded(exclusions []access.Ref, r access.Ref) bool {
 }
 
 func (a *Agent) privateDecisions(tx *sql.Tx, q ChatRequest, o *access.Owner) ([]access.Decision, error) {
-	return o.Decisions().PrivateDecisionsTx(a.s.ctx, tx, q.Version, q.Channel, q.Sources, func(r access.Ref) bool { return excluded(q.Excluded, r) })
+	return o.Decisions().ChatDecisionsTx(a.s.ctx, tx, q.Version, q.processing(), q.Sources, func(r access.Ref) bool { return excluded(q.Excluded, r) })
 }
 
 func blockedReason(items []AccessItem, r access.Ref) string {
@@ -242,10 +271,10 @@ func blockedReason(items []AccessItem, r access.Ref) string {
 	return reason
 }
 
-func (a *Agent) recallChat(q ChatRequest, candidates []access.Ref, o *access.Owner) ([]access.Ref, error) {
-	query := normalized(q.Question)
+func (a *Agent) recallChat(q ChatRequest, term string, candidates []access.Ref, o *access.Owner) ([]access.Ref, error) {
+	query := normalized(term)
 	pairs := strings.Fields(store.HanPairs(query))
-	return o.MatchPrivate(a.s.ctx, q.Version, q.Channel, candidates, func(r access.Ref) bool { return excluded(q.Excluded, r) }, func(body string) int {
+	return o.MatchChat(a.s.ctx, q.Version, q.processing(), candidates, func(r access.Ref) bool { return excluded(q.Excluded, r) }, func(body string) int {
 		value := normalized(body)
 		if value == "" || len(body) > 4096 {
 			return 0
@@ -253,15 +282,8 @@ func (a *Agent) recallChat(q ChatRequest, candidates []access.Ref, o *access.Own
 		if strings.Contains(query, value) || strings.Contains(value, query) {
 			return 10000 + len(value)
 		}
-		if selfName(body) != "" && asksName(query) || asksEmployment(query) && employmentStatement(body) {
-			return 1000
-		}
 		n := 0
 		for _, pair := range pairs {
-			// A generic job term alone also matches unrelated vacancies.
-			if asksEmployment(query) && (pair == "岗位" || pair == "部门" || pair == "任职" || pair == "职位") {
-				continue
-			}
 			if strings.Contains(value, pair) {
 				n++
 			}

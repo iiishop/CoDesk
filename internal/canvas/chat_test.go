@@ -13,21 +13,9 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
-
-func TestDrawingIntent(t *testing.T) {
-	for _, q := range []string{"在新画布画任职图，甲公司下设研发办公室，我叫林夏，在此任职。", "在新画布画出任职图，甲公司下设研发办公室，我叫林夏，在此任职。", "在画布中描述一下目前的甲公司", "把刚才那张图里的研发办公室移到左侧，加一条到甲项目的连线，再把标题改成研发进展", "删掉刚才新增的线，保留其他内容"} {
-		if !workspace.DrawingRequested(q) {
-			t.Errorf("not recognized: %s", q)
-		}
-	}
-	for _, q := range []string{"别在新画布画出任职图", "在新画布别画任职图", "在新画布画任职图可以吗", "画布如何创建？", "不要删除画布", "甲公司怎么样", "这张图怎么移动"} {
-		if workspace.DrawingRequested(q) {
-			t.Errorf("unsafe intent: %s", q)
-		}
-	}
-}
 
 func TestPrivateCanvasRoundTrip(t *testing.T) {
 	root := t.TempDir()
@@ -44,6 +32,7 @@ func TestPrivateCanvasRoundTrip(t *testing.T) {
 	must(t, e)
 	doc, e := w.SaveDocument(workspace.DocumentDraft{Title: "合成", Markdown: "甲公司 研发办公室 甲项目\n\n  \n\nNEVER_PRIVATE"})
 	must(t, e)
+	var answerOnly atomic.Bool
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Messages []json.RawMessage
@@ -63,7 +52,7 @@ func TestPrivateCanvasRoundTrip(t *testing.T) {
 		}
 		delta := map[string]any{"role": "assistant", "content": "请核对画布建议"}
 		finish := "stop"
-		if len(req.Messages) == 2 {
+		if len(req.Messages) == 2 && !answerOnly.Load() {
 			draft := `{"target":"new","title":"甲公司概览","changes":[{"action":"heading","label":"甲公司概览"},{"action":"node","label":"甲公司"},{"action":"node","label":"研发办公室"},{"action":"node","label":"甲项目"}]}`
 			switch {
 			case strings.Contains(input, "任职图"):
@@ -107,10 +96,23 @@ func TestPrivateCanvasRoundTrip(t *testing.T) {
 	if !reflect.DeepEqual(blocked.Blocked, []int{1}) || !reflect.DeepEqual(blocked.Reasons, []string{"empty"}) || blocked.Request.Token != "" || len(blocked.Parts) != 0 {
 		t.Errorf("blank selection received payload: %+v", blocked)
 	}
+	answerOnly.Store(true)
+	for idx, q := range []string{"别在新画布画出任职图", "在新画布别画任职图", "在新画布画任职图可以吗", "画布如何创建？", "不要删除画布", "甲公司怎么样", "这张图怎么移动"} {
+
+		p, e := a.PlanChat(workspace.ChatRequest{SessionID: h.SessionID, Channel: cat.Channel, Version: cat.Draft.Version, Task: fmt.Sprint("answer", idx), Question: q, Scope: "private", Model: "fixture", BaseURL: api.URL})
+		must(t, e)
+		p.Request.Confirmed = true
+		ans, e := a.Chat(p.Request)
+		must(t, e)
+		if ans.Canvas || ans.Batch != nil {
+			t.Fatal(q, ans)
+		}
+	}
+	answerOnly.Store(false)
 	ask := func(task, q string) ChatPreview {
 		cat, e := a.AccessCatalog()
 		must(t, e)
-		p, e := a.PlanChat(workspace.ChatRequest{SessionID: h.SessionID, Channel: cat.Channel, Version: cat.Draft.Version, Task: task, Question: q, Scope: "private", Model: "fixture", BaseURL: api.URL})
+		p, e := a.PlanChat(workspace.ChatRequest{SessionID: h.SessionID, Channel: cat.Channel, Version: cat.Draft.Version, Task: task, Question: q, Sources: blank.Sources[:1], Scope: "private", Model: "fixture", BaseURL: api.URL})
 		must(t, e)
 		p.Request.Confirmed = true
 		answer, e := a.Chat(p.Request)

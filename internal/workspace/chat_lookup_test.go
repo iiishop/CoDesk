@@ -297,6 +297,8 @@ func TestChatDepartmentReportPi(t *testing.T) {
 	opts, _, _, e := a.config.Target(t.Context())
 	must(t, e)
 	chat := ChatRequest{Task: "project", Scope: "private", Question: "查甲项目上次会上谁答应了什么、哪些事项还等回复，给部门整理一版", SessionID: history.SessionID, Model: opts.Model, BaseURL: opts.BaseURL, Channel: c.Channel, Version: c.Draft.Version}
+	lookup := modelLookup{Scope: "project", Query: "甲项目", Kinds: []string{"work", "waits", "commitments", "people", "meetings", "documents"}, Latest: true}
+	lookupFixture(t, s, &chat, lookup)
 	plan, e := a.PlanChat(chat)
 	must(t, e)
 	for _, ref := range refs {
@@ -346,6 +348,7 @@ func TestChatDepartmentReportPi(t *testing.T) {
 	c, e = a.AccessCatalog()
 	must(t, e)
 	chat.Version = c.Draft.Version
+	lookupFixture(t, s, &chat, lookup)
 	uncertain, e := a.PlanChat(chat)
 	must(t, e)
 	if !uncertain.Incomplete || len(uncertain.Request.Sources) > 0 || len(uncertain.Context) > 0 || len(requests) > 0 {

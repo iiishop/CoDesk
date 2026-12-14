@@ -53,10 +53,10 @@ type ChatAnswer struct {
 	Truncated   bool          `json:"truncated"`
 }
 type conversation struct {
-	capture  captureIntent
 	question string
 	stamp    string
 	searches []string
+	basis    *captureBasis
 	s        *Service
 	result   ChatAnswer
 	items    []BatchItem

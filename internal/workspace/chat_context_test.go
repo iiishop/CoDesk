@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"crypto/rand"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
@@ -46,6 +47,8 @@ func TestChatContextBoundary(t *testing.T) {
 	must(t, e)
 	check(0) // old clients cannot display context
 	q.IncludeHistory = true
+	check(0)
+	lookupFixture(t, s, &q, modelLookup{Scope: "history", Query: "项目"})
 	check(1)
 	q.Excluded = []access.Ref{{Kind: "chat", ID: m.ID}}
 	check(0)
@@ -76,6 +79,7 @@ func TestChatContextBoundary(t *testing.T) {
 		t.Fatal("active pointer lost")
 	}
 	q.SessionID = next
+	lookupFixture(t, s, &q, modelLookup{Scope: "history", Query: "项目"})
 	check(0)
 	if a.AppendChatMessage(h.SessionID, m) == nil || a.AppendChatMessage(next, m) == nil {
 		t.Fatal("cross session")
@@ -114,6 +118,7 @@ func TestChatContextBoundary(t *testing.T) {
 		t.Fatal(restored)
 	}
 	q.SessionID = h.SessionID
+	lookupFixture(t, s, &q, modelLookup{Scope: "history", Query: "项目"})
 	check(0)
 	file, e := a.storeInput(h.SessionID, "file", "临时", "合成")
 	must(t, e)
@@ -195,6 +200,7 @@ func testMixedChat(t *testing.T, a *Agent, makeReq func(string, string) ChatRequ
 	}
 	q.IncludeHistory = true
 	q.Inputs = []string{file.ID}
+	lookupFixture(t, a.s, &q, modelLookup{Scope: "history", Query: "合成预览上轮"})
 	p, e = a.PlanChat(q)
 	must(t, e)
 	if len(p.Context) != 2 || p.Context[0].Text != file.Text || p.Context[1].ID != "mixed-msg" || len(requests) != 0 {
@@ -202,6 +208,7 @@ func testMixedChat(t *testing.T, a *Agent, makeReq func(string, string) ChatRequ
 	}
 	send(p)
 	q.Task = "removed"
+	q.LookupOf = ""
 	p, e = a.PlanChat(q)
 	must(t, e)
 	must(t, a.DiscardChatInput(file.ID))
@@ -331,7 +338,7 @@ func TestHistoryCaptureExclusion(t *testing.T) {
 	tool := conv.privateTool(nil)
 	_, e = tool(t.Context(), "codesk_search", json.RawMessage(`{"query":"本人"}`))
 	must(t, e)
-	_, e = tool(t.Context(), "codesk_stage", json.RawMessage(standaloneEvent("姓名", "")))
+	_, e = tool(t.Context(), "codesk_stage", json.RawMessage(grounded(standaloneEvent("姓名", ""), captureBasis{Actor: "本人", Event: "姓名"})))
 	must(t, e)
 	must(t, conv.validatePrivate())
 	must(t, s.transaction(func(tx *sql.Tx) error { return conv.submit(tx, "capture") }))
@@ -355,6 +362,7 @@ func TestHistoryCaptureExclusion(t *testing.T) {
 	_, e = s.db.Exec("INSERT INTO agent_chat_review VALUES('capture',?,NULL,'answer',NULL)", sum([]byte(text)))
 	must(t, e)
 	q := ChatRequest{SessionID: h.SessionID, Channel: c.Channel, Version: c.Draft.Version, Model: cfg.Model, BaseURL: cfg.BaseURL, IncludeHistory: true, Task: "next", Question: "我叫什么", Scope: "private"}
+	lookupFixture(t, s, &q, modelLookup{Scope: "history", Query: "林某"})
 	for _, exclude := range [][]access.Ref{nil, {source}, {{Kind: "chat", ID: "original"}}} {
 		q.Excluded = exclude
 		p, e := a.PlanChat(q)
@@ -370,4 +378,21 @@ func TestHistoryCaptureExclusion(t *testing.T) {
 	if len(p.Parts)+len(p.Context) != 0 {
 		t.Error("forgotten original returned")
 	}
+}
+
+// Seed a completed structured lookup when testing the local planner without Pi.
+// TestModelOwnsTurn exercises the same receipt through the real bridge.
+func lookupFixture(t *testing.T, s *Service, q *ChatRequest, l modelLookup) {
+	t.Helper()
+	id := rand.Text()
+	l.Purpose = "private"
+	raw, e := json.Marshal(chatSelection{Lookup: &l})
+	must(t, e)
+	_, e = s.db.Exec("INSERT INTO agent_chat_receipt VALUES(?,'completed',?,?,?,'[]',NULL)", id, q.SessionID, q.Channel, q.Version)
+	must(t, e)
+	_, e = s.db.Exec("INSERT INTO agent_chat_review VALUES(?,?,NULL,'lookup',NULL)", id, sum([]byte(q.Question)))
+	must(t, e)
+	_, e = s.db.Exec("INSERT INTO agent_context VALUES(?,?)", id, string(raw))
+	must(t, e)
+	q.LookupOf = id
 }

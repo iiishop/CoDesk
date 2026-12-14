@@ -9,26 +9,27 @@ import (
 )
 
 func TestRecentMeaning(t *testing.T) {
+	t.Parallel()
 	for _, q := range []string{"请复述我刚才更正姓名的原话", "请复述刚才更正姓名的原话"} {
 		t.Run(q, func(t *testing.T) {
 			d := identityTestDesk(t, false)
-			a := d.send(d.plan("one", "我的姓名更正为林甲"))
+			a := d.identity(d.plan("one", "我的姓名更正为林甲"), "correct", "林甲")
 			if a.Batch == nil {
 				t.Fatal("missing initial card")
 			}
 			reviewCapture(t, d.s, *a.Batch, "apply")
-			b := d.send(d.plan("two", "我的姓名更正为林乙"))
+			b := d.identity(d.plan("two", "我的姓名更正为林乙"), "correct", "林乙")
 			if b.Batch == nil {
 				t.Fatal("missing correction")
 			}
-			p := d.plan("show", q)
+			p := d.lookup(t, "show", q, "lastCorrection")
 			if len(p.Context) != 1 || p.Context[0].ID != "mtwo" {
 				t.Errorf("expected most recent correction, got %+v", p.Context)
 			}
 			if ans := d.send(p); ans.Batch != nil || ans.RetryReview {
 				t.Fatal(ans)
 			}
-			omitted := d.plan("hide", q).Request
+			omitted := d.lookup(t, "hide", q, "lastCorrection").Request
 			omitted.Token = ""
 			omitted.Memory = nil
 			omitted.Excluded = []access.Ref{{Kind: "chat", ID: "mtwo"}}
@@ -37,21 +38,21 @@ func TestRecentMeaning(t *testing.T) {
 			if len(hidden.Context)+len(hidden.Parts) > 0 {
 				t.Fatal("excluded correction replaced", hidden)
 			}
-			if a := d.send(hidden); a.Batch != nil || !strings.Contains(a.Text, "原话") {
+			if a := d.clarify(hidden); a.Batch != nil || !strings.Contains(a.Text, "原话") {
 				t.Fatal(a)
 			}
-			stale := d.plan("expire", q).Request
+			stale := d.lookup(t, "expire", q, "lastCorrection").Request
 			must(t, d.SetChatMemory("mtwo", p.Request.Channel, "forget"))
 			stale.Confirmed = true
 			if _, e = d.Chat(stale); e == nil || len(d.wire) != 0 {
 				t.Fatal("stale request dispatched", e)
 			}
-			p = d.plan("repeat", q)
-			ans := d.send(p)
+			p = d.lookup(t, "repeat", q, "lastCorrection")
+			ans := d.clarify(p)
 			if len(p.Context)+len(p.Parts) != 0 || !strings.Contains(ans.Text, "原话") || ans.Batch != nil {
 				t.Errorf("expected clarification with no replacement: context=%+v answer=%s", p.Context, ans.Text)
 			}
-			now := d.plan("now", "我现在叫什么？")
+			now := d.lookup(t, "now", "我现在叫什么？", "currentName")
 			if len(now.Context) == 0 || now.Context[0].Text != "我的姓名更正为林甲" {
 				t.Errorf("missing current name %+v", now.Context)
 			}
@@ -70,11 +71,12 @@ func TestRecentMeaning(t *testing.T) {
 }
 
 func TestQuotationSubjectAndTime(t *testing.T) {
-	d := identityTestDesk(t, true)
-	first := d.send(d.plan("one", "我的姓名更正为林甲"))
+	t.Parallel()
+	d := identityTestDesk(t, false)
+	first := d.identity(d.plan("one", "我的姓名更正为林甲"), "correct", "林甲")
 	reviewCapture(t, d.s, *first.Batch, "apply")
-	d.send(d.plan("two", "我的姓名更正为林乙"))
-	d.send(d.plan("other", "我叫林丙"))
+	d.identity(d.plan("two", "我的姓名更正为林乙"), "correct", "林乙")
+	d.identity(d.plan("other", "我叫林丙"), "introduce", "林丙")
 	var before, after int
 	must(t, d.s.db.QueryRow("SELECT count(*) FROM proposal_batch").Scan(&before))
 	for i, tc := range []struct {
@@ -93,7 +95,17 @@ func TestQuotationSubjectAndTime(t *testing.T) {
 		{"请复述前天更正姓名的原话", ""},
 		{"请复述刚才的原话", "mother"},
 	} {
-		p := d.plan(fmt.Sprint("quote", i), tc.question)
+		var p ChatPlan
+		task := fmt.Sprint("quote", i)
+		switch tc.want {
+		case "mtwo":
+			p = d.lookup(t, task, tc.question, "lastCorrection")
+		case "mother":
+			p = d.lookup(t, task, tc.question, "lastName")
+		default:
+			p = d.plan(task, tc.question)
+			d.reply <- "请补充原话。"
+		}
 		got := ""
 		if len(p.Context) > 0 {
 			got = p.Context[0].ID

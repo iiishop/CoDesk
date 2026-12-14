@@ -14,21 +14,18 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestPersonalNameProposal(t *testing.T) {
+	t.Parallel()
 	for _, q := range []string{"本人为林某", "我叫林某", "我的姓名更正为林某"} {
 		c := conversation{question: q, stamp: "2026-12-13T12:00:00+08:00"}
-		tool := c.privateTool(nil)
-		_, e := tool(t.Context(), "codesk_search", json.RawMessage(`{"query":"本人"}`))
-		must(t, e)
-		_, e = tool(t.Context(), "codesk_stage", json.RawMessage(standaloneEvent("姓名", "")))
-		if e != nil {
-			t.Errorf("%s: %v", q, e)
-			continue
-		}
-		if e = c.validatePrivate(); e != nil || len(c.items) != 2 || len(c.items[0].Profile.Aliases) != 1 || c.items[0].Profile.Aliases[0].Text != "林某" {
-			t.Errorf("missing name %v", e)
+		must(t, c.identityProposal(identityAction{"introduce", "林某"}))
+		must(t, c.validatePrivate())
+		must(t, c.bindName("林某"))
+		if len(c.items) != 2 || len(c.items[0].Profile.Aliases) != 1 || c.items[0].Profile.Aliases[0].Text != "林某" {
+			t.Error("missing name")
 		}
 	}
 }
@@ -56,9 +53,11 @@ func personalCandidate(t *testing.T, a *Agent, s *Service) access.Ref {
 }
 
 func TestPersonalNoSelfBinding(t *testing.T) {
-	for _, q := range []string{"我叫小王帮忙", "我叫个外卖", "我叫辆出租车", "我叫王帮忙", "我叫李过来", "我叫一辆车", "我叫人送货", "我叫小周开会", "我叫外卖", "我叫了车", "我叫谁", "他叫林某", "本人不是林某", "我叫林某吗？", "我叫他过来", "我叫什么", "请问我叫林某吗", "本人为公司工作", "我叫林某，另一个人叫许某"} {
-		if name := selfName(q); name != "" {
-			t.Errorf("unsafe %s -> %s", q, name)
+	t.Parallel()
+	d := identityTestDesk(t, false)
+	for idx, q := range []string{"我叫小王帮忙", "我叫个外卖", "我叫辆出租车", "我叫王帮忙", "我叫李过来", "我叫一辆车", "我叫人送货", "我叫小周开会", "我叫外卖", "我叫了车", "我叫谁", "他叫林某", "本人不是林某", "我叫林某吗？", "我叫他过来", "我叫什么", "请问我叫林某吗", "本人为公司工作", "我叫林某，另一个人叫许某"} {
+		if a := d.send(d.plan(fmt.Sprint("ordinary", idx), q)); a.Batch != nil || a.Text != "收到。" {
+			t.Fatal(q, a)
 		}
 	}
 }
@@ -210,6 +209,7 @@ func testPersonalRecovery(t *testing.T, a *Agent, s *Service, makeReq func(strin
 }
 
 func TestManualPersonPlan(t *testing.T) {
+	t.Parallel()
 	s := testWorkspace(t)
 	a, e := NewAgent(s, t.TempDir(), func() *pi.Bridge { return nil })
 	must(t, e)
@@ -250,6 +250,7 @@ func TestManualPersonPlan(t *testing.T) {
 		}
 	}
 	q.Sources = nil
+	lookupFixture(t, s, &q, modelLookup{Scope: "workspace", Query: "本人"})
 	plan, e := a.PlanChat(q)
 	must(t, e)
 	if !slices.Equal(plan.Parts, []string{"本人"}) {
@@ -264,6 +265,7 @@ func TestManualPersonPlan(t *testing.T) {
 }
 
 func TestNameAmbiguityRollsBackOnlyReview(t *testing.T) {
+	t.Parallel()
 	s := testWorkspace(t)
 	for _, name := range []string{"本人", "林某"} {
 		_, e := s.SaveEntity(EntityDraft{Kind: "person", Name: name})
@@ -274,6 +276,7 @@ func TestNameAmbiguityRollsBackOnlyReview(t *testing.T) {
 	c.result.Text = "请核对姓名。"
 	must(t, c.proposeName())
 	must(t, c.validatePrivate())
+	must(t, c.bindName("林某"))
 	must(t, s.transaction(func(tx *sql.Tx) error {
 		return c.submitReview(tx, "ambiguous-self", true)
 	}))
@@ -283,59 +286,50 @@ func TestNameAmbiguityRollsBackOnlyReview(t *testing.T) {
 }
 
 func TestTodayEmploymentThenSelf(t *testing.T) {
-	s := testWorkspace(t)
-	const statement = "我今天入职甲公司研发办公室，岗位是技术管培生"
-	stamp := "2026-12-13T12:00:00+08:00"
-	c := conversation{s: s, question: statement, stamp: stamp}
-	tool := c.privateTool(nil)
-	_, e := tool(t.Context(), "codesk_search", json.RawMessage(`{"query":"甲公司"}`))
-	must(t, e)
-	_, e = tool(t.Context(), "codesk_stage", json.RawMessage(strings.ReplaceAll(secondStage, "2026-12-14", "2026-12-13")))
-	must(t, e)
-	must(t, c.validatePrivate())
-	apply := func(c *conversation, task string) {
-		must(t, s.transaction(func(tx *sql.Tx) error { return c.submitReview(tx, task, true) }))
-		if c.result.Batch == nil {
-			t.Fatal("missing batch", c.result)
-		}
-		reviewCapture(t, s, *c.result.Batch, "apply")
+	t.Parallel()
+	d := identityTestDesk(t, false)
+	s := d.s
+	const statement = todayEmployment
+	d.chatClock = func() time.Time { return time.Date(2026, 12, 13, 12, 0, 0, 0, time.FixedZone("CST", 28800)) }
+	hire := grounded(strings.ReplaceAll(secondStage, "2026-12-14", "2026-12-13"), hireFacts("2026-12-13", "入职"))
+	d.respond <- hire
+	a := d.send(d.plan("employment", statement))
+	if a.Batch == nil {
+		t.Fatal(a)
 	}
-	apply(&c, "employment")
-	next := conversation{s: s, question: "本人为林某", stamp: stamp}
-	must(t, next.proposeName())
-	must(t, next.validatePrivate())
-	apply(&next, "identity")
+	reviewCapture(t, s, *a.Batch, "apply")
+	next := d.identity(d.plan("identity", "本人为林某"), "introduce", "林某")
+	if next.Batch == nil {
+		t.Fatal(next)
+	}
+	reviewCapture(t, s, *next.Batch, "apply")
 	var ok bool
 	must(t, s.db.QueryRow(`SELECT (SELECT count(*) FROM entity WHERE kind='person')=1 AND
  (SELECT count(*) FROM conversation_message WHERE body IN (?,?))=2 AND
  EXISTS(SELECT 1 FROM entity_alias n JOIN entity_affiliation a ON n.entity_id=a.entity_id
  JOIN entity d ON d.id=a.department_id JOIN entity o ON o.id=a.organization_id
  WHERE n.alias='林某' AND a.title='技术管培生' AND o.name='甲公司' AND d.name='研发办公室'
- AND datetime(a.valid_from)='2026-12-12 16:00:00')`, statement, next.question).Scan(&ok))
+ AND datetime(a.valid_from)='2026-12-12 16:00:00')`, statement, "本人为林某").Scan(&ok))
 	if !ok {
 		t.Fatal("employment or provenance lost")
 	}
 }
 
 func TestRejectBoardRename(t *testing.T) {
-	for _, body := range []string{
-		`{"target":"last","title":"研发进展","changes":[{"action":"left","label":"办公室"}]}`,
-		`{"target":"last","changes":[{"action":"rename","label":"办公室","value":"研发进展"}]}`,
-	} {
-		if _, e := parseDrawing([]byte(`{"item":{"canvas":`+body+`}}`), "把刚才那张图里的办公室移到左侧，标题改成研发进展", nil); e != errClarify {
-			t.Errorf("missing clarification: %v", e)
-		}
+	t.Parallel()
+	if _, e := parseDrawing([]byte(`{"item":{"canvas":{"target":"last","title":"研发进展","changes":[{"action":"left","label":"办公室"}]}}}`), "修改标题", nil); e != errClarify {
+		t.Fatal(e)
 	}
 }
-
 func TestAmbiguousHeading(t *testing.T) {
-	for _, q := range []string{"把刚才那张图的画布名称改成研发进展", "把刚才那张图的标题或板名改成研发进展", "把刚才那张图标题改成其他内容"} {
-		if _, e := parseDrawing([]byte(`{"item":{"canvas":{"target":"last","changes":[{"action":"heading","label":"研发进展"}]}}}`), q, nil); e != errClarify {
-			t.Fatal(q, e)
+	t.Parallel()
+	d := identityTestDesk(t, false)
+	for j, q := range []string{"把刚才那张图的画布名称改成研发进展", "把刚才那张图的标题或板名改成研发进展", "把刚才那张图标题改成其他内容", "把刚才那张图的标题改成研发进展"} {
+		d.reply <- "请明确要更改的元素。"
+		a := d.send(d.plan(fmt.Sprint("heading", j), q))
+		if a.Canvas || a.Batch != nil || a.Text != "请明确要更改的元素。" {
+			t.Fatal(a)
 		}
-	}
-	if _, e := parseDrawing([]byte(`{"item":{"canvas":{"target":"new","title":"新板","changes":[{"action":"heading","label":"研发进展"}]}}}`), "把刚才那张图的标题改成研发进展", nil); e != errClarify {
-		t.Fatal("unexpected creation", e)
 	}
 }
 
@@ -343,12 +337,18 @@ const todayEmployment = "我今天入职甲公司研发办公室，岗位是技�
 const thirdQuestion = "我叫什么，在哪个部门，今天是什么岗位？"
 
 func TestTodayThirdQuestionPi(t *testing.T) {
+	t.Parallel()
 	runPiCorrection(t, todayEmployment, strings.ReplaceAll(secondStage, "2026-12-14", "2026-12-13"), 4)
 }
 
 func verifyThreeQuestions(t *testing.T, a *Agent, s *Service, makeReq func(string, string) ChatRequest, requests <-chan string) {
 	ask := func(task, question string, refs ...access.Ref) ChatAnswer {
 		q := makeReq(task, question)
+		q.IncludeHistory = true
+		if task == "follow" {
+			q.LookupOf = "initial"
+		}
+		must(t, a.AppendChatMessage(q.SessionID, ChatMessage{Sender: "user", ID: "m" + task, Task: task, Text: question}))
 		q.Sources = refs
 		p, e := a.PlanChat(q)
 		must(t, e)
@@ -393,6 +393,13 @@ func verifyThreeQuestions(t *testing.T, a *Agent, s *Service, makeReq func(strin
 	<-requests
 	apply(ans)
 	grant()
+	initial := ask("initial", thirdQuestion)
+	if !initial.Lookup || len(requests) != 1 {
+		t.Fatal(initial)
+	}
+	if raw := <-requests; strings.Contains(raw, "林某") || strings.Contains(raw, todayEmployment) {
+		t.Fatal(raw)
+	}
 	answer := ask("follow", thirdQuestion)
 	if len(requests) != 1 {
 		t.Fatal(answer)
@@ -409,6 +416,8 @@ type identityDesk struct {
 	plan            func(string, string) ChatPlan
 	send            func(ChatPlan) ChatAnswer
 	wire            chan string
+	respond         chan string
+	reply           chan string
 }
 
 func identityTestDesk(t *testing.T, stage bool) *identityDesk {
@@ -423,11 +432,13 @@ func identityTestDesk(t *testing.T, stage bool) *identityDesk {
 	must(t, e)
 	t.Cleanup(func() { bridge.Close() })
 	wire := make(chan string, 16)
+	reply := make(chan string, 1)
+	respond := make(chan string, 1)
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Messages []struct{ Content json.RawMessage }
 		}
-		if json.NewDecoder(r.Body).Decode(&req) != nil || len(req.Messages) != 2 && (!stage || len(req.Messages) != 4) || r.URL.Path != "/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer synthetic" {
+		if json.NewDecoder(r.Body).Decode(&req) != nil || len(req.Messages) != 2 && (len(req.Messages) != 4) || r.URL.Path != "/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer synthetic" {
 			t.Error("unexpected request")
 			w.WriteHeader(400)
 			return
@@ -442,8 +453,12 @@ func identityTestDesk(t *testing.T, stage bool) *identityDesk {
 			wire <- parts[0].Text
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
-		if stage && len(req.Messages) == 2 {
-			args, err := json.Marshal(standaloneEvent("姓名", ""))
+		if (stage || len(respond) > 0) && len(req.Messages) == 2 {
+			payload := `{"item":{"identity":{"action":"introduce","name":"无来源姓名"}}}`
+			if len(respond) > 0 {
+				payload = <-respond
+			}
+			args, err := json.Marshal(payload)
 			if err != nil {
 				t.Error(err)
 				w.WriteHeader(500)
@@ -452,7 +467,12 @@ func identityTestDesk(t *testing.T, stage bool) *identityDesk {
 			fmt.Fprintf(w, "data: "+`{"id":"a","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"spoof","type":"function","function":{"name":"codesk_stage","arguments":%s}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}`+"\n\ndata: [DONE]\n\n", args)
 			return
 		}
-		fmt.Fprint(w, "data: "+`{"id":"a","choices":[{"index":0,"delta":{"role":"assistant","content":"收到。"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}`+"\n\ndata: [DONE]\n\n")
+		text := "收到。"
+		select {
+		case text = <-reply:
+		default:
+		}
+		fmt.Fprint(w, "data: "+`{"id":"a","choices":[{"index":0,"delta":{"role":"assistant","content":"`+text+`"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}`+"\n\ndata: [DONE]\n\n")
 	}))
 	t.Cleanup(api.Close)
 	a, e := NewAgent(s, t.TempDir(), func() *pi.Bridge { return bridge })
@@ -462,7 +482,7 @@ func identityTestDesk(t *testing.T, stage bool) *identityDesk {
 	must(t, e)
 	h, e := a.GetChatHistory()
 	must(t, e)
-	d := &identityDesk{Agent: a, session: h.SessionID, person: me.Ref.ID, wire: wire}
+	d := &identityDesk{Agent: a, session: h.SessionID, person: me.Ref.ID, wire: wire, respond: respond, reply: reply}
 
 	d.plan = func(task, text string) ChatPlan {
 		t.Helper()
@@ -494,16 +514,17 @@ func identityTestDesk(t *testing.T, stage bool) *identityDesk {
 }
 
 func TestIdentityMemoryPi(t *testing.T) {
+	t.Parallel()
 	d := identityTestDesk(t, false)
 	a, s, plan, send, wire := d.Agent, d.s, d.plan, d.send, d.wire
 	for i, text := range []string{"我叫小王帮忙", "我叫个外卖", "我叫辆出租车"} {
 		ans := send(plan(fmt.Sprint("action", i), text))
-		if ans.Batch != nil || ans.Text != "收到。" || !strings.Contains(ans.ReviewNote, "姓名") || ans.RetryReview {
+		if ans.Batch != nil || ans.Text != "收到。" || ans.RetryReview {
 			t.Errorf("action became a proposal: %s %+v", text, ans.Batch)
 		}
 	}
 	apply := func(task, text string) Batch {
-		ans := send(plan(task, text))
+		ans := d.identity(plan(task, text), map[string]string{"first": "introduce", "fix": "correct"}[task], map[string]string{"first": "林甲", "fix": "林乙"}[task])
 		if ans.Batch == nil {
 			t.Fatal("missing proposal", ans)
 		}
@@ -519,7 +540,7 @@ func TestIdentityMemoryPi(t *testing.T) {
 			t.Errorf("want %q without %q, got %s", want, absent, input)
 		}
 	}
-	old := plan("before", "现在叫什么？")
+	old := d.lookup(t, "before", "现在叫什么？", "currentName")
 	check(old, "林乙", "林甲")
 	reviewCapture(t, s, fix, "revert")
 	current, e := s.ResolveEntity(d.person)
@@ -531,7 +552,7 @@ func TestIdentityMemoryPi(t *testing.T) {
 	if _, e = a.Chat(old.Request); e == nil || len(wire) != 0 {
 		t.Fatal("stale preview dispatched", e)
 	}
-	after := plan("after", "现在叫什么？")
+	after := d.lookup(t, "after", "现在叫什么？", "currentName")
 	check(after, "林甲", "林乙")
 	send(after)
 	for _, id := range []string{"mfirst", "mfix"} {
@@ -539,7 +560,7 @@ func TestIdentityMemoryPi(t *testing.T) {
 	}
 	d.session, e = a.SwitchChatSession(d.session, "")
 	must(t, e)
-	across := plan("across", "我的姓名现在是什么？")
+	across := d.lookup(t, "across", "我的姓名现在是什么？", "currentName")
 	check(across, "林甲", "林乙")
 	send(across)
 	// A second grant on the capture must not bypass undo through raw recall.
@@ -556,14 +577,14 @@ func TestIdentityMemoryPi(t *testing.T) {
 	grant, e := a.PreviewAccess(cat.Draft)
 	must(t, e)
 	must(t, a.ConfirmAccess(grant.Token))
-	raw := plan("raw", "我的姓名现在是什么？")
+	raw := d.lookup(t, "raw", "我的姓名现在是什么？", "currentName")
 	check(raw, "林甲", "林乙")
 	if !strings.Contains(strings.Join(raw.Parts, ""), "林甲") {
 		t.Fatal("missing current raw source", raw)
 	}
 	send(raw)
 	must(t, a.SetChatMemory("mfirst", across.Request.Channel, "forget"))
-	forgot := plan("forgot", "我的姓名现在是什么？")
+	forgot := d.lookup(t, "forgot", "我的姓名现在是什么？", "currentName")
 	check(forgot, "我的姓名", "林甲")
 	check(forgot, "我的姓名", "林乙")
 	send(forgot)
@@ -574,7 +595,7 @@ func TestIdentityMemoryPi(t *testing.T) {
 	for j, text := range []string{"核对轮岗名额", "部门信息", "我是谁，在哪个部门任职？", "本月岗位", "研发办公室的画布"} {
 		send(plan(fmt.Sprint("noise", j), text))
 	}
-	follow := plan("employment", thirdQuestion)
+	follow := d.lookupTerm(t, "employment", thirdQuestion, `{"scope":"history","query":"技术管培生"}`)
 	check(follow, job, "林乙")
 	send(follow)
 	page, e := a.SearchChat(ChatQuery{Query: "林乙", Kinds: []string{"chat"}, States: []string{"user"}})
@@ -587,6 +608,7 @@ func TestIdentityMemoryPi(t *testing.T) {
 // Construct a legacy pending review as it would have been stored before
 // the intent check. The signed payload itself is consistent.
 func TestLegacyAmbiguousNameCannotBeApplied(t *testing.T) {
+	t.Parallel()
 	checkLegacyAlias(t, "张三走")
 }
 

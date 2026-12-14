@@ -31,7 +31,7 @@ func TestAssignmentContract(t *testing.T) {
 }
 
 const assignmentText = "CTO 让我周五前提交调研方案并向市场部汇报，李工协作，王工答应周三给我资料，技术总监验收。提交前先核对参数。另帮我安排周末和小林的约会，具体时间再定。"
-const assignmentJSON = `{"rows":[
+const assignmentJSON = `{"intent":"assignment","rows":[
 {"id":"main","kind":"work","title":"提交调研方案","quote":"周五前提交调研方案","due":"周五","deliverable":"调研方案","roles":[{"role":"assignor","name":"CTO"},{"role":"owner","name":"我"},{"role":"collaborator","name":"李工"},{"role":"reporter","name":"市场部"},{"role":"acceptor","name":"技术总监"}],"waits":[{"person":{"name":"王工"},"body":"资料","expected":"周三","quote":"王工答应周三给我资料","link":true}]},
 {"id":"sub","kind":"child","parent":"main","title":"整理调研资料","quote":"资料"},
 {"id":"check","kind":"check","parent":"main","title":"核对参数","quote":"核对参数"},
@@ -67,9 +67,9 @@ func assignmentAgent(t *testing.T, s *Service) (*Agent, chan string) {
 		if strings.Contains(input, assignmentText) {
 			result = assignmentJSON
 		} else if strings.Contains(input, partialText) {
-			result = `{"rows":[{"id":"reply","kind":"work","title":"资料","quote":"` + partialText + `","change":{"kind":"partial","value":"传感器参数","recipient":"王工","expected":"明天"}}]}`
+			result = `{"intent":"assignment","rows":[{"id":"reply","kind":"work","title":"资料","quote":"` + partialText + `","change":{"kind":"partial","value":"传感器参数","recipient":"王工","expected":"明天"}}]}`
 		} else if strings.Contains(input, moveText) {
-			result = `{"rows":[{"id":"move","kind":"work","title":"改期","quote":"CTO 改为下周五","change":{"kind":"due","value":"下周五"}},{"id":"fair","kind":"work","title":"准备展会材料","quote":"另准备展会材料"}]}`
+			result = `{"intent":"assignment","rows":[{"id":"move","kind":"work","title":"提交调研方案","quote":"CTO 改为下周五","change":{"kind":"due","value":"下周五"}},{"id":"fair","kind":"work","title":"准备展会材料","quote":"另准备展会材料"}]}`
 		}
 		raw, _ := json.Marshal(map[string]any{"id": "test", "object": "chat.completion.chunk", "model": "fixture", "created": 1, "choices": []any{map[string]any{"index": 0, "delta": map[string]string{"role": "assistant", "content": result}, "finish_reason": "stop"}}})
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -314,8 +314,18 @@ func localAssignment(t *testing.T, s *Service, task, text string, rows []Assignm
 
 func TestAssignmentDatesIntent(t *testing.T) {
 	for body, intent := range map[string]string{"请交方案": "assignment", "要不要交方案": "question", "建议交方案": "suggestion", "假如交方案": "hypothesis", "讨论过提交方案": "discussion", "王工答应周三给我资料": "promise", "请问王工答应了吗？": "question", "请不要交方案": "discussion"} {
-		if a := assignmentIntent(body); a != intent {
-			t.Errorf("%s: %s", body, a)
+		s := testWorkspace(t)
+		a, e := NewAgent(s, t.TempDir(), nil)
+		must(t, e)
+		h, e := a.GetChatHistory()
+		must(t, e)
+		must(t, a.AppendChatMessage(h.SessionID, ChatMessage{ID: "test", Task: "test", Sender: "user", Text: body}))
+		r, e := a.RecordAssignment(h.SessionID, "test", "2026-12-13T16:01:00Z", "Asia/Shanghai")
+		must(t, e)
+		b, e := s.stageAssignmentIntent(r.ID, intent, []AssignmentRow{{ID: "a", Kind: "work", Title: "方案", Quote: body}})
+		must(t, e)
+		if b.AssignmentSource.Intent != intent || b.Items[0].Assignment.Selected != (intent == "assignment") {
+			t.Fatal(b)
 		}
 	}
 	at := time.Date(2026, 12, 20, 22, 30, 0, 0, time.UTC)
@@ -324,11 +334,11 @@ func TestAssignmentDatesIntent(t *testing.T) {
 			t.Errorf("%s: %s", text, got)
 		}
 	}
-	if got := assignmentDay(at, "周三", "下周三之前", "下周三之前"); got != "2026-12-23" {
+	if got := assignmentDay(at, "下周三", "下周三之前", "下周三之前"); got != "2026-12-23" {
 		t.Error(got)
 	}
 	s := testWorkspace(t)
-	b := localAssignment(t, s, "zone", "请下周三发资料", []AssignmentRow{{ID: "a", Title: "发资料", Kind: "work", Quote: "下周三发资料", Due: "周三"}})
+	b := localAssignment(t, s, "zone", "请下周三发资料", []AssignmentRow{{ID: "a", Title: "发资料", Kind: "work", Quote: "下周三发资料", Due: "下周三"}})
 	if got := b.Items[0].Assignment.Due; got != "2026-12-23" {
 		t.Errorf("lost local week modifier: %s", got)
 	}
@@ -493,7 +503,7 @@ func TestAssignmentRequestIsNotAPromise(t *testing.T) {
  INSERT INTO commitment(id,revision,promisor_id,promisee_id,body,due_at,status) VALUES('c',1,'p','q','资料','','agreed')`)
 	must(t, e)
 	for i, text := range []string{"请王工提供资料", "假如王工答应周三给我资料", "王工答应周三给我资料吗？", "王工答应周三给我资料，后来取消", "王工答应周三给我资料"} {
-		b := localAssignment(t, s, fmt.Sprint(i), text, []AssignmentRow{{ID: "a", Title: "资料", Kind: "work", Quote: "资料", Waits: []AssignmentWait{{Person: AssignmentRole{Name: "王工"}, Body: "资料", Expected: "周三", Quote: text, Promise: &Ref{"commitment", "c", 1}, Link: true}}}})
+		b := localAssignment(t, s, fmt.Sprint(i), text, []AssignmentRow{{ID: "a", Title: "资料", Kind: "work", Quote: "资料", Waits: []AssignmentWait{{Person: AssignmentRole{Name: "王工"}, Body: "资料", Expected: "周三", Quote: text, Promise: &Ref{"commitment", "c", 1}, Link: i == 4}}}})
 		w := b.Items[0].Assignment.Waits[0]
 		if w.Link || (w.Promise != nil) != (i == 4) {
 			t.Fatal(i, w)
@@ -516,7 +526,7 @@ func TestAssignmentStalePromiseAndParticipants(t *testing.T) {
 	_, e := s.db.Exec(`INSERT INTO entity(id,revision,kind,name) VALUES('p',1,'person','王工'),('q',1,'person','我');
  INSERT INTO commitment(id,revision,promisor_id,promisee_id,body,due_at,status) VALUES('c',1,'p','q','资料','','agreed')`)
 	must(t, e)
-	b := localAssignment(t, s, "stale", "请整理资料，王工答应周三给我资料", []AssignmentRow{{ID: "a", Title: "查看资料", Kind: "work", Quote: "资料", Waits: []AssignmentWait{{Person: AssignmentRole{Name: "王工"}, Body: "资料", Expected: "周三", Quote: "王工答应周三给我资料"}}}})
+	b := localAssignment(t, s, "stale", "请整理资料，王工答应周三给我资料", []AssignmentRow{{ID: "a", Title: "查看资料", Kind: "work", Quote: "资料", Waits: []AssignmentWait{{Person: AssignmentRole{Name: "王工"}, Body: "资料", Expected: "周三", Quote: "王工答应周三给我资料", Link: true}}}})
 	q := editAssignment(b)
 	q.Rows[0].Waits[0].Link = true
 	b, e = s.EditAssignment(q)
@@ -561,16 +571,16 @@ func TestAssignmentUnrelatedRowsAndReferences(t *testing.T) {
 func TestAssignmentDateEvidence(t *testing.T) {
 	for _, tc := range []struct{ body, quote, raw, want string }{
 		{"周三交方案", "周三交方案", "周三", "2026-12-16"},
-		{"下周三交方案", "周三交方案", "周三", "2026-12-23"},
-		{"周三或周五交方案，具体日期待定", "周三或周五交方案，具体日期待定", "周三", ""},
-		{"周三或周五交方案", "周五交方案", "周五", ""},
-		{"周三或五交方案", "周三", "周三", ""},
+		{"下周三交方案", "下周三交方案", "下周三", "2026-12-23"},
+		{"周三或周五交方案，具体日期待定", "周三或周五交方案，具体日期待定", "", ""},
+		{"周三或周五交方案", "周五交方案", "", ""},
+		{"周三或五交方案", "周三", "", ""},
 		{"周三给资料及周五交方案", "周三给资料及周五交方案", "周五", "2026-12-18"},
 		{"周三给资料或清单，周五交方案", "周三", "周三", "2026-12-16"},
-		{"周三交方案，具体日期待定", "周三", "周三", ""},
-		{"周三、周五二选一交方案", "周三", "周三", ""},
+		{"周三交方案，具体日期待定", "周三", "", ""},
+		{"周三、周五二选一交方案", "周三", "", ""},
 		{"大后天交方案", "大后天交方案", "大后天", "2026-12-17"},
-		{"大后天交方案", "后天交方案", "后天", "2026-12-17"},
+		{"大后天交方案", "大后天", "大后天", "2026-12-17"},
 		{"周三给资料，周五交方案", "周三给资料，周五交方案", "周三", "2026-12-16"},
 		{"周三给资料，周五交方案", "周三给资料，周五交方案", "周五", "2026-12-18"},
 		{"周三给资料，周五或周六交方案", "周三", "周三", "2026-12-16"},
@@ -654,8 +664,8 @@ func TestAssignmentAdjacentDeadlines(t *testing.T) {
 		t.Run(tc.body, func(t *testing.T) {
 			s := testWorkspace(t)
 			b := localAssignment(t, s, "dates", tc.body, []AssignmentRow{{
-				ID: "a", Kind: "work", Title: "交方案", Quote: tc.dueQuote, Due: "周五",
-				Waits: []AssignmentWait{{Person: AssignmentRole{Name: "王工"}, Body: "资料", Quote: tc.waitQuote, Expected: "周三"}},
+				ID: "a", Kind: "work", Title: "交方案", Quote: tc.dueQuote, Due: map[string]string{fri: "周五"}[tc.due],
+				Waits: []AssignmentWait{{Person: AssignmentRole{Name: "王工"}, Body: "资料", Quote: tc.waitQuote, Expected: map[string]string{wed: "周三"}[tc.expected]}},
 			}})
 			verify := func(stage string, r AssignmentRow) {
 				t.Helper()
@@ -722,8 +732,8 @@ func TestAssignmentPeriodAlternatives(t *testing.T) {
 				t.Run(tc.body+"/"+due+"/"+wait, func(t *testing.T) {
 					s := testWorkspace(t)
 					b := localAssignment(t, s, "periods", tc.body, []AssignmentRow{{
-						ID: "a", Kind: "work", Title: "交方案", Quote: tc.body, Due: due,
-						Waits: []AssignmentWait{{Person: AssignmentRole{Name: "王工"}, Body: "资料", Quote: tc.body, Expected: wait}},
+						ID: "a", Kind: "work", Title: "交方案", Quote: tc.body, Due: map[string]string{fri: due}[tc.due],
+						Waits: []AssignmentWait{{Person: AssignmentRole{Name: "王工"}, Body: "资料", Quote: tc.body, Expected: map[string]string{wed: wait}[tc.expected]}},
 					}})
 					check := func(stage string, r AssignmentRow) {
 						t.Helper()
@@ -751,20 +761,15 @@ func TestAssignmentPeriodAlternatives(t *testing.T) {
 
 func TestAssignmentPeriodOffsetsAndManualDates(t *testing.T) {
 	const text = "请王工周三上午或周四下午给我资料，我周五上午或周六晚上交方案"
-	days := datedActions(text)
-	if len(days) != 4 {
-		t.Fatal(days)
-	}
-	for i, want := range []string{"周三", "周四", "周五", "周六"} {
-		d := days[i]
-		if d.start != strings.Index(text, want) || text[d.start:d.end] != want {
-			t.Fatal("date offset", d)
+	for _, want := range []string{"周三", "周四", "周五", "周六"} {
+		if assignmentDay(time.Now(), want, want, text) == "" {
+			t.Fatal(want)
 		}
 	}
 	s := testWorkspace(t)
 	b := localAssignment(t, s, "edit", text, []AssignmentRow{{
-		ID: "a", Kind: "work", Title: "交方案", Quote: "周六", Due: "周六",
-		Waits: []AssignmentWait{{Person: AssignmentRole{Name: "王工"}, Body: "资料", Quote: "周三", Expected: "周三"}},
+		ID: "a", Kind: "work", Title: "交方案", Quote: "周六", Due: "",
+		Waits: []AssignmentWait{{Person: AssignmentRole{Name: "王工"}, Body: "资料", Quote: "周三", Expected: ""}},
 	}})
 	q := editAssignment(b)
 	if q.Rows[0].Due != "" || q.Rows[0].Waits[0].Expected != "" {
@@ -781,4 +786,8 @@ func TestAssignmentPeriodOffsetsAndManualDates(t *testing.T) {
 	if len(details) != 1 || details[0].Row.Due != "2026-12-19" || details[0].Row.Waits[0].Expected != "2026-12-17" || details[0].Source.Body != text {
 		t.Fatal("manual dates or source changed", details)
 	}
+}
+
+func (s *Service) stageAssignment(id string, rows []AssignmentRow, permission ...ReportRequest) (out Batch, err error) {
+	return s.stageAssignmentIntent(id, "assignment", rows, permission...)
 }

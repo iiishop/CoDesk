@@ -30,12 +30,23 @@ func (a *Agent) PreviewChat(q ChatRequest) (string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.disclosure.chat = chatPreview{}
-	if q.IncludeHistory || len(q.Memory)+len(q.Inputs) > 0 || len(q.Excluded) > 0 || q.ReviewOf != "" {
+	if q.LookupOf != "" || q.IncludeHistory || len(q.Memory)+len(q.Inputs) > 0 || len(q.Excluded) > 0 || q.ReviewOf != "" {
 		return "", access.ErrRestricted
 	}
 	return a.previewChat(q)
 }
+func (q ChatRequest) processing() access.Request {
+	req := access.Request{Action: access.Private, Channel: q.Channel}
+	if len(q.Audience) > 0 {
+		req.Action = access.Report
+		req.Audience = q.Audience
+	}
+	return req
+}
 func (a *Agent) validChat(q ChatRequest) bool {
+	if q.LookupOf != "" && (!logical(q.LookupOf) || len(q.LookupOf) > 128) || len(q.Audience) > 128 || len(q.Audience) > 0 && len(q.Inputs) > 0 {
+		return false
+	}
 	hasInput := required(q.Question, 4096) || q.Question == "" && len(q.Inputs) > 0
 	return a.s.db != nil && safeChatURLs(q.Question) && q.Scope == "private" && !q.Confirmed && q.Token == "" && logical(q.Task) && len(q.Task) <= 128 && hasInput &&
 		q.SessionID != "" && q.Version != "" && q.Channel != "" && len(q.Sources)+len(q.Inputs)+len(q.Memory) <= 32 && len(q.Chunks)+len(q.References) == 0
@@ -49,7 +60,7 @@ func (a *Agent) previewChat(q ChatRequest) (string, error) {
 		return "", access.ErrRestricted
 	}
 	if len(q.Sources) > 0 {
-		refs, err := o.Select(a.s.ctx, q.Version, access.Request{Action: access.Private, Channel: q.Channel}, q.Sources)
+		refs, err := o.Select(a.s.ctx, q.Version, q.processing(), q.Sources)
 		if err != nil || len(refs) != len(q.Sources) {
 			return "", access.ErrRestricted
 		}
@@ -105,6 +116,12 @@ func (a *Agent) checkTurn(tx *sql.Tx, q ChatRequest, o *access.Owner) error {
 	if err != nil || !has || opts.BaseURL != q.BaseURL || opts.Model != q.Model || channelID(opts, key) != q.Channel {
 		return access.ErrRestricted
 	}
+	for j, id := range q.Audience {
+		var one int
+		if slices.Contains(q.Audience[:j], id) || tx.QueryRow("SELECT 1 FROM entity WHERE id=? AND deleted=0 AND kind='person' AND redirect_to IS NULL", id).Scan(&one) != nil {
+			return access.ErrRestricted
+		}
+	}
 	if _, err := a.chatContext(tx, q, o, false); err != nil {
 		return err
 	}
@@ -114,6 +131,18 @@ func (a *Agent) checkTurn(tx *sql.Tx, q ChatRequest, o *access.Owner) error {
 			return e
 		}
 		q.Excluded = append(slices.Clone(q.Excluded), names.obsolete...)
+		if q.LookupOf != "" {
+			pairs, e := capturedMessages(tx, q.Channel)
+			if e != nil {
+				return e
+			}
+			q.Excluded = mirrorExclusions(q.Excluded, pairs)
+			for _, pair := range pairs {
+				if pair.forgotten {
+					q.Excluded = append(q.Excluded, pair.source)
+				}
+			}
+		}
 	}
 	decisions, err := a.privateDecisions(tx, q, o)
 	for _, d := range decisions {
