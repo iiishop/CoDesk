@@ -189,9 +189,34 @@ withDockPage(
       await page.keyboard.press("Escape");
       await layer(page, input);
       assert.ok(await input.evaluate((e) => e === document.activeElement));
-      await close.click();
-      assert.equal(await page.locator(".cd-layer-veil").count(), 0);
+      const focused = (control) => control.evaluate((el) => el === document.activeElement);
+      const collapsed = async () => {
+        assert.equal(await close.count(), 0);
+        assert.equal(await page.locator(".cd-layer-veil").count(), 0);
+        assert.ok(await focused(input), "collapsing must return focus to the draft");
+        assert.equal(await page.evaluate(() => window.chatRequests.length), 1);
+      };
+      await page.keyboard.press("Escape");
+      await collapsed();
+      await input.click();
+      assert.equal(await close.count(), 1, "clicking the focused input must reopen chat");
+      await layer(page, close);
       assert.equal(await input.inputValue(), "下一轮草稿");
+
+      const stops = await page.locator(".cd-dock-anchor button").count();
+      for (let i = 0; i <= stops && !(await focused(close)); i++)
+        await page.keyboard.press("Shift+Tab");
+      assert.ok(await focused(close));
+      await page.keyboard.press("Enter");
+      await collapsed();
+      await page.keyboard.type("abc");
+      assert.equal(await input.inputValue(), "下一轮草稿abc");
+      await collapsed();
+      await input.click();
+      await layer(page, close);
+      await close.click();
+      await collapsed();
+      assert.equal(await input.inputValue(), "下一轮草稿abc");
       assert.equal(await page.evaluate(() => window.chatRequests.length), 1);
       await input.click();
       await layer(page, close);
@@ -200,7 +225,7 @@ withDockPage(
       await page.locator('.cd-nav a[href="#/workspace"]').click();
       await page.locator(".cd-canvas-stage").waitFor({ state: "detached" });
       assert.equal(await page.locator(".cd-layer-veil").count(), 0);
-      assert.equal(await input.inputValue(), "下一轮草稿");
+      assert.equal(await input.inputValue(), "下一轮草稿abc");
       completed.push("canvas-" + width);
     }
     const rail = page.locator(".cd-org-rail");

@@ -883,6 +883,21 @@ export function PersonalAgentDock({
     return m;
   }, [entities]);
 
+  const restoringDraft = useRef(false);
+  const collapseChat = useCallback(() => {
+    restoringDraft.current = true;
+    setChatSheetOpen(false);
+  }, []);
+
+  function activateInput() {
+    if (restoringDraft.current) return;
+    if (!isAgentReady && !inputText) {
+      setOfflineGuideOpen(true);
+    } else if (chatMessages.length > 0 && !chatSheetOpen && !hasCanvasSelection) {
+      setChatSheetOpen(true);
+    }
+  }
+
   // Global Cmd+K / Ctrl+K shortcut for instant #21 search morph
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -904,7 +919,7 @@ export function PersonalAgentDock({
         } else if (networkError) {
           setNetworkError("");
         } else if (chatSheetOpen) {
-          setChatSheetOpen(false);
+          collapseChat();
         } else if (proposals.length > 0) {
           setProposals([]);
           setActiveRun(null);
@@ -913,7 +928,7 @@ export function PersonalAgentDock({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [mode, offlineGuideOpen, chatSheetOpen, proposals.length, pendingConsentQuestion, networkError]);
+  }, [mode, offlineGuideOpen, chatSheetOpen, proposals.length, pendingConsentQuestion, networkError, collapseChat]);
 
   const scopeLabel = scopeFor(chosen);
   const currentConsentKey = JSON.stringify([
@@ -1759,6 +1774,13 @@ export function PersonalAgentDock({
   useLayoutEffect(() => {
     if (covering && anchor.current) return openLayer(anchor.current);
   }, [covering]);
+  // Restore after the layer releases focus. Only an explicit collapse should
+  // return to the draft, never navigation or switching conversations.
+  useLayoutEffect(() => {
+    if (chatSheetOpen || !restoringDraft.current) return;
+    inputRef.current?.focus({ preventScroll: true });
+    restoringDraft.current = false;
+  }, [chatSheetOpen]);
   useLayoutEffect(() => {
     if (mentioning && composer.current) return openLayer(composer.current);
   }, [mentioning]);
@@ -2554,7 +2576,7 @@ export function PersonalAgentDock({
                   style={{ width: 28, height: 28 }}
                   aria-label="收起对话面板"
                   title="收起对话面板 (Esc)"
-                  onClick={() => setChatSheetOpen(false)}
+                  onClick={collapseChat}
                 >
                   <CloseIcon size={14} />
                 </button>
@@ -3082,12 +3104,10 @@ export function PersonalAgentDock({
               value={inputText}
               readOnly={(thinking || !!reconcilingMsgId) && !canvasAction}
               {...references.bindings}
-              onFocus={() => {
-                if (!isAgentReady && !inputText) {
-                  setOfflineGuideOpen(true);
-                } else if (chatMessages.length > 0 && !chatSheetOpen && !hasCanvasSelection) {
-                  setChatSheetOpen(true);
-                }
+              onFocus={activateInput}
+              onClick={(event) => {
+                references.bindings.onClick(event);
+                activateInput();
               }}
               onKeyDown={(e) => {
                 if (references.handleKey(e) || e.repeat) return;
