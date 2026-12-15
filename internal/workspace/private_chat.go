@@ -376,6 +376,12 @@ func (a *Agent) Chat(q ChatRequest) (out ChatAnswer, err error) {
 			}
 			var payload any
 			if saved.Checked && c.result.ReviewNote == "" {
+				// The user may have sent another message while Pi returned the proposal.
+				if saved.Organization.ID != "" {
+					if err := currentDrawing(tx, q.Task); err != nil {
+						return err
+					}
+				}
 				raw, e := json.Marshal(saved)
 				if e != nil {
 					return e

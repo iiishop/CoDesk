@@ -734,6 +734,10 @@ func ChatDrawingTx(ctx context.Context, db *store.DB, tx *sql.Tx, task, target s
 		return Drawing{}, "", nil, access.ErrRestricted
 	}
 	if !accepted {
+		prior, e := drawingOrigins(tx, session, saved.Target)
+		if e != nil {
+			return Drawing{}, "", nil, e
+		}
 		if saved.Organization.ID != "" {
 			if !slices.Contains(refs, saved.Organization) {
 				return Drawing{}, "", nil, access.ErrRestricted
@@ -741,10 +745,6 @@ func ChatDrawingTx(ctx context.Context, db *store.DB, tx *sql.Tx, task, target s
 			if err = currentDrawing(tx, task); err != nil {
 				return Drawing{}, "", nil, err
 			}
-		}
-		prior, e := drawingOrigins(tx, session, saved.Target)
-		if e != nil {
-			return Drawing{}, "", nil, e
 		}
 		history := prior
 		if saved.Targets != nil {
