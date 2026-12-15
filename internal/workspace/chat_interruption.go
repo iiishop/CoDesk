@@ -2,6 +2,13 @@ package workspace
 
 import "database/sql"
 
+// Mirror the shared-preview guard on cold reads as well as dispatch. Older
+// sessions can have a separate clarification task with no target reference.
+// The outer query supplies t (task) and f (flow); private reads stay available.
+const unresolvedAudience = `(t.audience='selected' AND (f.paused OR EXISTS(
+ SELECT 1 FROM chat_task other LEFT JOIN chat_hold h ON h.goal=other.id AND h.revision=other.revision
+ WHERE other.session=f.session AND (other.state='clarify' OR h.goal IS NOT NULL))))`
+
 // An unaddressed clarification is not a new task. Keep the batch available
 // for the next private decision, but don't release existing shared previews.
 // The original task text stays intact for the planner.

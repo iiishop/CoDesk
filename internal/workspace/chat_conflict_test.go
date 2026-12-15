@@ -196,3 +196,32 @@ func TestFlowWithdrawalAndQuestionInOneBatch(t *testing.T) {
 		return nil
 	}))
 }
+
+// Older databases may still have an independent, unaddressed clarification.
+// A direct call must not bypass the same hold as the restored frontend.
+func TestFlowLegacyUnresolvedAudience(t *testing.T) {
+	s := testWorkspace(t)
+	a, e := NewAgent(s, t.TempDir(), nil)
+	must(t, e)
+	h, e := a.GetChatHistory()
+	must(t, e)
+	id := h.SessionID
+	f, e := a.SubmitChatInput(id, "one", 1, "整理走访纪要，另有一项待核对。")
+	must(t, e)
+	must(t, s.transaction(func(tx *sql.Tx) error {
+		return applyDecision(tx, id, 1, []FlowTask{
+			{Question: "走访纪要", State: "ready", Audience: "selected"},
+			{Question: "请核对范围", State: "clarify", Audience: "private"},
+		})
+	}))
+	f, e = a.ChatFlow(id)
+	must(t, e)
+	task := f.Tasks[0]
+	q := ChatRequest{SessionID: id, FlowEpoch: f.Epoch, FlowTask: task.ID, FlowRevision: task.Revision, Question: task.Question, Audience: []string{"old"}}
+	must(t, s.transaction(func(tx *sql.Tx) error {
+		if checkFlowTurn(tx, q) == nil {
+			t.Error("unresolved legacy preview authorized")
+		}
+		return nil
+	}))
+}

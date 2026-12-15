@@ -228,7 +228,7 @@ func checkFlowTurn(tx *sql.Tx, q ChatRequest) error {
 	var ok bool
 	e := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM chat_flow f JOIN chat_task t USING(session)
  WHERE session=? AND epoch=? AND paused=0 AND channel=? AND id=? AND revision=? AND state='ready'
- AND question=? AND (audience='selected')=? AND NOT EXISTS(SELECT 1 FROM chat_hold WHERE goal=t.id AND revision=t.revision) AND NOT EXISTS(
+ AND question=? AND (audience='selected')=? AND NOT `+unresolvedAudience+` AND NOT EXISTS(
  SELECT 1 FROM chat_input i JOIN agent_memory m ON m.message=i.message WHERE i.session=f.session AND m.channel<>f.channel))`, q.SessionID, q.FlowEpoch, q.Channel, q.FlowTask, q.FlowRevision, q.Question, len(q.Audience) > 0).Scan(&ok)
 	if e != nil || !ok {
 		return ErrConflict
