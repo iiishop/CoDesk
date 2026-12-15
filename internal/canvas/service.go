@@ -157,9 +157,9 @@ func (s *Service) apply(c Command, identity any, guard func(*sql.Tx, *Command) e
 			}
 		} else {
 			for _, e := range c.Put {
-				// The client can move existing annotations and widgets. Only
-				// Accept and PlaceWidget may introduce their protected metadata.
-				if e.Anchor != nil || strings.HasPrefix(e.ID, proposalPrefix) || e.Kind == "widget" {
+				// Moving protected elements is allowed. Only the host can
+				// introduce or restore a source-bound native element ID.
+				if e.Anchor != nil || strings.HasPrefix(e.ID, proposalPrefix) || strings.HasPrefix(e.ID, workspace.FactElementPrefix) || e.Kind == "widget" {
 					var data []byte
 					if err = tx.QueryRow("SELECT body FROM canvas_element WHERE canvas_id=? AND id=?", c.CanvasID, e.ID).Scan(&data); err != nil {
 						return err

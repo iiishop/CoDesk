@@ -246,7 +246,7 @@ it.each(["running", "unknown", "missing", "failed"])(
   },
 );
 
-it("keeps board name, previews a same-ID text edit, discards then recovers the exact approval", async () => {
+it("keeps board name, previews a same-ID text edit, discards then recovers by task without replaying approval", async () => {
   const { client, user, input, click, mockControls, canvas, nav } = setup();
   const pending = "画布修改尚未生效，请核对后确认。";
   mockControls.onChat = () => ({
@@ -330,12 +330,23 @@ it("keeps board name, previews a same-ID text edit, discards then recovers the e
   await click("确认写入画布");
   await screen.findByText(/写入结果未知/);
   expect(screen.queryByText(pending)).toBeNull();
+  const read = vi.mocked(canvas.chatCanvasReceipt);
+  read.mockResolvedValueOnce(null).mockResolvedValue({
+    canvasId: "board",
+    committedRevision: 3,
+    revision: 3,
+    state: "committed",
+    focusIds: [title.id],
+  });
   await click("核对写入结果");
+  expect(canvas.confirmChatCanvas).toHaveBeenCalledTimes(2);
+  expect(screen.queryByText("预览画布改动")).toBeNull();
+  await click("核对写入结果");
+  expect(read.mock.calls).toEqual([[task], [task]]);
   await screen.findByText("画布已更新 · v3");
   expect(screen.queryByText(pending)).toBeNull();
   expect(vi.mocked(canvas.confirmChatCanvas).mock.calls).toEqual([
     [{ ...approval, token: "conflict" }],
-    [{ ...approval, token: "fresh" }],
     [{ ...approval, token: "fresh" }],
   ]);
   const board = {
@@ -1447,6 +1458,138 @@ it.each(["stop", "revoke"])(
     expect(input).toHaveValue("继续核对");
   },
 );
+it.each(["committed", "undone", "changed", "restricted"])(
+  "recovers %s after restart without issuing a ticket",
+  async (state) => {
+    const { client, canvas, user, input, click, nav } = setup(false, [], true);
+    vi.mocked(client.chatStatus).mockResolvedValue("completed");
+    vi.mocked(client.chatReviewStatus).mockResolvedValue({ state: "canvas" });
+    const read = vi.mocked(canvas.chatCanvasReceipt);
+    if (state === "restricted") read.mockRejectedValue(Error("restricted"));
+    else
+      read.mockResolvedValue({
+        state,
+        canvasId: "original",
+        revision: state === "committed" ? 1 : 2,
+        committedRevision: 1,
+        focusIds: state === "committed" ? ["member"] : [],
+      });
+    await user.click(input);
+    await click("核对整理结果");
+    await screen.findByText(
+      state === "restricted"
+        ? /无法核对写入结果/
+        : state === "changed"
+          ? /后续改动/
+          : state === "undone"
+            ? /已撤销元素改动/
+            : /画布已更新/,
+    );
+    expect(read.mock.calls).toEqual([["chat_old"]]);
+    expect(screen.queryByText("预览画布改动")).toBeNull();
+    expect(!!screen.queryByText("撤销元素")).toBe(state === "committed");
+    expect(!!screen.queryByText("重做")).toBe(state === "undone");
+    if (state === "committed") {
+      vi.mocked(canvas.get).mockResolvedValue({
+        canvas: { id: "original", title: "原图", revision: 1 },
+        elements: [{ id: "member", kind: "shape", z: 1, bounds: { x: 0, y: 0, w: 200, h: 100 } }],
+        canUndo: true,
+        canRedo: false,
+      });
+      vi.mocked(canvas.chatCanvasFocus).mockResolvedValue(["member"]);
+      await click("打开并定位");
+      expect(nav).toHaveBeenCalledWith("canvas", {
+        params: { id: "original", focus: "member", chatTask: "chat_old", chatRevision: "1" },
+      });
+    }
+    expect(canvas.apply).not.toHaveBeenCalled();
+    expect(canvas.previewChatCanvas).not.toHaveBeenCalled();
+    expect(canvas.confirmChatCanvas).not.toHaveBeenCalled();
+  },
+);
+
+it("compares authorized roles on one member, then recognizes a commit returned by preview", async () => {
+  const { canvas, user, input, click, mockControls } = setup();
+  mockControls.onChat = () => ({
+    ...answer,
+    canvas: true,
+    text: "画布尚未更改。",
+  });
+  const old = {
+    id: "member",
+    parentId: "group",
+    label: "林晨",
+    role: "主管",
+    kind: "shape",
+    bounds: { x: 100, y: 140, w: 200, h: 100 },
+    z: 1,
+  };
+  vi.mocked(canvas.get).mockResolvedValue({
+    canvas: { id: "original", title: "任职", revision: 1 },
+    canUndo: true,
+    canRedo: false,
+    elements: [
+      {
+        ...old,
+        id: "group",
+        parentId: "",
+        label: "西滩花圃",
+        role: "",
+        stencilId: "group",
+      },
+      old,
+    ],
+  });
+  const preview = vi.mocked(canvas.previewChatCanvas);
+  preview.mockImplementation(async (task) => ({
+    approval: {
+      task,
+      canvasId: "original",
+      token: "ticket",
+      baseRevision: 1,
+      focus: "member",
+    },
+    previousTitle: "任职",
+    before: [old],
+    sources: [],
+    choices: null,
+    command: {
+      canvasId: "original",
+      opId: "update",
+      action: "edit",
+      baseRevision: 1,
+      put: [{ ...old, role: "技术总监" }],
+    },
+  }));
+  await user.type(input, "按新任职更新原图{Enter}");
+  await click("确认授权并发送");
+  await click("预览画布改动");
+  const dialog = within(
+    await screen.findByRole("dialog", { name: "画布改动" }),
+  );
+  expect(dialog.getByText("西滩花圃：林晨 · 技术总监")).toBeVisible();
+  expect(dialog.getByText(/修改 林晨 · 主管.*→ 林晨 · 技术总监/)).toBeVisible();
+  await user.keyboard("{Escape}");
+  const prior = await preview.mock.results[0].value;
+  preview.mockResolvedValueOnce({
+    ...prior,
+    approval: { ...prior.approval, token: "" },
+    receipt: {
+      canvasId: "original",
+      state: "committed",
+      committedRevision: 2,
+      revision: 2,
+      focusIds: ["member"],
+    },
+  });
+  await click("预览画布改动");
+  expect(await screen.findByText("画布已更新 · v2")).toBeVisible();
+  expect(screen.queryByText("画布尚未更改。")).toBeNull();
+  expect(screen.queryByText("确认写入画布")).toBeNull();
+  expect(canvas.confirmChatCanvas).not.toHaveBeenCalled();
+  expect(canvas.apply).not.toHaveBeenCalled();
+});
+
 it("projects a temporary drawing from a real operation shape and discards its ticket without applying", async () => {
   const { client, user, input, click, mockControls, canvas } = setup();
   mockControls.onChat = () => ({
@@ -1569,5 +1712,93 @@ it("rejects unsolicited memory even when the first turn permits later recall", a
   await screen.findByRole("alert");
   expect(screen.queryByText("意外原话")).toBeNull();
   expect(screen.getByRole("button", {name:"确认授权并发送"})).toBeDisabled();
+  expect(client.chat).not.toHaveBeenCalled();
+});
+
+it("selects a project by alias and previews only the current name field", async () => {
+  const { client, user, input, click } = setup();
+  const project = await client.resolveEntity(ref.id);
+  const saved = await client.saveEntity({
+    ...project, aliases: [{ text: "育苗", scope: "简称", source: "测试", validFrom: "", validTo: "" }],
+  });
+  await user.type(input, "核实 @育苗");
+  await user.click(await screen.findByRole("option", { name: /甲项目/ }));
+  await user.keyboard("{Enter}");
+  await click("确认授权并发送");
+  const sources = [{ ...source, revision: saved.ref.revision }];
+  expect(client.planChat).toHaveBeenCalledWith(expect.objectContaining({ sources }));
+  expect(client.chat).toHaveBeenCalledWith(expect.objectContaining({ sources }));
+});
+
+it("keeps body-only @ hits distinct by kind and ID without selecting any text", async () => {
+  const { client, user, input } = setup();
+  const hits = ["document", "exchange", "commitment", "work_item"].map(
+    (kind) => ({
+      ref: { kind, id: "shared", revision: 1 },
+      title: "同名记录",
+      snippet: "谷雨仅在正文",
+    }),
+  );
+  vi.mocked(client.search).mockResolvedValue([
+    ...hits,
+    hits[0],
+    { ...hits[0], ref: { ...hits[0].ref, id: "other" } },
+    { ...hits[0], ref },
+  ]);
+  await user.type(input, "核对 @谷雨");
+  const options = await screen.findAllByRole("option", { name: /同名记录/ });
+  expect(options).toHaveLength(5);
+  expect(screen.queryByText("谷雨仅在正文")).toBeNull();
+  expect(client.planChat).not.toHaveBeenCalled();
+  expect(client.chat).not.toHaveBeenCalled();
+});
+
+it("requires a fresh paragraph after explicitly reselecting a revised document", async () => {
+  const { client, user, input, click } = setup(false, [sourceDoc]);
+  await user.type(input, "核对 @定位");
+  await user.click(await screen.findByRole("option", { name: /定位文档/ }));
+  await user.keyboard("{Enter}");
+  await user.click(
+    await screen.findByRole("checkbox", { name: /定位文档 · 段落 1/ }),
+  );
+  await waitFor(() =>
+    expect(
+      screen.getByRole("button", { name: "确认授权并发送" }),
+    ).toBeEnabled(),
+  );
+  await click("取消");
+  const saved = await client.saveDocument({
+    ...sourceDoc,
+    title: "定位新版",
+    markdown: "新的正文",
+  });
+  await user.type(input, " @定位");
+  await user.click(await screen.findByRole("option", { name: /定位新版/ }));
+  await user.keyboard("{Enter}");
+  await screen.findByText("请先选择《定位新版》的段落");
+  expect(screen.getByRole("button", { name: "确认授权并发送" })).toBeDisabled();
+  expect(client.chat).not.toHaveBeenCalled();
+  await user.click(
+    await screen.findByRole("checkbox", { name: /定位新版 · 段落 1/ }),
+  );
+  await click("确认授权并发送");
+  expect(client.chat).toHaveBeenCalledTimes(1);
+  expect(vi.mocked(client.chat).mock.calls[0][0].sources).toEqual([
+    { ...saved.ref, kind: "paragraph", part: "1" },
+  ]);
+});
+
+it("blocks mixed revisions of one @ hit and allows retry with a single current head", async () => {
+  const { client, input, user, click } = setup(false, [sourceDoc]);
+  const hit = { ref: sourceDoc.ref, title: sourceDoc.title, snippet: "正文" };
+  vi.mocked(client.search).mockResolvedValueOnce([
+    hit,
+    { ...hit, ref: { ...hit.ref, revision: hit.ref.revision - 1 } },
+  ]);
+  await user.type(input, "核对 @正文");
+  await screen.findByText(/搜索失败/);
+  expect(screen.queryByRole("option")).toBeNull();
+  await click("重试搜索");
+  await screen.findByRole("option", { name: /定位文档/ });
   expect(client.chat).not.toHaveBeenCalled();
 });

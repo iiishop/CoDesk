@@ -2,11 +2,20 @@ import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
+import build
 import regression as gate
 
 
 class Collection(unittest.TestCase):
+    def test_package_service_budget(self):
+        for platform, flags in (("windows-x64", ["-timeout=15m"]), ("macos-arm64", [])):
+            with self.subTest(platform=platform), patch.object(build, "run") as run:
+                build.package_tests(platform)
+                run.assert_called_once_with("go", "test", "-parallel=4", "-count=1", "-v",
+                                            *flags, ".", "./internal/...")
+
     def test_browser_inventory(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

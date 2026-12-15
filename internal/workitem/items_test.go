@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/iiishop/CoDesk/internal/events"
@@ -233,4 +235,92 @@ func TestOfflineTrace(t *testing.T) {
 			t.Fatal(c)
 		}
 	}
+}
+
+func TestCancelledSearchCandidates(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := filepath.Join(root, "search.sqlite")
+	db, err := store.Open(ctx, path)
+	check(err)
+	w := workspace.New(ctx, db)
+	s := New(ctx, db)
+	agent, err := workspace.NewAgent(w, root, nil)
+	check(err)
+	a, err := w.SaveEntity(workspace.EntityDraft{Kind: "person", Name: "甲"})
+	check(err)
+	b, err := w.SaveEntity(workspace.EntityDraft{Kind: "person", Name: "乙"})
+	check(err)
+	p, err := w.SaveCommitment(workspace.CommitmentDraft{PromisorID: a.Ref.ID, PromiseeID: b.Ref.ID, Body: "谷雨承诺", Status: "agreed"})
+	check(err)
+	x, err := s.Save(Draft{Title: "谷雨事项", Status: "todo", Priority: "high"})
+	check(err)
+	verify := func(stage string) {
+		t.Helper()
+		for _, tc := range []struct {
+			term, state string
+			ref         workspace.Ref
+		}{{p.Body, p.Status, p.Ref}, {x.Title, x.Status, x.Ref}} {
+			hits, err := w.Search(tc.term)
+			check(err)
+			visible := tc.state != "cancelled"
+			if len(hits) > 1 || (len(hits) == 1) != visible || len(hits) == 1 && hits[0].Ref != tc.ref {
+				t.Errorf("%s Search %s (%s): %v", stage, tc.term, tc.state, hits)
+			}
+			for _, states := range [][]string{nil, {"cancelled"}, {"done"}, {"todo", "agreed"}} {
+				q := workspace.ChatQuery{Query: tc.term, Kinds: []string{tc.ref.Kind}, States: states}
+				page, err := agent.SearchChat(q)
+				check(err)
+				want := visible
+				if len(states) > 0 {
+					want = slices.Contains(states, tc.state)
+				}
+				if page.Incomplete || page.Next != "" || len(page.Hits) > 1 || (len(page.Hits) == 1) != want {
+					t.Errorf("%s SearchChat %s (%s) filter=%v: %d hits", stage, tc.term, tc.state, states, len(page.Hits))
+					continue
+				}
+				if want {
+					h := page.Hits[0]
+					if h.State != tc.state || h.Ref.Kind != tc.ref.Kind || h.Ref.ID != tc.ref.ID || h.Ref.Revision != tc.ref.Revision {
+						t.Fatal(stage, h)
+					}
+					_, err = agent.OpenChatHit(h.Ref, h.Locator)
+					check(err)
+				}
+			}
+		}
+	}
+	verify("initial")
+	x.Status = "done"
+	x, err = s.Save(x.Draft)
+	check(err)
+	verify("completed")
+	x.Status = "cancelled"
+	x, err = s.Save(x.Draft)
+	check(err)
+	p.Status = "cancelled"
+	p, err = w.SaveCommitment(p.CommitmentDraft)
+	check(err)
+	verify("cancelled")
+	check(w.RebuildSearch())
+	verify("rebuilt")
+	check(db.Close())
+	db, err = store.Open(ctx, path)
+	check(err)
+	defer func() { check(db.Close()) }()
+	w = workspace.New(ctx, db)
+	agent, err = workspace.NewAgent(w, root, nil)
+	check(err)
+	verify("reopened")
+	// Only work items can be reopened. Cancellation is terminal for commitments.
+	x.Status = "todo"
+	x, err = New(ctx, db).Save(x.Draft)
+	check(err)
+	verify("restored")
 }

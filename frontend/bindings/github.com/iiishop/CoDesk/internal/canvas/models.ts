@@ -85,6 +85,7 @@ export interface ChatApproval {
 }
 
 export interface ChatPreview {
+    "receipt"?: ChatRecovery | null;
     "approval": ChatApproval;
     "command": Command;
     "before": Element[] | null;
@@ -97,6 +98,18 @@ export interface ChatReceipt {
     "canvasId": string;
     "revision": number;
     "focus": string;
+}
+
+/**
+ * ChatRecovery is a read-only view. Revision is the board head; the
+ * immutable commit revision is never a precondition for a later write.
+ */
+export interface ChatRecovery {
+    "canvasId": string;
+    "committedRevision": number;
+    "revision": number;
+    "state": string;
+    "focusIds": string[] | null;
 }
 
 export interface Command {
@@ -134,6 +147,7 @@ export interface Edge {
 }
 
 export interface Element {
+    "role"?: string;
     "anchor"?: Anchor | null;
     "widgetRev"?: number;
     "id": string;

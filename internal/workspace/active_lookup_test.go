@@ -532,7 +532,7 @@ func TestWorkspaceParagraphBudgetPi(t *testing.T) {
 			must(t, e)
 			p := d.nextLookup(t, first, "result", `{"purpose":"private","scope":"workspace","query":"竹林纪要"}`)
 			d.send(p)
-			if !slices.Equal(p.Parts, tc.want) || len(p.Request.Sources) != len(tc.want) || p.Incomplete != tc.gap || p.page != (lookupPage{Gap: tc.gap}) {
+			if !slices.Equal(p.Parts, tc.want) || len(p.Request.Sources) != len(tc.want) || p.Incomplete != tc.gap || p.page != (lookupPage{Roster: rosterScope{Checked: true}, Gap: tc.gap}) {
 				t.Fatalf("bytes=%d parts=%d incomplete=%t page=%+v", len(tc.body), len(p.Parts), p.Incomplete, p.page)
 			}
 		})

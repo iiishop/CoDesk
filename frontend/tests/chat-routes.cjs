@@ -215,6 +215,138 @@ withDockPage(
       completed.push(entry);
       console.log(route, "1 chat, 1 edit, 1 undo");
     }
+    const { observeLabels } = await import("../src/test/agentFrame.mjs");
+    for (const [width, height] of [
+      [390, 720],
+      [640, 450],
+    ]) {
+      await page.setViewportSize({ width, height });
+      await page.goto(
+        "http://localhost/documents?roster" + width + "#/workspace",
+      );
+      await page.locator(".cd-workbench").waitFor();
+      await page.evaluate(seed);
+      await observeLabels(page);
+      await page.evaluate(() => {
+        const cv = window.canvasClient;
+        const chat = window.workspace.chat;
+        window.workspace.chat = async (q) => ({
+          ...(await chat(q)),
+          text: "画布尚未更改。",
+        });
+        let receipt;
+        cv.chatCanvasReceipt = async (task) => {
+          if (!receipt || task !== window.chatRequests[0].task)
+            throw Error("restricted");
+          return receipt;
+        };
+        const preview = cv.previewChatCanvas;
+        cv.previewChatCanvas = async (...args) => {
+          const result = await preview(...args);
+          result.command.remove = ["heading"];
+          result.command.put = window.roster = [
+            {
+              id: "org",
+              kind: "shape",
+              version: 1,
+              stencilId: "group",
+              label: "西滩花圃",
+              bounds: { x: 0, y: 100, w: 980, h: 360 },
+              z: 2,
+            },
+            ...["林晨", "方冬"].map((label, i) => ({
+              id: "member" + i,
+              kind: "shape",
+              version: 1,
+              stencilId: "rounded",
+              parentId: "org",
+              role: i ? "技师" : "主管",
+              label,
+              bounds: { x: 80 + i * 480, y: 220, w: 320, h: 100 },
+              z: 3 + i,
+            })),
+          ];
+          return result;
+        };
+        const apply = cv.apply;
+        cv.confirmChatCanvas = async (a) => {
+          window.writes.push(a);
+          const revision = await apply({
+            action: "edit",
+            canvasId: a.canvasId,
+            opId: "edit",
+            baseRevision: 2,
+            remove: ["heading"],
+            put: window.roster,
+          });
+          receipt = {
+            canvasId: a.canvasId,
+            revision,
+            committedRevision: revision,
+            state: "committed",
+            focusIds: ["org"],
+          };
+          if (innerWidth === 640) throw Error("lost response");
+          return { canvasId: a.canvasId, revision, focus: "org" };
+        };
+        cv.chatCanvasFocus = async () => window.roster.map((e) => e.id);
+      });
+      await input.fill("画出西滩花圃的任职");
+      await input.press("Enter");
+      await btn("确认授权并发送").click();
+      const preview = btn("预览画布改动");
+      await preview.click();
+      const dialog = page.getByRole("dialog", { name: "画布改动" });
+      await dialog.waitFor();
+      assert.match(
+        await dialog.innerText(),
+        /西滩花圃：林晨 · 主管、方冬 · 技师/,
+      );
+      await page.keyboard.press("Escape");
+      await preview.press("Enter");
+      await btn("取消").click();
+      assert.deepEqual(await page.evaluate(() => window.writes), []);
+      await preview.click();
+      await dialog.waitFor();
+      if (process.env.SHOTS)
+        await page.screenshot({
+          path: process.env.SHOTS + "/preview" + width + ".png",
+        });
+      await btn("确认写入画布").click();
+      if (width === 640) {
+        await page.getByText(/写入结果未知/).waitFor();
+        await btn("核对写入结果").click();
+      }
+      const locate = btn("打开并定位");
+      await locate.waitFor();
+      assert.equal(await page.getByText("画布尚未更改。").count(), 0);
+      assert.equal(
+        await page.evaluate(() => window.writes.filter((w) => w.token).length),
+        1,
+      );
+      assert.ok(await locate.evaluate((b) => b === document.activeElement));
+      await locate.click();
+      await page.waitForFunction(() =>
+        window.labels.some((g) => g.text === "西滩花圃"),
+      );
+      const glyphs = await page.evaluate(() => window.labels);
+      const group = glyphs.find((g) => g.text === "西滩花圃");
+      assert.ok(group.size >= 12, JSON.stringify(glyphs));
+      for (const name of ["林晨", "方冬"])
+        assert.ok(
+          glyphs.some((g) => g.text.includes(name) && g.top > group.bottom),
+        );
+      for (const role of ["主管", "技师"])
+        assert.ok(
+          glyphs.some((g) => g.text.includes(role)),
+          JSON.stringify(glyphs),
+        );
+      if (process.env.SHOTS)
+        await page.screenshot({
+          path: process.env.SHOTS + "/board" + width + ".png",
+        });
+      completed.push("roster-" + width);
+    }
   },
   { offline: true },
 ).catch((e) => {

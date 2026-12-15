@@ -59,9 +59,7 @@ func directoryAt(ctx context.Context, tx *sql.Tx, now time.Time, projects []Memb
 		if d.kinds[id] != "person" || d.kinds[org] != "organization" || team != "" && d.kinds[team] != "team" {
 			continue
 		}
-		start, e1 := time.Parse(time.RFC3339Nano, from)
-		end, e2 := time.Parse(time.RFC3339Nano, until)
-		if from != "" && e1 != nil || until != "" && e2 != nil || !active(now, start, end) {
+		if !CurrentTerm(now, from, until) {
 			continue
 		}
 		d.add(Selector{"organization", org, ""}, id)
@@ -94,4 +92,11 @@ func (o *Owner) Inspect(ctx context.Context, visit func(*sql.Tx, Policy, string,
 	return o.with(ctx, false, func(s *snapshot) error {
 		return visit(s.tx, s.policy, s.version, s.dir.members)
 	})
+}
+
+// CurrentTerm applies the directory's half-open validity window to a role.
+func CurrentTerm(now time.Time, from, until string) bool {
+	start, e1 := time.Parse(time.RFC3339Nano, from)
+	end, e2 := time.Parse(time.RFC3339Nano, until)
+	return (from == "" || e1 == nil) && (until == "" || e2 == nil) && active(now, start, end)
 }

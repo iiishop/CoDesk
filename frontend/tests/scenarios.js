@@ -42,6 +42,7 @@ export const required = {
     ...matrix(["320x720-439", "1440x960-1687"], ["dock", "inbox"], [0, 1]),
   ],
   "canvas-dock": [
+    "ask-whole", "ask-selection", "ask-crop", "ask-supplement", "ask-stale", "ask-prepare",
     ...matrix(["744x660", "768x656-warning", "1000x680", "1440x900"], sidebar),
     ...matrix(["768x656-retry"], sidebar),
     ...matrix(["640x660"], ["draft", "long"], [...sidebar, "reopened"]),
@@ -68,6 +69,7 @@ export const required = {
     ...matrix(["640x660", "820x660", "820x760"], sidebar, modes, ["full"]),
   ],
   "chat-consent": [
+    "1280x720-body-revision",
     "390x720-unconfigured", "390x720-retry",
     "390x720-ready-initial", "390x720-delayed-initial",
     "390x720-delayed-escape", "390x720-delayed-cancel",
@@ -96,6 +98,7 @@ export const required = {
     "390x844-preview", "390x844-apply", "390x844-undo",
   ],
   directory: [
+    "identity-pages", "exchange-scope",
     ...matrix(["person", "organization", "project", "topic"],
       ["1080-按标签筛选", "1080-focus", "1081-wide", "640-drawer", "639-create"]),
     "person-1080-按组织筛选", "person-1080-按部门筛选",
@@ -110,6 +113,7 @@ export const required = {
   ],
   reminders: matrix(both, ["today", "waiting", "blocked", "brief", "audience", "weekly", "rules", "unavailable", "system"]),
   "chat-routes": [
+    "roster-390", "roster-640",
     "workspace",
     "workitems",
     "organization?category=person",

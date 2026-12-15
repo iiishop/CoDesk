@@ -25,14 +25,16 @@ type ChatQuery struct {
 	Cursor    string       `json:"cursor,omitempty"`
 }
 type ChatHit struct {
-	Anchor    *access.Ref `json:"anchor,omitempty"`
-	Locator   string      `json:"locator"`
-	State     string      `json:"state"`
-	At        int64       `json:"at,omitempty"`
-	Ref       access.Ref  `json:"ref"`
-	Title     string      `json:"label"`
-	Snippet   string      `json:"snippet"`
-	SessionID string      `json:"sessionId,omitempty"`
+	staleLink     bool        // A visible gap, never an openable result.
+	identityMatch bool        // Query-local only. Never part of a locator or the desktop contract.
+	Anchor        *access.Ref `json:"anchor,omitempty"`
+	Locator       string      `json:"locator"`
+	State         string      `json:"state"`
+	At            int64       `json:"at,omitempty"`
+	Ref           access.Ref  `json:"ref"`
+	Title         string      `json:"label"`
+	Snippet       string      `json:"snippet"`
+	SessionID     string      `json:"sessionId,omitempty"`
 }
 type ChatPage struct {
 	Mode       string    `json:"mode,omitempty"`
@@ -48,31 +50,28 @@ func (a *Agent) SearchChat(q ChatQuery) (ChatPage, error) {
 	if !required(q.Query, 256) || len(q.States) > 64 || q.Until != 0 && q.Until <= q.From || len(q.Kinds) > 64 || len(q.Excluded) > 128 {
 		return page, ErrConflict
 	}
-	terms := strings.Fields(strings.ToLower(q.Query))
+	match := newFactText(q.Query)
+	terms := match.terms
 
 	var hits, related []ChatHit
 	page.Mode = "keyword"
 	err := a.visitChat(q, &page.Incomplete, func(h ChatHit, body string, vector bool) {
-		text := strings.ToLower(h.Title + " " + body)
-		exact := true
-		for _, term := range terms {
-			if !strings.Contains(text, term) {
-				exact = false
-				break
-			}
+		if len(q.States) == 0 && !h.defaultCandidate() {
+			return
 		}
+		text := strings.ToLower(h.Title + " " + body)
+		exact := h.identityMatch || match.all(text)
 		if vector {
 			page.Mode = "hybrid"
 		}
 		if !exact && !(q.Semantic && (vector || relatedTerms(text, terms))) {
 			return
 		}
-		start := 0
-		if i := strings.Index(strings.ToLower(body), terms[0]); i > 0 {
-			start = max(0, len([]rune(strings.ToLower(body)[:i]))-24)
+		if h.staleLink {
+			page.Incomplete = true
+			return
 		}
-		runes := []rune(body)
-		h.Snippet = string(runes[start:min(len(runes), start+120)])
+		h.Snippet = match.snippet(body)
 		if exact {
 			hits = append(hits, h)
 		} else {
@@ -173,6 +172,12 @@ func (a *Agent) visitChat(q ChatQuery, partial *bool, visit chatVisitor) error {
 		if !eligible(h) {
 			return
 		}
+		if h.staleLink {
+			// Let the query filter decide whether the gap is relevant.
+			// No locator can be issued for a superseded endpoint.
+			visit(h, body, false)
+			return
+		}
 		key, err := json.Marshal([]any{epoch, policy, h, sum([]byte(body))})
 		if err != nil {
 			encodeErr = err
@@ -229,7 +234,7 @@ func (a *Agent) visitChat(q ChatQuery, partial *bool, visit chatVisitor) error {
 			if !has(p.kind) && !(p.kind == "document" && has("paragraph")) {
 				continue
 			}
-			e := p.scan(r.tx, can, func(h ChatHit, body string, _ bool) {
+			e := p.scan(r.tx, can, q.Query, func(h ChatHit, body string, _ bool) {
 				if has(p.kind) {
 					add(h, body, semantic[h.Ref.ID] && p.kind == "document")
 				}
@@ -266,8 +271,14 @@ func (a *Agent) visitChat(q ChatQuery, partial *bool, visit chatVisitor) error {
 	return encodeErr
 }
 
-func (p chatProjection) scan(tx *sql.Tx, can func(access.Ref) bool, visit chatVisitor) (err error) {
-	rows, err := tx.Query("SELECT * FROM (" + p.query + ") ORDER BY 1,3,7")
+func (p chatProjection) scan(tx *sql.Tx, can func(access.Ref) bool, query string, visit chatVisitor) (err error) {
+	var args []any
+	var matches func(string) bool
+	if p.kind == "entity" || p.kind == "project_link" {
+		matches = identityMatcher(query, false)
+		args = []any{now()}
+	}
+	rows, err := tx.Query("SELECT * FROM ("+p.query+") ORDER BY 1,3,7", args...)
 	if err != nil {
 		return err
 	}
@@ -280,14 +291,22 @@ func (p chatProjection) scan(tx *sql.Tx, can func(access.Ref) bool, visit chatVi
 		var h ChatHit
 		h.Ref.Kind = p.kind
 		var body, state sql.NullString
+		var aliases string
 		var at sql.NullInt64
 		cols := []any{&h.Ref.ID, &h.Ref.Revision, &h.Ref.Part, &h.Title, &body, &at, &state}
 		switch len(columns) {
 		case 8:
-			cols = append(cols, &h.SessionID)
-		case 10:
+			if p.kind == "entity" {
+				cols = append(cols, &aliases)
+			} else {
+				cols = append(cols, &h.SessionID)
+			}
+		case 10, 12:
 			h.Anchor = &access.Ref{}
 			cols = append(cols, &h.Anchor.Kind, &h.Anchor.ID, &h.Anchor.Revision)
+			if p.kind == "project_link" {
+				cols = append(cols, &aliases, &h.staleLink)
+			}
 		}
 		if err := rows.Scan(cols...); err != nil {
 			return err
@@ -303,6 +322,19 @@ func (p chatProjection) scan(tx *sql.Tx, can func(access.Ref) bool, visit chatVi
 			}
 			if !can(key) {
 				continue
+			}
+		}
+		if p.kind == "project_link" && !can(access.Ref{Kind: "work_field", ID: h.Ref.ID, Revision: h.Ref.Revision, Part: "title"}) {
+			continue
+		}
+		if matches != nil {
+			var names []string
+			if err := json.Unmarshal([]byte(aliases), &names); err != nil {
+				return err
+			}
+			h.identityMatch = matches(h.Title) || slices.ContainsFunc(names, matches)
+			if p.kind == "entity" {
+				body.String += "\n" + strings.Join(names, "\n")
 			}
 		}
 		h.At, h.State = at.Int64, state.String
@@ -357,4 +389,13 @@ func semanticDocs(tx *sql.Tx, q ChatQuery, can func(access.Ref) bool) (out map[s
 		}
 	}
 	return out, rows.Err()
+}
+
+func (q factText) snippet(body string) string {
+	start := 0
+	if i := strings.Index(strings.ToLower(body), q.terms[0]); i > 0 {
+		start = max(0, len([]rune(strings.ToLower(body)[:i]))-24)
+	}
+	runes := []rune(body)
+	return string(runes[start:min(len(runes), start+120)])
 }

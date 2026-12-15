@@ -17,6 +17,7 @@ import (
 
 type ToolHandler func(context.Context, string, json.RawMessage) (any, error)
 type toolRun struct {
+	privateChat             bool
 	ctx                     context.Context
 	stop                    context.CancelCauseFunc
 	task, session           string
@@ -30,9 +31,19 @@ type toolRun struct {
 var errDenied = errors.New("capability_denied")
 var errBudget = errors.New("budget_exceeded")
 
+func (b *Bridge) Tools(parent context.Context, task string, model ModelConfig, p Prompt, check func() bool, call ToolHandler) (answer string, err error) {
+	return b.tools(parent, task, model, p, check, call, false)
+}
+
+// ChatTools exposes a request for a future authorized lookup instead of
+// the document reader. Neither tool can reach the other surface.
+func (b *Bridge) ChatTools(parent context.Context, task string, model ModelConfig, p Prompt, check func() bool, call ToolHandler) (answer string, err error) {
+	return b.tools(parent, task, model, p, check, call, true)
+}
+
 // Each run owns a disposable host and a serial callback reader. Only Go knows
 // the configured endpoint and credential. Cancellation also closes HTTP calls.
-func (b *Bridge) Tools(parent context.Context, task string, model ModelConfig, p Prompt, check func() bool, call ToolHandler) (answer string, err error) {
+func (b *Bridge) tools(parent context.Context, task string, model ModelConfig, p Prompt, check func() bool, call ToolHandler, privateChat bool) (answer string, err error) {
 	if task == "" || !b.Alive() || !check() {
 		return "", ErrStaleRevision
 	}
@@ -53,13 +64,14 @@ func (b *Bridge) Tools(parent context.Context, task string, model ModelConfig, p
 		return "", e
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(dir)) }()
-	w := &toolRun{ctx: ctx, stop: stop, task: task, session: rand.Text(), model: model, check: check, call: call, seen: map[string]bool{}}
+	w := &toolRun{privateChat: privateChat, ctx: ctx, stop: stop, task: task, session: rand.Text(), model: model, check: check, call: call, seen: map[string]bool{}}
 	host, e := start(ctx, b.cmd.Path, b.cmd.Args[1], dir, w)
 	if e != nil {
 		return "", e
 	}
 	defer host.Close()
 	ref := host.reference(w.session, 1)
+	ref.PrivateChat = privateChat
 	ref.Task = task
 	ref.Prompt = &p
 	err = host.call(ctx, "tools.run.v1", &ref, &answer, nil)
@@ -101,7 +113,7 @@ func (w *toolRun) respond(b *Bridge, f frame) error {
 			return errDenied
 		}
 		w.seen[p.CallID] = true
-		if !allowedTool(p.Name) {
+		if !w.allowedTool(p.Name) {
 			return errDenied
 		}
 		ctx, cancel := context.WithTimeout(w.ctx, 5*time.Second)
@@ -133,15 +145,14 @@ func toolReserve(size, messages int) int {
 	return size + 512 + 32*messages + toolMaxOutput
 }
 
-// FitsLookup estimates a four-message tool continuation before signing a
-// preview. The pinned SDK uses 942 bytes for schemas and request fields,
-// plus the two message wrappers. Reserve 6 KiB for prior usage plus space for a lookup
-// exchange. Actual cumulative usage is always enforced in request.
+// Reserve a shared allowance for tool schemas, framing and an optional
+// supplied-text filter exchange. A lookup itself ends the tool turn.
+// request enforces the actual cumulative budget before each dispatch.
 func FitsLookup(p Prompt) bool {
-	const envelope, continuation = 1152, 6144 + 256
+	const overhead = 7552
 	system, _ := json.Marshal(p.System)
 	input, _ := json.Marshal(p.Input)
-	return toolReserve(len(system)+len(input)+envelope+continuation, 4) <= toolBudget
+	return toolReserve(len(system)+len(input)+overhead, 4) <= toolBudget
 }
 
 // Reserve UTF-8 bytes plus chat framing and maximum output before every
@@ -216,8 +227,14 @@ var (
 	errLeak   = errors.New("model_response_blocked")
 )
 
-func allowedTool(name string) bool {
-	return name == "codesk_search" || name == "codesk_read" || name == "codesk_stage"
+func (w *toolRun) allowedTool(name string) bool {
+	if name == "codesk_search" || name == "codesk_stage" {
+		return true
+	}
+	if w.privateChat {
+		return name == "codesk_lookup"
+	}
+	return name == "codesk_read"
 }
 
 type streamChunk struct {
@@ -284,7 +301,7 @@ func (w *toolRun) parseStream(data string, input, maxOutput int) (string, error)
 				if call.Index < 0 || call.Index >= 12 {
 					return "", errBudget
 				}
-				if name := call.Function.Name; name != "" && !allowedTool(name) {
+				if name := call.Function.Name; name != "" && !w.allowedTool(name) {
 					return "", errDenied
 				}
 				if calls[call.Index] == nil {

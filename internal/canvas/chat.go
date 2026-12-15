@@ -4,7 +4,6 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"errors"
-	"slices"
 	"strings"
 	"time"
 
@@ -15,12 +14,13 @@ import (
 var errClarifyDrawing = errors.New("clarification_required")
 
 type ChatPreview struct {
-	Approval      ChatApproval `json:"approval"`
-	Command       Command      `json:"command"`
-	Before        []Element    `json:"before"`
-	PreviousTitle string       `json:"previousTitle"`
-	Sources       []access.Ref `json:"sources"`
-	Choices       []Summary    `json:"choices"`
+	Receipt       *ChatRecovery `json:"receipt,omitempty"`
+	Approval      ChatApproval  `json:"approval"`
+	Command       Command       `json:"command"`
+	Before        []Element     `json:"before"`
+	PreviousTitle string        `json:"previousTitle"`
+	Sources       []access.Ref  `json:"sources"`
+	Choices       []Summary     `json:"choices"`
 }
 
 type ChatApproval struct {
@@ -47,11 +47,22 @@ type chatTicket struct {
 func (s *Service) PreviewChatCanvas(task, targetID string) (ChatPreview, error) {
 	s.gate.Lock()
 	defer s.gate.Unlock()
-	s.chat = nil
 	var v ChatPreview
 	var line, heading string
 	err := s.transaction(func(tx *sql.Tx) error {
-		d, session, refs, e := workspace.ChatDrawingTx(s.ctx, s.db, tx, task)
+		receipt, e := s.chatReceipt(tx, task)
+		if e != nil {
+			return e
+		}
+		if receipt != nil {
+			if targetID != "" && targetID != receipt.CanvasID {
+				return workspace.ErrConflict
+			}
+			v.Receipt = receipt
+			return nil
+		}
+		s.chat = nil
+		d, session, refs, e := workspace.ChatDrawingTx(s.ctx, s.db, tx, task, targetID)
 		if e != nil {
 			return e
 		}
@@ -71,40 +82,22 @@ func (s *Service) PreviewChatCanvas(task, targetID string) (ChatPreview, error) 
 				return workspace.ErrConflict
 			}
 		default:
-			rows, e := tx.Query("SELECT id,title,revision FROM canvas WHERE title=? ORDER BY id", d.Target)
-			if e != nil {
-				return e
+			for _, choice := range d.Choices {
+				v.Choices = append(v.Choices, Summary{ID: choice.ID, Title: d.Target, Revision: choice.Revision})
 			}
-			for rows.Next() {
-				var x Summary
-				if e = rows.Scan(&x.ID, &x.Title, &x.Revision); e != nil {
-					return errors.Join(e, rows.Close())
-				}
-				v.Choices = append(v.Choices, x)
-			}
-			if e = rows.Err(); e != nil {
-				return e
-			}
-			if len(v.Choices) == 0 {
-				return workspace.ErrConflict
-			}
-			if targetID == "" && len(v.Choices) > 1 {
+			if len(v.Choices) > 0 {
 				return nil
 			}
-			if targetID == "" {
-				targetID = v.Choices[0].ID
+			if d.BoardID == "" {
+				return workspace.ErrConflict
 			}
-			if !slices.ContainsFunc(v.Choices, func(x Summary) bool { return x.ID == targetID }) {
-				return invalid
-			}
-			v.Choices = nil
-			c.CanvasID = targetID
+			c.CanvasID = d.BoardID
 		}
 		if c.Action == "edit" {
 			if e = tx.QueryRow("SELECT title,revision FROM canvas WHERE id=?", c.CanvasID).Scan(&v.PreviousTitle, &c.BaseRevision); e != nil {
 				return e
 			}
-			if e = s.checkBoard(tx, c.CanvasID, c.BaseRevision); e != nil {
+			if e = s.checkBoard(tx, c.CanvasID, c.BaseRevision, d.Changes...); e != nil {
 				return e
 			}
 		}
@@ -154,7 +147,7 @@ func (s *Service) PreviewChatCanvas(task, targetID string) (ChatPreview, error) 
 	return v, nil
 }
 
-func (s *Service) checkBoard(tx *sql.Tx, id string, rev int64) error {
+func (s *Service) checkBoard(tx *sql.Tx, id string, rev int64, edit ...workspace.DrawingChange) error {
 	var ok bool
 	if e := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM canvas WHERE id=? AND revision=?)", id, rev).Scan(&ok); e != nil {
 		return e
@@ -162,7 +155,7 @@ func (s *Service) checkBoard(tx *sql.Tx, id string, rev int64) error {
 	if !ok {
 		return workspace.ErrConflict
 	}
-	return workspace.CheckChatBoardTx(s.ctx, s.db, tx, id, rev)
+	return workspace.CheckChatBoardTx(s.ctx, s.db, tx, id, rev, edit...)
 }
 
 func (s *Service) DiscardChatCanvas(token string) {
@@ -182,13 +175,13 @@ func (s *Service) ConfirmChatCanvas(a ChatApproval) (ChatReceipt, error) {
 		if t == nil || t.approval != a || !time.Now().Before(t.until) {
 			return invalid
 		}
-		_, session, _, e := workspace.ChatDrawingTx(s.ctx, s.db, tx, a.Task)
+		d, session, _, e := workspace.ChatDrawingTx(s.ctx, s.db, tx, a.Task, a.CanvasID)
 		if e != nil {
 			return e
 		}
 		*c = t.command
 		if c.Action == "edit" {
-			if e = s.checkBoard(tx, c.CanvasID, c.BaseRevision); e != nil {
+			if e = s.checkBoard(tx, c.CanvasID, c.BaseRevision, d.Changes...); e != nil {
 				return e
 			}
 		}
@@ -216,7 +209,7 @@ func drawChanges(c *Command, original scene, changes []workspace.DrawingChange, 
 	for id, e := range original {
 		all[id] = e
 	}
-	find := func(label string) (Element, error) {
+	find := func(label, expected string) (Element, error) {
 		var out Element
 		for _, e := range all {
 			if e.Label != label || label == "" {
@@ -227,7 +220,7 @@ func drawChanges(c *Command, original scene, changes []workspace.DrawingChange, 
 			}
 			out = e
 		}
-		if out.ID == "" {
+		if out.ID == "" || expected != "" && out.ID != expected {
 			return out, workspace.ErrConflict
 		}
 		return out, nil
@@ -245,7 +238,29 @@ func drawChanges(c *Command, original scene, changes []workspace.DrawingChange, 
 	hasHeading := false
 	var line string
 	for _, x := range changes {
-		id := rand.Text()
+		if x.Action == "role" {
+			b := x.Binding
+			if b.ID == "" || b.Parent == "" || b.Role == nil || b.Replaces == nil {
+				return "", errClarifyDrawing
+			}
+			parent, err := find(x.Parent, b.Parent)
+			if err != nil {
+				return "", err
+			}
+			e, err := find(x.Label, b.ID)
+			if err != nil || e.Kind != "shape" || e.ParentID != parent.ID || e.Role != b.Replaces.Title || e.Hidden || e.Stale || e.Missing {
+				return "", workspace.ErrConflict
+			}
+			e.Role = b.Role.Title
+			put(e)
+			continue
+		}
+		id := x.Binding.ID
+		if id == "" {
+			id = rand.Text()
+		} else if _, exists := all[id]; exists {
+			return "", workspace.ErrConflict
+		}
 		switch x.Action {
 		case "heading":
 			if hasHeading || heading == "" || !text(x.Label, 512) {
@@ -274,11 +289,14 @@ func drawChanges(c *Command, original scene, changes []workspace.DrawingChange, 
 				}
 			}
 			if x.Parent != "" {
-				parent, err := find(x.Parent)
+				parent, err := find(x.Parent, x.Binding.Parent)
 				if err != nil {
 					return "", err
 				}
 				e.ParentID = parent.ID
+				if x.Binding.Role != nil {
+					e.Role = x.Binding.Role.Title
+				}
 			}
 			put(e)
 		case "removeLine":
@@ -288,7 +306,7 @@ func drawChanges(c *Command, original scene, changes []workspace.DrawingChange, 
 			c.Remove = append(c.Remove, lastLine)
 			delete(all, lastLine)
 		default:
-			e, err := find(x.Label)
+			e, err := find(x.Label, x.Binding.From)
 			if err != nil {
 				return "", err
 			}
@@ -333,7 +351,7 @@ func drawChanges(c *Command, original scene, changes []workspace.DrawingChange, 
 					put(link)
 				}
 			case "line":
-				other, err := find(x.Value)
+				other, err := find(x.Value, x.Binding.To)
 				if err != nil {
 					return "", err
 				}

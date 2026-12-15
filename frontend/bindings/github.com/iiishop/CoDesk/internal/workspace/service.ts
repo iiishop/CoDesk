@@ -166,6 +166,14 @@ export function QueryAssignments(query: string, day: string): $CancellablePromis
 }
 
 /**
+ * QueryEntities is the owner's unpaged name/alias lookup for directory
+ * filters and mentions. A result is never a ticket to send a profile.
+ */
+export function QueryEntities(kind: string, query: string): $CancellablePromise<$models.Entity[] | null> {
+    return $Call.ByID(1224466527, kind, query);
+}
+
+/**
  * ReadDocumentImage resolves a Markdown asset identifier, never a filesystem path.
  */
 export function ReadDocumentImage(path: string): $CancellablePromise<string> {

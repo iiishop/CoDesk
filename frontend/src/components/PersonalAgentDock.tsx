@@ -66,12 +66,21 @@ export interface AgentTriggerRequest {
   nonce: number;
 }
 
-export interface CanvasDockOutcome {
+interface CanvasFailure {
+  error?: string;
+  askUnavailable?: boolean;
+}
+
+function canvasFailure({ error, askUnavailable }: CanvasFailure) {
+  if (askUnavailable && error) return { message: error, showSettings: false, canRetry: false };
+  return { ...classifyAgentError(error ?? "画布提问失败"), canRetry: true };
+}
+
+export interface CanvasDockOutcome extends CanvasFailure {
   nonce: number;
   status: "ok" | "error" | "cancelled";
   scopeLabel?: string;
   summary?: string;
-  error?: string;
   retryQuestion?: string;
 }
 
@@ -97,10 +106,9 @@ export interface CanvasDockBridge {
   onSubmitPrompt: (
     question: string,
     intent?: "annotate" | "widget",
-  ) => Promise<{
+  ) => Promise<CanvasFailure & {
     status: "ok" | "pending_confirm" | "cancelled" | "error";
     summary?: string;
-    error?: string;
   }>;
 }
 
@@ -486,6 +494,7 @@ export function PersonalAgentDock({
 }: PersonalAgentDockProps) {
   const [mode, setMode] = useState<"agent" | "search">("agent");
   const [draft, setDraft] = useState("");
+  const unavailableQuestion = useRef<string | undefined>(undefined);
   const [canvasText, setCanvasText] = useState("");
   const [wholeCanvas, setWholeCanvas] = useState("");
   const hasCanvasSelection = Boolean(canvasBridge?.selectionItems.length);
@@ -796,6 +805,7 @@ export function PersonalAgentDock({
   }, [clearingChat, retryingHistorySync, readHistory, workspace, reconcileHistory, drainPersistQueue, onToast]);
 
   useEffect(() => {
+    unavailableQuestion.current = undefined;
     setWholeCanvas("");
     setCanvasText("");
   }, [canvasBridge?.canvasId, canvasBridge?.selectionNonce]);
@@ -840,14 +850,15 @@ export function PersonalAgentDock({
         scopeLabel: nextMsg.scopeLabel,
       });
     } else if (outcome.status === "error" && outcome.error) {
-      const classified = classifyAgentError(outcome.error);
+      if (outcome.askUnavailable) unavailableQuestion.current = outcome.retryQuestion;
+      const classified = canvasFailure(outcome);
       const nextMsg: ChatMessage = {
         id: msgId,
         sender: "assistant",
         text: "",
         scopeLabel: outcome.scopeLabel ?? "参考：画布选区",
         statusNote: classified.message,
-        canRetry: Boolean(outcome.retryQuestion),
+        canRetry: classified.canRetry && Boolean(outcome.retryQuestion),
         retryQuestion: outcome.retryQuestion,
         retryMode: "canvas",
         retryCanvasId: canvasBridge?.canvasId,
@@ -1463,6 +1474,7 @@ export function PersonalAgentDock({
       if (!canvasBridge) return;
       const trimmed = question.trim();
       if (!trimmed) return;
+      unavailableQuestion.current = undefined;
       setCanvasConsent(undefined);
       const owner = sessionRef.current;
       const targetCanvasId = canvasBridge.canvasId;
@@ -1513,7 +1525,8 @@ export function PersonalAgentDock({
           scopeLabel,
         });
       } else if (res.status === "error") {
-        const classified = classifyAgentError(res.error ?? "画布提问失败");
+        if (res.askUnavailable) unavailableQuestion.current = trimmed;
+        const classified = canvasFailure(res);
         setChatMessages((prev) => [
           ...prev,
           {
@@ -1522,7 +1535,7 @@ export function PersonalAgentDock({
             text: "",
             scopeLabel,
             statusNote: classified.message,
-            canRetry: true,
+            canRetry: classified.canRetry,
             retryQuestion: trimmed,
             retryMode: "canvas",
             retryCanvasId: targetCanvasId,
@@ -2633,6 +2646,8 @@ export function PersonalAgentDock({
                 ? reviewFromAnswer(msg.task, msg.answer)
                 : !msg.id.startsWith("temporary_") && msg.task?.startsWith("chat_") && msg.text
                   ? { task: msg.task, pending: true } : undefined);
+              // This service placeholder describes the proposal, never the current commit.
+              const canvasPlaceholder = msg.text === "画布尚未更改。" && (review?.canvas || review?.pending);
               const patch = (next: Partial<ChatMessage>) => setChatMessages(rows =>
                 rows.map(row => row.id === msg.id ? {...row,...next} : row));
               const original = msg.retryQuestion ?? chatMessages.find(row =>
@@ -2646,7 +2661,7 @@ export function PersonalAgentDock({
                       {msg.hiddenTemporary?"恢复临时内容":"撤销临时内容"}</button>
                     <button className="cd-chat-action" onClick={()=>patch({hiddenTemporary:false,text:"已丢弃临时内容。",answer:undefined,review:{task:msg.task!},drawing:undefined,trace:undefined})}>丢弃临时内容</button>
                   </div>}
-                  {!msg.hiddenTemporary && msg.text && (
+                  {!msg.hiddenTemporary && !canvasPlaceholder && msg.text && (
                     <div className="cd-dock-chat-text">
                       {renderSafeChatText(msg.text, citations, (c) => {
                         void handleLocateCitation(c);
@@ -2721,7 +2736,7 @@ export function PersonalAgentDock({
                   {!msg.hiddenTemporary && review && !(review.canvas && canvasClient) && <ChatReview audience={audience} workspace={workspace} model={modelStatus} sessionId={sessionRef.current.id}
                     state={review} question={original} disabled={thinking || clearingChat || !!pendingConsentQuestion}
                     update={next=>patch({review:next})} onMutated={onMutated} />}
-                  {!msg.hiddenTemporary && review?.canvas && canvasClient && <ChatDrawing temporary={msg.answer?.temporary==="canvas"} client={canvasClient}
+                  {!msg.hiddenTemporary && review?.canvas && canvasClient && <ChatDrawing key={review.task} restored={!msg.answer} temporary={msg.answer?.temporary==="canvas"} client={canvasClient}
                     workspace={workspace} task={review.task} proposalNote={review.note} state={msg.drawing} update={drawing=>patch({drawing})}
                     open={(id, focus, revision) => {
                       setChatSheetOpen(false);
@@ -3085,8 +3100,13 @@ export function PersonalAgentDock({
                 <button type="button" className="cd-dock-context-detach"
                   aria-label={hasCanvasSelection ? "取消画布选区" : "取消整张画布操作"}
                   onClick={() => {
+                    if (!draft && unavailableQuestion.current === canvasText.trim()) {
+                      setDraft(canvasText);
+                    }
+                    unavailableQuestion.current = undefined;
                     setWholeCanvas("");
                     if (hasCanvasSelection) canvasBridge?.onClearSelection();
+                    inputRef.current?.focus();
                   }}>
                   <CloseIcon size={11} />
                 </button>

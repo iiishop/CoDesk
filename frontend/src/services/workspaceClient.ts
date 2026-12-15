@@ -83,6 +83,7 @@ export interface WorkspaceClient {
   queryAssignments(...args: Parameters<typeof ServiceApi.QueryAssignments>): ReturnType<WorkspaceClient["assignmentDetails"]>;
   editAssignment(...args: Parameters<typeof ServiceApi.EditAssignment>): Promise<Batch>;
   // Entities & aliases
+  queryEntities(kind: string, query: string): Promise<Entity[]>;
   listEntities(kind: string): Promise<Entity[]>;
   resolveEntity(id: string): Promise<Entity>;
   saveEntity(draft: EntityDraft): Promise<Entity>;
@@ -623,6 +624,7 @@ export const wailsWorkspaceClient: WorkspaceClient = {
   recheckAssignment: async (...args) => normalizeBatch(await ServiceApi.RecheckAssignment(...args)),
   queryAssignments: async (...args) => (await ServiceApi.QueryAssignments(...args)) ?? [],
   editAssignment: async q => normalizeBatch(await ServiceApi.EditAssignment(q)),
+  queryEntities: async (kind, query) => (await ServiceApi.QueryEntities(kind, query)) ?? [],
   listEntities: async (kind) => (await ServiceApi.ListEntities(kind)) ?? [],
   resolveEntity: (id) => ServiceApi.ResolveEntity(id),
   saveEntity: (draft) => ServiceApi.SaveEntity(draft),

@@ -656,6 +656,20 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
     queryAssignments: vi.fn(async () => []),
     editAssignment: restricted,
     ...relations.api,
+    queryEntities: vi.fn(async (kind: string, query: string) => {
+      if (new TextEncoder().encode(query).length > 256 || query.includes("\0"))
+        throw Error("revision_conflict");
+      const normalize = (v: string) => v.toLowerCase().replace(/\s/g, "");
+      const q = normalize(query);
+      const now = Date.now();
+      return entities.filter((e) =>
+        !e.redirectTo && (!kind || e.kind === kind) &&
+        (normalize(e.name).includes(q) || e.aliases?.some((a) =>
+          (!a.validFrom || Date.parse(a.validFrom) <= now) &&
+          (!a.validTo || Date.parse(a.validTo) > now) &&
+          normalize(a.text).includes(q))),
+      );
+    }),
     listEntities: vi.fn(async (kind: string) =>
       entities.filter((e) => !kind || e.kind === kind),
     ),
@@ -1557,18 +1571,26 @@ export function createMockWorkspaceClient(seed: MockWorkspaceSeed = {}) {
     }),
     openChatHit: vi.fn(async (ref,locator)=>{
       if(locator!==ref.kind+"/"+ref.id)throw Error("restricted");
+      if (ref.kind === "entity") {
+        const e = await client.resolveEntity(ref.id);
+        if (e.ref.id !== ref.id || e.ref.revision !== ref.revision) throw Error("restricted");
+        return { hit: { ref, locator, state: e.kind, label: e.name, snippet: "" }, body: e.name };
+      }
       const record=ref.kind==="document"?await client.getDocument(ref.id,0):undefined;
       if(!record||record.ref.revision!==ref.revision)throw Error("restricted");
       return {hit:{ref:record.ref,locator,state:"current",label:record.title,snippet:""},body:record.markdown};
     }),
-    searchChat: vi.fn(async({query,kinds,excluded,cursor}:Parameters<WorkspaceClient["searchChat"]>[0])=>{
+    searchChat: vi.fn(async({query,kinds,states,excluded,cursor}:Parameters<WorkspaceClient["searchChat"]>[0])=>{
+      const stateOf = (ref: Ref) => ref.kind === "document" ? "current" :
+        entities.find((e) => e.ref.id === ref.id)?.kind ?? "local";
       const hits=(await client.search(query)).filter(h=>
+        (!states?.length || states.includes(stateOf(h.ref))) &&
         (!kinds?.length||kinds.includes(h.ref.kind))&&
         !excluded?.some(r=>r.id===h.ref.id&&r.kind===h.ref.kind&&!r.part));
       const start=Number(cursor||0);
       if(!Number.isInteger(start)||start<0||start%50||start>hits.length)throw Error("revision_conflict");
       const items=hits.slice(start,start+50).map(({ref,title,snippet})=>({
-        ref,label:title,snippet,state:ref.kind==="document"?"current":"local",locator:ref.kind+"/"+ref.id
+        ref,label:title,snippet,state:stateOf(ref),locator:ref.kind+"/"+ref.id
       }));
       return {items,incomplete:true,nextCursor:start+50<hits.length?String(start+50):undefined};
     }),

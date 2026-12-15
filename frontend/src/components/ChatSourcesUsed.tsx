@@ -130,9 +130,10 @@ export function ChatSourcesUsed({
             </strong>
             {incomplete && <p>仅使用了部分资料</p>}
             {!items.length && <p>仅问题</p>}
-            {items.map(({ ref, text, label }) => (
+            {items.map(({ ref, text, label }, index) => (
               <div key={refKey(ref)} className="cd-plan-question">
                 <div>
+                  {index < (request.sources?.length ?? 0) && <strong>来源 {index + 1} · </strong>}
                   {names.has(refKey(ref)) && names.get(refKey(ref)) + " · "}
                   {label}
                 </div>

@@ -62,13 +62,12 @@ function highlightMatches(text: string, query: string): ReactNode {
   return parts.length > 0 ? parts : text;
 }
 
+const entityStates = ["person", "organization", "team", "project", "topic"];
 const labels = new Map<string, string>([
   ...WORK_ITEM_STATUSES.map(
     (code) => [code, labelWorkItemStatus(code)] as const,
   ),
-  ...["person", "organization", "team", "project", "topic"].map(
-    (code) => [code, labelEntityKind(code)] as const,
-  ),
+  ...entityStates.map((code) => [code, labelEntityKind(code)] as const),
   ...["confirmed", "pending", "rejected", "superseded"].map(
     (code) => [code, labelClaimStatus(code)] as const,
   ),
@@ -171,6 +170,10 @@ export function ChatSearch({
     setFilters({ ...filters, ...update });
     restart();
   }
+  const entityOnly =
+    kind === "档案与字段" &&
+    states.length > 0 &&
+    states.every((state) => entityStates.includes(state));
   const params = {
     ...(filters.from ? { from: day(filters.from) } : {}),
     ...(filters.end ? { until: day(filters.end, true) } : {}),
@@ -180,7 +183,9 @@ export function ChatSearch({
     sessionId: session,
     excluded,
     cursor,
-    ...(kind ? { kinds: [...sourceKinds[kind]] } : {}),
+    ...(kind
+      ? { kinds: entityOnly ? ["entity"] : [...sourceKinds[kind]] }
+      : {}),
   };
   const items = page?.items ?? [];
   function fail(message: string) {

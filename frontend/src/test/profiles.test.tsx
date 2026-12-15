@@ -459,7 +459,7 @@ it("suspends and restores filters, scopes department options and reveals a cross
   await user.selectOptions(field("按组织筛选"), second.organizationId);
   expect(field("按部门筛选")).toHaveValue("");
   fill("跨分类搜索", "研发部");
-  await user.click(directory().getByText("部门团队 · 山岚"));
+  await user.click(await directory().findByText("部门团队 · 山岚"));
   await screen.findByRole("heading", { name: "研发部" });
   expect(screen.getByText("所属组织 · 山岚")).toBeVisible();
   expect(field("跨分类搜索")).toHaveValue("");
@@ -517,21 +517,24 @@ it("requires explicit removal before changing a person with jobs to another kind
 
 it("ignores a late search response after changing queries and clearing search", async () => {
   const ws = await setup();
-  let resolve!: (hits: Awaited<ReturnType<typeof ws.client.search>>) => void;
-  const promise = new Promise<Awaited<ReturnType<typeof ws.client.search>>>(
+  let resolve!: (hits: Awaited<ReturnType<typeof ws.client.queryEntities>>) => void;
+  const promise = new Promise<Awaited<ReturnType<typeof ws.client.queryEntities>>>(
     (done) => {
       resolve = done;
     },
   );
-  vi.mocked(ws.client.search).mockReturnValueOnce(promise);
+  vi.mocked(ws.client.queryEntities).mockReturnValueOnce(promise);
   openApp(ws);
   await screen.findByRole("heading", { name: "林知夏" });
   const rail = within(screen.getByRole("complementary", { name: "实体目录" }));
   fill("跨分类搜索", "旧搜索");
-  await waitFor(() => expect(ws.client.search).toHaveBeenCalledWith("旧搜索"));
+  await waitFor(() => expect(ws.client.queryEntities).toHaveBeenCalledWith("", "旧搜索"));
   fill("跨分类搜索", "山岚");
-  await waitFor(() => expect(ws.client.search).toHaveBeenCalledWith("山岚"));
-  resolve([{ ref: ws.one.ref, title: "林知夏", snippet: "旧搜索" }]);
+  await waitFor(() => expect(ws.client.queryEntities).toHaveBeenCalledWith("", "山岚"));
+  resolve([ws.one]);
+  await rail.findByText("山岚");
+  expect(rail.queryByText("周南")).toBeNull();
+  fill("跨分类搜索", "周南");
   await rail.findByText("周南");
   expect(rail.queryByText("林知夏")).toBeNull();
   fill("跨分类搜索", "");
@@ -1230,4 +1233,46 @@ it("DEA-763 isolates authorization and restores the draft through repeated Escap
     expect(dock).toHaveValue(question);
   }
   expect(client.chat).not.toHaveBeenCalled();
+});
+
+it("counts live identities once and leaves profile text to full-text search", async () => {
+  const ws = await setup();
+  const alias = { text: "松林", scope: "简称", source: "测试", validFrom: "", validTo: "" };
+  for (const name of ["第一机构", "第二机构"])
+    await ws.client.saveEntity({
+      ...base, kind: "organization", name,
+      aliases: [alias, { ...alias, text: "松林分部" }],
+    });
+  await ws.client.saveEntity({
+    ...base, name: "旧档案", aliases: [{ ...alias, validTo: "2001-01-01T00:00:00Z" }],
+  });
+  await ws.client.saveEntity({ ...base, name: "提及者", bio: "松林" });
+  openApp(ws);
+  await screen.findByRole("heading", { name: "林知夏" });
+  const rail = within(screen.getByRole("complementary", { name: "实体目录" }));
+  fill("跨分类搜索", "松林");
+  await rail.findByText("全部分类 · 2 项");
+  expect(rail.getByText("第一机构")).toBeVisible();
+  expect(rail.getByText("第二机构")).toBeVisible();
+  expect(rail.queryByText("旧档案")).toBeNull();
+  expect(rail.queryByText("提及者")).toBeNull();
+  expect(await ws.client.search("松林")).toContainEqual(expect.objectContaining({ title: "提及者" }));
+});
+
+it("rejects conflicting heads without reporting an empty directory and retries by ID", async () => {
+  const ws = await setup();
+  const query = vi.mocked(ws.client.queryEntities);
+  query.mockResolvedValueOnce([
+    ws.one,
+    { ...ws.one, ref: { ...ws.one.ref, revision: ws.one.ref.revision + 1 } },
+  ]).mockResolvedValueOnce([ws.one, ws.one]);
+  const { user } = openApp(ws);
+  await screen.findByRole("heading", { name: "林知夏" });
+  const rail = within(screen.getByRole("complementary", { name: "实体目录" }));
+  fill("跨分类搜索", "知夏");
+  await rail.findByText("未能核实档案");
+  expect(rail.queryByText(/没有匹配|0 项/)).toBeNull();
+  await user.click(rail.getByRole("button", { name: "重试" }));
+  await rail.findByText("全部分类 · 1 项");
+  expect(rail.getAllByText("林知夏")).toHaveLength(1);
 });

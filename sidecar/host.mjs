@@ -180,7 +180,7 @@ try {
   await rm(cwd, { recursive: true, force: true });
 }
 
-async function controlled({ session: id, revision, epoch, task, prompt }) {
+async function controlled({ session: id, revision, epoch, task, prompt, privateChat }) {
   const ref = { session: id, revision, epoch, task };
   if (!await authority(ref)) throw Object.assign(new Error("stale revision"), { code: -32001 });
   const schemas = {
@@ -188,16 +188,56 @@ async function controlled({ session: id, revision, epoch, task, prompt }) {
     codesk_read: ["Read a returned citation by chunkId", "chunkId", "string"],
     codesk_stage: ["Request retrieval or propose an action as defined in the system prompt. Never claim a write.", "item", "object"],
   };
+  if (privateChat) {
+    delete schemas.codesk_read;
+    schemas.codesk_lookup = ["仅在缺少资料时申请下一轮授权查询。追问未给出专名用 lastStatement（无 query），有专名用 workspace。证据不足或目标不符时可补查。", "query", "string"];
+    schemas.codesk_search = ["Filter text already supplied in sources. Cannot retrieve any workspace facts.", "query", "string"];
+    schemas.codesk_stage = ["Propose one action for review. Never retrieves evidence or commits changes.", "item", "object"];
+  }
+  let ended = false;
   const tools = Object.keys(schemas).sort();
   const customTools = tools.map(name => {
     const [description, key, type] = schemas[name];
+    const argument = privateChat && name === "codesk_stage" && prompt.roleEvidence ? {
+      type: "object", properties: {
+        ...(prompt.rosterEvidence ? {
+          clarify: { type: "boolean", description: "需用户先选择或目标不明时只填此项，不生成图" },
+          roster: { type: "boolean", description: "仅新建人员图，需明确选择组织并同时给出 organizationSource" },
+        } : {}),
+        canvas: {
+          type: "object", description: "修改已有图中的职务，与 organizationSource 同层",
+          properties: {
+            target: { type: "string", description: "上一张图填 last，也可填指定的板名" },
+            changes: { type: "array", items: {
+              type: "object", properties: {
+                action: { type: "string", description: "更新现职填 role" },
+                label: { type: "string", description: "人员正名" },
+                parent: { type: "string", description: "组织正名" },
+              },
+            } },
+          },
+        },
+        organizationSource: { type: "integer", minimum: 1, description: "仅人员图建议。与 roster 或 canvas 同层，填本页组织正名来源序号" },
+      },
+    } : { type };
     return {
       name, label: name, description,
-      parameters: { type: "object", properties: { [key]: { type } }, required: [key], additionalProperties: false },
+      executionMode: privateChat ? "sequential" : undefined,
+      parameters: name === "codesk_lookup" ? {
+        type: "object", required: ["scope", "purpose"], additionalProperties: false,
+        properties: {
+          purpose: { type: "string", enum: ["private", "selected"] },
+          scope: { type: "string", description: "lastStatement: resolve follow-up with no proper name; workspace: requires proper name; employment/currentName: self only", enum: ["lastStatement", "workspace", "project", "history", "currentName", "employment", "profile", "lastName", "lastCorrection"] }, query: { type: "string", description: "具体名称或别名，不能填类别词" },
+          kinds: { type: "array", items: { type: "string" } },
+          offset: { type: "integer" }, latest: { type: "boolean", description: "project only" }, history: { type: "string" },
+        },
+      } : { type: "object", properties: { [key]: argument }, required: [key], additionalProperties: false },
       async execute(toolCallId, args, signal) {
         signal?.throwIfAborted();
         const result = await authority({ ...ref, name, toolCallId, args }, "tool.call");
-        return { content: [{ type: "text", text: JSON.stringify(result) }], details: {} };
+        const terminate = privateChat && result?.endTurn === true;
+        if (terminate) ended = true;
+        return { content: [{ type: "text", text: JSON.stringify(result) }], details: {}, terminate };
       },
     };
   });
@@ -243,6 +283,9 @@ async function controlled({ session: id, revision, epoch, task, prompt }) {
     // shell input, session summaries, cache warming or automatic compaction.
     session.agent.streamFunction = async (_, context, options) => {
       await verify();
+      // A batch containing an earlier filter may request another stream
+      // even after a terminal lookup. Never dispatch that continuation.
+      if (ended) throw new Error("tool turn ended");
       return runtime.streamSimple(model, { ...context, systemPrompt: prompt.system }, {
         apiKey: "gateway", fetch: gateway, signal: options.signal,
         maxTokens: 2048, maxRetries: 0, cacheRetention: "none",
@@ -251,6 +294,9 @@ async function controlled({ session: id, revision, epoch, task, prompt }) {
     await verify();
     await session.agent.prompt(prompt.input);
     await verify();
+    // Go owns the pending action and its message. No model-generated
+    // completion statement is authoritative for a tool-only turn.
+    if (ended) return "待核对";
     const last = session.agent.state.messages.at(-1);
     const text = session.getLastAssistantText()?.trim();
     if (last?.stopReason === "length" || (text && Buffer.byteLength(text) > 32000))

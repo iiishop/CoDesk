@@ -378,3 +378,146 @@ func TestChatDepartmentReportPi(t *testing.T) {
 		t.Fatal("revoked call")
 	}
 }
+
+func TestProjectLinkCoverage(t *testing.T) {
+	t.Parallel()
+	d := identityTestDesk(t, false)
+	p, e := d.s.SaveEntity(EntityDraft{Kind: "project", Name: "种植试点", Aliases: []Alias{{Text: "育 苗"}, {Text: "育苗中心"}, {Text: "旧名", ValidTo: "2020-01-01T00:00:00Z"}}})
+	must(t, e)
+	_, e = d.s.db.Exec("INSERT INTO work_item VALUES('plot',1,'复核地块','跟进','',NULL,'blocked','high','2026-11-03T10:00:00Z','2026-11-04T10:00:00Z',0)")
+	must(t, e)
+	w := Ref{"work_item", "plot", 1}
+	link := func(reverse bool) {
+		t.Helper()
+		l := LinkDraft{p.Ref, w, "related"}
+		if reverse {
+			l.Source, l.Target = l.Target, l.Source
+		}
+		_, err := d.s.LinkObjects(l)
+		must(t, err)
+	}
+	grant := func(work bool) {
+		t.Helper()
+		c, err := d.AccessCatalog()
+		must(t, err)
+		c.Draft.Bindings = nil
+		for _, r := range []Ref{p.Ref, w} {
+			if r == w && !work {
+				continue
+			}
+			ids := []string{}
+			if r == p.Ref {
+				ids = append(ids, d.person)
+			}
+			c.Draft.Bindings = append(c.Draft.Bindings, AccessBinding{Ref: access.Ref{Kind: r.Kind, ID: r.ID, Revision: r.Revision}, AI: "models", Models: []string{c.Channel}, Override: &ids})
+		}
+		v, err := d.PreviewAccess(c.Draft)
+		must(t, err)
+		must(t, d.ConfirmAccess(v.Token))
+	}
+	search := func(term string, omit []access.Ref, n int, gap bool) ChatHit {
+		t.Helper()
+		page, err := d.SearchChat(ChatQuery{Query: term, Kinds: []string{"project_link"}, Excluded: omit})
+		must(t, err)
+		if page.Incomplete != gap || len(page.Hits) != n {
+			t.Errorf("search %s expected %d gap=%t got %+v", term, n, gap, page)
+		}
+		if len(page.Hits) == 0 {
+			return ChatHit{}
+		}
+		h := page.Hits[0]
+		if h.Ref.ID != w.ID || h.Ref.Revision != w.Revision || h.Anchor == nil || h.Anchor.ID != p.Ref.ID || h.Anchor.Revision != p.Ref.Revision {
+			t.Fatal(h)
+		}
+		return h
+	}
+	plan := func(task, kind string, omit []access.Ref, want, gap bool) {
+		t.Helper()
+		q := d.plan(task, "育苗有哪些事项").Request
+		q.Token, q.Excluded = "", omit
+		lookupFixture(t, d.s, &q, modelLookup{Scope: "project", Query: "育苗", Kinds: []string{kind}})
+		v, err := d.PlanChat(q)
+		must(t, err)
+		title := access.Ref{Kind: "work_field", ID: w.ID, Revision: w.Revision, Part: "title"}
+		count := 2 // current project name and one matched alias
+		if want {
+			count++
+		}
+		if v.Incomplete != gap || v.page.Gap != gap || slices.Contains(v.Request.Sources, title) != want ||
+			!slices.Contains(v.Request.Sources, nameRef(p.Ref)) || len(v.Request.Sources) != count || len(v.Parts) != count {
+			t.Errorf("%s sources=%v parts=%v incomplete=%t", task, v.Request.Sources, v.Parts, v.Incomplete)
+		}
+		if gap || task == "relinked" || task == "finalrevoked" {
+			d.send(v)
+		}
+	}
+	stale := func(task string, h ChatHit) {
+		t.Helper()
+		if _, err := d.OpenChatHit(h.Ref, h.Locator); err == nil {
+			t.Error("opened stale locator")
+		}
+		search("育苗", nil, 0, true)
+		search("种植试点", nil, 0, true)
+		search("无关", nil, 0, false)
+		search("旧名", nil, 0, false)
+		for _, r := range []access.Ref{nameRef(p.Ref), {Kind: "work_field", ID: w.ID, Revision: w.Revision, Part: "title"}, {Kind: "work_item", ID: w.ID, Revision: w.Revision}} {
+			search("育苗", []access.Ref{r}, 0, false)
+		}
+		plan(task, "work", nil, false, true)
+		plan(task+"omit", "work", []access.Ref{{Kind: "work_item", ID: w.ID, Revision: w.Revision}}, false, false)
+		plan(task+"narrow", "meetings", nil, false, false)
+	}
+	link(false)
+	grant(true)
+	first := search("种植试点", nil, 1, false)
+	if h := search("育苗", nil, 1, false); h.Locator != first.Locator {
+		t.Error("different alias locator")
+	}
+	search("旧名", nil, 0, false)
+	original, err := d.OpenChatHit(first.Ref, first.Locator)
+	must(t, err)
+	if original.Body != "复核地块" {
+		t.Fatal(original)
+	}
+	plan("initial", "work", nil, true, false)
+	_, e = d.s.db.Exec("UPDATE work_item SET revision=2,title='复核新地块' WHERE id='plot'")
+	must(t, e)
+	w.Revision++
+	grant(true)
+	stale("workchanged", first)
+	q := d.plan("audience", "育苗有哪些事项").Request
+	q.Token, q.Audience = "", []string{d.person}
+	a, e := d.PlanChat(q)
+	must(t, e)
+	restricted := d.nextLookup(t, a, "limited", `{"purpose":"selected","scope":"project","query":"育苗","kinds":["work"]}`)
+	if restricted.Incomplete || len(restricted.Request.Sources) != 2 || !slices.Contains(restricted.Request.Sources, nameRef(p.Ref)) {
+		t.Fatal(restricted)
+	}
+	grant(false)
+	plan("revoked", "work", nil, false, false)
+	grant(true)
+	link(false)
+	second := search("育苗", nil, 1, false)
+	plan("relinked", "work", nil, true, false)
+	link(true)
+	search("育苗", nil, 1, false)
+	p.Bio = "第二版"
+	p, e = d.s.SaveEntity(p.EntityDraft)
+	must(t, e)
+	grant(true)
+	stale("projectchanged", second)
+	link(true)
+	search("育苗", nil, 1, false)
+	plan("reverse", "work", nil, true, false)
+	// One direction pins only the latest project, the other only the
+	// latest work item. They must never combine into a verified link.
+	_, e = d.s.db.Exec("UPDATE object_link SET source_revision=1 WHERE source_kind='work_item' AND source_id='plot'")
+	must(t, e)
+	search("育苗", nil, 0, true)
+	plan("splitversions", "work", nil, false, true)
+	link(true)
+	grant(false)
+	plan("finalrevoked", "work", nil, false, false)
+	// Revoking model processing leaves owner search available.
+	search("育苗", nil, 1, false)
+}
