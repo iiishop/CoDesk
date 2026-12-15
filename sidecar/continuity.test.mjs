@@ -138,7 +138,7 @@ test("ordered batches support new goals, corrections, clarifications and selecti
   const query = { ...lookup, id: "db-query", revision: 4 };
   const stop = { ...query, id: "2", state: "stopped" };
   const update = { ...change, question: "整理南仓试用纪要，周四回访" };
-  replies.push(result(stop, update));
+  replies.push(result({ ...stop, question: "查询停下" }, update));
   const next = await run("model.run", flow([{ ...input, text: "查询停下，纪要改周四回访。" }], [goal, query]));
   assert.deepEqual(JSON.parse(next.result).changes, [
     { ...stop, id: query.id }, { ...update, id: goal.id },
@@ -401,11 +401,14 @@ test("a withdrawal is private across supplements; quoted cancellations and indep
   assert.ok((await decide(input.text, [personal], change)).error);
   const quote = await decide("记下客户原话“不要办了”", [goal], edit("1", "append", "纪要含客户原话“不要办了”"));
   assert.equal(JSON.parse(quote.result).changes[0].state, "ready");
-  const stop = await decide("日程不用查了，纪要继续", [goal, other], edit("2", "stop", "查看明天行程"));
+  const stop = await decide("日程不用查了，纪要继续", [goal, other], edit("2", "stop", "日程不用查了"));
   assert.deepEqual(JSON.parse(stop.result).changes, [{ ...other, state: "stopped" }]);
   assert.ok((await decide(input.text, [{ ...goal, state: "stopped" }], change)).error);
   const asked = await decide("那件事先放一放", [goal, other], edit("", "ask", "您指的是哪件事？"));
   assert.equal(JSON.parse(asked.result).changes[0].state, "clarify");
+  const guessed = await decide("刚才那个先停了吧。", [goal, other], edit("1", "stop", goal.question));
+  assert.equal(JSON.parse(guessed.result).changes[0].state, "clarify");
+  assert.equal(JSON.parse(guessed.result).changes[0].id, "");
   const conflict = await decide("那个先缓缓。", [goal, other],
     edit("1", "stop", "停止工作1"), edit("2", "stop", "停止工作2"));
   assert.equal(JSON.parse(conflict.result).changes[0].state, "clarify");

@@ -197,9 +197,9 @@ export function flowPlan(raw) {
     const result = parseDecision(text);
     checkFlow(fields(result, ["changes"]) && Array.isArray(result.changes) &&
       result.changes.length > 0 && result.changes.length <= 32);
-    const stops = result.changes.filter(item => item?.action === "stop");
-    const uncertain = stops.length > 1 && (new Set(stops.map(item => item.question)).size !== stops.length ||
-      stops.some(item => !inputs.some(entry => entry.text.includes(item.question))));
+    const stops = result.changes.filter(item => item?.action === "stop" || item?.state === "stopped");
+    const uncertain = tasks.length > 1 && (new Set(stops.map(item => item.question)).size !== stops.length ||
+      stops.some(item => !item.question?.trim() || !inputs.some(entry => entry.text.includes(item.question))));
     const seen = new Map();
     let conflict = false;
     for (const [index, item] of result.changes.entries()) {
@@ -233,6 +233,7 @@ export function flowPlan(raw) {
       checkFlow(old && change.revision === old.revision && change.note.startsWith(old.note) &&
         (old.state !== "stopped" || change.state === "stopped") &&
         (change.audience !== "selected" || old.audience === "selected" && old.state !== "stopped"));
+      if (change.state === "stopped") change.question = old.question;
       if (seen.has(change.id)) {
         checkFlow(edit && seen.get(change.id));
         conflict = true;
@@ -240,7 +241,7 @@ export function flowPlan(raw) {
       seen.set(change.id, edit);
       change.id = old.id;
     }
-    // Never apply a partial batch or a multi-stop without separate target evidence.
+    // Never apply a partial batch or a stop among competing goals without evidence.
     if (uncertain || conflict) {
       const question = uncertain ? "请具体说明要停下哪些任务。" : "同一任务有多项冲突的变更，请说明希望保留哪项修改。";
       return JSON.stringify({ changes: [{ id: "", revision: 0, state: "clarify", audience: "private", question, note: "" }] });
