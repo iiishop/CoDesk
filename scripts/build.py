@@ -12,6 +12,7 @@ import sys
 import tempfile
 import zipfile
 
+import brand
 import regression
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -55,6 +56,8 @@ def prepare(check):
             stderr=subprocess.STDOUT, check=True).stdout.strip() != version:
         run("go", "install", f"github.com/wailsapp/wails/v3/cmd/wails3@{version}",
             env={**os.environ, "GOBIN": str(wails.parent)})
+    if check:
+        brand.check_exports(wails)
     run(wails, "generate", "bindings", "-ts", "-i", "-d", "frontend/bindings")
     for binding in (ROOT / "frontend/bindings").rglob("*.ts"):
         content = binding.read_bytes().replace(b"\r\n", b"\n")
@@ -79,6 +82,7 @@ def prepare(check):
 
 def check():
     regression.inventory()
+    # Both package targets consume these same checked-in exports.
     run(sys.executable, "-m", "unittest", "discover", "-s", "scripts")
     run(sys.executable, "scripts/check_document_policy.py")
     run("go", "test", "-count=1", "./scripts/check-cleanup")
@@ -128,10 +132,22 @@ def package(platform):
         ldflags = "-s -w"
         if platform == "windows-x64":
             ldflags += " -H=windowsgui"
-        run("go", "build", "-trimpath", "-tags", "production", "-ldflags", ldflags, "-o", exe, ".")
+        build = ["go", "build", "-trimpath", "-tags", "production", "-ldflags", ldflags, "-o", exe, "."]
+        if platform == "windows-x64":
+            syso = ROOT / "codesk_windows_amd64.syso"
+            syso.touch(exist_ok=False)
+            try:
+                brand.windows_resources(syso)
+                run(*build)
+            finally:
+                syso.unlink()
+        else:
+            run(*build)
         if platform == "macos-arm64":
+            shutil.copy2(brand.ICNS, resource_dir / brand.ICNS.name)
             with (base / "Contents/Info.plist").open("wb") as file:
                 plistlib.dump({
+                    "CFBundleIconFile": brand.ICNS.name,
                     "CFBundleName": "CoDesk", "CFBundleDisplayName": "CoDesk",
                     "CFBundleExecutable": "CoDesk", "CFBundleIdentifier": "com.iiishop.codesk",
                     "CFBundlePackageType": "APPL", "LSMinimumSystemVersion": "13.0",
@@ -180,8 +196,11 @@ def validate_zip(file, platform):
                     resources + "sidecar/model.mjs", resources + "sidecar/package-lock.json",
                     resources + "sidecar/node_modules/@earendil-works/pi-coding-agent/package.json"]
         if platform == "windows-x64":
+            brand.verify_windows(archive.read(f"{outer}/{executable}"))
             required.append(f"{outer}/MicrosoftEdgeWebview2Setup.exe")
         else:
+            brand.verify_mac(archive.read(f"{outer}/Contents/Info.plist"),
+                             archive.read(resources + brand.ICNS.name))
             required += [f"{outer}/Contents/Info.plist", f"{outer}/Contents/_CodeSignature/CodeResources"]
         if any(archive.getinfo(name).file_size == 0 for name in required):
             raise ValueError("empty required ZIP member")

@@ -271,9 +271,7 @@ export function ShellLayout({
             className="cd-brand-left"
             aria-hidden={sidebarCollapsed || undefined}
           >
-            <span className="cd-brand-mark" aria-hidden="true">
-              <BrandGlyph size={17} />
-            </span>
+            <BrandGlyph size={32} />
             <span className="cd-brand-name" translate="no">
               CoDesk
             </span>

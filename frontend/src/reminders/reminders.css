@@ -15,7 +15,9 @@
   border-radius: 18px;
 }
 .reminder-preview b {
-  display: block;
+  display: flex;
+  align-items: center;
+  gap: 6px;
   margin-top: 12px;
 }
 .reminders label {

@@ -307,12 +307,7 @@ export function App({
       <main className="cd-loading-screen">
         <section className="cd-loading-card">
           <div className="cd-brand-left">
-            <span
-              className="cd-brand-mark cd-brand-mark--lg"
-              aria-hidden="true"
-            >
-              <BrandGlyph size={20} />
-            </span>
+            <BrandGlyph size={40} />
             <h1 className="cd-topbar-title" translate="no">
               CoDesk
             </h1>

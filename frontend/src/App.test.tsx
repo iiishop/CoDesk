@@ -81,10 +81,12 @@ describe("CoDesk v0.1 Workspace First shell", () => {
         idlePollMs={60_000}
       />,
     );
+    expect(document.querySelector(".cd-loading-card img")).toHaveAttribute("src", "/codesk.png");
 
     expect(
       await screen.findByRole("heading", { name: "今日工作台" }),
     ).toBeInTheDocument();
+    expect(document.querySelector(".cd-brand img")).toHaveAttribute("src", "/codesk.png");
     expect(client.markReady).toHaveBeenCalledTimes(1);
     expect(screen.getByText(/v0\.1\.0/)).toBeInTheDocument();
     expect(screen.getByText(/macOS \/ arm64/)).toBeInTheDocument();
