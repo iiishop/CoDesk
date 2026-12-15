@@ -213,6 +213,7 @@ async function checkRestrictedAsk(page, completed) {
     if (scenario === "whole" || selected || crop) {
       await button(scenario === "whole" ? "取消整张画布操作" : "取消画布选区").click();
       await button("询问画布").waitFor();
+      assert.ok(await input.evaluate(el => el === document.activeElement));
       assert.equal(await input.inputValue(), selected ? draft : question);
       if (selected) await input.fill(question);
       await button("发送对话").click();
