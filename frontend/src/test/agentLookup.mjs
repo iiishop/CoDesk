@@ -40,9 +40,7 @@ await withDockPage(
           ...next,
           request: {
             ...next.request,
-            ...(q.lookupOf
-              ? { lookupOf: q.lookupOf }
-              : {}),
+            ...(q.lookupOf ? { lookupOf: q.lookupOf } : {}),
             memory,
           },
           context: memory
@@ -145,6 +143,252 @@ await withDockPage(
     assert.equal(sent[0].sources, undefined);
     completed.push("memory");
     console.log(JSON.stringify({ plans, sent, searches }));
+
+    // Chromium IME and keyless insertion. Neither simulates microphone start.
+    const cdp = await page.context().newCDPSession(page);
+    const confirm = page.getByRole("button", { name: "确认授权并发送" });
+    await page.evaluate(() => {
+      window.workspace.chat = async () =>
+        new Promise((resolve) => {
+          window.release = resolve;
+        });
+    });
+    await input.fill("整理纪要");
+    await input.press("Enter");
+    await confirm.click();
+    await page.waitForFunction(() => !!window.release);
+    assert.ok(
+      await input.evaluate(
+        (el) => !el.readOnly && el === document.activeElement,
+      ),
+    );
+    for (const scenario of ["ime", "keyless"]) {
+      await input.fill("");
+      await input.evaluate((el) => {
+        window.observed = [];
+        for (const type of [
+          "compositionstart",
+          "beforeinput",
+          "input",
+          "keydown",
+        ])
+          el.addEventListener(
+            type,
+            () => window.observed.push([type, el.value.length]),
+            { once: true },
+          );
+      });
+      if (scenario === "ime") {
+        await cdp.send("Input.imeSetComposition", {
+          text: "bao",
+          selectionStart: 3,
+          selectionEnd: 3,
+        });
+        await cdp.send("Input.insertText", { text: "报" });
+      } else {
+        await page.keyboard.insertText("周五回访");
+      }
+      await confirm.waitFor({ state: "detached" });
+      assert.deepEqual(await page.evaluate(() => window.observed[0]), [
+        scenario === "ime" ? "compositionstart" : "beforeinput",
+        0,
+      ]);
+      assert.equal(
+        await input.inputValue(),
+        scenario === "ime" ? "报" : "周五回访",
+      );
+      assert.equal(await count(), 4);
+      completed.push(scenario);
+    }
+    await page.reload();
+    await page.waitForFunction(() => !!window.workspace);
+    await page.evaluate(() => {
+      const ws = window.workspace;
+      const state = {
+        sessionId: "chat_session_2",
+        seq: 0,
+        epoch: 0,
+        inputs: [],
+        tasks: [],
+        receipts: [],
+      };
+      const snapshot = () => structuredClone(state);
+      const item = {
+        goal: "",
+        acceptance: "",
+        priority: "normal",
+        ownerId: "",
+        blockedBy: [],
+        blocks: [],
+        createdAt: "",
+        updatedAt: "",
+        externalPhase: "",
+        providerId: "",
+        title: "跟进样品寄送",
+        status: "todo",
+        ref: { kind: "work_item", id: "sample", revision: 1 },
+      };
+      ws.listWorkItems = async () => [item];
+      window.confirmations = 0;
+      window.pauses = [];
+      window.calls = [];
+      ws.flow = {
+        ChatFlow: async () => snapshot(),
+        PauseChat: async (...args) => {
+          window.pauses.push(args);
+          for (const row of state.receipts) {
+            if (row.state === "pending") row.state = "stopped";
+          }
+          state.epoch++;
+          state.paused = true;
+          return snapshot();
+        },
+        ResumeChat: async () => {
+          state.epoch++;
+          state.paused = false;
+          return snapshot();
+        },
+        PreviewChatWork: async (_, epoch, target) => {
+          if (epoch !== state.epoch || state.paused) throw Error();
+          const row = {
+            ticket: "pending" + state.receipts.length,
+            target,
+            title: item.title,
+            before: item.status,
+            state: "pending",
+            at: 1797296400 + state.receipts.length * 60,
+          };
+          state.receipts.push(row);
+          return structuredClone(row);
+        },
+        ConfirmChatWork: async (_, ticket) => {
+          window.confirmations++;
+          state.receipts.find((row) => row.ticket === ticket).state =
+            "accepted";
+          throw Error("lost");
+        },
+        SubmitChatInput: async (session, id, seq, text) => {
+          state.seq = seq;
+          state.epoch++;
+          state.inputs.push({ id, seq, text });
+          return snapshot();
+        },
+        DecideChatInput: async () => {
+          state.paused = false;
+          state.tasks = [
+            {
+              id: "minutes",
+              revision: state.seq,
+              audience: "selected",
+              question: "整理研发部纪要，周五回访",
+              note: "报价仅本人",
+              state: "ready",
+            },
+          ];
+          return snapshot();
+        },
+      };
+      const catalog = ws.disclosure.AccessCatalog;
+      ws.disclosure.AccessCatalog = async () => ({
+        ...(await catalog()),
+        identities: [
+          { selector: { kind: "person", id: "p" }, label: "林晨" },
+          {
+            selector: { kind: "team", id: "rd" },
+            label: "研发部",
+            memberIds: ["p"],
+          },
+        ],
+      });
+      ws.chat = async (q) => {
+        window.calls.push(q);
+        return {
+          text: "周五回访，确认试用反馈。",
+          evidence: { citations: [], objects: [] },
+        };
+      };
+    });
+    await click("会话");
+    await click("新建会话");
+    await page
+      .getByRole("dialog", { name: "切换会话" })
+      .waitFor({ state: "detached" });
+    for (const line of ["整理研发部纪要", "报价仅本人", "再补周五回访"]) {
+      await input.fill(line);
+      await input.press("Enter");
+      assert.equal(await input.inputValue(), "");
+    }
+    await page.getByRole("button", { name: /已接收 3 句.*查看/ }).click();
+    await click("研发部 · 1 人");
+    const article = page.getByRole("article", { name: "部门预览" });
+    await article.getByText("周五回访，确认试用反馈。").waitFor();
+    assert.ok(!(await article.innerText()).includes("报价"));
+    const { calls, pauses } = await page.evaluate(() => ({
+      calls: window.calls,
+      pauses: window.pauses,
+    }));
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].flowRevision, 3);
+    assert.ok(!JSON.stringify(calls).includes("报价"));
+    assert.equal(pauses.length, 3);
+    assert.ok(
+      pauses.every((args) => args.length === 2 && !args[1].includes("报价")),
+    );
+    for (const [width, height] of [
+      [1440, 900],
+      [390, 720],
+      [320, 360],
+    ]) {
+      await page.setViewportSize({ width, height });
+      await page.evaluate(
+        () =>
+          new Promise((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(resolve)),
+          ),
+      );
+      assert.ok(
+        await article.evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+      );
+      assert.ok(await input.isEditable());
+      if (process.env.SHOTS)
+        await page.screenshot({
+          path: process.env.SHOTS + "/flow-" + width + ".png",
+        });
+      completed.push("flow-" + width);
+    }
+    await click("查看本人备注");
+    assert.equal(await article.count(), 0);
+    await click("返回当前稿");
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: /草稿就绪/ }).click();
+    await article.waitFor();
+    completed.push("flow-reopen");
+    await page.setViewportSize({ width: 390, height: 720 });
+    const preview = async () => {
+      await page.getByText("核对待办事项", { exact: true }).click();
+      await click("预览完成「跟进样品寄送」");
+      await page.getByText("确认标记完成", { exact: true }).waitFor();
+    };
+    await preview();
+    await input.focus();
+    await page.keyboard.insertText("先不要改");
+    await page.getByText(/已拦截，事项未修改/).waitFor();
+    await input.fill("");
+    assert.equal(
+      await page.getByText("确认标记完成", { exact: true }).count(),
+      0,
+    );
+    assert.equal(await page.evaluate(() => window.confirmations), 0);
+    if (process.env.SHOTS)
+      await page.screenshot({ path: process.env.SHOTS + "/stopped-390.png" });
+    completed.push("flow-fence");
+    await preview();
+    await click("确认标记完成");
+    await page.getByText(/已标记完成/).waitFor();
+    assert.equal(await page.evaluate(() => window.confirmations), 1);
+    if (process.env.SHOTS)
+      await page.screenshot({ path: process.env.SHOTS + "/accepted-390.png" });
+    completed.push("flow-receipt");
   },
   { offline: true, external },
 );
