@@ -142,6 +142,7 @@ func (a *Agent) workspaceFacts(q ChatRequest, l modelLookup, candidates []access
 	var fragments []access.Ref
 	types := map[access.Ref]string{}
 	var roster rosterScope
+	employers := map[access.Ref]bool{}
 	field := adapters()["field"]
 	err := a.s.readRecall(func(read *recallRead) error {
 		tx := read.tx
@@ -167,10 +168,13 @@ func (a *Agent) workspaceFacts(q ChatRequest, l modelLookup, candidates []access
 			return e
 		}
 
-		roster = rosterCandidates(q.Question, l.Query, matches)
+		roster.Checked = true
 		for _, m := range matches {
 			name := nameRef(m.entity.Ref)
 			types[name] = m.entity.Kind
+			if m.entity.Kind == "organization" {
+				roster.add(m.via)
+			}
 			if name != m.via {
 				groups[name] = []access.Ref{m.via}
 			}
@@ -214,6 +218,9 @@ func (a *Agent) workspaceFacts(q ChatRequest, l modelLookup, candidates []access
 					}
 					for _, endpoint := range n.Sources {
 						if types[endpoint] != "" {
+							if len(n.Sources) >= 2 {
+								employers[n.Sources[1]] = true
+							}
 							addEdge(r, n.Sources)
 							break
 						}
@@ -251,6 +258,13 @@ func (a *Agent) workspaceFacts(q ChatRequest, l modelLookup, candidates []access
 			via := groups[name]
 			if slices.Contains(visible, name) && (len(via) == 0 || slices.Contains(visible, via[0])) {
 				counts[kind]++
+			}
+		}
+		// Only expose positions in this exact, authorized input. A person
+		// lookup can also supply their employer as an affiliation endpoint.
+		for i, r := range visible {
+			if types[r] == "organization" || employers[r] && roster.Via[0].ID == "" {
+				roster.Positions |= uint64(1) << i
 			}
 		}
 		page.Roster = roster

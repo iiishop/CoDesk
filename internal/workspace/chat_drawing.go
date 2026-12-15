@@ -48,7 +48,7 @@ func (d Drawing) groupsMembers() bool {
 // A roster selects an organization, not just whichever matching identity
 // happens to have visible employment records. Explicit relationship diagrams
 // without membership groups can still contain several organizations.
-func (s *Service) proposeDrawing(q ChatRequest, used modelLookup, page *lookupPage, roster bool, raw []byte, parts []string) (saved storedDrawing, err error) {
+func (s *Service) proposeDrawing(q ChatRequest, used modelLookup, page *lookupPage, roster bool, raw []byte, parts []string, source int) (saved storedDrawing, err error) {
 	err = s.readRecall(func(r *recallRead) error {
 		var d *Drawing
 		var e error
@@ -59,14 +59,20 @@ func (s *Service) proposeDrawing(q ChatRequest, used modelLookup, page *lookupPa
 			}
 		}
 		grouping := roster || d.groupsMembers()
+		if !grouping && source != 0 {
+			return errProposal
+		}
 		var target access.Ref
 		if grouping {
-			target, e = s.rosterTarget(r.tx, q, used, page)
+			target, e = s.rosterTarget(r.tx, q, used, page, source)
 			if e != nil {
 				return e
 			}
 		}
 		if roster {
+			if target.ID == "" {
+				return errClarify
+			}
 			if used.Scope != "workspace" || used.Offset != 0 || page == nil || page.incomplete() {
 				return errClarify
 			}
@@ -136,8 +142,9 @@ func parseDrawing(raw []byte, question string, parts []string) (*Drawing, error)
 func parseDrawingWithSources(raw []byte, question string, parts []string, refs []access.Ref) (*Drawing, error) {
 	var req struct {
 		Item struct {
-			Canvas    Drawing `json:"canvas"`
-			Temporary string  `json:"temporary,omitempty"`
+			OrganizationSource int     `json:"organizationSource,omitempty"`
+			Canvas             Drawing `json:"canvas"`
+			Temporary          string  `json:"temporary,omitempty"`
 		} `json:"item"`
 	}
 	if decodeArgs(raw, &req) != nil {
@@ -228,8 +235,9 @@ type drawingTarget struct {
 }
 
 type storedDrawing struct {
-	Targets  map[string]drawingTarget `json:"targets,omitempty"`
-	Bindings []drawingBinding         `json:"bindings,omitempty"`
+	Organization access.Ref               `json:"organization,omitzero"`
+	Targets      map[string]drawingTarget `json:"targets,omitempty"`
+	Bindings     []drawingBinding         `json:"bindings,omitempty"`
 	Drawing
 	Checked bool   `json:"checked"`
 	Fact    bool   `json:"fact"`
@@ -305,8 +313,8 @@ func boardOrigins(tx *sql.Tx, session, target, id string) ([]drawingOrigin, erro
 func (d storedDrawing) proof(task, version string, refs []access.Ref, prior []drawingOrigin) (string, error) {
 	fields := []any{"drawing-v3", task, version, refs, prior, d.Fact, d.Drawing, d.Bindings}
 	if d.groupsMembers() {
-		// Pending proposals checked under page-local selection must be rebuilt.
-		fields = append(fields, "roster-scope-v1")
+		// Rebuild pending proposals when the target selection rules change.
+		fields = append(fields, "roster-scope-v2", d.Organization)
 	}
 	if d.Targets != nil {
 		fields = append(fields, d.Targets)
@@ -325,6 +333,11 @@ func (s *Service) stageDrawing(tx *sql.Tx, d Drawing, q ChatRequest, parts []str
 	if len(q.Sources) != len(parts) {
 		return saved, access.ErrRestricted
 	}
+	if d.rosterTarget.ID != "" {
+		if e := currentDrawing(tx, q.Task); e != nil {
+			return saved, e
+		}
+	}
 	prior, e := drawingOrigins(tx, q.SessionID, d.Target)
 	if e != nil {
 		return saved, e
@@ -339,7 +352,7 @@ func (s *Service) stageDrawing(tx *sql.Tx, d Drawing, q ChatRequest, parts []str
 
 	// A title can identify several boards. Keep authorized but incompatible
 	// choices visible without giving them a usable proof or merging histories.
-	saved = storedDrawing{Drawing: d, Checked: true, Targets: map[string]drawingTarget{}}
+	saved = storedDrawing{Drawing: d, Organization: d.rosterTarget, Checked: true, Targets: map[string]drawingTarget{}}
 	valid := false
 	for len(prior) > 0 {
 		board, rest := splitBoard(prior)
@@ -388,7 +401,10 @@ func (s *Service) stageBoard(tx *sql.Tx, d Drawing, q ChatRequest, parts []strin
 	fact := used.Scope != "" || q.LookupOf != "" || len(q.Memory) > 0 ||
 		slices.ContainsFunc(q.Sources, func(r access.Ref) bool { return r.Kind != "paragraph" }) ||
 		slices.ContainsFunc(prior, func(o drawingOrigin) bool { return o.Fact })
-	saved := storedDrawing{Drawing: d, Checked: true, Fact: fact}
+	saved := storedDrawing{Drawing: d, Organization: d.rosterTarget, Checked: true, Fact: fact}
+	if fact && d.groupsMembers() && d.rosterTarget.ID == "" {
+		return saved, errClarify
+	}
 	if refresh && (!fact || len(prior) == 0) {
 		return saved, access.ErrRestricted
 	}
@@ -491,7 +507,7 @@ func (s *Service) validateFactDrawing(tx *sql.Tx, d *storedDrawing, prior []draw
 	// Closed set of host captions. Never interpret prose, question substrings
 	// or a count of recognizable names as evidence.
 	caption := func(label string) bool {
-		return label == "组织图" || label == "关系图" || label == "概览" || names[label].ID != ""
+		return label == "组织图" || label == "关系图" || label == "概览" || names[label].ID != "" && (d.rosterTarget.ID == "" || names[label] == d.rosterTarget)
 	}
 	if d.Target == "new" && !caption(d.Title) {
 		return errClarify
@@ -718,6 +734,14 @@ func ChatDrawingTx(ctx context.Context, db *store.DB, tx *sql.Tx, task, target s
 		return Drawing{}, "", nil, access.ErrRestricted
 	}
 	if !accepted {
+		if saved.Organization.ID != "" {
+			if !slices.Contains(refs, saved.Organization) {
+				return Drawing{}, "", nil, access.ErrRestricted
+			}
+			if err = currentDrawing(tx, task); err != nil {
+				return Drawing{}, "", nil, err
+			}
+		}
 		prior, e := drawingOrigins(tx, session, saved.Target)
 		if e != nil {
 			return Drawing{}, "", nil, e

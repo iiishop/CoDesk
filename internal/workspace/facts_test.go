@@ -56,7 +56,7 @@ func TestFactLookupPi(t *testing.T) {
 			t.Fatal(p.Parts)
 		}
 	}
-	ans := d.model(`{"canvas":{"target":"new","title":"组织图","changes":[{"action":"heading","label":"组织图"},{"action":"group","label":"合成农场"},{"action":"node","label":"林甲","parent":"合成农场"},{"action":"node","label":"吴乙","parent":"合成农场"}]}}`, p)
+	ans := d.model(`{"organizationSource":1,"canvas":{"target":"new","title":"组织图","changes":[{"action":"heading","label":"组织图"},{"action":"group","label":"合成农场"},{"action":"node","label":"林甲","parent":"合成农场"},{"action":"node","label":"吴乙","parent":"合成农场"}]}}`, p)
 	if len(p.Request.Sources) != 6 || !slices.Contains(p.Request.Sources, nameRef(org.Ref)) {
 		t.Fatal(p.Request.Sources)
 	}
@@ -82,7 +82,7 @@ func TestFactLookupPi(t *testing.T) {
 		t.Fatal(p.Parts)
 	}
 	p = d.nextLookup(t, p, "refined", all)
-	if len(p.Parts) != 6 || !d.model(`{"roster":true}`, p).Canvas {
+	if len(p.Parts) != 6 || !d.model(`{"roster":true,"organizationSource":1}`, p).Canvas {
 		t.Fatal(p.Parts)
 	}
 	p = d.lookupTerm(t, "stale", "请再次查青禾", lookup)
@@ -98,7 +98,7 @@ func TestFactLookupPi(t *testing.T) {
 	d.send(p)
 	p = d.lookupTerm(t, "limitedAgain", "核对任职并绘图", namesOnly)
 	p = d.nextLookup(t, p, "noMembers", all)
-	if a := d.model(`{"roster":true}`, p); len(p.Parts) != 2 || a.Canvas || a.Batch != nil || a.ReviewNote == "" {
+	if a := d.model(`{"roster":true,"organizationSource":1}`, p); len(p.Parts) != 2 || a.Canvas || a.Batch != nil || a.ReviewNote == "" {
 		t.Fatal(p.Parts, a)
 	}
 	p = d.lookupTerm(t, "other", "育苗的进度", `{"scope":"project","query":"育苗","kinds":["work"]}`)
@@ -477,7 +477,7 @@ func TestRosterEvidenceChoice(t *testing.T) {
 	d, west, east, person, grant := rosterTestDesk(t)
 	const filtered = `{"scope":"workspace","query":"别称","kinds":["organization","person","team","project"]}`
 	const all = `{"scope":"workspace","query":"别称"}`
-	const draw = `{"roster":true}`
+	const draw = `{"roster":true,"organizationSource":1}`
 	grant(west, person.Ref)
 	t.Run("refine", func(t *testing.T) {
 		p := d.lookupTerm(t, "limitedRoster", "按单位画人员图", filtered)
@@ -511,7 +511,7 @@ func TestRosterEvidenceChoice(t *testing.T) {
 	}
 	grant(west, east, person.Ref)
 	for _, tc := range []struct{ task, lookup, item string }{
-		{"sameAlias", all, draw}, {"filteredAlias", filtered, draw},
+		{"sameAlias", all, `{"roster":true}`}, {"filteredAlias", filtered, `{"roster":true}`},
 		{"manualGroup", all, `{"canvas":{"target":"new","title":"组织图","changes":[{"action":"heading","label":"组织图"},{"action":"group","label":"西园"},{"action":"node","label":"小林","parent":"西园"}]}}`},
 	} {
 		p := d.lookupTerm(t, tc.task, "请画其中一个单位", tc.lookup)
@@ -595,7 +595,7 @@ func TestQANarrow(t *testing.T) {
 		if p.page.Organizations != 1 || !slices.Contains(p.Request.Sources, nameRef(east)) {
 			t.Fatal(p.Parts)
 		}
-		a := d.model(`{"canvas":{"target":"new","title":"组织图","changes":[{"action":"heading","label":"组织图"},{"action":"group","label":"西园"},{"action":"group","label":"东园"}]}}`, p)
+		a := d.model(`{"organizationSource":2,"canvas":{"target":"new","title":"组织图","changes":[{"action":"heading","label":"组织图"},{"action":"group","label":"西园"},{"action":"group","label":"东园"}]}}`, p)
 		if a.Canvas || a.ReviewNote == "" || a.RetryReview || a.Batch != nil {
 			t.Fatal(a)
 		}
@@ -628,7 +628,7 @@ func TestQANarrow(t *testing.T) {
 		grant(west, person.Ref)
 		p := d.lookupTerm(t, "showLimited", question, all)
 		q := d.nextLookup(t, p, "narrowLimited", roles)
-		a := d.model(draw, q)
+		a := d.model(fmt.Sprintf(`{"roster":true,"organizationSource":%d}`, slices.Index(q.Request.Sources, nameRef(west))+1), q)
 		if !a.Canvas || p.page.Organizations != 1 || q.page.Organizations != 1 || strings.Contains(strings.Join(p.Parts, " ")+strings.Join(q.Parts, " ")+a.Text, "东园") {
 			t.Fatal(a)
 		}
@@ -636,7 +636,25 @@ func TestQANarrow(t *testing.T) {
 	t.Run("overlap", func(t *testing.T) {
 		long, e := d.s.SaveEntity(EntityDraft{Kind: "organization", Name: "西园分社", Aliases: []Alias{{Text: "别称"}}})
 		must(t, e)
-		grant(west, long.Ref, person.Ref)
+		second, e := d.s.SaveEntity(EntityDraft{Kind: "person", Name: "小何", Affiliations: []Affiliation{{OrganizationID: long.Ref.ID, Title: "经理", IsCurrent: true}}})
+		must(t, e)
+		grant(west, long.Ref, person.Ref, second.Ref)
+		for _, tc := range []struct{ id, question string }{{"negatedShort", "我不选西园。请画西园分社的人员图。"}, {"contrast", "请画西园分社的人员图。西园只作对照。"}} {
+			t.Run(tc.id, func(t *testing.T) {
+				for _, action := range []struct{ id, item string }{{"auto", draw}, {"manual", manual}} {
+					p := d.lookupTerm(t, tc.id+action.id, tc.question, full)
+					if p.page.Organizations != 2 || !slices.Contains(p.Request.Sources, nameRef(person.Ref)) || !slices.Contains(p.Request.Sources, nameRef(second.Ref)) {
+						t.Fatal(p.Parts)
+					}
+					check(t, p, action.item)
+					var writes int
+					must(t, d.s.db.QueryRow("SELECT count(*) FROM agent_chat_board WHERE task=?", p.Request.Task).Scan(&writes))
+					if writes != 0 {
+						t.Fatal("ambiguous drawing committed")
+					}
+				}
+			})
+		}
 		p := d.lookupTerm(t, "showOverlap", question, all)
 		check(t, p, draw)
 		check(t, d.lookupTerm(t, "onlyModel", question, `{"scope":"workspace","query":"西园"}`), draw)
@@ -648,7 +666,8 @@ func TestQANarrow(t *testing.T) {
 			if q.page.Organizations != 2 {
 				t.Fatal("page count narrowed", q.page)
 			}
-			a := d.model(tc.item, q)
+			item := strings.Replace(tc.item, "{", fmt.Sprintf(`{"organizationSource":%d,`, slices.Index(q.Request.Sources, nameRef(west))+1), 1)
+			a := d.model(item, q)
 			if !a.Canvas {
 				t.Errorf("explicit full-name selection did not resolve (%s)", tc.id)
 			}

@@ -137,7 +137,7 @@ func runRosterCanvas(t *testing.T, withMemory bool, unsupported string, template
 						t.Error("missing", want)
 					}
 				}
-				item = `{"item":{"canvas":{"target":"new","title":"组织图","changes":[{"action":"heading","label":"组织图"},{"action":"group","label":"合成农场"},{"action":"node","label":"林甲","parent":"合成农场"},{"action":"node","label":"吴乙","parent":"合成农场"}]}}}`
+				item = `{"item":{"organizationSource":1,"canvas":{"target":"new","title":"组织图","changes":[{"action":"heading","label":"组织图"},{"action":"group","label":"合成农场"},{"action":"node","label":"林甲","parent":"合成农场"},{"action":"node","label":"吴乙","parent":"合成农场"}]}}}`
 				switch unsupported {
 				case "title":
 					item = strings.Replace(item, `"title":"组织图"`, `"title":"全员向总经理汇报"`, 1)
@@ -174,7 +174,7 @@ func runRosterCanvas(t *testing.T, withMemory bool, unsupported string, template
 					tool = "codesk_lookup"
 					item = `{"purpose":"private","scope":"workspace","query":"青禾","kinds":["organization","affiliation"]}`
 				} else {
-					item = `{"item":{"roster":true}}`
+					item = `{"item":{"organizationSource":1,"roster":true}}`
 				}
 			}
 			batch := []any{map[string]any{"index": 0, "id": "roster", "type": "function", "function": map[string]string{"name": tool, "arguments": item}}}
@@ -557,7 +557,11 @@ func testRosterContinuation(t *testing.T, s *Service, w *workspace.Service, a *w
 		if !slices.Contains(p.Request.Sources, want) || kind == "affiliation" && !strings.Contains(strings.Join(p.Parts, " "), "邱丙") {
 			t.Fatal(task, p.Request.Sources, p.Parts)
 		}
-		follow <- fmt.Sprintf(`{"item":{"canvas":{"target":%q,"changes":[%s]}}}`, target, changes)
+		item := fmt.Sprintf(`{"item":{"canvas":{"target":%q,"changes":[%s]}}}`, target, changes)
+		if kind == "affiliation" && strings.Contains(changes, `"parent":`) {
+			item = strings.Replace(item, `"item":{`, fmt.Sprintf(`"item":{"organizationSource":%d,`, slices.Index(p.Request.Sources, want)+1), 1)
+		}
+		follow <- item
 		p.Request.Confirmed = true
 		ans, e = a.Chat(p.Request)
 		must(t, e)
@@ -811,7 +815,7 @@ func testRosterSelection(t *testing.T, s *Service, w *workspace.Service, a *work
 		t.Fatal(boards)
 	}
 	q.Question = "选合成农场，画它的人员图"
-	if !turn("selected", "", full).Lookup || !turn("resolved", "selected", draw).Canvas {
+	if !turn("selected", "", full).Lookup || !turn("resolved", "selected", `{"roster":true,"organizationSource":1}`).Canvas {
 		t.Fatal("user selection failed")
 	}
 	view, e := s.PreviewChatCanvas("resolved", "")
@@ -859,7 +863,7 @@ func testRosterSelection(t *testing.T, s *Service, w *workspace.Service, a *work
 		q.Version = c.Draft.Version
 	}
 	q.Question = "在上一张合成农场的图更新林甲的职务"
-	const refresh = `{"canvas":{"target":"last","changes":[{"action":"role","label":"林甲","parent":"合成农场"}]}}`
+	const refresh = `{"organizationSource":1,"canvas":{"target":"last","changes":[{"action":"role","label":"林甲","parent":"合成农场"}]}}`
 	grant(p.Ref, refs[2].ID)
 	if !turn("partial", "", full).Lookup || turn("denied", "partial", refresh).Canvas {
 		t.Fatal("bypassed original source permissions")
