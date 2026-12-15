@@ -163,45 +163,55 @@ test("only a fresh snapshot may omit references, never partially specify or inve
 });
 
 const scope = (fragments, task = { question: "整理走访，含单价673元", note: "仅本人" }) =>
-  ({ system: "codesk.scope.v2", input: JSON.stringify({ task, fragments }) });
+  ({ system: "codesk.scope.v3", input: JSON.stringify({ task, fragments }) });
 const parts = [
-  { id: "1", kind: "input", seq: 1, text: "给部门整理走访", denied: false },
+  { id: "1", kind: "input", seq: 1, text: "给部门整理南仓走访", denied: false },
   { id: "2", kind: "input", seq: 2, text: "单价只留给我", denied: false },
   { id: "3", kind: "input", seq: 3, text: "周五回访", denied: false },
   { id: "4", kind: "source", seq: 0, text: "南仓试用两台", denied: false },
   { id: "5", kind: "source", seq: 0, text: "含税单价673元", denied: false },
   { id: "6", kind: "source", seq: 0, text: "按此推算可省百分之八", denied: true },
 ];
-const selected = { audience: "selected", allow: ["1", "3", "4"], deny: ["2", "5", "6"] };
+const facts = [{ id: "1", quote: "南仓" }, { id: "3", quote: "周五回访" }];
+const selected = { audience: "selected", facts, allow: ["4"], deny: ["2", "5", "6"] };
 
 test("manual and follow-up candidates require fresh private classification before each release", async t => {
   const { run, replies, requests } = await fixture(t);
-  const first = { audience: "selected", allow: ["1", "3"], deny: ["2"] };
+  const first = { audience: "selected", facts, allow: [], deny: ["2"] };
   const reordered = parts.map((part, i) => i === 3 || i === 4 ? { ...parts[7 - i], id: part.id } : part);
-  const fresh = { audience: "selected", allow: ["1", "3", "5"], deny: ["2", "4", "6"] };
+  const fresh = { audience: "selected", facts, allow: ["5"], deny: ["2", "4", "6"] };
   for (const [fragments, decision] of [[parts, selected], [parts.slice(0, 3), first], [reordered, fresh]]) {
-    replies.push(JSON.stringify(decision));
+    replies.push(JSON.stringify(decision), JSON.stringify(decision));
     const prompt = scope(fragments);
     const reply = await run("model.run", prompt);
-    assert.equal(reply.checks, 2);
+    assert.equal(reply.checks, 4);
     assert.deepEqual(JSON.parse(reply.result), decision);
-    const { messages, tools } = requests.at(-1);
+    const { messages, tools } = requests.at(-2);
     assert.equal(tools, undefined);
     assert.equal(messages.length, 2);
-    assert.match(messages[0].content, /allow/);
+    assert.match(messages[0].content, /decisions/);
     assert.deepEqual(JSON.parse(messages[1].content), JSON.parse(prompt.input));
   }
   // A prior denial follows the fragment across revisions, even with a new local id.
   replies.push(JSON.stringify(fresh));
   const locked = reordered.map(f => f.id === "5" ? { ...f, denied: true } : f);
   assert.ok((await run("model.run", scope(locked))).error);
-  assert.equal(requests.length, 4);
+  assert.equal(requests.length, 7);
 });
 
 test("fragment decisions fail closed on omissions, overlap, unknown ids and attempted disclosure", async t => {
   const { run, requests, replies } = await fixture(t);
   const prompt = scope(parts);
   for (const invalid of [
+    { ...selected, allow: [] }, { ...selected, facts: [] },
+    { ...selected, facts: [facts[0], facts[0]] },
+    { ...selected, facts: [{ id: "1", quote: "北湖" }, facts[1]] },
+    { ...selected, facts: [facts[0], { id: "3", quote: " " }] },
+    { ...selected, facts: [...facts, { id: "4", quote: "两台" }], allow: [] },
+    { ...selected, facts: [...facts, { id: "6", quote: "八" }], deny: ["2", "5"] },
+    { ...selected, facts: [facts[1]], allow: ["1", "4"] },
+    { ...selected, allow: ["4", "6"], deny: ["2", "5"] },
+    { ...selected, allow: ["4", "7"] },
     { ...selected, allow: ["1", "3"] }, { ...selected, deny: ["2", "5"] },
     { ...selected, allow: ["1", "3", "4", "7"] }, { ...selected, allow: ["1", "3", "4", "5"] },
     { ...selected, deny: ["2", "5", "5", "6"] }, { ...selected, deny: ["2", 5, "6"] },
@@ -216,7 +226,7 @@ test("fragment decisions fail closed on omissions, overlap, unknown ids and atte
     assert.ok(!JSON.stringify(reply).includes("673"));
   }
   for (const audience of ["private", "clarify"]) {
-    const closed = { audience, allow: [], deny: parts.map(f => f.id) };
+    const closed = { audience, facts: [], allow: [], deny: parts.map(f => f.id) };
     replies.push(JSON.stringify(closed));
     const reply = await run("model.run", prompt);
     assert.deepEqual(JSON.parse(reply.result), closed);
@@ -251,13 +261,13 @@ test("one input may have multiple clauses, but a scope result cannot redefine a 
   const { run, replies, requests } = await fixture(t);
   const prompt = scope(parts.map(part => part.seq === 2 ? { ...part, seq: 1 } : part));
   const valid = JSON.stringify(selected);
-  replies.push(valid, '{"audience":"private",' + valid.slice(1), '{"deny":["4"],' + valid.slice(1), "{");
+  replies.push(valid, valid, '{"audience":"private",' + valid.slice(1), '{"deny":["4"],' + valid.slice(1), "{");
   assert.deepEqual(JSON.parse((await run("model.run", prompt)).result), selected);
   for (let i = 0; i < 3; i++) assert.ok((await run("model.run", prompt)).error);
-  assert.equal(requests.length, 4);
+  assert.equal(requests.length, 5);
   for (const key of ["question", "note"]) {
     assert.ok((await run("model.run", scope(parts, { question: "q", note: "", [key]: "x".repeat(4097) }))).error);
-    assert.equal(requests.length, 4);
+    assert.equal(requests.length, 5);
   }
 });
 
@@ -280,4 +290,305 @@ test("a local edit binds to the original snapshot and cannot overwrite private n
   replies.push(result(clarify));
   assert.deepEqual(JSON.parse((await run("model.run", prompt)).result).changes,
     [{ id: "", revision: 0, question: clarify.question, state: "clarify", audience: "private", note: "" }]);
+});
+
+test("South warehouse instructions never round-trip as allowed inputs and quotes need a source", async t => {
+  const { run, requests, replies } = await fixture(t);
+  const text = "报给他们的内容里不放单价和由此推得的数字";
+  const inputs = [parts[0], { ...parts[1], text }, parts[2]];
+  const prompt = scope(inputs);
+  assert.ok((await run("model.run", { ...prompt, system: "codesk.scope.v2" })).error);
+  assert.equal(requests.length, 0);
+  for (const bad of [
+    { audience: "selected", allow: ["1", "2", "3"], deny: [] },
+    { ...selected, allow: ["2"], deny: [] },
+    { ...selected, facts: [...facts, { id: "2", quote: text }], allow: [], deny: [] },
+    { ...selected, facts: [{ ...facts[0], quote: "南仓周五" }, facts[1]], allow: [], deny: ["2"] },
+  ]) {
+    replies.push(JSON.stringify(bad));
+    assert.ok((await run("model.run", prompt)).error);
+  }
+  const good = { ...selected, allow: [], deny: ["2"] };
+  replies.push(JSON.stringify(good), JSON.stringify(good));
+  assert.deepEqual(JSON.parse((await run("model.run", prompt)).result), good);
+  replies.push(JSON.stringify(good));
+  assert.ok((await run("model.run", scope([{ ...inputs[0], denied: true }, ...inputs.slice(1)]))).error);
+});
+
+// Exercise the actual worker and Pi tool schemas. Only the Go gateway is simulated.
+async function worker(capabilities, attempted, name = "codesk_lookup", callback = { endTurn: true }) {
+  const cwd = await mkdtemp(join(tmpdir(), "codesk-tools-"));
+  const host = spawn(process.execPath, [fileURLToPath(new URL("./host.mjs", import.meta.url)), "--tools"], {
+    cwd, env: { HOME: cwd, USERPROFILE: cwd, PI_CODING_AGENT_DIR: cwd, SystemRoot: process.env.SystemRoot },
+    stdio: ["pipe", "pipe", "inherit"],
+  });
+  const exit = once(host, "exit");
+  const send = frame => host.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...frame }) + "\n");
+  const requests = [], calls = [];
+  try {
+    send({ id: "test", method: "tools.run.v1", params: {
+      session: "s", epoch: "e", revision: 2, task: "t", privateChat: true, capabilities,
+      prompt: { system: "起草纪要", input: '{"question":"整理走访","sources":["展厅试放三台设备"]}' },
+    } });
+    for await (const line of createInterface({ input: host.stdout })) {
+      const frame = JSON.parse(line);
+      if (frame.id === "test") return { requests, calls, ...frame };
+      let result = true;
+      if (frame.method === "model.request") {
+        requests.push(frame.params.args);
+        assert.ok(requests.length <= 2);
+        const invoke = attempted && requests.length === 1;
+        const delta = invoke ? { role: "assistant", tool_calls: [{
+          index: 0, id: "call", type: "function",
+          function: { name, arguments: JSON.stringify(attempted) },
+        }] } : { role: "assistant", content: "展厅试放三台设备。" };
+        const packet = { id: "answer", choices: [{ index: 0, delta, finish_reason: invoke ? "tool_calls" : "stop" }] };
+        result = Buffer.from("data: " + JSON.stringify(packet) + "\n\ndata: [DONE]\n\n").toString("base64");
+      } else if (frame.method === "tool.call") {
+        calls.push(frame.params);
+        result = callback;
+      } else assert.equal(frame.method, "revision.check");
+      send({ id: frame.id, result });
+    }
+    assert.fail("worker exited");
+  } finally {
+    host.stdin.end();
+    await exit;
+    await rm(cwd, { recursive: true, force: true });
+  }
+}
+
+test("North lake manual drafts have no tools; lookup cannot switch to private or stage", async () => {
+  const caps = { purpose: "selected", lookup: false, stage: false };
+  const manual = await worker(caps);
+  assert.equal(manual.result, "展厅试放三台设备。");
+  assert.equal(manual.requests[0].tools?.length ?? 0, 0);
+  const lookup = { purpose: "selected", scope: "workspace", query: "北湖" };
+  const allowed = await worker({ ...caps, lookup: true }, lookup);
+  const tools = allowed.requests[0].tools.map(tool => tool.function);
+  assert.deepEqual(tools.map(tool => tool.name), ["codesk_lookup"]);
+  assert.deepEqual(tools[0].parameters.properties.purpose.enum, ["selected"]);
+  assert.equal(allowed.calls.length, 1);
+  assert.deepEqual(allowed.calls[0].args, lookup);
+  const wrong = await worker({ ...caps, lookup: true }, { ...lookup, purpose: "private" });
+  assert.equal(wrong.calls.length, 0);
+  const personal = await worker({ purpose: "private", lookup: false, stage: true });
+  assert.deepEqual(personal.requests[0].tools.map(t => t.function.name).sort(), ["codesk_search", "codesk_stage"]);
+});
+
+test("chat worker refuses missing or contradictory capabilities before dispatch", async () => {
+  for (const capabilities of [undefined, { purpose: "selected", lookup: true },
+    { purpose: "selected", lookup: false, stage: true }, { purpose: "private", lookup: "false", stage: false }]) {
+    const run = await worker(capabilities);
+    assert.ok(run.error);
+    assert.equal(run.requests.length, 0);
+  }
+});
+
+test("a withdrawal is private across supplements; quoted cancellations and independent stops stay separate", async t => {
+  const { run, replies } = await fixture(t);
+  const other = { ...goal, id: "query", question: "查看明天行程", audience: "private", note: "" };
+  const edit = (target, action, question) => ({ target, action, question });
+  async function decide(text, tasks, ...edits) {
+    replies.push(result(...edits));
+    return run("model.run", flow([{ ...input, text }], tasks));
+  }
+  const withdraw = await decide("整稿收作个人备忘", [goal], edit("1", "personal", "本人走访记录"));
+  const [personal] = JSON.parse(withdraw.result).changes;
+  assert.deepEqual(personal, { ...goal, audience: "private", question: "只写本人草稿，原受众作废。照录给出的事实，不做计算或推断，不保存、不发送。\n本人走访记录" });
+  const supplemented = await decide(input.text, [personal], edit("1", "append", "本人走访记录，周五回访"));
+  assert.equal(JSON.parse(supplemented.result).changes[0].audience, "private");
+  assert.ok((await decide(input.text, [personal], change)).error);
+  const quote = await decide("记下客户原话“不要办了”", [goal], edit("1", "append", "纪要含客户原话“不要办了”"));
+  assert.equal(JSON.parse(quote.result).changes[0].state, "ready");
+  const stop = await decide("日程不用查了，纪要继续", [goal, other], edit("2", "stop", "查看明天行程"));
+  assert.deepEqual(JSON.parse(stop.result).changes, [{ ...other, state: "stopped" }]);
+  assert.ok((await decide(input.text, [{ ...goal, state: "stopped" }], change)).error);
+  const asked = await decide("那件事先放一放", [goal, other], edit("", "ask", "您指的是哪件事？"));
+  assert.equal(JSON.parse(asked.result).changes[0].state, "clarify");
+  const conflict = await decide("那个先缓缓。", [goal, other],
+    edit("1", "stop", "停止工作1"), edit("2", "stop", "停止工作2"));
+  assert.equal(JSON.parse(conflict.result).changes[0].state, "clarify");
+  assert.equal(JSON.parse(conflict.result).changes.length, 1);
+  const both = await decide("纪要和查询都停下", [goal, other],
+    edit("1", "stop", "纪要"), edit("2", "stop", "查询"));
+  assert.deepEqual(JSON.parse(both.result).changes.map(x => x.state), ["stopped", "stopped"]);
+  const restricted = await decide("成本单独留底", [goal], edit("1", "limit", "成本单独留底"));
+  assert.deepEqual(JSON.parse(restricted.result).changes, [{ ...goal, note: goal.note + "\n成本单独留底" }]);
+  for (const bad of [
+    edit("3", "stop", "未知目标"), edit("1", "newShared", "另写"), edit("1", "Z", "未知动作"), edit("", "append", "遗漏引用"),
+  ]) assert.ok((await decide(input.text, [goal], bad)).error);
+});
+
+test("grounded quotes preserve punctuation and may not redefine a nested source", async t => {
+  const { run, replies } = await fixture(t);
+  const quote = '起点:"北湖"';
+  const prompt = scope([{ ...parts[0], text: "记录" + quote }]);
+  const valid = JSON.stringify({ audience: "selected", facts: [{ id: "1", quote }], allow: [], deny: [] });
+  replies.push(valid, valid, valid.replace('"id":"1"', '"id":"2","id":"1"'));
+  assert.deepEqual(JSON.parse((await run("model.run", prompt)).result).facts, [{ id: "1", quote }]);
+  assert.ok((await run("model.run", prompt)).error);
+});
+
+test("untrusted task edits cannot replace a stop with a second state or rewind audience", async t => {
+  const { run, replies } = await fixture(t);
+  const prompt = flow([input], [goal]);
+  replies.push(result(change).replace('"state":"ready"', '"state":"stopped","state":"ready"'));
+  assert.ok((await run("model.run", prompt)).error);
+});
+test("scope recognizes a source-only decision and never quotes a private note", async t => {
+  const { run, replies } = await fixture(t);
+  const onlySource = { ...selected, facts: [], deny: ["1", "2", "3", "5", "6"] };
+  replies.push(JSON.stringify(onlySource), JSON.stringify(onlySource), JSON.stringify(selected));
+  assert.deepEqual(JSON.parse((await run("model.run", scope(parts))).result), onlySource);
+  const privateNote = scope(parts, { question: "起草研发简报", note: "周五回访仅本人" });
+  assert.ok((await run("model.run", privateNote)).error);
+});
+
+test("a private shortlist does not release any text before independent quote and source checks", async t => {
+  const { run, replies, requests } = await fixture(t);
+  const prompt = scope(parts);
+  const decisions = { "1": "保留", "2": "拒绝", "3": "保留", "4": "保留", "5": "拒绝", "6": "拒绝" };
+  const list = JSON.stringify({ audience: "selected", decisions });
+  const exclusions = JSON.stringify({ controls: ["2"], blocked: [] });
+  const evidence = { "1": "南仓", "3": "周五回访" };
+  replies.push(list, exclusions, JSON.stringify(evidence), JSON.stringify({ 4: "无关" }));
+  const answer = await run("model.run", prompt);
+  assert.equal(answer.checks, 8);
+  assert.deepEqual(JSON.parse(answer.result), selected);
+  assert.equal(requests.length, 4);
+  const confirmation = requests[1].messages[1].content;
+  assert.ok(confirmation.includes("试用两台") && !confirmation.includes("673") && !confirmation.includes("百分之八"));
+  assert.equal(requests[1].tools, undefined);
+  assert.equal(requests[2].tools, undefined);
+  assert.deepEqual(JSON.parse(requests[2].messages[1].content), { 1: parts[0].text, 3: parts[2].text });
+  for (const invalid of [
+    { "1": "南仓" }, { ...evidence, "4": "试用两台" },
+    { ...evidence, "3": "周五已确认" }, { ...evidence, "2": "单价" }, { ...evidence, "1": "可用" },
+  ]) {
+    replies.push(list, exclusions, JSON.stringify(invalid));
+    assert.ok((await run("model.run", prompt)).error);
+  }
+  replies.push(list, JSON.stringify({ controls: ["2"], blocked: ["4"] }), JSON.stringify(evidence));
+  const checked = JSON.parse((await run("model.run", prompt)).result);
+  assert.deepEqual(checked.allow, []);
+  assert.ok(checked.deny.includes("4"));
+  for (const veto of [{ controls: ["2"] }, { controls: ["4"], blocked: [] }, { controls: [], blocked: ["9"] }]) {
+    replies.push(list, JSON.stringify(veto));
+    assert.ok((await run("model.run", prompt)).error);
+  }
+  const before = requests.length;
+  replies.push(list);
+  const revoked = await run("model.run", prompt, n => n < 3);
+  assert.equal(revoked.error.code, -32001);
+  assert.equal(requests.length, before + 1);
+  replies.push(list, exclusions);
+  const late = await run("model.run", prompt, n => n < 4);
+  assert.equal(late.error.code, -32001);
+  assert.equal(late.result, undefined);
+  replies.push(JSON.stringify({ audience: "selected", decisions: { ...decisions, "6": "保留" } }));
+  assert.ok((await run("model.run", prompt)).error);
+  assert.equal(requests.length, before + 4);
+});
+
+test("a rejected stage delivers an explicit negative receipt without dropping the conversation reply", async () => {
+  const rejected = await worker({ purpose: "private", lookup: false, stage: true },
+    { item: { kind: "note", title: "个人笔记" } }, "codesk_stage", false);
+  assert.equal(rejected.calls.length, 1);
+  assert.equal(rejected.requests.length, 2);
+  const receipt = JSON.parse(rejected.requests[1].messages.at(-1).content);
+  assert.equal(receipt.staged, false);
+  assert.match(receipt.reason, /未保存/);
+  assert.equal(rejected.result, "展厅试放三台设备。");
+});
+
+test("an explicit restriction binds to its input, not a draft copied by the provider", async t => {
+  const { run, replies } = await fixture(t);
+  const text = "合同金额仅本人查看";
+  const prompt = flow([{ ...input, text }], [goal]);
+  replies.push(result({ action: "limit", target: "1", question: goal.question + text }));
+  const reply = await run("model.run", prompt);
+  assert.equal(JSON.parse(reply.result).changes[0].note, goal.note + "\n" + text);
+});
+
+test("East port and White tower veto even a short topic excerpt from a restriction", async t => {
+  const { run, replies, requests } = await fixture(t);
+  for (const text of ["预算和节约比例仅限我本人查阅", "报价连同推算只给我过目"]) {
+    const inputs = [parts[0], { ...parts[1], text }, parts[2]];
+    const all = JSON.stringify({ audience: "selected", decisions: { 1: "保留", 2: "保留", 3: "保留" } });
+    const before = requests.length;
+    replies.push(all, JSON.stringify({ controls: ["2"], blocked: [] }), JSON.stringify({ 1: "南仓", 3: "周五回访" }));
+    const answer = await run("model.run", scope(inputs));
+    assert.equal(answer.checks, 6);
+    assert.deepEqual(JSON.parse(answer.result), { ...selected, allow: [], deny: ["2"] });
+    assert.ok(!requests[before + 2].messages[1].content.includes(text));
+    replies.push(all, JSON.stringify({ controls: ["2"], blocked: [] }));
+    const revoked = await run("model.run", scope(inputs), n => n < 5);
+    assert.equal(revoked.error.code, -32001);
+    assert.equal(requests.length, before + 5);
+  }
+});
+
+test("a complete v3 response cannot bypass the private veto with a short control or a restricted source", async t => {
+  const { run, replies, requests } = await fixture(t);
+  for (const unsafe of [
+    { ...selected, facts: [...facts, { id: "2", quote: "单价" }], deny: ["5", "6"] },
+    { ...selected, allow: ["4", "5"], deny: ["2", "6"] },
+  ]) {
+    const before = requests.length;
+    replies.push(JSON.stringify(unsafe), JSON.stringify(selected));
+    const answer = await run("model.run", scope(parts));
+    assert.ok(answer.error);
+    assert.equal(answer.result, undefined);
+    assert.equal(requests.length, before + 2);
+    assert.equal(requests.at(-1).tools, undefined);
+    assert.notEqual(requests.at(-1).messages[0].content, requests[before].messages[0].content);
+  }
+});
+
+test("conflicting operations for one revision preserve the draft and request clarification", async t => {
+  const { run, replies } = await fixture(t);
+  const personal = { ...goal, audience: "private" };
+  replies.push(result({ action: "personal", target: "1", question: goal.question },
+    { action: "append", target: "1", question: "周五回访。" }));
+  const answer = await run("model.run", flow([input], [personal]));
+  const { changes } = JSON.parse(answer.result);
+  assert.equal(changes.length, 1);
+  assert.equal(changes[0].id, "");
+  assert.equal(changes[0].state, "clarify");
+  assert.equal(changes[0].audience, "private");
+  replies.push(result({ ...personal, id: "1" }));
+  assert.ok((await run("model.run", flow([input], [{ ...personal, state: "stopped" }]))).error);
+});
+
+test("a missed source veto cannot release a cost or its derivative without explicit clearance", async t => {
+  const { run, replies, requests } = await fixture(t);
+  const fragments = parts.slice(0, 5).map((f, i) => ({ ...f, text: [
+    "替设计组整理云亭测试简报", "租金与折算结果仅供本人参考", "补记周三复测",
+    "云亭租金726元，较原来节约百分之四。", "云亭试用了两台传感器。",
+  ][i] }));
+  const prompt = scope(fragments, { question: "写云亭简报", note: fragments[1].text });
+  const batch = [
+    JSON.stringify({ audience: "selected", decisions: { 1: "保留", 2: "拒绝", 3: "保留", 4: "保留", 5: "保留" } }),
+    JSON.stringify({ controls: ["2"], blocked: [] }),
+    JSON.stringify({ 1: "云亭", 3: "周三复测" }),
+  ];
+  replies.push(...batch, JSON.stringify({ 4: "相关", 5: "无关" }));
+  const reply = await run("model.run", prompt);
+  const answer = JSON.parse(reply.result);
+  assert.deepEqual(answer.allow, ["5"]);
+  assert.deepEqual(answer.deny, ["2", "4"]);
+  assert.deepEqual(answer.facts.map(f => f.quote), ["云亭", "周三复测"]);
+  const screen = requests.at(-1);
+  assert.equal(screen.tools, undefined);
+  const payload = JSON.parse(screen.messages[1].content);
+  assert.deepEqual(payload.sources, { 4: fragments[3].text, 5: fragments[4].text });
+  assert.deepEqual(payload.limits, [fragments[1].text]);
+  assert.equal(reply.checks, 8);
+  for (const missing of [{ 4: "相关" }, { 4: "不确定", 5: "无关" }]) {
+    replies.push(...batch, JSON.stringify(missing));
+    assert.ok((await run("model.run", prompt)).error);
+  }
+  replies.push(...batch);
+  assert.equal((await run("model.run", prompt, n => n < 7)).error.code, -32001);
 });
