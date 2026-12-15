@@ -375,6 +375,9 @@ export interface ChatQuery {
 }
 
 export interface ChatRequest {
+    "flowEpoch"?: number;
+    "flowTask"?: string;
+    "flowRevision"?: number;
     "audience"?: string[] | null;
     "lookupOf"?: string;
     "includeHistory"?: boolean;
@@ -646,6 +649,31 @@ export interface FileOutcome {
     "error"?: string;
 }
 
+export interface FlowInput {
+    "id": string;
+    "seq": number;
+    "text": string;
+}
+
+export interface FlowState {
+    "sessionId": string;
+    "seq": number;
+    "epoch": number;
+    "paused": boolean;
+    "inputs": FlowInput[] | null;
+    "tasks": FlowTask[] | null;
+    "receipts": WorkReceipt[] | null;
+}
+
+export interface FlowTask {
+    "id": string;
+    "revision": number;
+    "state": string;
+    "question": string;
+    "audience": string;
+    "note": string;
+}
+
 export interface FolderRow {
     "id": string;
     "parent": string;
@@ -876,4 +904,11 @@ export interface Value {
     "layer": string;
     "chunkId": string;
     "quoteHash": string;
+}
+
+export interface WorkReceipt {
+    "ticket": string;
+    "target": Ref;
+    "title": string;
+    "state": string;
 }

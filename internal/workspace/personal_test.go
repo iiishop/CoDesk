@@ -451,7 +451,13 @@ func identityDeskFor(t *testing.T, s *Service, person string, stage bool) *ident
 			return
 		}
 		var parts []struct{ Type, Text string }
-		if json.Unmarshal(req.Messages[1].Content, &parts) != nil || len(parts) != 1 || parts[0].Type != "text" {
+		// Tool-free Pi generation sends one text string. Require its exact
+		// decision envelope, keeping the tool request assertion unchanged.
+		var plain string
+		var flow decisionInput
+		if json.Unmarshal(req.Messages[1].Content, &plain) == nil && decodeArgs([]byte(plain), &flow) == nil && len(flow.Inputs) > 0 {
+			parts = append(parts, struct{ Type, Text string }{"text", plain})
+		} else if json.Unmarshal(req.Messages[1].Content, &parts) != nil || len(parts) != 1 || parts[0].Type != "text" {
 			t.Error("unexpected content")
 			w.WriteHeader(400)
 			return

@@ -13,26 +13,34 @@ import (
 )
 
 type Agent struct {
-	inputs     chatInputs
-	chatClock  func() time.Time
-	disclosure disclosureState
-	chats      sync.Map
-	embedding  sync.Mutex
-	nextEmbed  time.Time
-	s          *Service
-	config     modelconfig.Store
-	bridge     func() *pi.Bridge
-	mu         sync.Mutex // Serializes page version changes and model configuration writes.
-	page       ContextSnapshot
+	completeWork func(*sql.Tx, Ref) error
+	inputs       chatInputs
+	chatClock    func() time.Time
+	disclosure   disclosureState
+	chats        sync.Map
+	embedding    sync.Mutex
+	nextEmbed    time.Time
+	s            *Service
+	config       modelconfig.Store
+	bridge       func() *pi.Bridge
+	mu           sync.Mutex // Serializes page version changes and model configuration writes.
+	page         ContextSnapshot
 }
 
 func NewAgent(s *Service, root string, bridge func() *pi.Bridge) (*Agent, error) {
-	a := &Agent{chatClock: time.Now, s: s, bridge: bridge, config: modelconfig.Store{Root: root, DB: s.db}}
+	return NewAgentWithWork(s, root, bridge, nil)
+}
+
+func NewAgentWithWork(s *Service, root string, bridge func() *pi.Bridge, complete func(*sql.Tx, Ref) error) (*Agent, error) {
+	a := &Agent{completeWork: complete, chatClock: time.Now, s: s, bridge: bridge, config: modelconfig.Store{Root: root, DB: s.db}}
 	if s.db == nil {
 		return a, nil
 	}
 	return a, s.transaction(func(tx *sql.Tx) error {
 		if err := initChatHistory(tx); err != nil {
+			return err
+		}
+		if err := initFlow(tx); err != nil {
 			return err
 		}
 		return a.invalidate(tx)

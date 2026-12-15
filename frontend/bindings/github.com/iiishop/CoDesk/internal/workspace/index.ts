@@ -73,6 +73,9 @@ export type {
     ExchangeDraft,
     Field,
     FileOutcome,
+    FlowInput,
+    FlowState,
+    FlowTask,
     FolderRow,
     ImageConsent,
     ImportFile,
@@ -102,5 +105,6 @@ export type {
     SearchHit,
     StageRequest,
     TypeMatch,
-    Value
+    Value,
+    WorkReceipt
 } from "./models.js";

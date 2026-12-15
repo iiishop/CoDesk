@@ -38,6 +38,7 @@ func (a *Agent) Chat(q ChatRequest) (out ChatAnswer, err error) {
 		a.mu.Unlock()
 		return out, access.ErrRestricted
 	}
+	q.FlowEpoch = preview.epoch
 	_, busy := a.chats.LoadOrStore(q.Task, cancel)
 	a.mu.Unlock()
 	if busy {
@@ -74,6 +75,9 @@ func (a *Agent) Chat(q ChatRequest) (out ChatAnswer, err error) {
  ON CONFLICT(task) DO NOTHING RETURNING task`, q.Task, q.SessionID, q.Channel, q.Version, string(refs)).Scan(&task)
 		if errors.Is(e, sql.ErrNoRows) {
 			return ErrConflict
+		}
+		if e == nil {
+			_, e = tx.Exec("INSERT INTO chat_flow_run VALUES(?,?,?,?)", q.Task, q.FlowEpoch, q.FlowTask, q.FlowRevision)
 		}
 		if e == nil && planned {
 			_, e = tx.Exec("INSERT INTO agent_chat_review VALUES(?,?,NULLIF(?,''),'running',NULL)", q.Task, sum([]byte(q.Question)), q.ReviewOf+q.LookupOf)

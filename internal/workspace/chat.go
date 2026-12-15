@@ -18,6 +18,9 @@ import (
 )
 
 type ChatRequest struct {
+	FlowEpoch      int64        `json:"flowEpoch,omitempty"`
+	FlowTask       string       `json:"flowTask,omitempty"`
+	FlowRevision   int64        `json:"flowRevision,omitempty"`
 	Audience       []string     `json:"audience,omitempty"`
 	LookupOf       string       `json:"lookupOf,omitempty"`
 	IncludeHistory bool         `json:"includeHistory,omitempty"`

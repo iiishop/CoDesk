@@ -13,6 +13,7 @@ import (
 )
 
 type chatPreview struct {
+	epoch                    int64
 	page                     *lookupPage
 	task                     string
 	context                  []ChatExcerpt
@@ -67,11 +68,27 @@ func (a *Agent) previewChat(q ChatRequest) (string, error) {
 			return "", access.ErrRestricted
 		}
 	}
+	var epoch int64
 	if err = a.s.readRecall(func(r *recallRead) error {
+		head, e := flowHead(r.tx, q.SessionID)
+		if e != nil {
+			return e
+		}
+		epoch = head.Epoch
+		if q.FlowTask == "" {
+			if q.FlowEpoch != 0 {
+				return ErrConflict
+			}
+			q.FlowEpoch = epoch
+		}
 		if err := reviewRetry(r.tx, q); err != nil {
 			return err
 		}
-		return a.checkTurn(r.tx, q, o)
+		err := a.checkTurn(r.tx, q, o)
+		if q.FlowTask == "" {
+			q.FlowEpoch = 0
+		}
+		return err
 	}); err != nil {
 		return "", err
 	}
@@ -80,7 +97,7 @@ func (a *Agent) previewChat(q ChatRequest) (string, error) {
 		return "", err
 	}
 	token := rand.Text()
-	a.disclosure.chat = chatPreview{task: q.Task, token: token, digest: digest, until: time.Now().Add(5 * time.Minute)}
+	a.disclosure.chat = chatPreview{epoch: epoch, task: q.Task, token: token, digest: digest, until: time.Now().Add(5 * time.Minute)}
 	return token, nil
 }
 
@@ -113,6 +130,9 @@ func (a *Agent) ChatStatus(task string) (string, error) {
 func (a *Agent) checkTurn(tx *sql.Tx, q ChatRequest, o *access.Owner) error {
 	if err := checkChatSession(tx, q.SessionID); err != nil {
 		return ErrConflict
+	}
+	if e := checkFlowTurn(tx, q); e != nil {
+		return e
 	}
 	opts, has, key, err := modelconfig.TargetTx(tx)
 	if err != nil || !has || opts.BaseURL != q.BaseURL || opts.Model != q.Model || channelID(opts, key) != q.Channel {
@@ -167,6 +187,9 @@ func (s *Service) checkChatApproval(tx *sql.Tx, batch string) error {
 		return nil
 	}
 	if err != nil {
+		return err
+	}
+	if err := checkFlowRun(tx, task); err != nil {
 		return err
 	}
 	var refs []access.Ref

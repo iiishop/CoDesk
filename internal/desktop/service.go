@@ -139,7 +139,7 @@ func New(ctx context.Context, root, sidecar, version string, quit func(), ready 
 		return s.bridge
 	}
 	canvas.Attach(boards, root, bridgeForRun)
-	agent, err := workspace.NewAgent(local, root, bridgeForRun)
+	agent, err := workspace.NewAgentWithWork(local, root, bridgeForRun, workitem.Complete)
 	if err != nil {
 		s.status.StorageError = err.Error()
 		s.status.SQLiteHealthy = false
