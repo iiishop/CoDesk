@@ -278,6 +278,7 @@ func runPiCorrection(t *testing.T, finalText, standard string, wantItems int) {
 	must(t, e)
 	requests := make(chan string, 32)
 	var calls atomic.Int32
+	var manual atomic.Bool
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Messages []struct{ Content any }
@@ -292,7 +293,7 @@ func runPiCorrection(t *testing.T, finalText, standard string, wantItems int) {
 		calls.Add(1)
 		input := fmt.Sprint(req.Messages[1].Content)
 		wantTools := 3
-		if strings.Contains(input, "错误格式重试") || strings.Contains(input, "合成预览") || strings.Contains(input, "本人为林某") || strings.Contains(input, "姓名更正为") {
+		if manual.Load() {
 			// A manual selection and its frozen retry cannot request retrieval.
 			wantTools = 2
 		}
@@ -424,6 +425,8 @@ func runPiCorrection(t *testing.T, finalText, standard string, wantItems int) {
 	}
 	if finalText == secondTurn {
 		t.Run("keep_reply", func(t *testing.T) {
+			manual.Store(true)
+			defer manual.Store(false)
 			evidence, e := s.SaveDocument(DocumentDraft{Title: "合成重试", Markdown: "原始证据\n\n错误格式重试 NEVER_OMITTED\n\n错误格式重试 NEVER_NEW"})
 			must(t, e)
 			catalog, e := a.AccessCatalog()
@@ -699,6 +702,7 @@ func runPiCorrection(t *testing.T, finalText, standard string, wantItems int) {
 	if len(rows) > 0 {
 		t.Fatal("revoked result committed")
 	}
+	manual.Store(true)
 	t.Run("recovery", func(t *testing.T) { testPersonalRecovery(t, a, s, makeReq, requests) })
 	t.Run("mixed", func(t *testing.T) { testMixedChat(t, a, makeReq, requests) })
 }
