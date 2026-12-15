@@ -66,7 +66,7 @@ func (a *Agent) SwitchChatSession(current, target string) (string, error) {
 			if _, e := tx.Exec("INSERT INTO chat_flow(session,epoch) VALUES(?,1) ON CONFLICT(session) DO UPDATE SET epoch=epoch+1", current); e != nil {
 				return e
 			}
-			if _, e := tx.Exec("UPDATE chat_work SET state='stopped' WHERE session=? AND state='pending'", current); e != nil {
+			if _, e := tx.Exec("UPDATE chat_work SET state='stopped',stamp=unixepoch() WHERE session=? AND state='pending'", current); e != nil {
 				return e
 			}
 		}

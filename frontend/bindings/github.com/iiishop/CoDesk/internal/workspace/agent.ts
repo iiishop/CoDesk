@@ -204,6 +204,14 @@ export function RecordAssignment(sessionID: string, messageID: string, at: strin
     return $Call.ByID(849641702, sessionID, messageID, at, zone);
 }
 
+/**
+ * Discarding an edit allows a fresh preview only after all submitted
+ * utterances are resolved. Neither old tickets nor old runs are renewed.
+ */
+export function ResumeChat(sessionID: string, epoch: number): $CancellablePromise<$models.FlowState> {
+    return $Call.ByID(654538427, sessionID, epoch);
+}
+
 export function SaveInsightRule(r: $models.InsightRule): $CancellablePromise<$models.InsightRule> {
     return $Call.ByID(1125998299, r);
 }

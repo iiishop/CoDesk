@@ -22,6 +22,8 @@ type FlowTask struct {
 	Note     string `json:"note"`
 }
 type WorkReceipt struct {
+	Before string `json:"before"`
+	At     int64  `json:"at"`
 	Ticket string `json:"ticket"`
 	Target Ref    `json:"target"`
 	Title  string `json:"title"`
@@ -56,6 +58,15 @@ func initFlow(tx *sql.Tx) error {
  epoch INTEGER NOT NULL,target TEXT NOT NULL,revision INTEGER NOT NULL,title TEXT NOT NULL,
  policy TEXT NOT NULL,state TEXT NOT NULL,expires INTEGER NOT NULL);
  CREATE INDEX IF NOT EXISTS chat_work_session ON chat_work(session,state);`)
+	if err != nil {
+		return err
+	}
+	var migrated bool
+	if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('chat_work') WHERE name='prior')").Scan(&migrated); err != nil || migrated {
+		return err
+	}
+	_, err = tx.Exec(`ALTER TABLE chat_work ADD COLUMN prior TEXT NOT NULL DEFAULT '';
+ ALTER TABLE chat_work ADD COLUMN stamp INTEGER NOT NULL DEFAULT 0;`)
 	return err
 }
 
@@ -112,7 +123,7 @@ func fenceFlow(tx *sql.Tx, id string) error {
  ON CONFLICT(session) DO UPDATE SET epoch=epoch+1,paused=1`, id); e != nil {
 		return e
 	}
-	_, e := tx.Exec("UPDATE chat_work SET state='stopped' WHERE session=? AND state='pending'", id)
+	_, e := tx.Exec("UPDATE chat_work SET state='stopped',stamp=unixepoch() WHERE session=? AND state='pending'", id)
 	return e
 }
 func (a *Agent) PauseChat(sessionID, id string) (FlowState, error) {
@@ -174,11 +185,11 @@ func (a *Agent) SubmitChatInput(sessionID, id string, seq int64, text string) (F
 	return a.ChatFlow(sessionID)
 }
 
-const receiptFields = `ticket,target,revision,title,CASE WHEN state='pending' AND expires<=unixepoch() THEN 'stopped' ELSE state END`
+const receiptFields = `ticket,target,revision,title,prior,stamp,CASE WHEN state='pending' AND expires<=unixepoch() THEN 'stopped' ELSE state END`
 
 func scanWork(row scanner) (r WorkReceipt, err error) {
 	r.Target.Kind = "work_item"
-	err = row.Scan(&r.Ticket, &r.Target.ID, &r.Target.Revision, &r.Title, &r.State)
+	err = row.Scan(&r.Ticket, &r.Target.ID, &r.Target.Revision, &r.Title, &r.Before, &r.At, &r.State)
 	return
 }
 func (a *Agent) workPolicy(tx *sql.Tx, target Ref) (string, error) {
@@ -200,7 +211,7 @@ func (a *Agent) PreviewChatWork(sessionID string, epoch int64, target Ref) (out 
 		if e != nil {
 			return e
 		}
-		out, e = scanWork(tx.QueryRow(`INSERT INTO chat_work SELECT ?,?,?,id,revision,title,?,'pending',unixepoch()+300 FROM work_item WHERE id=? AND revision=? AND deleted=0 AND status NOT IN ('done','cancelled') RETURNING `+receiptFields, sessionID, rand.Text(), epoch, policy, target.ID, target.Revision))
+		out, e = scanWork(tx.QueryRow(`INSERT INTO chat_work SELECT ?,?,?,id,revision,title,?,'pending',unixepoch()+300,status,unixepoch() FROM work_item WHERE id=? AND revision=? AND deleted=0 AND status NOT IN ('done','cancelled') RETURNING `+receiptFields, sessionID, rand.Text(), epoch, policy, target.ID, target.Revision))
 		if errors.Is(e, sql.ErrNoRows) {
 			return ErrConflict
 		}
@@ -236,10 +247,30 @@ func (a *Agent) ConfirmChatWork(sessionID, ticket string, confirmed bool) (out W
 			}
 			state = "accepted"
 		}
-		return tx.QueryRow("UPDATE chat_work SET state=? WHERE ticket=? RETURNING state", state, ticket).Scan(&out.State)
+		return tx.QueryRow("UPDATE chat_work SET state=?,stamp=unixepoch() WHERE ticket=? RETURNING state,stamp", state, ticket).Scan(&out.State, &out.At)
 	})
 	if err != nil {
 		return WorkReceipt{}, err
 	}
 	return
+}
+
+// Discarding an edit allows a fresh preview only after all submitted
+// utterances are resolved. Neither old tickets nor old runs are renewed.
+func (a *Agent) ResumeChat(sessionID string, epoch int64) (FlowState, error) {
+	err := a.s.transaction(func(tx *sql.Tx) error {
+		f, e := flowHead(tx, sessionID)
+		if e != nil {
+			return e
+		}
+		if f.Epoch != epoch {
+			return ErrConflict
+		}
+		_, e = tx.Exec("UPDATE chat_flow SET paused=0,epoch=epoch+1 WHERE session=? AND paused=1 AND decided=?", sessionID, f.Seq)
+		return e
+	})
+	if err != nil {
+		return FlowState{}, err
+	}
+	return a.ChatFlow(sessionID)
 }

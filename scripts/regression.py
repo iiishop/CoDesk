@@ -31,7 +31,7 @@ SCENARIOS = {
     "09 异常恢复": ["workspace/TestPrivatePiTurns/keep_reply", "workspace/TestAccessRecovery",
                 "workspace/TestCaptureAtomicFailure", "workspace/TestChatProcessReopen",
                 "workitem/TestChatAcceptanceOrder/pause", "workitem/TestChatAcceptanceOrder/commit",
-                "workitem/TestChatAcceptanceOrder/rollback"],
+                "workitem/TestChatAcceptanceOrder/rollback", "workitem/TestChatClearDraft"],
 }
 
 

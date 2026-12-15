@@ -907,6 +907,8 @@ export interface Value {
 }
 
 export interface WorkReceipt {
+    "before": string;
+    "at": number;
     "ticket": string;
     "target": Ref;
     "title": string;
