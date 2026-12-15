@@ -2272,3 +2272,48 @@
 .cd-consent-review .access-row {
   content-visibility: visible;
 }
+
+.cd-flow-line,
+.cd-flow-summary {
+  min-width: 0;
+  flex-shrink: 0;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--cd-text-secondary);
+}
+.cd-flow-line:empty { display: none; }
+.cd-flow-summary { align-self: center; }
+.cd-flow-summary button, .cd-flow-line button {
+  min-height: 32px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.cd-flow-line summary { cursor: pointer; }
+.cd-flow-line p, .cd-flow-panel .cd-dock-chat-card .cd-dock-chat-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+@media (max-height: 580px) {
+  .cd-flow-panel ~ .cd-dock-quick-row.access-launch,
+  .cd-flow-panel .cd-island-header .cd-badge,
+  .cd-flow-panel .cd-island-header strong {
+    display: none;
+  }
+  .cd-flow-panel .cd-dock-sheet-head {
+    padding: 4px 12px;
+  }
+  .cd-flow-panel .cd-dock-sheet-body {
+    padding: 8px 12px;
+  }
+}
+
+.cd-flow-correction {
+  display: block;
+  width: 100%;
+  min-height: 4.5em;
+  resize: vertical;
+  font: inherit;
+  color: inherit;
+  background: var(--cd-surface-solid);
+}

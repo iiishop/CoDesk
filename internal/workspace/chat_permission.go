@@ -13,6 +13,9 @@ import (
 )
 
 type chatPreview struct {
+	draft                    draftPlan
+	sharedQuestion           string
+	epoch                    int64
 	page                     *lookupPage
 	task                     string
 	context                  []ChatExcerpt
@@ -32,7 +35,7 @@ func (a *Agent) PreviewChat(q ChatRequest) (string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.disclosure.chat = chatPreview{}
-	if q.LookupOf != "" || q.IncludeHistory || len(q.Memory)+len(q.Inputs) > 0 || len(q.Excluded) > 0 || q.ReviewOf != "" {
+	if q.sharedFlow() || q.LookupOf != "" || q.IncludeHistory || len(q.Memory)+len(q.Inputs) > 0 || len(q.Excluded) > 0 || q.ReviewOf != "" {
 		return "", access.ErrRestricted
 	}
 	return a.previewChat(q)
@@ -46,6 +49,9 @@ func (q ChatRequest) processing() access.Request {
 	return req
 }
 func (a *Agent) validChat(q ChatRequest) bool {
+	if q.sharedFlow() != (q.AudienceTarget != nil) {
+		return false
+	}
 	if q.LookupOf != "" && (!logical(q.LookupOf) || len(q.LookupOf) > 128) || len(q.Audience) > 128 || len(q.Audience) > 0 && len(q.Inputs) > 0 {
 		return false
 	}
@@ -67,11 +73,30 @@ func (a *Agent) previewChat(q ChatRequest) (string, error) {
 			return "", access.ErrRestricted
 		}
 	}
+	var epoch int64
 	if err = a.s.readRecall(func(r *recallRead) error {
+		head, e := flowHead(r.tx, q.SessionID)
+		if e != nil {
+			return e
+		}
+		epoch = head.Epoch
+		if q.FlowTask == "" {
+			if q.FlowEpoch != 0 {
+				return ErrConflict
+			}
+			q.FlowEpoch = epoch
+		}
 		if err := reviewRetry(r.tx, q); err != nil {
 			return err
 		}
-		return a.checkTurn(r.tx, q, o)
+		if e := checkScope(r.tx, q); e != nil {
+			return e
+		}
+		err := a.checkTurn(r.tx, q, o)
+		if q.FlowTask == "" {
+			q.FlowEpoch = 0
+		}
+		return err
 	}); err != nil {
 		return "", err
 	}
@@ -80,7 +105,7 @@ func (a *Agent) previewChat(q ChatRequest) (string, error) {
 		return "", err
 	}
 	token := rand.Text()
-	a.disclosure.chat = chatPreview{task: q.Task, token: token, digest: digest, until: time.Now().Add(5 * time.Minute)}
+	a.disclosure.chat = chatPreview{epoch: epoch, task: q.Task, token: token, digest: digest, until: time.Now().Add(5 * time.Minute)}
 	return token, nil
 }
 
@@ -114,9 +139,19 @@ func (a *Agent) checkTurn(tx *sql.Tx, q ChatRequest, o *access.Owner) error {
 	if err := checkChatSession(tx, q.SessionID); err != nil {
 		return ErrConflict
 	}
+	if e := checkFlowTurn(tx, q); e != nil {
+		return e
+	}
 	opts, has, key, err := modelconfig.TargetTx(tx)
 	if err != nil || !has || opts.BaseURL != q.BaseURL || opts.Model != q.Model || channelID(opts, key) != q.Channel {
 		return access.ErrRestricted
+	}
+	if q.sharedFlow() {
+		m, e := o.MembersTx(a.s.ctx, tx, q.Version)
+		var catalog DisclosureCatalog
+		if e != nil || catalog.loadIdentities(tx, m, nil) != nil || !catalog.matchesTarget(q) {
+			return access.ErrRestricted
+		}
 	}
 	for j, id := range q.Audience {
 		var one int
@@ -169,6 +204,9 @@ func (s *Service) checkChatApproval(tx *sql.Tx, batch string) error {
 	if err != nil {
 		return err
 	}
+	if err := checkFlowRun(tx, task); err != nil {
+		return err
+	}
 	var refs []access.Ref
 	opts, has, key, err := modelconfig.TargetTx(tx)
 	if err != nil || !has || channelID(opts, key) != channel || json.Unmarshal([]byte(raw), &refs) != nil {
@@ -180,4 +218,35 @@ func (s *Service) checkChatApproval(tx *sql.Tx, batch string) error {
 		return access.ErrRestricted
 	}
 	return s.checkMemoryTx(tx, task, o)
+}
+
+// An expanded roster is not a selector. Bind the displayed identity as well
+// as the exact recipients to the preview digest and follow-up receipts.
+type ChatAudienceTarget struct {
+	Selector access.Selector `json:"selector"`
+	Label    string          `json:"label"`
+}
+
+func sameChatTarget(a, b *ChatAudienceTarget) bool {
+	return a == b || a != nil && b != nil && *a == *b
+}
+func (c DisclosureCatalog) matchesTarget(q ChatRequest) bool {
+	t := q.AudienceTarget
+	if t == nil || len(q.Audience) == 0 {
+		return false
+	}
+	for _, item := range c.Identities {
+		if item.Selector == t.Selector && item.Label == t.Label {
+			if len(item.MemberIDs) != len(q.Audience) {
+				return false
+			}
+			for _, member := range item.MemberIDs {
+				if !slices.Contains(q.Audience, member) {
+					return false
+				}
+			}
+			return true
+		}
+	}
+	return false
 }

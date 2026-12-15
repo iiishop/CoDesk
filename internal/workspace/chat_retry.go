@@ -33,7 +33,7 @@ func loadReview(tx *sql.Tx, q ChatRequest) (reviewEvidence, error) {
 	if err != nil {
 		return frozen, err
 	}
-	if json.Unmarshal([]byte(ids), &frozen.chatSelection) != nil || !slices.Equal(q.Audience, frozen.Audience) || len(q.Inputs) > 0 && !slices.Equal(q.Inputs, frozen.Inputs) || json.Unmarshal([]byte(sources), &frozen.sources) != nil || json.Unmarshal([]byte(omitted), &frozen.excluded) != nil ||
+	if json.Unmarshal([]byte(ids), &frozen.chatSelection) != nil || !sameChatTarget(q.AudienceTarget, frozen.AudienceTarget) || !slices.Equal(q.Audience, frozen.Audience) || len(q.Inputs) > 0 && !slices.Equal(q.Inputs, frozen.Inputs) || json.Unmarshal([]byte(sources), &frozen.sources) != nil || json.Unmarshal([]byte(omitted), &frozen.excluded) != nil ||
 		len(q.Sources) > 0 && !slices.Equal(q.Sources, frozen.sources) || len(q.Excluded) > 0 && !slices.Equal(q.Excluded, frozen.excluded) {
 		return frozen, ErrConflict
 	}

@@ -12,7 +12,9 @@ import (
 // The model selects the answer. The host supplies the facts and citations,
 // without interpreting the question or trying to repair generated prose.
 const evidencePolicy = `
-只有用户明确要求绘图才可使用 codesk_stage。查询和核实信息无需绘图。
+只有用户明确要求绘图才可使用 codesk_stage。查询和核实信息无需绘图。` + evidenceFormat
+
+const evidenceFormat = `
 直接回答时，按 question 的要求选择一个 JSON，原样输出，不加其他字段或说明。系统自动填写事实和对应引用，不用你写来源序号。
 询问组织的数量、名称、简称或是否存在，输出 {"answer":"organizations"}。
 询问人员、岗位、职务或分工，输出 {"answer":"roles"}。即使没有现任记录也选此项，系统会注明未核实。
@@ -122,9 +124,12 @@ func (s *Service) evidenceAnswer(text string, used modelLookup, page lookupPage,
 		Sources json.RawMessage `json:"sources,omitempty"`
 	}
 	if json.Unmarshal([]byte(text), &choice) != nil {
-		if !slices.ContainsFunc(refs, roleSource) {
+		if !workPair(refs) && !slices.ContainsFunc(refs, roleSource) {
 			return unknownRoles, nil
 		}
+		return unknownEvidence, nil
+	}
+	if workPair(refs) && choice.Answer != "quotes" {
 		return unknownEvidence, nil
 	}
 	p := answerPage{refs, parts}

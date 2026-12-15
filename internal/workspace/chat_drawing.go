@@ -739,6 +739,9 @@ func ChatDrawingTx(ctx context.Context, db *store.DB, tx *sql.Tx, task, target s
 		return Drawing{}, "", nil, access.ErrRestricted
 	}
 	if !accepted {
+		if err := checkFlowRun(tx, task); err != nil {
+			return Drawing{}, "", nil, err
+		}
 		prior, e := drawingOrigins(tx, session, saved.Target)
 		if e != nil {
 			return Drawing{}, "", nil, e

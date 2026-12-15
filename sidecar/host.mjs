@@ -1,7 +1,7 @@
 import { Console } from "node:console";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { ModelHTTPError, runModel } from "./model.mjs";
+import { flowPlan, ModelHTTPError, runModel, scopePlan } from "./model.mjs";
 
 globalThis.console = new Console(process.stderr);
 const { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } =
@@ -62,10 +62,23 @@ async function handle(method, params) {
             !await vision(model)) throw new Error("invalid image");
       }
     } else if (image !== undefined) throw new Error("invalid attachment");
-    // Recheck after provider setup, immediately at the HTTP boundary.
-    const text = await runModel(ModelRuntime, model, prompt, false, image, () => authority(ref, "model.check"), method === "insight.run.v1");
-    if (!await authority(ref, "model.check")) throw Object.assign(new Error("stale revision"), { code: -32001 });
-    return text;
+    let plan;
+    if (method === "model.run") {
+      if (prompt.system === "codesk.flow.v1") plan = flowPlan(prompt.input);
+      else if (prompt.system === "codesk.scope.v4") plan = scopePlan(prompt.input, true);
+      else if (prompt.system === "codesk.scope.v3") plan = scopePlan(prompt.input);
+      else if (prompt.system.startsWith("codesk.scope.")) throw new Error("obsolete scope protocol");
+    }
+    // Every private step gets a fresh authority check at the HTTP boundary
+    // and another after generation, before its result may be consumed.
+    const check = () => authority(ref, "model.check");
+    async function generate(request) {
+      const text = await runModel(ModelRuntime, model, request, false, image, check, method === "insight.run.v1");
+      if (!await check()) throw Object.assign(new Error("stale revision"), { code: -32001 });
+      return text;
+    }
+    const text = await generate(plan?.prompt ?? prompt);
+    return plan ? plan.validate(text, generate) : text;
   }
   if (!["session.open", "session.abort"].includes(method)) {
     throw Object.assign(new Error("unknown method"), { code: -32601 });
@@ -180,7 +193,7 @@ try {
   await rm(cwd, { recursive: true, force: true });
 }
 
-async function controlled({ session: id, revision, epoch, task, prompt, privateChat }) {
+async function controlled({ session: id, revision, epoch, task, prompt, privateChat, capabilities }) {
   const ref = { session: id, revision, epoch, task };
   if (!await authority(ref)) throw Object.assign(new Error("stale revision"), { code: -32001 });
   const schemas = {
@@ -189,10 +202,24 @@ async function controlled({ session: id, revision, epoch, task, prompt, privateC
     codesk_stage: ["Request retrieval or propose an action as defined in the system prompt. Never claim a write.", "item", "object"],
   };
   if (privateChat) {
+    if (!capabilities || !["private", "selected"].includes(capabilities.purpose) ||
+        typeof capabilities.lookup !== "boolean" || typeof capabilities.stage !== "boolean" ||
+        (capabilities.purpose === "selected" && capabilities.stage)) {
+      throw new Error("invalid chat capabilities");
+    }
     delete schemas.codesk_read;
-    schemas.codesk_lookup = ["仅在缺少资料时申请下一轮授权查询。追问未给出专名用 lastStatement（无 query），有专名用 workspace。证据不足或目标不符时可补查。", "query", "string"];
-    schemas.codesk_search = ["Filter text already supplied in sources. Cannot retrieve any workspace facts.", "query", "string"];
-    schemas.codesk_stage = ["Propose one action for review. Never retrieves evidence or commits changes.", "item", "object"];
+    if (capabilities.lookup) {
+      const description = capabilities.purpose === "selected"
+        ? "缺少 sources 且有主题专名时先查询相关资料，scope 用 workspace，purpose 用 selected，query 仅填该专名，kinds 用 [\"paragraph\"]。资料已足够时直接撰稿。"
+        : "仅用于检索缺少的事实。查证后的回答阶段，检索结束，直接依据 sources 用文字回答。首次查询用 workspace 和专名；无专名的追问用 lastStatement。如有下一页，可按授权继续翻页。";
+      schemas.codesk_lookup = [description, "query", "string"];
+    }
+    if (capabilities.purpose === "selected" || (!capabilities.lookup && !capabilities.stage)) delete schemas.codesk_search;
+    else schemas.codesk_search = ["Filter supplied text only. Cannot retrieve any workspace facts.", "query", "string"];
+    if (!capabilities.stage) delete schemas.codesk_stage;
+    else schemas.codesk_stage = ["Propose one action for review. Never retrieves evidence or commits changes.", "item", "object"];
+  } else if (capabilities !== undefined) {
+    throw new Error("unexpected chat capabilities");
   }
   let ended = false;
   const tools = Object.keys(schemas).sort();
@@ -226,18 +253,32 @@ async function controlled({ session: id, revision, epoch, task, prompt, privateC
       parameters: name === "codesk_lookup" ? {
         type: "object", required: ["scope", "purpose"], additionalProperties: false,
         properties: {
-          purpose: { type: "string", enum: ["private", "selected"] },
+          purpose: { type: "string", enum: [capabilities.purpose] },
           scope: { type: "string", description: "lastStatement: resolve follow-up with no proper name; workspace: requires proper name; employment/currentName: self only", enum: ["lastStatement", "workspace", "project", "history", "currentName", "employment", "profile", "lastName", "lastCorrection"] }, query: { type: "string", description: "具体名称或别名，不能填类别词" },
-          kinds: { type: "array", items: { type: "string" } },
+          kinds: { type: "array", description: "Omit for general workspace search. For documents use paragraph in workspace, documents in project.", items: { type: "string" } },
           offset: { type: "integer" }, latest: { type: "boolean", description: "project only" }, history: { type: "string" },
         },
       } : { type: "object", properties: { [key]: argument }, required: [key], additionalProperties: false },
       async execute(toolCallId, args, signal) {
         signal?.throwIfAborted();
+        if (name === "codesk_lookup" && args.purpose !== capabilities.purpose)
+          throw new Error("invalid lookup purpose");
         const result = await authority({ ...ref, name, toolCallId, args }, "tool.call");
+        // A rejected proposal does not invalidate the conversation reply.
+        // Keep Go's negative receipt explicit in the tool result.
+        let receipt = privateChat && name === "codesk_stage" && result === false
+          ? { staged: false, reason: "建议未保存，未执行写入或权限变更。只回答用户原问题，不得声称已完成。" }
+          : result;
+        // A local filter miss does not invalidate the supplied evidence.
+        // Never suggest the follow-up tool when Go disabled retrieval.
+        if (privateChat && name === "codesk_search" && !capabilities.lookup &&
+            result?.workspaceSearched === false && result.retrieve === "codesk_lookup") {
+          const { retrieve, ...filtered } = result;
+          receipt = { ...filtered, hint: "原始资料仍然有效。请直接引用 sources 回答用户问题。" };
+        }
         const terminate = privateChat && result?.endTurn === true;
         if (terminate) ended = true;
-        return { content: [{ type: "text", text: JSON.stringify(result) }], details: {}, terminate };
+        return { content: [{ type: "text", text: JSON.stringify(receipt) }], details: {}, terminate };
       },
     };
   });

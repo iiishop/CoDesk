@@ -1,3 +1,4 @@
+import { ChatFlowPanel, useChatStream, summary } from "./ChatFlowPanel";
 import {nextLookup,verifyPlan,currentPermission,sameAudience} from "./chatLookup";
 import {ChatSourcesUsed,usedSources,type Trace} from "./ChatSourcesUsed";
 import {ChatSearch,type SearchPosition,type SearchKeys} from "./ChatSearch";
@@ -550,7 +551,7 @@ export function PersonalAgentDock({
   const [pendingConsentQuestion, setPendingConsentQuestion] = useState<string>("");
   useEffect(() => {
     const body = chatBody.current;
-    if (!body) return;
+    if (!body || body.closest(".cd-flow-panel")) return;
     body.scrollTop = body.scrollHeight;
     const frame = requestAnimationFrame(() => { body.scrollTop = body.scrollHeight; });
     return () => cancelAnimationFrame(frame);
@@ -585,6 +586,7 @@ export function PersonalAgentDock({
     taskId: string;
     owner: ChatSession;
     question: string;
+    restoreDraft: () => void;
     lookupOf?: string;
     requestSources: ChatMessage["requestSources"];
   } | null>(null);
@@ -605,6 +607,7 @@ export function PersonalAgentDock({
   const lastTriggerNonceRef = useRef<number>(0);
   const lastSelectionNonceRef = useRef<number>(0);
   const lastCanvasOutcomeNonceRef = useRef<number>(0);
+  const [flowSession, setFlowSession] = useState("");
   const sessionRef = useRef(createChatSession());
   const savedDrafts = useRef(new Map<string, {draft:string; chosen:typeof chosen; sources:typeof sourceDraft}>());
   const hasFiles = !canvasAction && !!sourceDraft.files?.some(f=>f.selected!==false);
@@ -655,7 +658,8 @@ export function PersonalAgentDock({
     (owner: ChatSession, id: string, messages: PersistedChatMessage[] | null | undefined) => {
       if (owner !== sessionRef.current) return;
       if (!id) throw new Error("本地会话标识为空");
-      const restored = mapPersistedMessages(messages).filter(m => !m.id.startsWith("pending-") ||
+      setFlowSession(id);
+      const restored = mapPersistedMessages(messages?.filter(m => !m.id.startsWith("flow_"))).filter(m => !m.id.startsWith("pending-") ||
         (activeTaskRef.current?.taskId !== m.task && !owner.pending.some(p => p.sender === "assistant" && p.task === m.task)));
       setSavingAssignment(current => restored.some(m => m.id === current) || owner.id !== id ? "" : current);
       if (owner.id && owner.id !== id) {
@@ -907,7 +911,7 @@ export function PersonalAgentDock({
     if (restoringDraft.current || mentioning) return;
     if (!isAgentReady && !inputText) {
       setOfflineGuideOpen(true);
-    } else if (chatMessages.length > 0 && !chatSheetOpen && !hasCanvasSelection) {
+    } else if (chatMessages.length > 0 && !flowLabel && !chatSheetOpen && !hasCanvasSelection) {
       setChatSheetOpen(true);
     }
   }
@@ -915,7 +919,7 @@ export function PersonalAgentDock({
   // Global Cmd+K / Ctrl+K shortcut for instant #21 search morph
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (document.querySelector("dialog[open]")) return;
+      if (e.isComposing || e.keyCode === 229 || document.querySelector("dialog[open]")) return;
       if (inputRef.current?.closest("[inert]")) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
@@ -958,6 +962,13 @@ export function PersonalAgentDock({
         ? {...next,files:next.files.map(f=>f.state==="reading"?{...f,state:"invalid"}:f)} : next;
     });
   },[currentConsentKey]);
+  const {stream, view: flow} = useChatStream(workspace, flowSession, currentConsentKey, onMutated);
+  const flowLabel = flow && summary(flow);
+  const hasConversation = !!flowLabel || chatMessages.length > 0;
+  const flowSources = {...sourceDraft, checked: manualSources(chosen, sourceDraft.checked)};
+  const plain = !!workspace.flow && !canvasAction && !hasFiles && !audience.length &&
+    ((!chosen.length && !sourceDraft.checked.length && !sourceDraft.manualOnly) ||
+      (!!flow?.snapshot?.seq && chosen.every(c => c.ref.kind !== "document")));
   const priorModel = useRef(currentConsentKey);
   useLayoutEffect(()=>{
     if(priorModel.current===currentConsentKey)return;
@@ -986,6 +997,7 @@ export function PersonalAgentDock({
       invalidate();
       const task=activeTaskRef.current;
       if(task) {
+        task.restoreDraft();
         activeTaskRef.current=null;
         setThinking(false);
         void workspace.cancelChat(task.taskId).catch(()=>{});
@@ -999,6 +1011,48 @@ export function PersonalAgentDock({
     window.addEventListener("codesk:access-changed", revoke);
     return () => window.removeEventListener("codesk:access-changed", revoke);
   }, [draft, currentConsentKey, canvasAction, mode, hasModelKey, nodeReady,workspace]);
+
+  const sourceKey = JSON.stringify([chosen.map(c=>c.ref), sourceDraft.checked, sourceDraft.excluded,
+    sourceDraft.manualOnly, sourceDraft.files?.filter(f=>f.selected !== false).map(f=>f.key), audience]);
+  const priorSource = useRef({stream, sourceKey});
+  useLayoutEffect(() => {
+    if (stream && stream === priorSource.current.stream && sourceKey !== priorSource.current.sourceKey &&
+      (stream.view.preview || stream.view.checking || stream.view.running)) stream.edit();
+    priorSource.current = {stream, sourceKey};
+  }, [stream, sourceKey]);
+  const editVersion = useRef(0);
+  // React's synthetic beforeInput can miss text insertion without key events.
+  // Native compositionstart also precedes the first candidate mutation.
+  useLayoutEffect(() => {
+    const input = inputRef.current;
+    if (!input || mode !== "agent") return;
+    function editing() {
+      if (!canvasAction) {
+        stream?.edit();
+        if (stream && activeTaskRef.current) {
+          const previous = activeTaskRef.current;
+          activeTaskRef.current = null;
+          setThinking(false);
+          void workspace.cancelChat(previous.taskId).catch(() => {});
+        }
+      }
+      editVersion.current++;
+      preparation.current++;
+      setPendingConsentQuestion("");
+      setLookup(undefined);
+      setCanvasConsent(undefined);
+    }
+    input.addEventListener("paste", editing);
+    input.addEventListener("compositionstart", editing);
+    input.addEventListener("beforeinput", editing);
+    input.addEventListener("input", editing);
+    return () => {
+      input.removeEventListener("paste", editing);
+      input.removeEventListener("compositionstart", editing);
+      input.removeEventListener("beforeinput", editing);
+      input.removeEventListener("input", editing);
+    };
+  }, [mode, canvasAction, stream, workspace]);
 
   const handleReconcileTask = useCallback(
     async (msgId: string, taskId: string) => {
@@ -1087,6 +1141,7 @@ export function PersonalAgentDock({
     if (sessionRef.current !== owner || activeTaskRef.current !== task) return;
     activeTaskRef.current = null;
     setThinking(false);
+    task.restoreDraft();
     const cancelMsgId = createOperationId("msg");
     setRetryId(cancelMsgId);
     const cancelNote = confirmedCancelled
@@ -1198,11 +1253,18 @@ export function PersonalAgentDock({
       setLookup(undefined);
 
       abortFlagRef.current = false;
+      const version = editVersion.current;
       const task = {
+        restoreDraft() {
+          if (!recovery && version === editVersion.current && sessionRef.current === owner)
+            setDraft(current => current || draft);
+        },
         taskId, owner, question: trimmed, lookupOf: request.lookupOf,
         requestSources: {sources:selected, excluded:request.excluded, manualOnly:request.manualOnly},
       };
       activeTaskRef.current = task;
+      if (!recovery) setDraft("");
+      inputRef.current?.focus({ preventScroll: true });
       setPendingConsentQuestion("");
       setOfflineGuideOpen(false);
       setNetworkError("");
@@ -1279,7 +1341,7 @@ export function PersonalAgentDock({
         }
         const assistantMsgId = createOperationId(answer.temporary?"temporary":"a");
         if (!recovery) {
-          setDraft("");
+          void stream?.resume();
           setChosen([]);
           setSourceDraft(d => d.files?.length
             ? {...emptySources, files:d.files.map(f=>({...f,selected:false}))}
@@ -1321,6 +1383,7 @@ export function PersonalAgentDock({
           return;
         }
         const classified = classifyAgentError(err);
+        task.restoreDraft();
         const groupError = errorMessage(err).includes("invalid_reference");
         const statusNote = groupError
           ? "请重新核对引用，移除不可用的对象或重新选择。"
@@ -1363,6 +1426,7 @@ export function PersonalAgentDock({
     [
       nodeReady,
       hasModelKey,
+      stream,
       thinking,
       draft,
       retryRoot,
@@ -1577,7 +1641,21 @@ export function PersonalAgentDock({
     references.close();
   }
 
+  const draftBytes = plain ? new TextEncoder().encode(draft.trim()).byteLength : 0;
+  const oversized = draftBytes > 4096;
+  const submittedEdit = useRef(-1);
   const handleSubmitAgent = () => {
+    if (references.composing.current || clearingChat) return;
+    if (plain) {
+      if (oversized || !draft.trim() || !stream || !flow?.snapshot || submittedEdit.current === editVersion.current) return;
+      if (!hasModelKey) { setOfflineGuideOpen(true); return; }
+      submittedEdit.current = editVersion.current;
+      references.close();
+      stream.submit(draft.trim(), isAgentReady ? modelStatus ?? undefined : undefined, flowSources);
+      setDraft("");
+      inputRef.current?.focus({preventScroll:true});
+      return;
+    }
     const trimmed = inputText.trim();
     if (!nodeReady || !hasModelKey) {
       setOfflineGuideOpen(true);
@@ -1784,7 +1862,7 @@ export function PersonalAgentDock({
 
   const anchor = useRef<HTMLDivElement>(null);
   const composer = useRef<HTMLDivElement>(null);
-  const covering = mode === "search" || (chatSheetOpen && chatMessages.length > 0) ||
+  const covering = mode === "search" || (chatSheetOpen && hasConversation) ||
     proposals.length > 0 || offlineGuideOpen || Boolean(networkError);
   useLayoutEffect(() => {
     if (covering && anchor.current) return openLayer(anchor.current);
@@ -2557,9 +2635,9 @@ export function PersonalAgentDock({
       )}
 
       {/* Global Free-Chat Sheet (v0.1.2) */}
-      {mode === "agent" && chatSheetOpen && chatMessages.length > 0 && (
+      {mode === "agent" && chatSheetOpen && hasConversation && (
         <div
-          className="cd-dock-sheet"
+          className={flowLabel ? "cd-dock-sheet cd-flow-panel" : "cd-dock-sheet"}
           role="region"
           aria-label="Personal Agent 对话面板"
         >
@@ -2580,7 +2658,7 @@ export function PersonalAgentDock({
                 <button
                   type="button"
                   className="cd-btn cd-btn--ghost cd-btn--sm"
-                  disabled={clearingChat || retryingHistorySync}
+                  disabled={clearingChat || retryingHistorySync || !!flow?.queued.length || !!flow?.checking}
                   onClick={() => void handleClearChatHistory()}
                 >
                   {clearingChat ? "清空中…" : "清空对话"}
@@ -2613,7 +2691,13 @@ export function PersonalAgentDock({
                 </button>
               </div>
             )}
+            {stream && flow && flowLabel && <ChatFlowPanel explain={()=>inputRef.current?.focus()} key={flowSession} stream={stream} view={flow}
+              workspace={workspace} model={isAgentReady ? modelStatus ?? undefined : undefined} sources={flowSources}
+              batch={batch => {setChatSheetOpen(false);onNavigate("workspace",{params:{tab:"batches",batch}});}}
+              open={item => {setChatSheetOpen(false);onNavigate("workitems",{params:{item}});}}
+              exclude={ref=>setSourceDraft(d=>removeSource(d,ref))} />}
             {chatMessages.map((msg) => {
+              if (flow?.snapshot?.inputs?.some(i=>i.id===msg.id)) return null;
               if (msg.sender === "user" && msg.task?.startsWith("assignment_")) {
                 return savingAssignment === msg.id
                   ? <div key={msg.id} role="status">{msg.text} · 等待本地保存</div>
@@ -3054,7 +3138,7 @@ export function PersonalAgentDock({
           {returnSearch && <button className="cd-dock-quick-chip cd-search-return" onClick={()=>resumeSearch(returnSearch)}>返回搜索结果</button>}
           <ChatTools key={currentConsentKey} model={modelStatus} archived={onMutated} workspace={workspace} session={sessionRef.current.id} draft={sourceDraft}
             update={setSourceDraft} change={switchSession}
-            disabled={!!historySyncError || clearingChat || retryingHistorySync || !!savingAssignment || !!reconcilingMsgId} />
+            disabled={!!historySyncError || !!flow?.queued.length || clearingChat || retryingHistorySync || !!savingAssignment || !!reconcilingMsgId} />
           {!inputText && !chatSheetOpen && proposals.length === 0 && (
             <>
               {hasCanvasContext && !hasCanvasSelection && isAgentReady && (
@@ -3077,6 +3161,9 @@ export function PersonalAgentDock({
               )}
             </>
           )}
+          {plain && inputText.trim() && !references.composing.current && <button type="button"
+            className="cd-dock-quick-chip" disabled={clearingChat || !flow?.snapshot}
+            onClick={() => void prepareChat(inputText)}>选择来源与受众</button>}
           {!audience.length && inputText.trim() && !hasFiles && !chosen.length && <button type="button" className="cd-dock-quick-chip assignment-start"
             disabled={!!savingAssignment || clearingChat || !!historySyncError}
             onClick={() => prepareAssignment(inputText)}>整理交办</button>}
@@ -3084,6 +3171,14 @@ export function PersonalAgentDock({
             onNavigate={(route, options) => { setChatSheetOpen(false); onNavigate(route, options); }} />}
           <AccessEntry api={workspace.disclosure} />
           <AccessEntry key={refreshTick} api={workspace.disclosure} report />
+        </div>
+      )}
+      {mode === "agent" && !chatSheetOpen && flowLabel && <div className="cd-flow-summary" role="status">
+        <button className="cd-chat-action" onClick={()=>setChatSheetOpen(true)}>{flowLabel} · 查看</button>
+      </div>}
+      {mode === "agent" && oversized && (
+        <div id="cd-input-limit" className="cd-flow-line" role="status">
+          这句有 {draftBytes} 字节，最多 4096 字节。请缩短或分开发送。
         </div>
       )}
       {references.chips}
@@ -3122,10 +3217,19 @@ export function PersonalAgentDock({
               ref={inputRef}
               type="text"
               aria-label="Personal Agent 指令输入"
+              aria-invalid={oversized}
+              aria-describedby={oversized ? "cd-input-limit" : undefined}
               className="cd-dock-input"
               value={inputText}
-              readOnly={(thinking || !!reconcilingMsgId) && !canvasAction}
+              readOnly={clearingChat}
               {...references.bindings}
+              onInput={event => {
+                if (!canvasAction && !event.currentTarget.value && !references.composing.current) void stream?.resume();
+              }}
+              onCompositionEnd={event => {
+                references.bindings.onCompositionEnd(event);
+                if (!canvasAction && !event.currentTarget.value) void stream?.resume();
+              }}
               onFocus={activateInput}
               onClick={(event) => {
                 references.bindings.onClick(event);
@@ -3161,7 +3265,7 @@ export function PersonalAgentDock({
               <SearchIcon size={15} />
             </button>
 
-            {effectiveThinking ? (
+            {effectiveThinking && !plain ? (
               <button
                 type="button"
                 className="cd-dock-send-btn cd-dock-stop-btn"
@@ -3183,7 +3287,7 @@ export function PersonalAgentDock({
                 className="cd-dock-send-btn"
                 aria-label="发送对话"
                 title="发送对话 (Enter)"
-                disabled={(!inputText.trim() && !hasFiles) || !!pendingConsentQuestion || clearingChat}
+                disabled={oversized || (!inputText.trim() && !hasFiles) || !!pendingConsentQuestion || clearingChat || (plain && !flow?.snapshot)}
                 onClick={handleSubmitAgent}
               >
                 <SendIcon size={15} />

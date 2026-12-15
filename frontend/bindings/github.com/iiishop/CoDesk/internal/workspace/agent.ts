@@ -41,6 +41,10 @@ export function Chat(q: $models.ChatRequest): $CancellablePromise<$models.ChatAn
     return $Call.ByID(2635261924, q);
 }
 
+export function ChatFlow(sessionID: string): $CancellablePromise<$models.FlowState> {
+    return $Call.ByID(2580091324, sessionID);
+}
+
 /**
  * ChatReviewStatus lets the original bubble recover its one successor after
  * a lost response. It never releases prompts, answers or source contents.
@@ -65,8 +69,16 @@ export function ConfirmAccess(token: string): $CancellablePromise<void> {
     return $Call.ByID(3559250612, token);
 }
 
+export function ConfirmChatWork(sessionID: string, ticket: string, confirmed: boolean): $CancellablePromise<$models.WorkReceipt> {
+    return $Call.ByID(2885805593, sessionID, ticket, confirmed);
+}
+
 export function Decide(d: $models.ProposalDecision): $CancellablePromise<$models.Proposal> {
     return $Call.ByID(460950374, d);
+}
+
+export function DecideChatInput(sessionID: string, seq: number, epoch: number, channel: string, version: string): $CancellablePromise<$models.FlowState> {
+    return $Call.ByID(1175071692, sessionID, seq, epoch, channel, version);
 }
 
 /**
@@ -150,6 +162,10 @@ export function OpenInsightSource(id: string, index: number): $CancellablePromis
     return $Call.ByID(4093386235, id, index);
 }
 
+export function PauseChat(sessionID: string, id: string): $CancellablePromise<$models.FlowState> {
+    return $Call.ByID(1432630010, sessionID, id);
+}
+
 /**
  * A new plan invalidates any previous token, including on partial failure.
  */
@@ -176,12 +192,32 @@ export function PreviewChat(q: $models.ChatRequest): $CancellablePromise<string>
     return $Call.ByID(3847678792, q);
 }
 
+export function PreviewChatWork(sessionID: string, epoch: number, target: $models.Ref): $CancellablePromise<$models.WorkReceipt> {
+    return $Call.ByID(3611773141, sessionID, epoch, target);
+}
+
 export function ReadChatLink(q: $models.ChatLinkConsent): $CancellablePromise<$models.ChatInput> {
     return $Call.ByID(2988818892, q);
 }
 
 export function RecordAssignment(sessionID: string, messageID: string, at: string, zone: string): $CancellablePromise<access$0.Ref> {
     return $Call.ByID(849641702, sessionID, messageID, at, zone);
+}
+
+/**
+ * ResolveChatInput never deletes the surrounding instruction or changes the
+ * sequence. An uncertain response can be reconciled by reading ChatFlow.
+ */
+export function ResolveChatInput(sessionID: string, id: string, seq: number, epoch: number, action: string, correction: string): $CancellablePromise<$models.FlowState> {
+    return $Call.ByID(4200333784, sessionID, id, seq, epoch, action, correction);
+}
+
+/**
+ * Discarding an edit allows a fresh preview only after all submitted
+ * utterances are resolved. Neither old tickets nor old runs are renewed.
+ */
+export function ResumeChat(sessionID: string, epoch: number): $CancellablePromise<$models.FlowState> {
+    return $Call.ByID(654538427, sessionID, epoch);
 }
 
 export function SaveInsightRule(r: $models.InsightRule): $CancellablePromise<$models.InsightRule> {
@@ -202,6 +238,10 @@ export function SetChatMemory(message: string, channel: string, mode: string): $
 
 export function SetModelConfig(input: $models.ModelSettings): $CancellablePromise<$models.ModelStatus> {
     return $Call.ByID(3113419605, input);
+}
+
+export function SubmitChatInput(sessionID: string, id: string, seq: number, text: string): $CancellablePromise<$models.FlowState> {
+    return $Call.ByID(1176520208, sessionID, id, seq, text);
 }
 
 export function SuggestAssignment(req: $models.ReportRequest): $CancellablePromise<$models.Batch> {

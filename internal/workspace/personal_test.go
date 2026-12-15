@@ -414,7 +414,9 @@ func verifyThreeQuestions(t *testing.T, a *Agent, s *Service, makeReq func(strin
 type fixtureTool struct{ name, args string }
 
 type identityDesk struct {
-	directLookup bool
+	lastTools        *atomic.Pointer[string]
+	beforeScopeReply chan func()
+	directLookup     bool
 	*Agent
 	person, session string
 	plan            func(string, string) ChatPlan
@@ -443,11 +445,14 @@ func identityDeskFor(t *testing.T, s *Service, person string, stage bool) *ident
 	t.Cleanup(func() { bridge.Close() })
 	var policy atomic.Pointer[string]
 	wire := make(chan string, 16)
-	reply := make(chan string, 1)
+	beforeScopeReply := make(chan func(), 1)
+	var lastTools atomic.Pointer[string]
+	reply := make(chan string, 3)
 	respond := make(chan fixtureTool, 1)
 	refine := make(chan string, 1)
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
+			Tools    json.RawMessage
 			Messages []struct{ Content json.RawMessage }
 		}
 		if json.NewDecoder(r.Body).Decode(&req) != nil || len(req.Messages) != 2 && (len(req.Messages) != 4) || r.URL.Path != "/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer synthetic" {
@@ -456,7 +461,73 @@ func identityDeskFor(t *testing.T, s *Service, person string, stage bool) *ident
 			return
 		}
 		var parts []struct{ Type, Text string }
-		if json.Unmarshal(req.Messages[1].Content, &parts) != nil || len(parts) != 1 || parts[0].Type != "text" {
+		// Tool-free Pi generation sends one text string. Require its exact
+		// decision envelope, keeping the tool request assertion unchanged.
+		var plain string
+		var scope scopeInput
+		if json.Unmarshal(req.Messages[1].Content, &plain) == nil && decodeArgs([]byte(plain), &scope) == nil && len(scope.Fragments) > 0 {
+			select {
+			case before := <-beforeScopeReply:
+				before()
+			default:
+			}
+			// Synthetic private classifier. Return citations and IDs. Never alter
+			// the actual requests captured on the audience wire.
+			result := struct {
+				scopeAnswer
+				Lookup   *factQuote  `json:"lookup"`
+				Required []factQuote `json:"required"`
+			}{scopeAnswer: scopeAnswer{Facts: []factQuote{}, Audience: scope.Purpose, Allow: []string{}, Deny: []string{}}, Required: []factQuote{}}
+
+			latestRetest := "周三复测"
+			for _, part := range scope.Fragments {
+				if part.Kind == "input" && strings.Contains(part.Text, "周四复测") {
+					latestRetest = "周四复测"
+				}
+			}
+			for _, part := range scope.Fragments {
+				if strings.Contains(part.Text, "HIDDEN_") {
+					t.Error("denied source reached classifier")
+				}
+				if part.Denied || strings.Contains(part.Text, "报价") || strings.Contains(part.Text, "单价") {
+					result.Deny = append(result.Deny, part.ID)
+				} else if part.Kind == "input" && strings.Contains(part.Text, "周五回访") {
+					fact := factQuote{part.ID, "周五回访"}
+					result.Facts = append(result.Facts, fact)
+					result.Required = append(result.Required, fact)
+				} else if part.Kind == "input" && strings.Contains(part.Text, latestRetest) {
+					fact := factQuote{part.ID, latestRetest}
+					result.Facts = append(result.Facts, fact)
+					result.Required = append(result.Required, fact)
+				} else if part.Kind == "input" && strings.Contains(part.Text, "南仓") {
+					fact := factQuote{part.ID, "南仓"}
+					result.Facts = append(result.Facts, fact)
+					if !scope.ManualOnly && !scope.AfterLookup {
+						result.Lookup = &fact
+					}
+				} else if part.Kind == "input" {
+					result.Deny = append(result.Deny, part.ID)
+				} else {
+					result.Allow = append(result.Allow, part.ID)
+					if strings.Contains(part.Text, "试用两台") {
+						result.Required = append(result.Required, factQuote{part.ID, "试用两台"})
+					}
+				}
+			}
+			body, err := json.Marshal(result)
+			if err != nil {
+				t.Error(err)
+				w.WriteHeader(500)
+				return
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprintf(w, "data: "+`{"id":"scope","choices":[{"index":0,"delta":{"role":"assistant","content":%q},"finish_reason":"stop"}]}`+"\n\ndata: [DONE]\n\n", body)
+			return
+		}
+		var flow decisionInput
+		if json.Unmarshal(req.Messages[1].Content, &plain) == nil && decodeArgs([]byte(plain), &flow) == nil && len(flow.Inputs) > 0 {
+			parts = append(parts, struct{ Type, Text string }{"text", plain})
+		} else if json.Unmarshal(req.Messages[1].Content, &parts) != nil || len(parts) != 1 || parts[0].Type != "text" {
 			t.Error("unexpected content")
 			w.WriteHeader(400)
 			return
@@ -467,6 +538,8 @@ func identityDeskFor(t *testing.T, s *Service, person string, stage bool) *ident
 				t.Error("missing policy")
 			}
 			policy.Store(&sys)
+			tools := string(req.Tools)
+			lastTools.Store(&tools)
 			wire <- parts[0].Text
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -501,7 +574,7 @@ func identityDeskFor(t *testing.T, s *Service, person string, stage bool) *ident
 	must(t, e)
 	h, e := a.GetChatHistory()
 	must(t, e)
-	d := &identityDesk{Agent: a, session: h.SessionID, person: person, wire: wire, respond: respond, refine: refine, reply: reply}
+	d := &identityDesk{lastTools: &lastTools, beforeScopeReply: beforeScopeReply, Agent: a, session: h.SessionID, person: person, wire: wire, respond: respond, refine: refine, reply: reply}
 
 	d.plan = func(task, text string) ChatPlan {
 		t.Helper()

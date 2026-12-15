@@ -292,6 +292,16 @@ func runPiCorrection(t *testing.T, finalText, standard string, wantItems int) {
 		calls.Add(1)
 		input := fmt.Sprint(req.Messages[1].Content)
 		wantTools := 3
+		// Only the planned three-question scenario may retrieve additional
+		// evidence. Manual, retry and explicit preview requests cannot.
+		if finalText != todayEmployment {
+			wantTools = 2
+			for _, tool := range req.Tools {
+				if strings.Contains(fmt.Sprint(tool), "codesk_lookup") {
+					t.Error("manual lookup exposed")
+				}
+			}
+		}
 		if strings.Contains(input, "合成表格内容") {
 			wantTools = 0
 		}

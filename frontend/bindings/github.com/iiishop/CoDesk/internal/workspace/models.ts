@@ -271,6 +271,15 @@ export interface ChatAnswer {
     "truncated": boolean;
 }
 
+/**
+ * An expanded roster is not a selector. Bind the displayed identity as well
+ * as the exact recipients to the preview digest and follow-up receipts.
+ */
+export interface ChatAudienceTarget {
+    "selector": access$0.Selector;
+    "label": string;
+}
+
 export interface ChatExcerpt {
     "kind": string;
     "id": string;
@@ -352,6 +361,7 @@ export interface ChatPage {
  * A plan with blocked sources has neither a token nor any model payload.
  */
 export interface ChatPlan {
+    "clarification"?: string;
     "context"?: ChatExcerpt[] | null;
     "request": ChatRequest;
     "parts": string[] | null;
@@ -375,6 +385,10 @@ export interface ChatQuery {
 }
 
 export interface ChatRequest {
+    "audienceTarget"?: ChatAudienceTarget | null;
+    "flowEpoch"?: number;
+    "flowTask"?: string;
+    "flowRevision"?: number;
     "audience"?: string[] | null;
     "lookupOf"?: string;
     "includeHistory"?: boolean;
@@ -646,6 +660,33 @@ export interface FileOutcome {
     "error"?: string;
 }
 
+export interface FlowInput {
+    "resolution"?: string;
+    "correction"?: string;
+    "id": string;
+    "seq": number;
+    "text": string;
+}
+
+export interface FlowState {
+    "sessionId": string;
+    "seq": number;
+    "epoch": number;
+    "paused": boolean;
+    "inputs": FlowInput[] | null;
+    "tasks": FlowTask[] | null;
+    "receipts": WorkReceipt[] | null;
+}
+
+export interface FlowTask {
+    "id": string;
+    "revision": number;
+    "state": string;
+    "question": string;
+    "audience": string;
+    "note": string;
+}
+
 export interface FolderRow {
     "id": string;
     "parent": string;
@@ -876,4 +917,13 @@ export interface Value {
     "layer": string;
     "chunkId": string;
     "quoteHash": string;
+}
+
+export interface WorkReceipt {
+    "before": string;
+    "at": number;
+    "ticket": string;
+    "target": Ref;
+    "title": string;
+    "state": string;
 }
