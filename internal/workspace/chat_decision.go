@@ -108,7 +108,10 @@ func (a *Agent) DecideChatInput(sessionID string, seq, epoch int64, channel, ver
 		return FlowState{}, e
 	}
 	var result struct {
-		Changes []FlowTask `json:"changes"`
+		Changes []struct {
+			FlowTask
+			Draft bool `json:"draft"`
+		} `json:"changes"`
 	}
 	if decodeArgs([]byte(text), &result) != nil {
 		return FlowState{}, ErrConflict
@@ -117,7 +120,12 @@ func (a *Agent) DecideChatInput(sessionID string, seq, epoch int64, channel, ver
 		if err := valid(tx); err != nil {
 			return err
 		}
-		return applyDecision(tx, sessionID, seq, result.Changes)
+		changes := make([]FlowTask, len(result.Changes))
+		for i, x := range result.Changes {
+			changes[i] = x.FlowTask
+			changes[i].draft = x.Draft
+		}
+		return applyDecision(tx, sessionID, seq, changes)
 	})
 	if e != nil {
 		return FlowState{}, e
@@ -164,6 +172,11 @@ func applyDecision(tx *sql.Tx, id string, seq int64, changes []FlowTask) error {
  AND (?<>'selected' OR (audience='selected' AND state<>'stopped')) RETURNING revision`, x.State, x.Question, x.Audience, x.Note, id, x.ID, x.Revision, x.Note, x.Audience).Scan(&rev)
 			if e != nil {
 				return ErrConflict
+			}
+		}
+		if x.draft {
+			if _, e := tx.Exec("INSERT INTO chat_draft VALUES(?,?) ON CONFLICT DO NOTHING", x.ID, x.Revision+1); e != nil {
+				return e
 			}
 		}
 		if _, e := tx.Exec("INSERT INTO chat_coverage VALUES(?,?,?,?)", x.ID, x.Revision+1, first, seq); e != nil {

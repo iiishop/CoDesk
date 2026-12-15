@@ -47,8 +47,12 @@ func TestScopeGap(t *testing.T) {
 	p, e := d.PlanChat(q)
 	must(t, e)
 	p.Request.Confirmed = true
-	_, e = d.Chat(p.Request)
+	d.reply <- "试用两台，周五回访。"
+	answer, e := d.Chat(p.Request)
 	must(t, e)
+	if answer.Truncated || !strings.Contains(answer.Text, "周五回访") {
+		t.Fatal(answer)
+	}
 	raw := <-d.wire
 	t.Log("audience wire", raw)
 	if !strings.Contains(raw, "周五回访") || !strings.Contains(raw, "试用两台") || strings.Contains(raw, "单价") || strings.Contains(raw, "673") || strings.Contains(raw, "百分之八") || strings.Contains(raw, "HIDDEN_") {
@@ -134,7 +138,7 @@ func TestScopeGap(t *testing.T) {
 }
 
 func TestFlowScopeIncomplete(t *testing.T) {
-	in := scopeInput{Fragments: []scopeFragment{{ID: "1", Kind: "input", Text: "周五回访"}, {ID: "2", Kind: "input", Text: "仅本人", Denied: true}}}
+	in := scopeInput{Purpose: "selected", Fragments: []scopeFragment{{ID: "1", Kind: "input", Text: "周五回访"}, {ID: "2", Kind: "input", Text: "仅本人", Denied: true}}}
 	facts := []factQuote{{"1", "周五回访"}}
 	for _, bad := range []scopeAnswer{
 		{facts, "private", []string{}, []string{"2"}},
@@ -152,7 +156,7 @@ func TestFlowScopeIncomplete(t *testing.T) {
 }
 
 func TestFlowNoInstructionRelease(t *testing.T) {
-	in := scopeInput{Fragments: []scopeFragment{
+	in := scopeInput{Purpose: "selected", Fragments: []scopeFragment{
 		{ID: "1", Kind: "input", Text: "请查一下南仓的试用记录给产品组写简讯"},
 		{ID: "2", Kind: "input", Text: "报给他们的内容里不放单价和由此推得的数字"},
 		{ID: "3", Kind: "input", Text: "周五要回访这件事也放进去"},

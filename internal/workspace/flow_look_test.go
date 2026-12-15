@@ -28,7 +28,7 @@ func TestLookupScopeGap(t *testing.T) {
 	must(t, e)
 	must(t, d.ConfirmAccess(v.Token))
 	q := d.plan("run", "南仓试用两台，周五再去一趟，私有误判673元。").Request
-	f, e := d.SubmitChatInput(d.session, "a", 1, "单价只给我看，周五回访写入部门纪要")
+	f, e := d.SubmitChatInput(d.session, "a", 1, "调出南仓资料，单价只给我看，周五回访写入部门纪要")
 	must(t, e)
 	d.reply <- `{\"changes\":[{\"id\":\"\",\"revision\":0,\"question\":\"南仓试用两台，周五再去一趟，私有误判673元。\",\"state\":\"ready\",\"audience\":\"selected\",\"note\":\"单价及推算仅本人可见\"}]}`
 	f, e = d.DecideChatInput(d.session, f.Seq, f.Epoch, q.Channel, q.Version)
@@ -45,10 +45,19 @@ func TestLookupScopeGap(t *testing.T) {
 	must(t, e)
 	p.Request.Confirmed = true
 
-	d.respond <- fixtureTool{"codesk_lookup", `{"purpose":"selected","scope":"workspace","query":"南仓","kinds":["paragraph"]}`}
 	ans, e := d.Chat(p.Request)
 	must(t, e)
-	t.Log("initial wire", <-d.wire)
+	if len(d.wire) != 0 {
+		t.Fatal("generator ran before requested lookup")
+	}
+	state := func() string {
+		var value string
+		must(t, d.s.db.QueryRow("SELECT state FROM chat_draft_lookup WHERE task='run'").Scan(&value))
+		return value
+	}
+	if state() != "requested" {
+		t.Fatal(state())
+	}
 	if !ans.Lookup {
 		t.Fatal("expected lookup", ans)
 	}
@@ -58,9 +67,20 @@ func TestLookupScopeGap(t *testing.T) {
 	must(t, e)
 	t.Log("plan", p.Parts, p.Request.Sources)
 	p.Request.Confirmed = true
-	_, e = d.Chat(p.Request)
+	if state() != "complete" {
+		t.Fatal(state())
+	}
+	d.reply <- "试用两台。[周五回访]"
+	d.reply <- "试用两台，周五回访。"
+	ans, e = d.Chat(p.Request)
 	must(t, e)
+	if ans.Truncated || ans.Text != "试用两台，周五回访。" || len(d.wire) != 2 {
+		t.Fatal("missing coverage repair", ans, len(d.wire))
+	}
 	raw := <-d.wire
+	if repair := <-d.wire; repair != raw {
+		t.Fatal("repair changed evidence")
+	}
 	t.Log("audience wire", raw)
 	if !strings.Contains(raw, "南仓试用两台。") {
 		t.Fatal("missing allowed data")

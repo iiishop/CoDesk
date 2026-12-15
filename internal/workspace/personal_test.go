@@ -447,7 +447,7 @@ func identityDeskFor(t *testing.T, s *Service, person string, stage bool) *ident
 	wire := make(chan string, 16)
 	beforeScopeReply := make(chan func(), 1)
 	var lastTools atomic.Pointer[string]
-	reply := make(chan string, 1)
+	reply := make(chan string, 3)
 	respond := make(chan fixtureTool, 1)
 	refine := make(chan string, 1)
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -473,7 +473,12 @@ func identityDeskFor(t *testing.T, s *Service, person string, stage bool) *ident
 			}
 			// Synthetic private classifier. Return citations and IDs. Never alter
 			// the actual requests captured on the audience wire.
-			result := scopeAnswer{Facts: []factQuote{}, Audience: "selected", Allow: []string{}, Deny: []string{}}
+			result := struct {
+				scopeAnswer
+				Lookup   *factQuote  `json:"lookup"`
+				Required []factQuote `json:"required"`
+			}{scopeAnswer: scopeAnswer{Facts: []factQuote{}, Audience: scope.Purpose, Allow: []string{}, Deny: []string{}}, Required: []factQuote{}}
+
 			for _, part := range scope.Fragments {
 				if strings.Contains(part.Text, "HIDDEN_") {
 					t.Error("denied source reached classifier")
@@ -481,11 +486,26 @@ func identityDeskFor(t *testing.T, s *Service, person string, stage bool) *ident
 				if part.Denied || strings.Contains(part.Text, "报价") || strings.Contains(part.Text, "单价") {
 					result.Deny = append(result.Deny, part.ID)
 				} else if part.Kind == "input" && strings.Contains(part.Text, "周五回访") {
-					result.Facts = append(result.Facts, factQuote{part.ID, "周五回访"})
+					fact := factQuote{part.ID, "周五回访"}
+					result.Facts = append(result.Facts, fact)
+					result.Required = append(result.Required, fact)
+				} else if part.Kind == "input" && strings.Contains(part.Text, "周三复测") {
+					fact := factQuote{part.ID, "周三复测"}
+					result.Facts = append(result.Facts, fact)
+					result.Required = append(result.Required, fact)
+				} else if part.Kind == "input" && strings.Contains(part.Text, "南仓") {
+					fact := factQuote{part.ID, "南仓"}
+					result.Facts = append(result.Facts, fact)
+					if !scope.ManualOnly && !scope.AfterLookup {
+						result.Lookup = &fact
+					}
 				} else if part.Kind == "input" {
 					result.Deny = append(result.Deny, part.ID)
 				} else {
 					result.Allow = append(result.Allow, part.ID)
+					if strings.Contains(part.Text, "试用两台") {
+						result.Required = append(result.Required, factQuote{part.ID, "试用两台"})
+					}
 				}
 			}
 			body, err := json.Marshal(result)

@@ -78,8 +78,23 @@ func (a *Agent) PlanChat(q ChatRequest) (ChatPlan, error) {
 	var pairs []capturedMessage
 	var originalExclusions []access.Ref
 	var requested modelLookup
+	var drafting bool
+	var draft draftPlan
 	var nameSource access.Ref
 	err = a.s.readRecall(func(r *recallRead) error {
+		var checkErr error
+		drafting, checkErr = isDraft(r.tx, q)
+		if checkErr != nil {
+			return checkErr
+		}
+		if drafting {
+			if err := checkFlowTurn(r.tx, q); err != nil {
+				return err
+			}
+			if q.ManualOnly && q.LookupOf != "" {
+				return access.ErrRestricted
+			}
+		}
 		if q.LookupOf != "" {
 			var e error
 			requested, e = lookupRequest(r.tx, &q, true)
@@ -176,7 +191,20 @@ func (a *Agent) PlanChat(q ChatRequest) (ChatPlan, error) {
 		if requested.Scope == "project" {
 			more, plan.page, e = a.projectRecall(q, requested, candidates, cat.Draft.Bindings, o, ch)
 		} else {
-			more, plan.page, e = a.workspaceFacts(q, requested, candidates, o, ch)
+			search := q
+			if drafting {
+				search.Question = requested.Query
+			}
+			more, plan.page, e = a.workspaceFacts(search, requested, candidates, o, ch)
+			if drafting {
+				state := "retrieved"
+				if e != nil {
+					state = "failed"
+				}
+				if err := a.draftLookupState(q, state, len(more), 0); err != nil {
+					return ChatPlan{}, err
+				}
+			}
 		}
 		if e != nil {
 			return ChatPlan{}, e
@@ -218,7 +246,7 @@ func (a *Agent) PlanChat(q ChatRequest) (ChatPlan, error) {
 				}
 			}
 		}
-		plan.Context, e = a.chatContext(r.tx, contextQuery, o, q.IncludeHistory && !q.ManualOnly)
+		plan.Context, e = a.chatContext(r.tx, contextQuery, o, q.IncludeHistory && !q.ManualOnly && !drafting)
 		return e
 	})
 	if err != nil {
@@ -227,16 +255,30 @@ func (a *Agent) PlanChat(q ChatRequest) (ChatPlan, error) {
 	q.Excluded = originalExclusions
 	original := plan.Parts
 	sharedQuestion := ""
-	if q.sharedFlow() {
+	if drafting {
 		if len(plan.Context) > 0 {
 			return ChatPlan{}, access.ErrRestricted
 		}
 		// Other edits, cancellation and model changes must not wait on the classifier.
+		all := q.Sources
 		a.mu.Unlock()
-		sharedQuestion, q.Sources, plan.Parts, err = a.classifyScope(q, original, o)
+		sharedQuestion, q.Sources, plan.Parts, err = a.classifyScope(q, original, o, &draft)
 		a.mu.Lock()
 		if err != nil {
 			return ChatPlan{}, err
+		}
+		if q.LookupOf != "" {
+			added := all[manual:]
+			count := 0
+			for _, key := range draft.keys {
+				if slices.Contains(added, key.Source) {
+					count++
+				}
+			}
+			state := draft.lookupResult(len(added), count, plan.page.incomplete())
+			if err := a.draftLookupState(q, state, len(added), count); err != nil {
+				return ChatPlan{}, err
+			}
 		}
 		// Counts and derived labels refer to the unfiltered page.
 		plan.page = lookupPage{Next: plan.page.Next, Gap: plan.page.Gap}
@@ -262,11 +304,11 @@ func (a *Agent) PlanChat(q ChatRequest) (ChatPlan, error) {
 	}
 	plan.Incomplete = plan.page.incomplete()
 	payload := q
-	if q.sharedFlow() {
+	if drafting {
 		payload.Question = sharedQuestion
 	}
 	input, err := lookupInput(payload, requested.Scope, plan.Parts, plan.Context)
-	if err != nil && q.sharedFlow() {
+	if err != nil && drafting {
 		return ChatPlan{}, err
 	}
 	for err != nil && !paged(requested.Scope) && !q.ManualOnly && len(plan.Context) > len(q.Inputs) {
@@ -303,6 +345,7 @@ func (a *Agent) PlanChat(q ChatRequest) (ChatPlan, error) {
 		page := plan.page
 		a.disclosure.chat.page = &page
 	}
+	a.disclosure.chat.draft = draft
 	a.disclosure.chat.sharedQuestion = sharedQuestion
 	a.disclosure.chat.context = slices.Clone(plan.Context)
 	a.disclosure.chat.inputHash = sum([]byte(input))

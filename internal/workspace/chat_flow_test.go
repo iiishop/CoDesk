@@ -165,7 +165,7 @@ func TestFlowWithdrawnDraftTools(t *testing.T) {
 		out, e := d.Chat(plan.Request)
 		must(t, e)
 		tools := *d.lastTools.Load()
-		if out.Text != "周三复测" || out.Batch != nil || strings.Contains(tools, "codesk_stage") || strings.Contains(tools, "codesk_lookup") == manual {
+		if out.Text != "周三复测" || out.Batch != nil || strings.Contains(tools, "codesk_stage") || strings.Contains(tools, "codesk_lookup") {
 			t.Fatalf("withdrawn draft tools, manual=%t stage=%t lookup=%t", manual, strings.Contains(tools, "codesk_stage"), strings.Contains(tools, "codesk_lookup"))
 		}
 	}

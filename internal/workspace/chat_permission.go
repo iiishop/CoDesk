@@ -13,6 +13,7 @@ import (
 )
 
 type chatPreview struct {
+	draft                    draftPlan
 	sharedQuestion           string
 	epoch                    int64
 	page                     *lookupPage

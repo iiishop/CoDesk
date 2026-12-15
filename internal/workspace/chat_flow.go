@@ -14,6 +14,7 @@ type FlowInput struct {
 	Text string `json:"text"`
 }
 type FlowTask struct {
+	draft    bool
 	ID       string `json:"id"`
 	Revision int64  `json:"revision"`
 	State    string `json:"state"`

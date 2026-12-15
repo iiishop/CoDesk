@@ -26,7 +26,10 @@ type scopeFragment struct {
 	Denied bool   `json:"denied"`
 }
 type scopeInput struct {
-	Task struct {
+	Purpose     string `json:"purpose"`
+	ManualOnly  bool   `json:"manualOnly"`
+	AfterLookup bool   `json:"afterLookup"`
+	Task        struct {
 		Question string `json:"question"`
 		Note     string `json:"note"`
 	} `json:"task"`
@@ -50,8 +53,10 @@ type flowFragmentKey struct {
 	QuoteHash string     `json:"quoteHash,omitempty"`
 }
 type scopeEvidence struct {
-	Allow []flowFragmentKey `json:"allow"`
-	Deny  []flowFragmentKey `json:"deny"`
+	Query    *flowFragmentKey  `json:"query,omitempty"`
+	Required []flowFragmentKey `json:"required,omitempty"`
+	Allow    []flowFragmentKey `json:"allow"`
+	Deny     []flowFragmentKey `json:"deny"`
 }
 
 func (q ChatRequest) sharedFlow() bool { return q.FlowTask != "" && len(q.Audience) > 0 }
@@ -60,6 +65,11 @@ func initScopes(tx *sql.Tx) error {
 	_, err := tx.Exec(`CREATE TABLE IF NOT EXISTS chat_coverage(
  goal TEXT REFERENCES chat_task(id) ON DELETE CASCADE, revision INTEGER NOT NULL,
  first_seq INTEGER NOT NULL,last_seq INTEGER NOT NULL,PRIMARY KEY(goal,revision));
+ CREATE TABLE IF NOT EXISTS chat_draft(
+ goal TEXT PRIMARY KEY REFERENCES chat_task(id) ON DELETE CASCADE,revision INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS chat_draft_lookup(
+ task TEXT PRIMARY KEY REFERENCES agent_chat_receipt(task) ON DELETE CASCADE,
+ state TEXT NOT NULL, found INTEGER NOT NULL DEFAULT 0, authorized INTEGER NOT NULL DEFAULT 0);
  CREATE TABLE IF NOT EXISTS chat_withdrawal(
  goal TEXT PRIMARY KEY REFERENCES chat_task(id) ON DELETE CASCADE,revision INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS chat_scope(
@@ -97,6 +107,12 @@ func scopeInputs(tx *sql.Tx, q ChatRequest, parts []string) (scopeInput, []flowF
 	var in scopeInput
 	var keys []flowFragmentKey
 	in.Task.Question = q.Question
+	in.Purpose = "private"
+	if q.sharedFlow() {
+		in.Purpose = "selected"
+	}
+	in.AfterLookup = q.LookupOf != ""
+	in.ManualOnly = q.ManualOnly || q.ReviewOf != ""
 	if e := tx.QueryRow(`SELECT note FROM chat_task WHERE id=?1 AND revision=?2
  AND (SELECT count(*) FROM chat_coverage WHERE goal=?1)=?2`, q.FlowTask, q.FlowRevision).Scan(&in.Task.Note); e != nil {
 		return in, nil, e
@@ -148,7 +164,7 @@ func (in scopeInput) project(keys []flowFragmentKey, answer scopeAnswer) (string
 	fail := func() (string, []access.Ref, []string, scopeEvidence, error) {
 		return "", nil, nil, scopeEvidence{}, access.ErrRestricted
 	}
-	if answer.Audience != "selected" || len(answer.Allow)+len(answer.Deny)+len(answer.Facts) != len(keys) || answer.Deny == nil || answer.Allow == nil || answer.Facts == nil {
+	if (in.Purpose != "selected" && in.Purpose != "private") || answer.Audience != in.Purpose || len(answer.Allow)+len(answer.Deny)+len(answer.Facts) != len(keys) || answer.Deny == nil || answer.Allow == nil || answer.Facts == nil {
 		return fail()
 	}
 	quotes := map[string]string{}
@@ -173,7 +189,7 @@ func (in scopeInput) project(keys []flowFragmentKey, answer scopeAnswer) (string
 			return fail()
 		}
 		if cited {
-			if f.Kind != "input" || !strings.Contains(f.Text, quote) || strings.ContainsAny(quote, "\r\n") || quote == f.Text && utf8.RuneCountInString(quote) > 12 || strings.Contains(in.Task.Note, quote) {
+			if f.Kind != "input" || !strings.Contains(f.Text, quote) || strings.ContainsAny(quote, "\r\n") || quote == f.Text && utf8.RuneCountInString(quote) > 12 || in.Purpose == "selected" && strings.Contains(in.Task.Note, quote) {
 				return fail()
 			}
 			keys[i].QuoteHash = sum([]byte(quote))
@@ -201,8 +217,8 @@ func (in scopeInput) project(keys []flowFragmentKey, answer scopeAnswer) (string
 // An unresolved or superseded classification cannot authorize generation,
 // including an older result that returns during a new audience selection.
 func checkScope(tx *sql.Tx, q ChatRequest) error {
-	if !q.sharedFlow() {
-		return nil
+	if drafted, err := isDraft(tx, q); err != nil || !drafted {
+		return err
 	}
 	digest, e := chatDigest(q)
 	if e != nil {
@@ -215,9 +231,9 @@ func checkScope(tx *sql.Tx, q ChatRequest) error {
 	return nil
 }
 
-func (a *Agent) classifyScope(q ChatRequest, parts []string, o *access.Owner) (string, []access.Ref, []string, error) {
+func (a *Agent) classifyScope(q ChatRequest, parts []string, o *access.Owner, plan *draftPlan) (string, []access.Ref, []string, error) {
 	fail := func(e error) (string, []access.Ref, []string, error) { return "", nil, nil, e }
-	if q.IncludeHistory || len(q.Inputs)+len(q.Memory) > 0 || a.bridge == nil {
+	if q.sharedFlow() && q.IncludeHistory || len(q.Inputs)+len(q.Memory) > 0 || a.bridge == nil {
 		return fail(access.ErrRestricted)
 	}
 	ctx, cancel := context.WithTimeout(a.s.ctx, 90*time.Second)
@@ -228,6 +244,10 @@ func (a *Agent) classifyScope(q ChatRequest, parts []string, o *access.Owner) (s
 	audience, e := json.Marshal(q.Audience)
 	if e != nil {
 		return fail(e)
+	}
+	purpose := "private"
+	if q.sharedFlow() {
+		purpose = "selected"
 	}
 	denied := scopeEvidence{}
 	for _, ref := range q.Excluded {
@@ -242,7 +262,7 @@ func (a *Agent) classifyScope(q ChatRequest, parts []string, o *access.Owner) (s
 			return err
 		}
 		if err := tx.QueryRow(`INSERT INTO chat_scope(goal,revision,epoch,run,audience,purpose,channel,policy,evidence)
- VALUES(?,?,?,?,?,'selected',?,?,?) RETURNING id`, q.FlowTask, q.FlowRevision, q.FlowEpoch, q.Task, string(audience), q.Channel, q.Version, string(excluded)).Scan(&id); err != nil {
+ VALUES(?,?,?,?,?,?,?,?,?) RETURNING id`, q.FlowTask, q.FlowRevision, q.FlowEpoch, q.Task, string(audience), purpose, q.Channel, q.Version, string(excluded)).Scan(&id); err != nil {
 			return err
 		}
 		var err error
@@ -271,20 +291,38 @@ func (a *Agent) classifyScope(q ChatRequest, parts []string, o *access.Owner) (s
 	if b == nil || !b.Alive() {
 		return fail(ErrConflict)
 	}
-	response, e := b.Generate(ctx, rand.Text(), q.FlowRevision, model, pi.Prompt{System: "codesk.scope.v3", Input: string(raw)}, func() bool {
+	response, e := b.Generate(ctx, rand.Text(), q.FlowRevision, model, pi.Prompt{System: "codesk.scope.v4", Input: string(raw)}, func() bool {
 		return ctx.Err() == nil && a.bridge() == b && a.s.readRecall(func(r *recallRead) error { return valid(r.tx) }) == nil
 	})
 	if e != nil {
 		return fail(e)
 	}
-	var result scopeAnswer
+	var result struct {
+		scopeAnswer
+		Lookup   json.RawMessage `json:"lookup"`
+		Required []factQuote     `json:"required"`
+	}
 	if decodeArgs([]byte(response), &result) != nil {
 		return fail(access.ErrRestricted)
 	}
-	text, refs, approved, evidence, e := in.project(keys, result)
+	text, refs, approved, evidence, e := in.project(keys, result.scopeAnswer)
 	if e != nil {
 		return fail(e)
 	}
+	*plan, e = in.bindDraft(keys, result.scopeAnswer, result.Lookup, result.Required)
+	if e != nil {
+		return fail(e)
+	}
+	quotes, e := json.Marshal(plan.quotes)
+	if e != nil {
+		return fail(e)
+	}
+	text += "\n必备事实 " + string(quotes)
+	if !required(text, 4096) || !safeChatURLs(text) {
+		return fail(access.ErrRestricted)
+	}
+	evidence.Query = plan.queryKey
+	evidence.Required = plan.keys
 	evidence.Deny = append(evidence.Deny, denied.Deny...)
 	record, e := json.Marshal(evidence)
 	if e != nil {
@@ -298,6 +336,9 @@ func (a *Agent) classifyScope(q ChatRequest, parts []string, o *access.Owner) (s
 	}
 	e = a.s.transactionContext(ctx, func(tx *sql.Tx) error {
 		if err := valid(tx); err != nil {
+			return err
+		}
+		if err := retainFacts(tx, q, *plan); err != nil {
 			return err
 		}
 		_, err := tx.Exec("UPDATE chat_scope SET evidence=?,digest=? WHERE id=?", string(record), digest, id)
