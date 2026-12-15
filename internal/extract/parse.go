@@ -11,6 +11,7 @@ import (
 	_ "image/jpeg"
 	"image/png"
 	"strings"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -20,10 +21,7 @@ func parse(ext string, data []byte) (r result, err error) {
 	ext = strings.TrimPrefix(ext, "preview:")
 	switch ext {
 	case ".txt", ".md":
-		if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
-			return r, invalid
-		}
-		r.Text = strings.TrimPrefix(string(data), "\ufeff")
+		r.Text, err = decodeText(data)
 	case ".docx", ".pptx", ".xlsx":
 		r.Text, err = office(ext, data)
 	case ".png", ".jpg", ".jpeg", ".webp":
@@ -94,4 +92,49 @@ func parse(ext string, data []byte) (r result, err error) {
 		return r, invalid
 	}
 	return
+}
+
+// Only a BOM selects UTF-16. Reject incomplete pairs instead of silently
+// inserting replacement characters. Bound the decoded UTF-8 as we go.
+func decodeText(data []byte) (string, error) {
+	var order binary.ByteOrder
+	switch {
+	case bytes.HasPrefix(data, []byte{0xff, 0xfe}):
+		order = binary.LittleEndian
+	case bytes.HasPrefix(data, []byte{0xfe, 0xff}):
+		order = binary.BigEndian
+	default:
+		if !utf8.Valid(data) {
+			return "", errEncoding
+		}
+		if bytes.IndexByte(data, 0) >= 0 {
+			return "", errNUL
+		}
+		return strings.TrimPrefix(string(data), "\ufeff"), nil
+	}
+	if len(data)%2 != 0 {
+		return "", errUTF16
+	}
+	var text strings.Builder
+	for i := 2; i < len(data); i += 2 {
+		r := rune(order.Uint16(data[i:]))
+		if r == 0 {
+			return "", errNUL
+		}
+		if utf16.IsSurrogate(r) {
+			i += 2
+			if i >= len(data) {
+				return "", errUTF16
+			}
+			r = utf16.DecodeRune(r, rune(order.Uint16(data[i:])))
+			if r == utf8.RuneError {
+				return "", errUTF16
+			}
+		}
+		text.WriteRune(r)
+		if text.Len() > maxOutput {
+			return "", errLimit
+		}
+	}
+	return text.String(), nil
 }

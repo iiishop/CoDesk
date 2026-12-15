@@ -113,7 +113,13 @@ func verifyFile(path, hash string, n int64) (err error) {
 	}
 	return nil
 }
-func publish(root string, input io.Reader) (hash string, err error) {
+func publish(root string, input io.Reader) (string, error) {
+	var created string
+	return publishObject(root, input, &created)
+}
+
+// Record ownership immediately after linking, even if syncing or cleanup fails.
+func publishObject(root string, input io.Reader, created *string) (hash string, err error) {
 	if err = os.MkdirAll(root, 0700); err != nil {
 		return "", err
 	}
@@ -142,6 +148,7 @@ func publish(root string, input io.Reader) (hash string, err error) {
 	} else if err != nil {
 		return "", err
 	}
+	*created = dest
 	if runtime.GOOS != "windows" {
 		d, e := os.Open(dir)
 		if e != nil {
@@ -170,7 +177,10 @@ func (s *Service) ArchiveBatch(files []ImportFile) ([]FileOutcome, error) {
 	seen := map[string]bool{}
 	for _, f := range files {
 		total += int64(len(f.Data))
-		if total > maxOriginal || seen[f.Operation] || !required(f.Operation, 128) {
+		if total > maxOriginal {
+			return nil, errors.New("本批原件超过 100 MiB，请拆分文件或分批导入")
+		}
+		if seen[f.Operation] || !required(f.Operation, 128) {
 			return nil, errors.New("invalid batch size or operation")
 		}
 		seen[f.Operation] = true
@@ -201,6 +211,9 @@ func (s *Service) Archive(in ImportFile) (out Receipt, err error) {
 		out, e = s.importFile(ctx, in, h)
 		return e
 	})
+	if err != nil {
+		return Receipt{}, err
+	}
 	return
 }
 
@@ -226,17 +239,20 @@ func (s *Service) withArchive(run func(context.Context, int64) error) error {
 
 func (s *Service) importFile(ctx context.Context, in ImportFile, watermark int64) (out Receipt, err error) {
 	out.Watermark = watermark
-	if !logical(in.Name) || !required(in.Operation, 128) || len(in.Data) > maxOriginal || in.Folder == "" {
+	if !logical(in.Name) || !required(in.Operation, 128) || in.Folder == "" {
 		return out, errors.New("invalid import")
+	}
+	if len(in.Data) == 0 {
+		return out, errors.New("文件为空，请补充内容后重试")
+	}
+	if len(in.Data) > maxOriginal {
+		return out, errors.New("原件超过 100 MiB，请拆分文件后重试")
 	}
 	root, err := s.objectRoot()
 	if err != nil {
 		return out, err
 	}
-	out.Hash, err = publish(root, bytes.NewReader(in.Data))
-	if err != nil {
-		return out, err
-	}
+	out.Hash = sum(in.Data)
 	data := in.Data
 	in.Data = nil
 	payload, err := json.Marshal(in)
@@ -250,7 +266,26 @@ func (s *Service) importFile(ctx context.Context, in ImportFile, watermark int64
 		if previous != digest {
 			return out, ErrConflict
 		}
-		err = json.Unmarshal([]byte(raw), &out)
+		if err = json.Unmarshal([]byte(raw), &out); err != nil {
+			return out, err
+		}
+		var missing bool
+		if err = s.db.QueryRowContext(ctx, "SELECT state='missing' FROM blob WHERE hash=?", out.Hash).Scan(&missing); err != nil {
+			return out, err
+		}
+		hash, e := publish(root, bytes.NewReader(data))
+		if e != nil {
+			return out, e
+		}
+		if hash != out.Hash {
+			return out, ErrConflict
+		}
+		if missing {
+			err = s.documentTransaction(ctx, func(tx *sql.Tx) error {
+				_, e := tx.Exec("UPDATE blob SET state='ready',collect_after=NULL WHERE hash=? AND state='missing'", hash)
+				return e
+			})
+		}
 		return out, err
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
@@ -261,10 +296,6 @@ func (s *Service) importFile(ctx context.Context, in ImportFile, watermark int64
 	switch ext {
 	case ".jpg", ".jpeg", ".png", ".webp":
 		parser = ext + ":2"
-	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO blob VALUES(?,?,?,'ready',?) ON CONFLICT(hash) DO NOTHING`, out.Hash, len(data), ext, time.Now().Unix()+86400)
-	if err != nil {
-		return out, err
 	}
 	var body, state string
 	err = s.db.QueryRowContext(ctx, `SELECT d.markdown,r.state FROM revision r JOIN document_revision d ON d.document_id=r.doc AND d.revision=r.rev WHERE r.hash=? AND r.parser_rev=? LIMIT 1`, out.Hash, parser).Scan(&body, &state)
@@ -278,7 +309,11 @@ func (s *Service) importFile(ctx context.Context, in ImportFile, watermark int64
 		return out, errors.New("invalid extraction")
 	}
 	out.State = state
+	var created string
 	err = s.documentTransaction(ctx, func(tx *sql.Tx) error {
+		if _, e := tx.Exec("INSERT INTO blob VALUES(?,?,?,'ready',NULL) ON CONFLICT(hash) DO NOTHING", out.Hash, len(data), ext); e != nil {
+			return e
+		}
 		if in.Base == (Ref{}) {
 			e := tx.QueryRow(`SELECT d.id,d.revision,r.watermark,r.state FROM revision r JOIN document d ON d.id=r.doc AND d.revision=r.rev WHERE r.hash=? AND d.deleted=0 AND r.parser_rev=? ORDER BY d.id LIMIT 1`, out.Hash, parser).Scan(&out.Ref.ID, &out.Ref.Revision, &out.Watermark, &out.State)
 			if e == nil {
@@ -304,6 +339,9 @@ func (s *Service) importFile(ctx context.Context, in ImportFile, watermark int64
 			}
 		}
 		if e := tx.QueryRow(`INSERT INTO entry(id,folder,doc,alias) VALUES(?,?,?,?) ON CONFLICT(folder,alias) DO UPDATE SET doc=excluded.doc WHERE entry.doc=excluded.doc RETURNING id`, rand.Text(), in.Folder, out.Ref.ID, in.Name).Scan(&out.Entry); e != nil {
+			if errors.Is(e, sql.ErrNoRows) {
+				return errors.New("此目录已有同名文件，请重命名或选择其他目录后重试")
+			}
 			return e
 		}
 		if _, e := tx.Exec("UPDATE blob SET state='ready',collect_after=NULL WHERE hash=?", out.Hash); e != nil {
@@ -313,9 +351,24 @@ func (s *Service) importFile(ctx context.Context, in ImportFile, watermark int64
 		if e != nil {
 			return e
 		}
-		_, e = tx.Exec("INSERT INTO archive_receipt VALUES(?,?,?)", in.Operation, digest, string(result))
+		if _, e = tx.Exec("INSERT INTO archive_receipt VALUES(?,?,?)", in.Operation, digest, string(result)); e != nil {
+			return e
+		}
+		// Link only after the entry and receipt are valid, before commit.
+		_, e = publishObject(root, bytes.NewReader(data), &created)
 		return e
 	})
+	if err != nil && created != "" {
+		// A commit error can be ambiguous. Never unlink an existing or
+		// referenced object. Recovery handles a crash or inconclusive read.
+		var retained bool
+		if check := s.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM blob WHERE hash=?)", out.Hash).Scan(&retained); check != nil {
+			return out, errors.Join(err, check)
+		}
+		if !retained {
+			err = errors.Join(err, os.Remove(created))
+		}
+	}
 	return out, err
 }
 

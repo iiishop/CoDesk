@@ -157,6 +157,9 @@ def package(platform):
             if platform == "macos-arm64":
                 run("codesign", "--verify", "--deep", "--strict", Path(extracted) / outer)
             smoke_exe = Path(extracted) / outer / executable
+            # Exercise the extracted executable through the real sandbox launcher.
+            run("go", "test", "-count=1", "-v", "-run=^TestMarkdownWorker$", "./internal/extract",
+                env={**os.environ, "CODESK_TEST_PACKAGED_WORKER": str(smoke_exe)})
             # GitHub Windows runners can lack an interactive desktop for WebView2.
             if os.environ.get("CODESK_PACKAGE_UI_SMOKE") == "1":
                 run(smoke_exe, "--smoke-ui")

@@ -60,7 +60,7 @@ export const required = {
     "1440x960-inline", "820x760-paste", "820x760-reopen", "820x760-replace",
     ...matrix(["1440x960", "820x760"], sidebar, modes),
     "diagram-error", "save", "history", "download", "canvas", "batch",
-    "anchor", "source-link", "rich-link",
+    "anchor", "source-link", "rich-link", "archive-recovery",
   ],
   "document-visibility": [
     ...matrix(["820x760", "640x660"], sidebar, modes, ["canvas", "menu"]),
@@ -126,6 +126,8 @@ export const required = {
     (size) => [size + "-auto", size + "-manual"],
   ),
   layers: [
+    "mention-reopen-420", "mention-reopen-1280",
+    "canvas-1280", "canvas-420", "canvas-980",
     ...directory.map((id) => "consent-" + id),
     ...directory
       .filter((id) => !["1440x900-1", "1081x720-1", "1280x900-1"].includes(id))

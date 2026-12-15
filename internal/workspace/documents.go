@@ -126,7 +126,11 @@ func (s *Service) ImportMarkdown(file MarkdownFile) (Document, error) {
 	if !strings.EqualFold(filepath.Ext(base), ".md") {
 		return Document{}, errors.New("expected a .md file")
 	}
-	return s.SaveDocument(DocumentDraft{Title: strings.TrimSuffix(base, filepath.Ext(base)), Markdown: strings.TrimPrefix(file.Markdown, "\uFEFF")})
+	body, _, err := extract(s.ctx, ".md", []byte(file.Markdown))
+	if err != nil {
+		return Document{}, err
+	}
+	return s.SaveDocument(DocumentDraft{Title: strings.TrimSuffix(base, filepath.Ext(base)), Markdown: body})
 }
 
 func (s *Service) ExportMarkdown(id string, revision int64) (MarkdownFile, error) {
