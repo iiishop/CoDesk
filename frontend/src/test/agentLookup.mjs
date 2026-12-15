@@ -361,6 +361,13 @@ await withDockPage(
       completed.push("flow-" + width);
     }
     await page.setViewportSize({ width: 390, height: 720 });
+    // Let the 320×360 -> 390×720 resize reach the dock before measuring.
+    await page.evaluate(
+      () =>
+        new Promise((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(resolve)),
+        ),
+    );
     const shot = async (name) => {
       if (process.env.SHOTS)
         await page.screenshot({
@@ -374,9 +381,9 @@ await withDockPage(
       el.scrollTop = el.scrollHeight;
     });
     await note.focus();
+    await shot("22-note");
     const position = await scroll();
     assert.ok(position > 200);
-    await shot("22-note");
     await note.press("Enter");
     assert.equal(await article.count(), 0);
     await click("返回当前稿");
@@ -502,6 +509,85 @@ await withDockPage(
       ],
     );
     completed.push("flow-limit");
+
+    // Reproduce the stale second revision beside an unlinked clarification,
+    // then a failed private draft beside a successful independent lookup.
+    await page.setViewportSize({ width: 1000, height: 680 });
+    await page.evaluate(() => {
+      const ws = window.workspace;
+      const decide = ws.flow.DecideChatInput;
+      ws.flow.DecideChatInput = async (...args) => {
+        const state = await decide(...args);
+        const minutes = {
+          ...state.tasks[0],
+          question: "整理南湾走访纪要",
+          revision: 2,
+        };
+        const own = { ...minutes, audience: "private", note: "" };
+        state.tasks =
+          state.seq === 6
+            ? [
+                minutes,
+                {
+                  ...own,
+                  id: "conflict",
+                  state: "clarify",
+                  question:
+                    "同一任务有多项冲突的变更，请说明希望保留哪项修改。",
+                },
+              ]
+            : [
+                {
+                  ...own,
+                  revision: 3,
+                  question: "只写本人草稿，整份南湾纪要仅我本人可见。",
+                },
+                { ...own, id: "location", question: "北岸样机归还在哪个区？" },
+              ];
+        return state;
+      };
+      window.visitCalls = [];
+      ws.chat = async (q) => {
+        window.visitCalls.push(q.flowTask);
+        if (window.visitCalls.length === 1) throw Error("restricted");
+        return {
+          text:
+            q.flowTask === "location"
+              ? "北岸样机归还在仓库 B 区"
+              : "南湾试用三台记录仪，周五上午回访问续航、导出速度和电池能否更换。",
+          evidence: { citations: [], objects: [] },
+        };
+      };
+    });
+    await input.fill("整份先只留给我，撤下部门预览。");
+    await input.press("Enter");
+    await page.getByRole("button", { name: /需要核对.*查看/ }).click();
+    await page.getByText("受众选择已暂停").waitFor();
+    assert.equal(await body.getByRole("article").count(), 0);
+    assert.equal(
+      await page.getByRole("button", { name: "研发部 · 1 人" }).count(),
+      0,
+    );
+    await shot("conflict");
+    await click("补充说明");
+    await input.fill("周五回访再问一下电池能不能换。");
+    await input.press("Enter");
+    await body.getByText("北岸样机归还在仓库 B 区").waitFor();
+    assert.equal(await body.getByRole("article").count(), 1);
+    await shot("missing");
+    await click("重试本项");
+    await body
+      .getByRole("article")
+      .filter({ hasText: "南湾试用三台记录仪" })
+      .waitFor();
+    assert.deepEqual(await page.evaluate(() => window.visitCalls), [
+      "minutes",
+      "location",
+      "minutes",
+    ]);
+    assert.equal(await body.getByRole("article").count(), 2);
+    await shot("recovered");
+    completed.push("flow-conflict-retry");
   },
   { offline: true, external },
 );

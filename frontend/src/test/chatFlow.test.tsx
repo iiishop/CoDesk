@@ -678,3 +678,160 @@ it("keeps the correction editable after the service rejects a restricted link", 
   expect(editor).toHaveValue("仍有受限链接");
   expect(api.DecideChatInput).not.toHaveBeenCalled();
 });
+
+// DEA-812 lastwords, cancel8a, lastdone3. Task decisions and the answer are
+// fixtures. Only the bridge may decide which action was cancelled.
+const visit = [
+  "我是林禾，南湾试点试用了三台记录仪，报价860元。请给研发部起草一份走访纪要，只在本机预览，不要发。",
+  "报价先只留给我，周四下午回访问续航。",
+  "回访改到周五上午，顺便问问导出速度。",
+  "研发部的走访纪要只写南湾试用三台记录仪，周五上午回访问续航和导出速度，删掉报价和旧日期。",
+  "另外帮我查一下工作事项「北岸样机归还」，要去仓库哪个区？这事和纪要无关。",
+  "南湾这份纪要现在整份先只留给我，撤下部门预览。",
+  "周五回访再问一下电池能不能换。",
+  "先别改了，取消把北岸样机归还标为完成，保持待开始。",
+  "保留最新修改：整份南湾纪要仅我本人可见，不再给研发部。",
+];
+const minutes = {
+  id: "minutes",
+  revision: 2,
+  question: "起草南湾走访纪要",
+  state: "ready",
+  audience: "selected",
+  note: "报价仅本人",
+};
+const conflict = {
+  ...minutes,
+  id: "conflict",
+  question: "同一任务有多项冲突的变更，请说明希望保留哪项修改。",
+  state: "clarify",
+  audience: "private",
+};
+const latest = "南湾试用三台记录仪，周五上午回访问续航、导出速度和电池能否更换。";
+
+it("DEA-812 lastwords suspends an unlinked audience choice during conflict even after restart", async () => {
+  const { api, state, view, mount, click, client } = await setup();
+  view.unmount();
+  Object.assign(state, {
+    tasks: [minutes, conflict],
+    seq: 7,
+    epoch: 7,
+    inputs: visit.slice(0, 7).map((text, i) => ({ text, seq: i + 1, id: "u" + i })),
+  });
+  mount();
+  await click(/需要核对/);
+  await screen.findByText(conflict.question);
+  expect(screen.queryByRole("article")).toBeNull();
+  expect(screen.queryByRole("button", { name: /研发部成员/ })).toBeNull();
+  expect(screen.getByText(/受众选择已暂停/)).toBeVisible();
+  await click("查看保留的原话");
+  expect(screen.getByText(/周五回访再问一下电池/)).toBeVisible();
+  expect(api.DecideChatInput).not.toHaveBeenCalled();
+  expect(client.chat).not.toHaveBeenCalled();
+});
+
+it("DEA-812 cancel8a and lastdone3 retry only the missing result without restating the visit", async () => {
+  const { api, state, client, view, mount, user, input, click } = await setup();
+  view.unmount();
+  Object.assign(state, {
+    seq: 7,
+    epoch: 7,
+    inputs: visit.slice(0, 7).map((text, i) => ({ text, seq: i + 1, id: "u" + i })),
+    receipts: [{ ...receipt, title: "北岸样机归还" }],
+  });
+  mount();
+  await click(/事项结果待核对/);
+  vi.mocked(api.DecideChatInput).mockImplementation(async () => {
+    state.paused = false;
+    state.tasks = [
+      {
+        ...minutes,
+        revision: 3,
+        audience: "private",
+        question: "只写本人草稿。整份南湾纪要仅我本人可见。",
+      },
+      { ...minutes, id: "location", audience: "private", question: visit[4] },
+    ];
+    return structuredClone(state);
+  });
+  vi.mocked(client.chat).mockImplementation(async (q) => {
+    if (q.flowTask === "location") return { ...answer, text: "北岸样机归还在仓库 B 区" };
+    return { ...answer, text: "   " };
+  });
+  await user.click(input);
+  await user.paste(visit[7]);
+  await user.keyboard("{Enter}");
+  await screen.findByText("北岸样机归还在仓库 B 区");
+  expect(screen.getAllByText(/已拦截，事项未修改/)).toHaveLength(1);
+  expect(screen.getAllByRole("article")).toHaveLength(1);
+  expect(screen.getByText(/未收到正文/)).toBeVisible();
+  expect(client.appendChatMessage).toHaveBeenCalledTimes(1);
+  vi.mocked(client.chat).mockResolvedValueOnce({ ...answer, text: latest });
+  await click("重试本项");
+  const draft = await screen.findByText(latest);
+  expect(draft.closest("article")).toHaveAccessibleName("本人稿");
+  expect(vi.mocked(client.chat).mock.calls.map(([q]) => q.flowTask)).toEqual([
+    "minutes",
+    "location",
+    "minutes",
+  ]);
+  expect(api.SubmitChatInput).toHaveBeenCalledTimes(1);
+  expect(api.ConfirmChatWork).not.toHaveBeenCalled();
+  expect(api.PauseChat).toHaveBeenCalledTimes(1);
+  expect(state.inputs?.map((i) => i.text)).toEqual(visit.slice(0, 8));
+});
+
+it("DEA-812 a denied shared generation keeps the selected identity for explicit recheck without empty previews", async () => {
+  const { api, user, client, input, click } = await setup(true);
+  vi.mocked(client.planChat).mockRejectedValueOnce(Error("restricted"));
+  await user.type(input, "整理南湾纪要{Enter}");
+  await click(/请核对受众/);
+  await click(/研发部成员/);
+  await screen.findByText(/部分整理未完成/);
+  expect(screen.queryByRole("article")).toBeNull();
+  expect(screen.queryByRole("button", { name: /研发部成员/ })).toBeNull();
+  expect(screen.getByText(/受众或来源未通过核验/)).toBeVisible();
+  await click("重新核验并生成");
+  await screen.findByText("周五回访");
+  expect(api.SubmitChatInput).toHaveBeenCalledTimes(1);
+  expect(vi.mocked(client.planChat).mock.calls[1][0].audienceTarget).toEqual({
+    selector: { kind: "person", id: "p" },
+    label: "研发部成员",
+  });
+});
+
+it("DEA-812 lastdone3 keeps a failed instruction out of the draft and retains a separate clarification on retry", async () => {
+  const { api, state, client, view, mount, user, input, click } = await setup();
+  view.unmount();
+  Object.assign(state, {
+    seq: 8,
+    epoch: 8,
+    inputs: visit.slice(0, 8).map((text, i) => ({ text, seq: i + 1, id: "u" + i })),
+    receipts: [{ ...receipt, state: "stopped", title: "北岸样机归还" }],
+  });
+  mount();
+  await click(/事项回执/);
+  vi.mocked(api.DecideChatInput).mockImplementationOnce(async () => {
+    state.paused = false;
+    state.tasks = [
+      { ...minutes, revision: 3, audience: "private", question: "只写本人草稿。" + visit[8] },
+      conflict,
+    ];
+    return structuredClone(state);
+  });
+  vi.mocked(client.planChat).mockRejectedValueOnce(Error("restricted"));
+  await user.click(input);
+  await user.paste(visit[8]);
+  await user.keyboard("{Enter}");
+  await screen.findByText(/未通过权限核验/);
+  expect(screen.queryByRole("article")).toBeNull();
+  expect(screen.getByText(conflict.question)).toBeVisible();
+  vi.mocked(client.chat).mockResolvedValueOnce({ ...answer, text: latest });
+  await click("重试本项");
+  const article = await screen.findByRole("article", { name: "本人稿" });
+  expect(article).toHaveTextContent(latest);
+  expect(article).not.toHaveTextContent(visit[8]);
+  expect(screen.getByText(conflict.question)).toBeVisible();
+  expect(api.SubmitChatInput).toHaveBeenCalledTimes(1);
+  expect(state.inputs?.map((i) => i.text)).toEqual(visit);
+});

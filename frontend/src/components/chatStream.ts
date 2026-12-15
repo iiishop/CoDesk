@@ -22,6 +22,14 @@ function resultKey(task: FlowTask) {
 function invalidInput(error: unknown) {
   return (error instanceof Error ? error.message : error) === "chat_input_invalid";
 }
+// Flow v12 gives a separate clarification no link to a particular task.
+// Until resolved, do not offer any shared task from that snapshot.
+export function sharingPaused(state: Flow) {
+  return state.tasks?.some((t) => t.state === "clarify");
+}
+type Selection = { key: string; label: string; ids: string[] };
+type TaskAttempt = { task: string; selection?: Selection };
+type Failure = { message: string; selection?: Selection };
 type Result = {
   batch?: string;
   incomplete?: boolean;
@@ -46,6 +54,7 @@ export type StreamView = {
   rejected?: string;
   resolving?: boolean;
   questions?: Record<string, string>;
+  failures?: Record<string, Failure>;
   items?: Awaited<ReturnType<WorkspaceClient["listWorkItems"]>>;
   running?: boolean;
   current?: string;
@@ -103,6 +112,7 @@ export class ChatStream {
       checking: undefined,
       resolving: false,
       questions: undefined,
+      failures: undefined,
       results: {},
       catalog: undefined,
       preview: undefined,
@@ -127,7 +137,13 @@ export class ChatStream {
     for (const id of Object.keys(results)) {
       if (
         !state.tasks?.some(
-          (t) => t.id === id && t.state === "ready" && results[id].revision === t.revision,
+          (t) =>
+            t.id === id &&
+            t.state === "ready" &&
+            results[id].revision === t.revision &&
+            (t.audience === "private"
+              ? !results[id].audience.length
+              : results[id].audience.length && !sharingPaused(state)),
         )
       )
         delete results[id];
@@ -155,9 +171,9 @@ export class ChatStream {
     const results: Record<string, Result> = {};
     const rows = history.messages?.slice().reverse();
     for (const task of state.tasks) {
-      if (task.state !== "ready") continue;
+      if (task.state !== "ready" || (task.audience === "selected" && sharingPaused(state))) continue;
       const row = rows?.find((m) => m.sender === "assistant" && m.id.startsWith(resultKey(task)));
-      if (!row?.scopeLabel || !row.text) continue;
+      if (!row?.scopeLabel || !row.text?.trim()) continue;
       try {
         const [channel, policy, audience, audienceTarget] = JSON.parse(row.scopeLabel);
         if (
@@ -293,6 +309,8 @@ export class ChatStream {
       current: undefined,
       queued: [...this.view.queued, input],
       questions: undefined,
+      failures: undefined,
+      incomplete: [],
       editing: false,
       preview: undefined,
       items: undefined,
@@ -474,11 +492,7 @@ export class ChatStream {
     this.update({ running: false, failed: true, status: "已停止等待，原话已保留" });
   }
 
-  async process(
-    model: ModelStatus | undefined,
-    sources: SourceDraft,
-    selected?: { task: string; key: string; label: string; ids: string[] },
-  ) {
+  async process(model: ModelStatus | undefined, sources: SourceDraft, attempt?: TaskAttempt) {
     const initial = this.view.snapshot;
     if (
       !initial ||
@@ -490,13 +504,29 @@ export class ChatStream {
       this.view.queued.length
     )
       return;
+    const selected = attempt?.selection;
+    if (
+      attempt &&
+      (initial.paused ||
+        (selected && sharingPaused(initial)) ||
+        !initial.tasks?.some(
+          (t) =>
+            t.id === attempt.task &&
+            t.state === "ready" &&
+            t.audience === (selected ? "selected" : "private"),
+        ))
+    )
+      return;
+    const failures = attempt ? { ...this.view.failures } : {};
+    if (attempt) delete failures[attempt.task];
     const remaining = { ...this.view.results };
-    if (selected) delete remaining[selected.task];
+    if (attempt) delete remaining[attempt.task];
     const questions = { ...this.view.questions };
-    if (selected) delete questions[selected.task];
+    if (attempt) delete questions[attempt.task];
     this.update({
       results: remaining,
-      questions: selected && Object.keys(questions).length ? questions : undefined,
+      failures: { ...failures },
+      questions: attempt && Object.keys(questions).length ? questions : undefined,
     });
     if (!model || !model.hasKey || model.state !== "ready") {
       this.update({ status: "原话已保存在本机，模型可用后继续", failed: true });
@@ -507,7 +537,7 @@ export class ChatStream {
     this.update({
       running: true,
       current: undefined,
-      incomplete: [],
+      incomplete: attempt ? this.view.incomplete?.filter((id) => id !== attempt.task) : [],
       failed: false,
       status: "已接收，正在整理",
     });
@@ -528,7 +558,7 @@ export class ChatStream {
           throw Error();
         audienceTarget = { selector: entry.selector, label: entry.label };
       }
-      let state = selected
+      let state = attempt
         ? initial
         : await this.api.DecideChatInput(
             this.session,
@@ -541,7 +571,7 @@ export class ChatStream {
       if (state.sessionId !== this.session || state.seq !== initial.seq || state.epoch !== initial.epoch)
         throw Error();
       // With no undecided input, DecideChatInput leaves a previous edit fence in place.
-      if (!selected && state.paused && initial.paused) {
+      if (!attempt && state.paused && initial.paused) {
         state = await this.api.ResumeChat(this.session, state.epoch);
         if (!live()) return;
       }
@@ -549,10 +579,10 @@ export class ChatStream {
       this.accept(state);
       const results = this.view.results;
       this.update({ catalog: access });
-      let interrupted = false;
+
       for (const task of state.tasks ?? []) {
-        if (task.state !== "ready" || (selected && task.id !== selected.task)) continue;
-        if (!selected && (results[task.id] || task.audience !== "private")) continue;
+        if (task.state !== "ready" || (attempt && task.id !== attempt.task)) continue;
+        if (!attempt && (results[task.id] || task.audience !== "private")) continue;
         const audience = selected?.ids ?? [];
         if (
           task.audience !== (audience.length ? "selected" : "private") ||
@@ -571,19 +601,35 @@ export class ChatStream {
           ]);
           if (!live()) return;
           if (active() && result) this.update({ results: { ...this.view.results, [task.id]: result } });
-        } catch {
+          else if (!active() && selected) {
+            failures[task.id] = { message: "可重新核验上次选择后继续。", selection: selected };
+            this.update({ failures: { ...failures } });
+          }
+        } catch (error) {
           if (!live()) return;
-          interrupted = true;
+          if (!active()) continue;
+          const reason = error instanceof Error ? error.message : error;
+          const message =
+            reason === "restricted"
+              ? selected
+                ? "受众或来源未通过核验，请检查可见范围。"
+                : "未通过权限核验，请检查所选来源和模型权限。"
+              : reason === "empty_answer"
+                ? "未收到正文，可直接重试本项。"
+                : "生成未完成，请核对模型连接和资料来源。";
+          failures[task.id] = { message, selection: selected };
+          this.update({ failures: { ...failures } });
         } finally {
           if (live()) this.release = undefined;
         }
       }
-      if (interrupted || this.view.incomplete?.length)
+      if (Object.keys(failures).length || this.view.incomplete?.length)
         this.update({ status: "部分整理未完成，原话已保留", failed: true });
       else this.update({ status: "" });
     } catch {
       if (live())
         this.update({
+          catalog: selected ? undefined : this.view.catalog,
           status: navigator.onLine ? "原话已保留，请核对模型、来源和权限后继续" : "离线 · 仅本机待同步",
           failed: true,
         });
@@ -654,6 +700,7 @@ export class ChatStream {
       }
       await currentPermission(this.workspace, request);
       if (!live()) return;
+      if (!answer.text?.trim()) throw Error("empty_answer");
       const result = {
         text: answer.text,
         trace,
@@ -665,7 +712,7 @@ export class ChatStream {
       };
 
       if (answer.batch) this.mutated();
-      if (answer.temporary || !answer.text) return result;
+      if (answer.temporary) return result;
       const scopeLabel = JSON.stringify([
         access.channel,
         access.draft.version,

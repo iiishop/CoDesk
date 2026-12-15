@@ -6,7 +6,7 @@ import type {
   ModelStatus,
 } from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
 import type { WorkspaceClient } from "../services/workspaceClient";
-import { ChatStream, type StreamView } from "./chatStream";
+import { ChatStream, sharingPaused, type StreamView } from "./chatStream";
 import { ChatSourcesUsed } from "./ChatSourcesUsed";
 import type { SourceDraft } from "./chatSources";
 
@@ -55,7 +55,7 @@ export function summary(view: StreamView) {
   if (view.rejected) return `第 ${queued[0].seq} 句未保存，请修正`;
   if (queued.length && failed) return "未确认保存，请重试同步";
   if (snapshot?.inputs?.some((i) => i.resolution === "restricted")) return "已保存 · 受限链接待处理";
-  if (view.questions && Object.keys(view.questions).length) return "有一处需要核对";
+
   if (editing && status) return status;
   if (editing && count) return "正在输入 · 可继续补充";
   if (
@@ -66,7 +66,10 @@ export function summary(view: StreamView) {
   if (queued.length || failed) return status;
   if (view.preview) return "事项修改待确认";
   if (running) return `已接收 ${count} 句 · 正在整理`;
-  if (snapshot?.tasks?.some((t) => t.state === "clarify")) return "有一处需要核对";
+  if (Object.keys(view.questions ?? {}).length || snapshot?.tasks?.some((t) => t.state === "clarify"))
+    return "有一处需要核对";
+  if (Object.keys(view.failures ?? {}).length || view.incomplete?.length)
+    return "部分整理未完成，原话已保留";
   if (
     count &&
     !editing &&
@@ -146,6 +149,19 @@ export function ChatFlowPanel({
   const { snapshot, queued, running, editing, catalog, results, preview, checking } = view;
   const restricted = snapshot?.inputs?.find((i) => i.resolution === "restricted");
   const active = view.activeReceipt;
+  const hasTaskIssue = !!Object.keys(view.failures ?? {}).length || !!view.incomplete?.length;
+  const originalButton = useRef<HTMLButtonElement>(null);
+  const reviewOriginals = (
+    <button
+      className="cd-chat-action"
+      onClick={() => {
+        setOriginals(true);
+        originalButton.current?.focus();
+      }}
+    >
+      查看保留的原话
+    </button>
+  );
   const history = snapshot?.receipts?.filter((r) => r.ticket !== active?.ticket);
   const ready = !restricted && !editing && !running && !queued.length && !snapshot?.paused;
   const [note, setNote] = useState("");
@@ -226,6 +242,7 @@ export function ChatFlowPanel({
           </button>
         ) : (
           view.failed &&
+          (!hasTaskIssue || !!queued.length || snapshot?.paused || !catalog) &&
           !checking &&
           (!restricted || !!queued.length) &&
           !view.rejected &&
@@ -270,15 +287,49 @@ export function ChatFlowPanel({
         const shared = task.audience === "selected";
         const result = results[task.id];
         if (!ready) return null;
-        if (view.incomplete?.includes(task.id))
-          return <div key={task.id}>已停止查询，结果不完整 · {task.question}</div>;
         if (task.state === "stopped") return <div key={task.id}>已停止 · {task.question}</div>;
         const question = task.state === "clarify" ? task.question : view.questions?.[task.id];
         if (question)
           return (
             <section key={task.id} className="cd-dock-chat-card">
               <strong>请核对 · 原话已保留</strong>
+              {task.state !== "clarify" && <span>任务要求 · {task.question}</span>}
               <span>{question}</span>
+              {reviewOriginals}
+              <button className="cd-chat-action" onClick={explain}>
+                补充说明
+              </button>
+            </section>
+          );
+        if (task.state !== "ready") return null;
+        if (shared && sharingPaused(snapshot))
+          return (
+            <section key={task.id} className="cd-dock-chat-card">
+              <strong>受众选择已暂停</strong>
+              <span>已保留任务 · {task.question}</span>
+              <span>请先补充说明，明确哪些内容可以共享。</span>
+            </section>
+          );
+        const failure = view.failures?.[task.id];
+        const interrupted = view.incomplete?.includes(task.id);
+        if (!result && (failure || interrupted || !shared))
+          return (
+            <section key={task.id} className="cd-dock-chat-card">
+              <strong>{interrupted ? "已停止查询" : failure ? "本项未完成" : "本项待处理"}</strong>
+              <span>已保留任务 · {task.question}</span>
+              {failure?.selection && <span>上次选择 · {failure.selection.label}</span>}
+              {failure && <span>{failure.message}</span>}
+              {reviewOriginals}
+              {(!shared || failure?.selection) && (
+                <button
+                  className="cd-chat-action"
+                  onClick={() =>
+                    void stream.process(model, sources, { task: task.id, selection: failure?.selection })
+                  }
+                >
+                  {shared ? "重新核验并生成" : failure ? "重试本项" : "继续本项"}
+                </button>
+              )}
               <button className="cd-chat-action" onClick={explain}>
                 补充说明
               </button>
@@ -291,7 +342,6 @@ export function ChatFlowPanel({
             : target?.selector.kind === "team"
               ? "部门预览"
               : "指定受众";
-        if (task.state !== "ready") return null;
         const choices =
           shared &&
           catalog?.identitiesList.map((item) => {
@@ -304,9 +354,7 @@ export function ChatFlowPanel({
                 onClick={() =>
                   void stream.process(model, sources, {
                     task: task.id,
-                    key: item.key,
-                    label: item.label,
-                    ids,
+                    selection: { key: item.key, label: item.label, ids },
                   })
                 }
               >
@@ -316,43 +364,43 @@ export function ChatFlowPanel({
           });
         return (
           <section className="cd-flow-line" key={task.id}>
-            <article className="cd-dock-chat-card" aria-label={shared ? label : "本人稿"}>
-              <strong>
-                {shared ? label + " · 未发送" : "仅本人"} · 第 {task.revision} 版
-              </strong>
-              {shared && result && (
-                <span>
-                  {target?.label} · {result.audience.length} 人
-                </span>
-              )}
-              {result ? (
-                <>
-                  <div className="cd-dock-chat-text">{result.text}</div>
-                  {result.incomplete && <span>仅使用了部分资料</span>}
-                  {result.batch && (
-                    <button className="cd-chat-action" onClick={() => batch(result.batch!)}>
-                      核对建议
-                    </button>
-                  )}
-                  {result.saved === false && <span>当前稿未保存，请保留副本</span>}
-                  <ChatSourcesUsed workspace={workspace} trace={result.trace} exclude={exclude} />
-                </>
-              ) : (
-                <div>{shared ? "核对受众后生成共同可见的内容" : task.question}</div>
-              )}
-              {shared && result && catalog && (
-                <details>
-                  <summary>更换受众</summary>
-                  {choices}
-                </details>
-              )}
-              {shared && !result && catalog && (
-                <div>
-                  <div>请核对共同可见的受众</div>
+            {result ? (
+              <article className="cd-dock-chat-card" aria-label={shared ? label : "本人稿"}>
+                <strong>
+                  {shared ? label + " · 未发送" : "仅本人"} · 第 {task.revision} 版
+                </strong>
+                {shared && (
+                  <span>
+                    {target?.label} · {result.audience.length} 人
+                  </span>
+                )}
+
+                <div className="cd-dock-chat-text">{result.text}</div>
+                {result.incomplete && <span>仅使用了部分资料</span>}
+                {result.batch && (
+                  <button className="cd-chat-action" onClick={() => batch(result.batch!)}>
+                    核对建议
+                  </button>
+                )}
+                {result.saved === false && <span>当前稿未保存，请保留副本</span>}
+                <ChatSourcesUsed workspace={workspace} trace={result.trace} exclude={exclude} />
+
+                {shared && catalog && (
+                  <details>
+                    <summary>更换受众</summary>
+                    {choices}
+                  </details>
+                )}
+              </article>
+            ) : (
+              catalog && (
+                <div className="cd-dock-chat-card">
+                  <strong>请核对共同可见的受众</strong>
+                  <span>任务要求 · {task.question}</span>
                   {choices}
                 </div>
-              )}
-            </article>
+              )
+            )}
             {task.note && (
               <button
                 className="cd-chat-action"
@@ -380,11 +428,7 @@ export function ChatFlowPanel({
         !running &&
         !editing &&
         !queued.length &&
-        (!catalog ||
-          snapshot.paused ||
-          snapshot.tasks?.some(
-            (t) => t.state === "ready" && t.audience === "private" && !results[t.id],
-          )) && (
+        (!catalog || snapshot.paused) && (
           <button className="cd-chat-action" onClick={() => void stream.process(model, sources)}>
             继续整理
           </button>
@@ -488,6 +532,7 @@ export function ChatFlowPanel({
       {!!count && (
         <div className="cd-flow-line">
           <button
+            ref={originalButton}
             className="cd-chat-action"
             aria-expanded={originals}
             onClick={() => setOriginals(!originals)}
