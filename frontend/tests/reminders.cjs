@@ -1,6 +1,7 @@
 // PW=/path/to/playwright SHOTS=/path/to/screenshots node tests/reminders.cjs
 const assert = require("node:assert/strict");
 const path = require("node:path");
+const { readFileSync } = require("node:fs");
 const { withDockPage } = require("./canvas-dock.cjs");
 const external = [];
 withDockPage(
@@ -92,6 +93,16 @@ withDockPage(
         window.workspace.disclosure.ViewReport = async () => result;
         mock.emitEvents();
       });
+      const logo = page.locator(".reminder-preview img");
+      const html = readFileSync(path.resolve(__dirname, "../index.html"), "utf8");
+      const favicon = await page.evaluate((source) => {
+        const doc = new DOMParser().parseFromString(source, "text/html");
+        return doc.querySelector('link[rel="icon"]')?.getAttribute("href");
+      }, html);
+      assert.equal(favicon, await logo.getAttribute("src"));
+      await logo.evaluate((img) => img.decode());
+      assert.equal(await logo.evaluate((img) => img.naturalWidth), 128);
+      await shot("preview-" + width, page.locator(".reminder-preview"));
       const panel = page.getByRole("region", { name: "交办提醒" });
       await button("查看截止").waitFor();
       await shot("today" + width, panel);

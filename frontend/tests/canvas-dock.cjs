@@ -286,6 +286,8 @@ async function withDockPage(check, { offline = false, external = [] } = {}) {
         external.push(url.href);
         return route.abort();
       }
+      if (url.pathname === "/codesk.png")
+        return route.fulfill({ path: path.resolve(__dirname, "../public/codesk.png") });
       if (url.pathname.startsWith("/wails"))
         return route.fulfill({ contentType: "application/javascript", body: "" });
       const file = outputFiles.find((f) => path.basename(f.path) === url.pathname.slice(1));

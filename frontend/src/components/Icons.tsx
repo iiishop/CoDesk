@@ -18,14 +18,16 @@ function baseProps(size = 16, rest: SVGProps<SVGSVGElement>) {
   };
 }
 
-export function BrandGlyph({ size = 18, ...rest }: IconProps) {
+export function BrandGlyph({ size }: { size: number }) {
   return (
-    <svg {...baseProps(size, rest)}>
-      <path d="M12 3L20 7.5V16.5L12 21L4 16.5V7.5L12 3Z" />
-      <path d="M12 12L20 7.5" />
-      <path d="M12 12L4 7.5" />
-      <path d="M12 12V21" />
-    </svg>
+    <img
+      className="cd-brand-mark"
+      src="/codesk.png"
+      width={size}
+      height={size}
+      alt=""
+      draggable={false}
+    />
   );
 }
 
