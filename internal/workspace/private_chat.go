@@ -199,6 +199,11 @@ func (a *Agent) Chat(q ChatRequest) (out ChatAnswer, err error) {
 					}
 				}
 				switch {
+				case action.Clarify && canvasAttempt && p.RosterEvidence && preview.page.Organizations > 1:
+					// An explicit request to ask and a proposed drawing conflict.
+					// Reject both actions. Only the current authorized page
+					// can justify telling the user that multiple names matched.
+					e = errRosterChoice
 				case req.Item.Source != nil && (!action.Roster && action.Canvas == nil || json.Unmarshal(req.Item.Source, &action.OrganizationSource) != nil || action.OrganizationSource < 1):
 					e = errProposal
 				case n != 1 || !planned || len(q.Audience) > 0 && action.Lookup == nil || action.Temporary != "" && action.Temporary != "draft" && (action.Temporary != "canvas" || action.Canvas == nil || action.Canvas.Target != "new"):

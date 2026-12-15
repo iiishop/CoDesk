@@ -126,7 +126,8 @@ func TestPrivateOrganizationSourceClarify(t *testing.T) {
 	t.Parallel()
 	d, west, east, person, grant := rosterTestDesk(t)
 	grant(west, east, person.Ref)
-	for i, body := range []string{`{"clarify":true}`, `{"clarify":true,"organizationSource":1}`, `{"clarify":true,"roster":true,"organizationSource":1}`} {
+	for i, body := range []string{`{"clarify":true}`, `{"clarify":true,"organizationSource":1}`, `{"clarify":true,"roster":true,"organizationSource":1}`,
+		`{"clarify":true,"organizationSource":1,"canvas":{"target":"new","changes":[{"action":"group","label":"东园"}]}}`} {
 		p := d.lookupTerm(t, fmt.Sprint("clarify", i), "先核对目标", `{"scope":"workspace","query":"别称"}`)
 		ans := d.model(body, p)
 		if ans.Batch != nil || ans.Canvas || ans.Assignment || ans.Lookup {
@@ -143,6 +144,8 @@ func TestPrivateOrganizationSourceClarify(t *testing.T) {
 			}
 		} else if ans.ReviewNote == "" {
 			t.Error("mixed action accepted", body)
+		} else if i >= 2 && (ans.Text != chooseRoster || ans.RetryReview) {
+			t.Errorf("conflicting proposal must clarify: %+v", ans)
 		}
 	}
 }
