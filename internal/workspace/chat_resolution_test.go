@@ -178,11 +178,10 @@ func TestFlowTargetSingleMemberTeam(t *testing.T) {
 	q.Token = ""
 	f, e := d.SubmitChatInput(d.session, "turn", 1, q.Question)
 	must(t, e)
-	must(t, s.transaction(func(tx *sql.Tx) error {
-		return applyDecision(tx, d.session, 1, []FlowTask{{State: "ready", Audience: "selected", Question: q.Question}})
-	}))
-	f, e = d.ChatFlow(f.SessionID)
+	d.reply <- `{\"changes\":[{\"id\":\"\",\"revision\":0,\"question\":\"周五回访\",\"state\":\"ready\",\"audience\":\"selected\",\"note\":\"\"}]}`
+	f, e = d.DecideChatInput(d.session, f.Seq, f.Epoch, q.Channel, q.Version)
 	must(t, e)
+	<-d.wire
 	q.FlowTask = f.Tasks[0].ID
 	q.FlowRevision = 1
 	q.FlowEpoch = f.Epoch
