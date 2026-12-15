@@ -54,7 +54,7 @@ export const required = {
     "640x581", "320x568-consent-2x",
   ],
   agentVeil: matrix(["980x720"], ["escape", "click-escape", "parent", "nested", "reopen", "menu"]),
-  agentLookup: ["partial", "workitems", "plan-0", "plan-1", "plan-2", "plan-3", "memory", "ime", "keyless", "flow-1440", "flow-390", "flow-320", "flow-reopen", "flow-fence", "flow-receipt"],
+  agentLookup: ["partial", "workitems", "plan-0", "plan-1", "plan-2", "plan-3", "memory", "ime", "keyless", "flow-1440", "flow-390", "flow-320", "flow-reopen", "flow-fence", "flow-receipt", "flow-note", "flow-identity", "flow-limit", "flow-conflict-retry"],
   "veil-escape": ["980x720-immediate"],
   editor: ["toggle", "task", "grow", "shrink-roundtrip", "diagram-error", "insert", "source-write"],
   "document-dock": [

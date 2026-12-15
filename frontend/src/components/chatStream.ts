@@ -10,7 +10,7 @@ import type {
 import { catalog, type Catalog } from "../access/catalog";
 import type { ChatFlowClient } from "../services/chatFlow";
 import { createOperationId, type WorkspaceClient } from "../services/workspaceClient";
-import { currentPermission, nextLookup, sameAudience, verifyPlan } from "./chatLookup";
+import { currentPermission, matchesTarget, nextLookup, sameAudience, verifyPlan } from "./chatLookup";
 import { usedSources, type Trace } from "./ChatSourcesUsed";
 import type { SourceDraft } from "./chatSources";
 
@@ -19,6 +19,17 @@ import type { SourceDraft } from "./chatSources";
 function resultKey(task: FlowTask) {
   return `flow_${task.id}_${task.revision}_`;
 }
+function invalidInput(error: unknown) {
+  return (error instanceof Error ? error.message : error) === "chat_input_invalid";
+}
+// Flow v12 gives a separate clarification no link to a particular task.
+// Until resolved, do not offer any shared task from that snapshot.
+export function sharingPaused(state: Flow) {
+  return state.tasks?.some((t) => t.state === "clarify");
+}
+type Selection = { key: string; label: string; ids: string[] };
+type TaskAttempt = { task: string; selection?: Selection };
+type Failure = { message: string; selection?: Selection };
 type Result = {
   batch?: string;
   incomplete?: boolean;
@@ -26,6 +37,7 @@ type Result = {
   text: string;
   trace: Trace[];
   audience: string[];
+  audienceTarget?: ChatRequest["audienceTarget"];
   revision: number;
 };
 export type StreamView = {
@@ -38,6 +50,11 @@ export type StreamView = {
   catalog?: Catalog;
   preview?: WorkReceipt;
   checking?: string;
+  activeReceipt?: WorkReceipt;
+  rejected?: string;
+  resolving?: boolean;
+  questions?: Record<string, string>;
+  failures?: Record<string, Failure>;
   items?: Awaited<ReturnType<WorkspaceClient["listWorkItems"]>>;
   running?: boolean;
   current?: string;
@@ -52,6 +69,8 @@ export class ChatStream {
   private edits = 0;
   private sequence = 0;
   private draining = false;
+  private unconfirmed?: string;
+  private verifyResolution = false;
   private queuedSources?: SourceDraft;
   private closed = false;
   private pause?: Promise<boolean>;
@@ -89,6 +108,11 @@ export class ChatStream {
     this.invalidate();
     this.update({
       snapshot: undefined,
+      activeReceipt: undefined,
+      checking: undefined,
+      resolving: false,
+      questions: undefined,
+      failures: undefined,
       results: {},
       catalog: undefined,
       preview: undefined,
@@ -113,16 +137,33 @@ export class ChatStream {
     for (const id of Object.keys(results)) {
       if (
         !state.tasks?.some(
-          (t) => t.id === id && t.state === "ready" && results[id].revision === t.revision,
+          (t) =>
+            t.id === id &&
+            t.state === "ready" &&
+            results[id].revision === t.revision &&
+            (t.audience === "private"
+              ? !results[id].audience.length
+              : results[id].audience.length && !sharingPaused(state)),
         )
       )
         delete results[id];
     }
-    this.update({ snapshot: state, results });
+    const current = this.view.activeReceipt;
+    const receipts = state.receipts ?? [];
+    const activeReceipt = current
+      ? (receipts.find((r) => r.ticket === current.ticket) ?? current)
+      : (receipts.find((r) => r.state === "pending") ?? receipts.at(-1));
+    this.update({ snapshot: state, results, activeReceipt });
   }
 
   private async restore(state: Flow, version: number) {
-    if (!state.seq || state.paused || !state.tasks?.length) return;
+    if (
+      !state.seq ||
+      state.paused ||
+      state.inputs?.some((i) => i.resolution === "restricted") ||
+      !state.tasks?.length
+    )
+      return;
     const history = await this.workspace.getChatHistory();
     if (history.sessionId !== this.session || this.closed || version !== this.version) return;
     const access = catalog(await this.workspace.disclosure.AccessCatalog());
@@ -130,20 +171,30 @@ export class ChatStream {
     const results: Record<string, Result> = {};
     const rows = history.messages?.slice().reverse();
     for (const task of state.tasks) {
-      if (task.state !== "ready") continue;
+      if (task.state !== "ready" || (task.audience === "selected" && sharingPaused(state))) continue;
       const row = rows?.find((m) => m.sender === "assistant" && m.id.startsWith(resultKey(task)));
-      if (!row?.scopeLabel || !row.text) continue;
+      if (!row?.scopeLabel || !row.text?.trim()) continue;
       try {
-        const [channel, policy, audience] = JSON.parse(row.scopeLabel);
+        const [channel, policy, audience, audienceTarget] = JSON.parse(row.scopeLabel);
         if (
           access.channel !== channel ||
           access.draft.version !== policy ||
           !Array.isArray(audience) ||
           audience.some((id) => !access.names.has(id)) ||
+          (audience.length
+            ? !matchesTarget({ audience, audienceTarget }, access.identitiesList)
+            : audienceTarget) ||
           task.audience !== (audience.length ? "selected" : "private")
         )
           continue;
-        results[task.id] = { text: row.text, audience, revision: task.revision, trace: [], saved: true };
+        results[task.id] = {
+          text: row.text,
+          audience,
+          audienceTarget,
+          revision: task.revision,
+          trace: [],
+          saved: true,
+        };
       } catch {
         continue;
       }
@@ -161,12 +212,18 @@ export class ChatStream {
       if (op !== this.operation || version !== this.version) return;
       const startup = !this.view.snapshot;
       this.accept(state);
-      const ticket = this.view.checking;
+      const ticket =
+        this.view.checking ??
+        (this.view.activeReceipt?.state === "pending" ? this.view.activeReceipt.ticket : undefined);
       const found = state.receipts?.find((r) => r.ticket === ticket);
-      if (ticket && found?.state !== "accepted" && found?.state !== "stopped") throw Error();
+      const pending = ticket && found?.state !== "accepted" && found?.state !== "stopped";
+      if (pending && !startup) {
+        this.update({ checking: ticket });
+        throw Error();
+      }
       if (found?.state === "accepted") this.mutated();
       this.update({
-        checking: undefined,
+        checking: pending ? ticket : undefined,
         failed: this.view.queued.length > 0,
         status: this.view.queued.length ? "未确认保存，请重试同步" : "",
       });
@@ -251,6 +308,9 @@ export class ChatStream {
     this.update({
       current: undefined,
       queued: [...this.view.queued, input],
+      questions: undefined,
+      failures: undefined,
+      incomplete: [],
       editing: false,
       preview: undefined,
       items: undefined,
@@ -260,12 +320,120 @@ export class ChatStream {
     void this.drain(model, sources);
   }
 
+  // A rejected bridge promise can arrive after SQLite committed the input.
+  // Only a contiguous authoritative prefix permits retrying the same id.
+  private async saveOrVerify(input: FlowInput, access: number) {
+    if (this.unconfirmed) {
+      const state = await this.api.ChatFlow(this.session);
+      if (
+        this.closed ||
+        access !== this.access ||
+        this.unconfirmed !== input.id ||
+        state.sessionId !== this.session ||
+        state.epoch < (this.view.snapshot?.epoch ?? 0)
+      )
+        throw Error();
+      if (state.seq === input.seq) return state;
+      if (
+        state.seq !== input.seq - 1 ||
+        state.inputs?.some((row) => row.id === input.id || row.seq >= input.seq)
+      )
+        throw Error();
+    }
+    this.unconfirmed = input.id;
+    try {
+      return await this.api.SubmitChatInput(this.session, input.id, input.seq, input.text);
+    } catch (error) {
+      if (access === this.access && invalidInput(error)) {
+        this.unconfirmed = undefined;
+        this.update({ rejected: input.id });
+      }
+      throw error;
+    }
+  }
+
+  correctHead(id: string, text: string, model: ModelStatus | undefined, sources: SourceDraft) {
+    const [head, ...rest] = this.view.queued;
+    if (this.closed || !head || head.id !== id || this.view.rejected !== id || this.draining) return;
+    this.update({
+      queued: [{ ...head, text }, ...rest],
+      rejected: undefined,
+      failed: false,
+      status: "正在保存原话",
+    });
+    void this.drain(model, sources);
+  }
+
+  async resolve(
+    input: FlowInput,
+    action: "exclude" | "correct",
+    correction: string,
+    model: ModelStatus | undefined,
+    sources: SourceDraft,
+  ) {
+    const state = this.view.snapshot;
+    if (
+      !state ||
+      this.closed ||
+      this.view.resolving ||
+      this.view.editing ||
+      this.view.queued.length ||
+      !state.inputs?.some((i) => i.id === input.id && i.resolution === "restricted")
+    )
+      return;
+    const version = this.version;
+    this.update({ resolving: true, status: "正在核对处理结果" });
+    try {
+      if (this.verifyResolution) {
+        const current = await this.api.ChatFlow(this.session);
+        if (version !== this.version) return;
+        this.accept(current);
+        this.verifyResolution = false;
+        if (
+          current.epoch !== state.epoch ||
+          !current.inputs?.some((i) => i.id === input.id && i.resolution === "restricted")
+        ) {
+          this.update({ status: "已重新核对原话", failed: false });
+          if (!current.inputs?.some((i) => i.resolution === "restricted"))
+            void this.process(model, sources);
+          return;
+        }
+      }
+      this.verifyResolution = true;
+      let refused = false;
+      const next = await this.api
+        .ResolveChatInput(this.session, input.id, input.seq, state.epoch, action, correction)
+        .catch((error) => {
+          refused = invalidInput(error);
+          return this.api.ChatFlow(this.session);
+        });
+      if (version !== this.version) return;
+      this.accept(next);
+      this.verifyResolution = false;
+      const row = this.view.snapshot?.inputs?.find(
+        (i) => i.id === input.id && i.seq === input.seq && i.text === input.text,
+      );
+      if (refused && row?.resolution === "restricted") {
+        this.update({ status: "纠正未保存，请移除受限链接或缩短补充内容", failed: false });
+        return;
+      }
+      if (row?.resolution !== "excluded" && row?.resolution !== "corrected") throw Error();
+      this.update({ status: "", failed: false });
+      void this.process(model, sources);
+    } catch {
+      if (version === this.version)
+        this.update({ status: "未确认处理结果，请核对后再试", failed: true });
+    } finally {
+      this.update({ resolving: false });
+    }
+  }
+
   async drain(model: ModelStatus | undefined, sources: SourceDraft) {
     if (this.closed) return;
     // The last submission owns the restrictions for this batch, including
     // submissions accepted while we were awaiting a local acknowledgement.
     this.queuedSources = sources;
-    if (this.draining) return;
+    if (this.draining || this.view.rejected) return;
     this.draining = true;
     const access = this.access;
     try {
@@ -280,7 +448,7 @@ export class ChatStream {
           if (this.pendingPause === id) this.pendingPause = "";
           this.accept(paused);
         }
-        const state = await this.api.SubmitChatInput(this.session, input.id, input.seq, input.text);
+        const state = await this.saveOrVerify(input, access);
         if (this.closed || access !== this.access) return;
         if (
           state.seq < input.seq ||
@@ -288,6 +456,7 @@ export class ChatStream {
         )
           throw Error();
         this.accept(state);
+        this.unconfirmed = undefined;
         this.update({
           queued: this.view.queued.slice(1),
           failed: false,
@@ -295,7 +464,8 @@ export class ChatStream {
         });
       }
     } catch {
-      this.update({ failed: true, status: "未确认保存，请重试同步" });
+      if (!this.closed && access === this.access)
+        this.update({ failed: true, status: "未确认保存，请重试同步" });
       return;
     } finally {
       this.draining = false;
@@ -322,21 +492,42 @@ export class ChatStream {
     this.update({ running: false, failed: true, status: "已停止等待，原话已保留" });
   }
 
-  async process(
-    model: ModelStatus | undefined,
-    sources: SourceDraft,
-    selected?: { task: string; key: string; ids: string[] },
-  ) {
+  async process(model: ModelStatus | undefined, sources: SourceDraft, attempt?: TaskAttempt) {
     const initial = this.view.snapshot;
     if (
       !initial ||
       !initial.seq ||
+      initial.inputs?.some((i) => i.resolution === "restricted") ||
       this.closed ||
       this.view.running ||
       this.view.editing ||
       this.view.queued.length
     )
       return;
+    const selected = attempt?.selection;
+    if (
+      attempt &&
+      (initial.paused ||
+        (selected && sharingPaused(initial)) ||
+        !initial.tasks?.some(
+          (t) =>
+            t.id === attempt.task &&
+            t.state === "ready" &&
+            t.audience === (selected ? "selected" : "private"),
+        ))
+    )
+      return;
+    const failures = attempt ? { ...this.view.failures } : {};
+    if (attempt) delete failures[attempt.task];
+    const remaining = { ...this.view.results };
+    if (attempt) delete remaining[attempt.task];
+    const questions = { ...this.view.questions };
+    if (attempt) delete questions[attempt.task];
+    this.update({
+      results: remaining,
+      failures: { ...failures },
+      questions: attempt && Object.keys(questions).length ? questions : undefined,
+    });
     if (!model || !model.hasKey || model.state !== "ready") {
       this.update({ status: "原话已保存在本机，模型可用后继续", failed: true });
       return;
@@ -346,7 +537,7 @@ export class ChatStream {
     this.update({
       running: true,
       current: undefined,
-      incomplete: [],
+      incomplete: attempt ? this.view.incomplete?.filter((id) => id !== attempt.task) : [],
       failed: false,
       status: "已接收，正在整理",
     });
@@ -354,12 +545,20 @@ export class ChatStream {
       const access = catalog(await this.workspace.disclosure.AccessCatalog());
       if (!live()) return;
       if (!access.channel) throw Error();
+      let audienceTarget: ChatRequest["audienceTarget"];
       if (selected) {
         const entry = access.identitiesList.find((i) => i.key === selected.key);
         const current = entry?.selector.kind === "person" ? [entry.selector.id] : entry?.memberIds;
-        if (!selected.ids.length || !sameAudience(current, selected.ids)) throw Error();
+        if (
+          !entry ||
+          entry.label !== selected.label ||
+          !selected.ids.length ||
+          !sameAudience(current, selected.ids)
+        )
+          throw Error();
+        audienceTarget = { selector: entry.selector, label: entry.label };
       }
-      let state = selected
+      let state = attempt
         ? initial
         : await this.api.DecideChatInput(
             this.session,
@@ -372,7 +571,7 @@ export class ChatStream {
       if (state.sessionId !== this.session || state.seq !== initial.seq || state.epoch !== initial.epoch)
         throw Error();
       // With no undecided input, DecideChatInput leaves a previous edit fence in place.
-      if (!selected && state.paused && initial.paused) {
+      if (!attempt && state.paused && initial.paused) {
         state = await this.api.ResumeChat(this.session, state.epoch);
         if (!live()) return;
       }
@@ -380,10 +579,10 @@ export class ChatStream {
       this.accept(state);
       const results = this.view.results;
       this.update({ catalog: access });
-      let interrupted = false;
+
       for (const task of state.tasks ?? []) {
-        if (task.state !== "ready" || (selected && task.id !== selected.task)) continue;
-        if (!selected && (results[task.id] || task.audience !== "private")) continue;
+        if (task.state !== "ready" || (attempt && task.id !== attempt.task)) continue;
+        if (!attempt && (results[task.id] || task.audience !== "private")) continue;
         const audience = selected?.ids ?? [];
         if (
           task.audience !== (audience.length ? "selected" : "private") ||
@@ -398,23 +597,39 @@ export class ChatStream {
           });
           const result = await Promise.race([
             stopped,
-            this.generate(task, state, access, model, sources, audience, active),
+            this.generate(task, state, access, model, sources, audience, audienceTarget, active),
           ]);
           if (!live()) return;
           if (active() && result) this.update({ results: { ...this.view.results, [task.id]: result } });
-        } catch {
+          else if (!active() && selected) {
+            failures[task.id] = { message: "可重新核验上次选择后继续。", selection: selected };
+            this.update({ failures: { ...failures } });
+          }
+        } catch (error) {
           if (!live()) return;
-          interrupted = true;
+          if (!active()) continue;
+          const reason = error instanceof Error ? error.message : error;
+          const message =
+            reason === "restricted"
+              ? selected
+                ? "受众或来源未通过核验，请检查可见范围。"
+                : "未通过权限核验，请检查所选来源和模型权限。"
+              : reason === "empty_answer"
+                ? "未收到正文，可直接重试本项。"
+                : "生成未完成，请核对模型连接和资料来源。";
+          failures[task.id] = { message, selection: selected };
+          this.update({ failures: { ...failures } });
         } finally {
           if (live()) this.release = undefined;
         }
       }
-      if (interrupted || this.view.incomplete?.length)
+      if (Object.keys(failures).length || this.view.incomplete?.length)
         this.update({ status: "部分整理未完成，原话已保留", failed: true });
       else this.update({ status: "" });
     } catch {
       if (live())
         this.update({
+          catalog: selected ? undefined : this.view.catalog,
           status: navigator.onLine ? "原话已保留，请核对模型、来源和权限后继续" : "离线 · 仅本机待同步",
           failed: true,
         });
@@ -433,6 +648,7 @@ export class ChatStream {
     model: ModelStatus,
     sources: SourceDraft,
     audience: string[],
+    audienceTarget: ChatRequest["audienceTarget"],
     live: () => boolean,
   ): Promise<Result | undefined> {
     let request: ChatRequest = {
@@ -451,7 +667,11 @@ export class ChatStream {
       excluded: sources.excluded,
       sources: sources.checked,
       manualOnly: sources.manualOnly,
-      ...(audience.length ? { audience } : sources.manualOnly ? {} : { includeHistory: true }),
+      ...(audience.length
+        ? { audience, audienceTarget }
+        : sources.manualOnly
+          ? {}
+          : { includeHistory: true }),
     };
     const trace: Trace[] = [];
     while (live()) {
@@ -460,6 +680,11 @@ export class ChatStream {
       if (!live()) return;
       const plan = await this.workspace.planChat(request);
       if (!live()) return;
+      if (plan.clarification?.trim()) {
+        if (plan.request?.token || plan.blocked?.length) throw Error();
+        this.update({ questions: { ...this.view.questions, [task.id]: plan.clarification } });
+        return;
+      }
       verifyPlan(request, plan);
       if (plan.parts?.some((part) => !part.trim())) throw Error();
       await currentPermission(this.workspace, request);
@@ -468,24 +693,32 @@ export class ChatStream {
       const answer = await this.workspace.chat({ ...plan.request, confirmed: true });
       if (!live()) return;
       if (answer.lookup) {
-        if (request.manualOnly || answer.batch || answer.assignment || answer.canvas || answer.temporary) throw Error();
+        if (request.manualOnly || answer.batch || answer.assignment || answer.canvas || answer.temporary)
+          throw Error();
         request = nextLookup(plan.request, sources.checked);
         continue;
       }
       await currentPermission(this.workspace, request);
       if (!live()) return;
+      if (!answer.text?.trim()) throw Error("empty_answer");
       const result = {
         text: answer.text,
         trace,
         audience,
+        audienceTarget,
         revision: task.revision,
         batch: answer.batch?.batchId,
         incomplete: answer.truncated,
       };
 
       if (answer.batch) this.mutated();
-      if (answer.temporary || !answer.text) return result;
-      const scopeLabel = JSON.stringify([access.channel, access.draft.version, audience]);
+      if (answer.temporary) return result;
+      const scopeLabel = JSON.stringify([
+        access.channel,
+        access.draft.version,
+        audience,
+        audienceTarget,
+      ]);
       try {
         await this.workspace.appendChatMessage(this.session, {
           id: resultKey(task) + request.task,
@@ -534,7 +767,7 @@ export class ChatStream {
         preview.target.revision !== target.revision
       )
         throw Error();
-      this.update({ preview });
+      this.update({ preview, activeReceipt: preview });
     } catch {
       if (op === this.operation) this.update({ status: "事项已变化，请重新核对" });
     }

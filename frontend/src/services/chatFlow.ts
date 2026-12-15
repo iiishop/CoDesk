@@ -7,6 +7,7 @@ export type ChatFlowClient = {
       | "PauseChat"
       | "ResumeChat"
       | "SubmitChatInput"
+      | "ResolveChatInput"
       | "DecideChatInput"
       | "PreviewChatWork"
       | "ConfirmChatWork"
