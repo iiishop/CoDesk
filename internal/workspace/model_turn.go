@@ -72,6 +72,7 @@ type identityAction struct {
 	Name   string `json:"name"`
 }
 type turnAction struct {
+	Clarify bool `json:"clarify,omitempty"`
 	// A proposal references the organization name on this authorized page.
 	// This is neither a persistent object ID nor a user confirmation.
 	OrganizationSource int             `json:"organizationSource,omitempty"`
