@@ -905,14 +905,15 @@ test("a withdrawal with a follow-up edits the same draft and keeps the location 
   assert.deepEqual(JSON.parse((await run("model.run", flow(updates, [draft, query]))).result).changes, changes);
   const cancel = { ...input, text: "先别改了，取消把北岸样机归还标为完成，保持待开始。" };
   for (const [tasks, target, kind, expected] of [
-    [[draft, query], "2", "查询", query],
+    [[draft, query], "2", "查询", null],
     [[draft, query, work], "3", "修改", { ...work, state: "stopped" }],
     [[work, draft, query], "1", "修改", { ...work, state: "stopped" }],
   ]) {
     replies.push(JSON.stringify({ target: "2", op: "停止修改" }), target, kind);
+    if (!expected) replies.push("标为完成");
     const result = await run("model.run", flow([cancel], tasks));
-    assert.deepEqual(JSON.parse(result.result).changes, [expected]);
-    assert.equal(requests.at(-1).messages[1].content, tasks[Number(target) - 1].question);
+    assert.deepEqual(JSON.parse(result.result), expected ? { changes: [expected] } : { changes: [], workOnly: true });
+    assert.equal(requests.at(expected ? -1 : -2).messages[1].content, tasks[Number(target) - 1].question);
   }
 });
 
@@ -978,4 +979,93 @@ test("the redacted sentence still binds the restriction to the target check", as
   assert.equal(JSON.parse(requests.at(-2).messages[1].content).限制, data.utterances[1].text);
   assert.deepEqual(plan.lookup, { id: "1", quote: "青榆" });
   assert.deepEqual(plan.deny, ["2", "3", "4"]);
+});
+
+test("a work-only decision consumes exactly one input and cannot carry task changes or a receipt", async t => {
+  const { run, replies, requests } = await fixture(t);
+  const cancel = { ...input, text: "不要把回收事项标成办结了，保留原状态。" };
+  const workOnly = { changes: [], workOnly: true };
+  for (const tasks of [[], [goal], [goal, { ...goal, id: "query", audience: "private" }]]) {
+    replies.push(JSON.stringify(workOnly));
+    const response = await run("model.run", flow([cancel], tasks));
+    assert.deepEqual(JSON.parse(response.result), workOnly);
+  }
+  for (const bad of [{ workOnly: true }, { ...workOnly, changes: [change] },
+    { ...workOnly, workOnly: "true" }, { ...workOnly, workOnly: false },
+    { ...workOnly, ticket: "private" }, { ...workOnly, state: "stopped" }]) {
+    replies.push(JSON.stringify(bad));
+    assert.ok((await run("model.run", flow([cancel], [goal]))).error);
+  }
+  replies.push(JSON.stringify(workOnly));
+  const second = { id: "next", seq: cancel.seq + 1, text: "另写一份通知。" };
+  assert.ok((await run("model.run", flow([cancel, second], [goal]))).error);
+  assert.ok(requests.every(r => !r.tools && !r.messages[1].content.includes("ticket")));
+});
+
+test("a cancellation never claims a receipt or suppresses a separate edit", async t => {
+  const { run, replies, requests } = await fixture(t);
+  const cancel = { ...input, text: "不要把回收事项标成办结了，保留原状态。" };
+  replies.push("取消", "标成办结");
+  assert.deepEqual(JSON.parse((await run("model.run", flow([cancel], [goal]))).result),
+    { changes: [], workOnly: true });
+  assert.deepEqual(JSON.parse(requests.at(-1).messages[1].content), { 用户要求: cancel.text });
+  replies.push("取消", "用户没有说过的动作");
+  assert.ok((await run("model.run", flow([cancel]))).error);
+  replies.push("正常", result({ target: "1", action: "append", question: "增加地点" }));
+  const mixed = { ...input, text: "不改状态了，纪要里加一下地点。" };
+  const response = JSON.parse((await run("model.run", flow([mixed], [goal]))).result);
+  assert.equal(response.workOnly, undefined);
+  assert.ok(response.changes[0].question.includes("地点"));
+  const offset = requests.length;
+  replies.push("取消");
+  assert.equal((await run("model.run", flow([cancel]), n => n < 3)).error.code, -32001);
+  assert.equal(requests.length, offset + 1);
+});
+
+test("a literal but unaddressed stop cannot cancel a guessed task", async t => {
+  const { run, replies } = await fixture(t);
+  const tasks = [goal, { ...goal, id: "q", question: "查明天的日程", audience: "private" }];
+  const vague = { ...input, text: "停一下那个任务。" };
+  replies.push('{"target":"","op":"其他"}', result({ target: "1", action: "stop", question: vague.text }), "不明");
+  const { changes } = JSON.parse((await run("model.run", flow([vague], tasks))).result);
+  assert.equal(changes.length, 1);
+  assert.equal(changes[0].state, "clarify");
+  assert.equal(changes[0].id, "");
+  assert.equal(changes[0].audience, "private");
+});
+
+test("a new preview screens the remaining source without reintroducing a previously denied one", async t => {
+  const { run, replies, requests } = await fixture(t);
+  const data = submitted([["采购单价和节约比例只给我自己看"], ["补充周二交接"]], false);
+  const quantity = "青榆试用了两台扫描仪。";
+  data.fragments[0].denied = data.fragments[1].denied = true;
+  data.fragments.push(
+    { id: "4", seq: 0, kind: "source", text: "采购单价592元。", denied: true },
+    { id: "5", seq: 0, kind: "source", text: quantity, denied: false });
+  for (const verdict of ["无关", "相关"]) {
+    replies.push(JSON.stringify({ audience: "selected", sources: { 4: "", 5: quantity } }),
+      '{"1":"起草","2":"限制","3":"事实"}', "周二交接", "公开", JSON.stringify({ 5: verdict }));
+    const decision = JSON.parse((await run("model.run", v4(data.fragments, data))).result);
+    assert.deepEqual(JSON.parse(requests.at(-1).messages[1].content).sources, { 5: quantity });
+    assert.deepEqual(decision.allow, verdict === "无关" ? ["5"] : []);
+    assert.ok(decision.deny.includes("4"));
+    assert.equal(decision.required.some(f => f.quote === quantity), verdict === "无关");
+  }
+});
+
+test("manual source filtering does not suggest an unavailable workspace lookup", async () => {
+  const result = { suppliedOnly: [], workspaceSearched: false, retrieve: "codesk_lookup" };
+  const expected = { purpose: "private", lookup: false, stage: true };
+  const filtered = await worker(expected, { query: "展厅设备" }, "codesk_search", result);
+  assert.equal(filtered.calls.length, 1);
+  const followup = filtered.requests[1].messages.at(-1);
+  assert.equal(followup.role, "tool");
+  const receipt = JSON.parse(followup.content);
+  assert.equal(receipt.workspaceSearched, false);
+  assert.deepEqual(receipt.suppliedOnly, []);
+  assert.equal(receipt.retrieve, undefined);
+  assert.ok(!followup.content.includes("codesk_lookup"));
+  assert.equal(filtered.result, "展厅试放三台设备。");
+  const allowed = await worker({ ...expected, lookup: true }, { query: "展厅设备" }, "codesk_search", result);
+  assert.deepEqual(JSON.parse(allowed.requests[1].messages.at(-1).content), result);
 });
