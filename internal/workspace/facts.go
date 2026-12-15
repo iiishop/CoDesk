@@ -252,6 +252,7 @@ func (a *Agent) workspaceFacts(q ChatRequest, l modelLookup, candidates []access
 				counts[kind]++
 			}
 		}
+		page.Organizations = counts["organization"]
 		for _, kind := range []string{"organization", "person", "team", "project", "topic"} {
 			if n := counts[kind]; n > 0 {
 				page.Matches += fmt.Sprintf(" %s%d", entityLabel(kind), n)

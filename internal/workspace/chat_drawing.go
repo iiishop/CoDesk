@@ -33,20 +33,43 @@ type DrawingChange struct {
 
 const drawingPolicy = `Canvas only on explicit request. For facts retrieve evidence before proposing. Never claim success. codesk_stage takes item.canvas with target (new, last for explicit follow-up, or exact board title), title (NEW board only), changes array. New board needs one heading. Each change has action and label. For an organization chart set title and heading label to 组织图. Add group with exact organization name, then one node per current employee, label=exact person name, parent=exact organization name. Strip source annotations. No lines for membership. Only directed sourced relations allow factual line (label=from, value=to). note/text quote sources exactly. Free sketches can use user-provided labels. Existing board: heading changes native title, left/right move, rename uses value, remove or removeLine deletes. Never invent endpoints.`
 
+var errRosterChoice = errors.New("multiple matching organizations")
+var errRosterFiltered = errors.New("employment outside lookup filter")
+
+func (l modelLookup) excludesRoles() bool {
+	return l.Scope == "workspace" && len(l.Kinds) > 0 && !slices.Contains(l.Kinds, "affiliation")
+}
+
+// A roster selects an organization, not just whichever matching identity
+// happens to have visible employment records. Explicit relationship diagrams
+// without membership groups can still contain several organizations.
 func (s *Service) proposeDrawing(q ChatRequest, used modelLookup, page *lookupPage, roster bool, raw []byte, parts []string) (saved storedDrawing, err error) {
 	err = s.readRecall(func(r *recallRead) error {
 		var d *Drawing
 		var e error
+		if !roster {
+			d, e = parseDrawingWithSources(raw, q.Question, parts, q.Sources)
+			if e != nil {
+				return e
+			}
+		}
+		grouping := roster || slices.ContainsFunc(d.Changes, func(v DrawingChange) bool { return v.Parent != "" || v.Action == "group" })
+		if grouping && page != nil && page.Organizations > 1 {
+			return errRosterChoice
+		}
 		if roster {
 			if used.Scope != "workspace" || used.Offset != 0 || page == nil || page.incomplete() {
 				return errClarify
 			}
+			if used.excludesRoles() && page.Organizations == 1 && !slices.ContainsFunc(q.Sources, func(ref access.Ref) bool {
+				return ref.Kind == "field" && strings.HasPrefix(ref.Part, "affiliation/")
+			}) {
+				return errRosterFiltered
+			}
 			d, e = s.rosterDrawing(r.tx, q.Sources, parts)
-		} else {
-			d, e = parseDrawingWithSources(raw, q.Question, parts, q.Sources)
-		}
-		if e != nil {
-			return e
+			if e != nil {
+				return e
+			}
 		}
 		saved, e = s.stageDrawing(r.tx, *d, q, parts, used)
 		return e

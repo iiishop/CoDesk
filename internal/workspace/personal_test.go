@@ -418,6 +418,7 @@ type identityDesk struct {
 	send            func(ChatPlan) ChatAnswer
 	wire            chan string
 	respond         chan string
+	refine          chan string
 	reply           chan string
 }
 
@@ -441,6 +442,7 @@ func identityDeskFor(t *testing.T, s *Service, person string, stage bool) *ident
 	wire := make(chan string, 16)
 	reply := make(chan string, 1)
 	respond := make(chan string, 1)
+	refine := make(chan string, 1)
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Messages []struct{ Content json.RawMessage }
@@ -465,9 +467,11 @@ func identityDeskFor(t *testing.T, s *Service, person string, stage bool) *ident
 			wire <- parts[0].Text
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
-		if (stage || len(respond) > 0) && len(req.Messages) == 2 {
+		if (stage || len(respond) > 0) && len(req.Messages) == 2 || len(req.Messages) == 4 && len(refine) > 0 {
 			payload := `{"item":{"identity":{"action":"introduce","name":"无来源姓名"}}}`
-			if len(respond) > 0 {
+			if len(req.Messages) == 4 {
+				payload = <-refine
+			} else if len(respond) > 0 {
 				payload = <-respond
 			}
 			args, err := json.Marshal(payload)
@@ -476,7 +480,7 @@ func identityDeskFor(t *testing.T, s *Service, person string, stage bool) *ident
 				w.WriteHeader(500)
 				return
 			}
-			fmt.Fprintf(w, "data: "+`{"id":"a","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"spoof","type":"function","function":{"name":"codesk_stage","arguments":%s}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}`+"\n\ndata: [DONE]\n\n", args)
+			fmt.Fprintf(w, "data: "+`{"id":"a","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"spoof%d","type":"function","function":{"name":"codesk_stage","arguments":%s}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}`+"\n\ndata: [DONE]\n\n", len(req.Messages), args)
 			return
 		}
 		text := "收到。"
@@ -494,7 +498,7 @@ func identityDeskFor(t *testing.T, s *Service, person string, stage bool) *ident
 	must(t, e)
 	h, e := a.GetChatHistory()
 	must(t, e)
-	d := &identityDesk{Agent: a, session: h.SessionID, person: person, wire: wire, respond: respond, reply: reply}
+	d := &identityDesk{Agent: a, session: h.SessionID, person: person, wire: wire, respond: respond, refine: refine, reply: reply}
 
 	d.plan = func(task, text string) ChatPlan {
 		t.Helper()

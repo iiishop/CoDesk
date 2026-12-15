@@ -447,3 +447,81 @@ func TestReferenceSearchAcrossPages(t *testing.T) {
 		}
 	}
 }
+
+func TestRosterEvidenceChoice(t *testing.T) {
+	t.Parallel()
+	d := identityTestDesk(t, false)
+	org := func(name string) Ref {
+		v, err := d.s.SaveEntity(EntityDraft{Kind: "organization", Name: name, Aliases: []Alias{{Text: "别称"}}})
+		must(t, err)
+		return v.Ref
+	}
+	west, east := org("西园"), org("东园")
+	person, err := d.s.SaveEntity(EntityDraft{Kind: "person", Name: "小林", Affiliations: []Affiliation{{OrganizationID: west.ID, Title: "园丁", IsCurrent: true}}})
+	must(t, err)
+	grant := func(refs ...Ref) {
+		c, e := d.AccessCatalog()
+		must(t, e)
+		c.Draft.Bindings = nil
+		for _, r := range refs {
+			c.Draft.Bindings = append(c.Draft.Bindings, AccessBinding{Ref: access.Ref{Kind: r.Kind, ID: r.ID, Revision: r.Revision}, AI: "models", Models: []string{c.Channel}})
+		}
+		v, e := d.PreviewAccess(c.Draft)
+		must(t, e)
+		must(t, d.ConfirmAccess(v.Token))
+	}
+	const filtered = `{"scope":"workspace","query":"别称","kinds":["organization","person","team","project"]}`
+	const all = `{"scope":"workspace","query":"别称"}`
+	const draw = `{"roster":true}`
+	grant(west, person.Ref)
+	t.Run("refine", func(t *testing.T) {
+		p := d.lookupTerm(t, "limitedRoster", "按单位画人员图", filtered)
+		if len(p.Parts) != 2 {
+			t.Fatal(p.Parts)
+		}
+		d.refine <- `{"item":{"lookup":{"purpose":"private","scope":"workspace","query":"别称"}}}`
+		a := d.model(draw, p)
+		if !a.Lookup || a.Canvas || a.Batch != nil || len(d.refine) > 0 {
+			t.Fatalf("missing evidence did not allow refinement: %+v", a)
+		}
+		q := p.Request
+		q.Task, q.LookupOf, q.Token, q.Sources = "fullRoster", q.Task, "", nil
+		complete, e := d.PlanChat(q)
+		must(t, e)
+		if len(complete.Parts) != 4 || !d.model(draw, complete).Canvas {
+			t.Fatal(complete.Parts)
+		}
+	})
+	for i, next := range []string{
+		`{"item":{"roster":true}}`,
+		`{"item":{"assignment":true}}`,
+		`{"item":{"lookup":{"scope":"workspace","purpose":"selected","query":"别称"}}}`,
+		`{"item":{"lookup":{"scope":"workspace","purpose":"private","query":"别称"},"roster":true}}`,
+	} {
+		p := d.lookupTerm(t, fmt.Sprint("rejectRoster", i), "画人员图", filtered)
+		d.refine <- next
+		if a := d.model(draw, p); a.Canvas || a.Lookup || a.Batch != nil || a.Assignment || a.ReviewNote == "" || len(d.refine) > 0 {
+			t.Fatal(i, a)
+		}
+	}
+	grant(west, east, person.Ref)
+	for _, tc := range []struct{ task, lookup, item string }{
+		{"sameAlias", all, draw}, {"filteredAlias", filtered, draw},
+		{"manualGroup", all, `{"canvas":{"target":"new","title":"组织图","changes":[{"action":"heading","label":"组织图"},{"action":"group","label":"西园"},{"action":"node","label":"小林","parent":"西园"}]}}`},
+	} {
+		p := d.lookupTerm(t, tc.task, "请画其中一个单位", tc.lookup)
+		a := d.model(tc.item, p)
+		if a.Canvas || a.Batch != nil || a.Lookup || a.RetryReview || !strings.Contains(a.Text, "哪") {
+			t.Errorf("%s silently selected a group: %+v", tc.task, a)
+		}
+		var count int
+		must(t, d.s.db.QueryRow("SELECT count(*) FROM agent_chat_review WHERE task=? AND drawing IS NOT NULL", tc.task).Scan(&count))
+		if count != 0 {
+			t.Error("pending drawing for ambiguous organization")
+		}
+	}
+	p := d.lookupTerm(t, "resolved", "画西园", `{"scope":"workspace","query":"西园"}`)
+	if !d.model(draw, p).Canvas {
+		t.Fatal("explicit identity rejected")
+	}
+}
