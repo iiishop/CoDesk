@@ -73,9 +73,13 @@ def prepare(check):
     if check:
         regression.service()
         regression.browsers()
-    else:
-        run("go", "test", "-parallel=4", "-count=1", "-v", ".", "./internal/...")
     return wails
+
+def package_tests(platform):
+    # Windows workspace tests reached 559s on a passing runner and hit Go's
+    # 600s per-binary default on another. Keep half the 30m job for other steps.
+    timeout = ["-timeout=15m"] if platform == "windows-x64" else []
+    run("go", "test", "-parallel=4", "-count=1", "-v", *timeout, ".", "./internal/...")
 
 def check():
     regression.inventory()
@@ -107,6 +111,7 @@ def package(platform):
     if native != (["darwin", "arm64"] if platform == "macos-arm64" else ["windows", "amd64"]):
         raise ValueError(f"{platform} must be packaged on its native runner, got {native}")
     wails = prepare(False)
+    package_tests(platform)
     out = ROOT / "dist"
     out.mkdir(exist_ok=True)
     outer, executable, resources = layout(platform)
