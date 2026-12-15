@@ -198,6 +198,12 @@ async function controlled({ session: id, revision, epoch, task, prompt, privateC
   const tools = Object.keys(schemas).sort();
   const customTools = tools.map(name => {
     const [description, key, type] = schemas[name];
+    const argument = privateChat && name === "codesk_stage" && prompt.rosterEvidence ? {
+      type: "object", properties: {
+        roster: { type: "boolean", description: "按现任绘制人员图，必须同时给出 organizationSource" },
+        organizationSource: { type: "integer", minimum: 1, description: "仅人员图建议。与 roster 或 canvas 同层，填本页组织正名来源序号" },
+      },
+    } : { type };
     return {
       name, label: name, description,
       executionMode: privateChat ? "sequential" : undefined,
@@ -209,12 +215,7 @@ async function controlled({ session: id, revision, epoch, task, prompt, privateC
           kinds: { type: "array", items: { type: "string" } },
           offset: { type: "integer" }, latest: { type: "boolean", description: "project only" }, history: { type: "string" },
         },
-      } : { type: "object", properties: { [key]: privateChat && name === "codesk_stage" ? {
-          type: "object", properties: {
-            roster: { type: "boolean", description: "按现任绘制人员图，必须同时给出 organizationSource" },
-            organizationSource: { type: "integer", minimum: 1, description: "仅人员图建议。与 roster 或 canvas 同层，填本页组织正名来源序号" },
-          },
-        } : { type } }, required: [key], additionalProperties: false },
+      } : { type: "object", properties: { [key]: argument }, required: [key], additionalProperties: false },
       async execute(toolCallId, args, signal) {
         signal?.throwIfAborted();
         const result = await authority({ ...ref, name, toolCallId, args }, "tool.call");

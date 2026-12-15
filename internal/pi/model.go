@@ -18,8 +18,11 @@ type ModelConfig struct {
 }
 
 type Prompt struct {
-	System string `json:"system"`
-	Input  string `json:"input"`
+	// Advertise personnel diagram arguments only on an eligible evidence page.
+	// The tool handler independently verifies every proposal.
+	RosterEvidence bool   `json:"rosterEvidence,omitempty"`
+	System         string `json:"system"`
+	Input          string `json:"input"`
 }
 
 type runAuthority struct {

@@ -79,7 +79,7 @@ func TestToolSession(t *testing.T) {
 	defer api.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	answer, e := b.Tools(ctx, "test", ModelConfig{BaseURL: api.URL, Model: "fixture", APIKey: "private"}, Prompt{"system", "question"}, func() bool { return true }, func(ctx context.Context, name string, args json.RawMessage) (any, error) {
+	answer, e := b.Tools(ctx, "test", ModelConfig{BaseURL: api.URL, Model: "fixture", APIKey: "private"}, Prompt{System: "system", Input: "question"}, func() bool { return true }, func(ctx context.Context, name string, args json.RawMessage) (any, error) {
 		if n >= 3 || name != []string{"codesk_search", "codesk_read", "codesk_stage"}[n] {
 			t.Error(name)
 		}
@@ -101,7 +101,7 @@ func TestToolSession(t *testing.T) {
 			w.WriteHeader(tc.status)
 			fmt.Fprint(w, tc.body)
 		}))
-		_, err := b.Tools(t.Context(), "error", ModelConfig{BaseURL: server.URL, Model: "fixture", APIKey: "private"}, Prompt{"system", "question"}, func() bool { return true }, func(context.Context, string, json.RawMessage) (any, error) {
+		_, err := b.Tools(t.Context(), "error", ModelConfig{BaseURL: server.URL, Model: "fixture", APIKey: "private"}, Prompt{System: "system", Input: "question"}, func() bool { return true }, func(context.Context, string, json.RawMessage) (any, error) {
 			t.Error("unexpected tool execution")
 			return nil, errDenied
 		})

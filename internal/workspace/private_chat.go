@@ -160,7 +160,12 @@ func (a *Agent) Chat(q ChatRequest) (out ChatAnswer, err error) {
 				return false, nil
 			}
 			var req struct {
-				Item turnAction `json:"item"`
+				Item struct {
+					turnAction
+					// Keep presence distinct from a missing reference. Neither
+					// null nor zero may be carried through a different action.
+					Source json.RawMessage `json:"organizationSource"`
+				} `json:"item"`
 			}
 			var e error
 			var result any = true
@@ -186,7 +191,7 @@ func (a *Agent) Chat(q ChatRequest) (out ChatAnswer, err error) {
 					result, e = original(ctx, name, raw)
 				}
 			default:
-				action = req.Item
+				action = req.Item.turnAction
 				n := 0
 				for _, v := range []bool{action.Roster, action.Lookup != nil, action.Identity != nil, action.Canvas != nil, action.Assignment, action.Temporary == "draft"} {
 					if v {
@@ -194,7 +199,7 @@ func (a *Agent) Chat(q ChatRequest) (out ChatAnswer, err error) {
 					}
 				}
 				switch {
-				case action.OrganizationSource != 0 && !action.Roster && action.Canvas == nil:
+				case req.Item.Source != nil && (!action.Roster && action.Canvas == nil || json.Unmarshal(req.Item.Source, &action.OrganizationSource) != nil || action.OrganizationSource < 1):
 					e = errProposal
 				case n != 1 || !planned || len(q.Audience) > 0 && action.Lookup == nil || action.Temporary != "" && action.Temporary != "draft" && (action.Temporary != "canvas" || action.Canvas == nil || action.Canvas.Target != "new"):
 					e = errProposal
@@ -512,7 +517,8 @@ func withLookupPolicy(p pi.Prompt, used modelLookup, q ChatRequest, preview chat
 	typedAnswer := used.Scope == "workspace" && q.ReviewOf == "" && preview.page != nil &&
 		(preview.page.Organizations > 0 || slices.ContainsFunc(q.Sources, roleSource))
 	if typedAnswer {
-		if len(q.Audience) == 0 && slices.ContainsFunc(q.Sources, roleSource) {
+		if len(q.Audience) == 0 && preview.page.Roster.Positions != 0 && slices.ContainsFunc(q.Sources, roleSource) {
+			p.RosterEvidence = true
 			p.System += organizationProposalPolicy
 		}
 		p.System += evidencePolicy

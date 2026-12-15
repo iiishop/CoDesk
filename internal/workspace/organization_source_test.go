@@ -1,9 +1,13 @@
 package workspace
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/iiishop/CoDesk/internal/access"
+	"github.com/iiishop/CoDesk/internal/pi"
 )
 
 func TestPrivateOrganizationSource(t *testing.T) {
@@ -33,6 +37,51 @@ func TestPrivateOrganizationSource(t *testing.T) {
 		a := d.model(body, p)
 		if a.Canvas || a.Batch != nil || a.Assignment || a.Lookup || a.Temporary != "" {
 			t.Errorf("invalid reference accepted: %s %+v", body, a)
+		}
+	}
+}
+
+func TestPrivateRosterToolScope(t *testing.T) {
+	// Availability depends on the disclosed page, not wording or the number of matches.
+	for _, tc := range []struct {
+		name                        string
+		role, audience, retry, want bool
+	}{
+		{name: "names"},
+		{name: "roles", role: true, want: true},
+		{name: "audience", role: true, audience: true},
+		{name: "review", role: true, retry: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := ChatRequest{LookupOf: "previous", Sources: []access.Ref{{Kind: "field", Part: "name"}}}
+			if tc.role {
+				q.Sources = append(q.Sources, access.Ref{Kind: "field", Part: "affiliation/1"})
+			}
+			if tc.audience {
+				q.Audience = []string{"other"}
+			}
+			if tc.retry {
+				q.LookupOf = ""
+				q.ReviewOf = "frozen"
+			}
+			p, _ := withLookupPolicy(pi.Prompt{}, modelLookup{Scope: "workspace"}, q, chatPreview{page: &lookupPage{Organizations: 2, Roster: rosterScope{Checked: true, Positions: 1}}})
+			wire, err := json.Marshal(p)
+			must(t, err)
+			if strings.Contains(string(wire), `"rosterEvidence":true`) != tc.want {
+				t.Errorf("role schema advertised incorrectly for %s", tc.name)
+			}
+		})
+	}
+}
+
+func TestPrivateOrganizationSourceRequiresDrawing(t *testing.T) {
+	t.Parallel()
+	d := identityTestDesk(t, false)
+	for i, value := range []string{"0", "null", "1"} {
+		p := d.plan(fmt.Sprint("notDraw", i), "核对分派")
+		a := d.model(`{"assignment":true,"organizationSource":`+value+`}`, p)
+		if a.Assignment || a.Lookup || a.Canvas || a.Batch != nil {
+			t.Errorf("reference outside drawing: %s %+v", value, a)
 		}
 	}
 }
