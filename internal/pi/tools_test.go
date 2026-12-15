@@ -254,6 +254,13 @@ func TestLookupPressureReserve(t *testing.T) {
 func TestPrivateToolBoundary(t *testing.T) {
 	for _, chat := range []bool{false, true} {
 		w := &toolRun{privateChat: chat}
+		if w.allowedTool("codesk_answer") {
+			t.Fatal("answer available without evidence view")
+		}
+		w.answerTool = true
+		if w.allowedTool("codesk_answer") != chat {
+			t.Fatal("answer crossed chat boundary")
+		}
 		if w.allowedTool("codesk_lookup") != chat || w.allowedTool("codesk_read") == chat || !w.allowedTool("codesk_stage") || !w.allowedTool("codesk_search") {
 			t.Fatal(chat)
 		}

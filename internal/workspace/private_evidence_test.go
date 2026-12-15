@@ -110,6 +110,9 @@ func TestEvidencePageBoundaries(t *testing.T) {
 		count, n           int
 	}{
 		{"organization", `{"answer":"organizations"}`, "本页匹配到 1 家组织。\n青苗[来源3]", 1, 4},
+		{"countAndRoles", `{"answer":"organizationsAndRoles"}`, "本页匹配到 1 家组织。\n青苗[来源3]\n青苗在青苗现任财务[来源2]。", 1, 4},
+		{"countOnly", `{"answer":"organizations","includeRoles":true}`, "本页匹配到 1 家组织。\n青苗[来源3]", 1, 4},
+		{"badCombinedCount", `{"answer":"organizationsAndRoles","count":2}`, unknownEvidence, 1, 4},
 		{"both", `{"answer":"both"}`, "本页匹配到 1 家组织。\n青苗[来源3]\n青苗在青苗现任财务[来源2]。", 1, 4},
 		// An unsolicited model bibliography cannot add, replace or remove
 		// the typed evidence selected by the host.
@@ -149,6 +152,40 @@ func TestEvidencePageBoundaries(t *testing.T) {
 		must(t, err)
 		if !strings.Contains(got, "财务[来源2]") || !strings.Contains(got, "仅列出本页结果") {
 			t.Error(got)
+		}
+	}
+}
+
+func TestEvidenceAnswerToolPi(t *testing.T) {
+	t.Parallel()
+	d := identityTestDesk(t, false)
+	org, e := d.s.SaveEntity(EntityDraft{Kind: "organization", Name: "合成农场", Aliases: []Alias{{Text: "青禾"}}})
+	must(t, e)
+	person, e := d.s.SaveEntity(EntityDraft{Kind: "person", Name: "甲", Affiliations: []Affiliation{{OrganizationID: org.Ref.ID, Title: "园艺师", IsCurrent: true}}})
+	must(t, e)
+	c, e := d.AccessCatalog()
+	must(t, e)
+	for _, r := range []Ref{org.Ref, person.Ref} {
+		c.Draft.Bindings = append(c.Draft.Bindings, AccessBinding{Ref: access.Ref{Kind: r.Kind, ID: r.ID, Revision: r.Revision}, AI: "models", Models: []string{c.Channel}})
+	}
+	v, e := d.PreviewAccess(c.Draft)
+	must(t, e)
+	must(t, d.ConfirmAccess(v.Token))
+	for _, tc := range []struct{ choice, want string }{
+		{"organizations", "本页匹配到 1 家组织。\n合成农场[来源1]（别名青禾[来源2]）"},
+		{"roles", "甲在合成农场现任园艺师[来源3]。"},
+		{"organizationsAndRoles", "本页匹配到 1 家组织。\n合成农场[来源1]（别名青禾[来源2]）\n甲在合成农场现任园艺师[来源3]。"},
+		{"unverified", emptyLookup},
+	} {
+		term := "青禾"
+		if tc.choice == "unverified" {
+			term = "空结果"
+		}
+		p := d.lookupTerm(t, tc.choice, "请核实", `{"scope":"workspace","query":"`+term+`"}`)
+		d.respond <- fixtureTool{"codesk_answer", `{"answer":"` + tc.choice + `"}`}
+		a := d.send(p)
+		if a.Text != tc.want || a.Canvas || a.Lookup || a.Batch != nil || a.ReviewNote != "" {
+			t.Errorf("%s: %+v", tc.choice, a)
 		}
 	}
 }

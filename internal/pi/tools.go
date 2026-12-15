@@ -17,7 +17,7 @@ import (
 
 type ToolHandler func(context.Context, string, json.RawMessage) (any, error)
 type toolRun struct {
-	privateChat             bool
+	privateChat, answerTool bool
 	ctx                     context.Context
 	stop                    context.CancelCauseFunc
 	task, session           string
@@ -64,7 +64,7 @@ func (b *Bridge) tools(parent context.Context, task string, model ModelConfig, p
 		return "", e
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(dir)) }()
-	w := &toolRun{privateChat: privateChat, ctx: ctx, stop: stop, task: task, session: rand.Text(), model: model, check: check, call: call, seen: map[string]bool{}}
+	w := &toolRun{privateChat: privateChat, answerTool: len(p.AnswerViews) > 0, ctx: ctx, stop: stop, task: task, session: rand.Text(), model: model, check: check, call: call, seen: map[string]bool{}}
 	host, e := start(ctx, b.cmd.Path, b.cmd.Args[1], dir, w)
 	if e != nil {
 		return "", e
@@ -232,7 +232,7 @@ func (w *toolRun) allowedTool(name string) bool {
 		return true
 	}
 	if w.privateChat {
-		return name == "codesk_lookup"
+		return name == "codesk_lookup" || name == "codesk_answer" && w.answerTool
 	}
 	return name == "codesk_read"
 }

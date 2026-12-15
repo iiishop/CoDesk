@@ -292,6 +292,10 @@ func runPiCorrection(t *testing.T, finalText, standard string, wantItems int) {
 		calls.Add(1)
 		input := fmt.Sprint(req.Messages[1].Content)
 		wantTools := 3
+		if strings.Contains(input, "错误格式重试") || strings.Contains(input, "合成预览") || strings.Contains(input, "本人为林某") || strings.Contains(input, "姓名更正为") {
+			// A manual selection and its frozen retry cannot request retrieval.
+			wantTools = 2
+		}
 		if strings.Contains(input, "合成表格内容") {
 			wantTools = 0
 		}

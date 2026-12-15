@@ -17,7 +17,18 @@ type ModelConfig struct {
 	APIKey         string `json:"apiKey"`
 }
 
+// LookupOptions describes the options available to Pi on this turn.
+// A nil value leaves the retrieval tool out of the session.
+type LookupOptions struct {
+	Purpose        string   `json:"purpose"`
+	History        bool     `json:"history"`
+	WorkspaceKinds []string `json:"workspaceKinds"`
+	ProjectKinds   []string `json:"projectKinds"`
+}
+
 type Prompt struct {
+	AnswerViews []string       `json:"answerViews,omitempty"`
+	Lookup      *LookupOptions `json:"lookup,omitempty"`
 	// Advertise personnel diagram arguments only on an eligible evidence page.
 	// The tool handler independently verifies every proposal.
 	RoleEvidence   bool   `json:"roleEvidence,omitempty"`

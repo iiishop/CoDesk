@@ -180,6 +180,42 @@ try {
   await rm(cwd, { recursive: true, force: true });
 }
 
+// Pi validates this schema before invoking the host. Go still validates
+// the requested operation, authorization and page for every call.
+function lookupParameters({ purpose, history, workspaceKinds, projectKinds }) {
+  const extra = ["currentName", "employment", "profile", "lastName", "lastCorrection"];
+  const scopes = history ? ["lastStatement", "workspace", "project", "history", ...extra] : ["workspace", "project"];
+  const scopeIs = value => ({ properties: { scope: { const: value } } });
+  const term = { type: "string", minLength: 1, maxLength: 256 };
+  const filters = (values, minItems, maxItems) => ({ minItems, maxItems, items: { enum: values } });
+  const noFilters = { kinds: { maxItems: 0 }, latest: { const: false }, history: { maxLength: 0 } };
+  // Keep the common fields together. Some model servers interpret a
+  // top-level oneOf as alternatives that replace the common properties.
+  return {
+    type: "object", required: ["purpose", "scope"], additionalProperties: false,
+    properties: {
+      purpose: { type: "string", enum: [purpose] },
+      scope: { type: "string", enum: scopes, description: history ? "lastStatement: implicit follow-up; workspace: proper name; employment/currentName: self only" : "workspace: name or alias" },
+      query: { ...term, description: "workspace 只填名称或别名，不含类别和要求" },
+      kinds: { type: "array", description: "workspace 默认省略，已含现任 affiliation。project 必填项目关联类型。", items: { type: "string", enum: [...workspaceKinds, ...projectKinds] } },
+      offset: { type: "integer", minimum: 0, maximum: 100000, description: "仅翻页填给出的下一页位置" },
+      latest: { type: "boolean", description: "仅 project 可用" },
+      ...(history ? { history: { ...term, description: "workspace 或 project 附加的历史检索词" } } : {}),
+    },
+    if: scopeIs("workspace"),
+    then: { required: ["query"], properties: { kinds: filters(workspaceKinds, 0, 16), latest: { const: false } } },
+    else: {
+      if: scopeIs("project"),
+      then: { required: ["query", "kinds"], properties: { kinds: filters(projectKinds, 1, projectKinds.length) } },
+      ...(history ? { else: {
+        if: scopeIs("history"),
+        then: { required: ["query"], properties: noFilters },
+        else: { properties: { ...noFilters, query: { maxLength: 0 }, offset: { maximum: 0 } } },
+      } } : {}),
+    },
+  };
+}
+
 async function controlled({ session: id, revision, epoch, task, prompt, privateChat }) {
   const ref = { session: id, revision, epoch, task };
   if (!await authority(ref)) throw Object.assign(new Error("stale revision"), { code: -32001 });
@@ -190,15 +226,24 @@ async function controlled({ session: id, revision, epoch, task, prompt, privateC
   };
   if (privateChat) {
     delete schemas.codesk_read;
-    schemas.codesk_lookup = ["仅在缺少资料时申请下一轮授权查询。追问未给出专名用 lastStatement（无 query），有专名用 workspace。证据不足或目标不符时可补查。", "query", "string"];
+    if (prompt.lookup) {
+      const previous = prompt.lookup.history ? "无专名的追问用 lastStatement，不填 query。" : "";
+      schemas.codesk_lookup = ["仅缺少资料时申请授权查证。workspace 默认只填 purpose、scope、query。" + previous, "query", "string"];
+    }
     schemas.codesk_search = ["Filter text already supplied in sources. Cannot retrieve any workspace facts.", "query", "string"];
+    if (prompt.answerViews?.length) {
+      delete schemas.codesk_search;
+      schemas.codesk_answer = ["根据当前资料直接答复，系统按所选范围核实并引用。无需另查来源。", "answer", "string"];
+    }
     schemas.codesk_stage = ["Propose one action for review. Never retrieves evidence or commits changes.", "item", "object"];
   }
   let ended = false;
   const tools = Object.keys(schemas).sort();
   const customTools = tools.map(name => {
     const [description, key, type] = schemas[name];
-    const argument = privateChat && name === "codesk_stage" && prompt.roleEvidence ? {
+    const argument = name === "codesk_answer" ? {
+      type: "string", enum: prompt.answerViews,
+    } : privateChat && name === "codesk_stage" && prompt.roleEvidence ? {
       type: "object", properties: {
         ...(prompt.rosterEvidence ? {
           clarify: { type: "boolean", description: "需用户先选择或目标不明时只填此项，不生成图" },
@@ -223,15 +268,7 @@ async function controlled({ session: id, revision, epoch, task, prompt, privateC
     return {
       name, label: name, description,
       executionMode: privateChat ? "sequential" : undefined,
-      parameters: name === "codesk_lookup" ? {
-        type: "object", required: ["scope", "purpose"], additionalProperties: false,
-        properties: {
-          purpose: { type: "string", enum: ["private", "selected"] },
-          scope: { type: "string", description: "lastStatement: resolve follow-up with no proper name; workspace: requires proper name; employment/currentName: self only", enum: ["lastStatement", "workspace", "project", "history", "currentName", "employment", "profile", "lastName", "lastCorrection"] }, query: { type: "string", description: "具体名称或别名，不能填类别词" },
-          kinds: { type: "array", items: { type: "string" } },
-          offset: { type: "integer" }, latest: { type: "boolean", description: "project only" }, history: { type: "string" },
-        },
-      } : { type: "object", properties: { [key]: argument }, required: [key], additionalProperties: false },
+      parameters: name === "codesk_lookup" ? lookupParameters(prompt.lookup) : { type: "object", properties: { [key]: argument }, required: [key], additionalProperties: false },
       async execute(toolCallId, args, signal) {
         signal?.throwIfAborted();
         const result = await authority({ ...ref, name, toolCallId, args }, "tool.call");

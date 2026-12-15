@@ -12,13 +12,12 @@ import (
 // The model selects the answer. The host supplies the facts and citations,
 // without interpreting the question or trying to repair generated prose.
 const evidencePolicy = `
-只有用户明确要求绘图才可使用 codesk_stage。查询和核实信息无需绘图。
-直接回答时，按 question 的要求选择一个 JSON，原样输出，不加其他字段或说明。系统自动填写事实和对应引用，不用你写来源序号。
-询问组织的数量、名称、简称或是否存在，输出 {"answer":"organizations"}。
-询问人员、岗位、职务或分工，输出 {"answer":"roles"}。即使没有现任记录也选此项，系统会注明未核实。
-用户明确要求既统计组织又列出人员时，输出 {"answer":"both"}。
-需要用户指定哪家组织时，输出 {"answer":"clarify"}。
-只回答用户问到的内容，不因资料中还有别的信息而增加回答范围。`
+用户明确要求画图才调用 codesk_stage。查询已经完成，核实信息请调用 codesk_answer，按 question 选择最小答复范围：
+- organizations：组织数量、名称、别名、存在性及相关追问。只核实组织，不列人员。
+- roles：现任成员、职位或分工。系统逐项引用任职依据，依据不足会说明未核实。
+- organizationsAndRoles：仅当明确要求同时统计组织数量并列职务。
+- clarify：需要用户指定哪家组织。
+不要根据资料中有哪些内容扩大回答范围。`
 
 const unknownRoles = "现任成员和职务尚未核实。"
 const unknownEvidence = "未能核实本次答复，请补充线索或重新查询。"
@@ -111,7 +110,7 @@ func (p answerPage) roles(s *Service, read *recallRead, query string) ([]string,
 }
 
 func (s *Service) evidenceAnswer(text string, used modelLookup, page lookupPage, refs []access.Ref, parts []string) (string, error) {
-	// This is a read-only display selection, never a tool call. Project only
+	// This is a read-only display selection. Project only
 	// the requested view. Extra generated labels, roles and prose cannot
 	// enter the answer. Reject an explicit contradictory organization count.
 	var choice struct {
@@ -131,7 +130,7 @@ func (s *Service) evidenceAnswer(text string, used modelLookup, page lookupPage,
 	var lines []string
 	err := s.readRecall(func(read *recallRead) error {
 		switch choice.Answer {
-		case "organizations", "both", "clarify":
+		case "organizations", "organizationsAndRoles", "both", "clarify":
 			if choice.Count != nil && *choice.Count != page.Organizations {
 				return nil
 			}
@@ -149,7 +148,7 @@ func (s *Service) evidenceAnswer(text string, used modelLookup, page lookupPage,
 				lines = p.quotes(positions)
 			}
 		}
-		if choice.Answer == "roles" || choice.Answer == "both" {
+		if choice.Answer == "roles" || choice.Answer == "both" || choice.Answer == "organizationsAndRoles" && len(lines) > 0 {
 			roles, e := p.roles(s, read, used.Query)
 			if e != nil {
 				return e
