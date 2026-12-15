@@ -27,7 +27,7 @@ SCENARIOS = {
     "06 跨部门跟进": ["workspace/TestDepartmentProgress", "workspace/TestFollowPi"],
     "07 受众日报": ["workspace/TestBriefAudience", "workspace/TestAudiencePi", "workspace/TestChatDepartmentReportPi"],
     "08 连续纠错": ["workspace/TestPrivatePiTurns/recovery", "workspace/TestIdentityRestart",
-                 "workspace/TestDraftVisibleCoverage", "workspace/TestDraftCitedIntent",
+                 "workspace/TestDraftPrivateRevision", "workspace/TestDraftLookupOutcomes", "workspace/TestDraftVisibleCoverage", "workspace/TestDraftCitedIntent",
                  "workspace/TestFlowWithdrawnDraftTools", "workspace/TestFlowNoInstructionRelease", "workspace/TestFlowWithdrawalSurvivesEdit/stopped",
                  "workspace/TestFlowWithdrawalSurvivesEdit/ready", "workspace/TestFlowScopeIncomplete",
                  "workspace/TestScopeGap", "workspace/TestLookupScopeGap", "workspace/TestFlowSequence", "workspace/TestFlowDecisionPi", "workspace/TestFlowPreexistingPreview"],

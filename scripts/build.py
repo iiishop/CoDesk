@@ -89,9 +89,11 @@ def check():
     run("go", "test", "-count=1", "./scripts/check-cleanup")
     run("go", "run", "./scripts/check-cleanup")
     prepare(True)
-    # Bound concurrent SQLite/Pi fixtures on large hosts. The package timeout
-    # covers the whole race suite, including sidecar startup for each fixture.
-    run("go", "test", "-parallel=4", "-race", "-timeout=25m", "./...")
+    # Go's watchdog covers an entire package, including every Pi startup and
+    # instrumented SQLite read. Allow for local contention without changing
+    # CI's budget, test selection, per-operation deadlines or race coverage.
+    race_timeout = "25m" if os.environ.get("CI") else "45m"
+    run("go", "test", "-parallel=4", "-race", f"-timeout={race_timeout}", "./...")
     run("git", "diff", "--exit-code", "--", "frontend/bindings")
     if capture("git", "ls-files", "--others", "--exclude-standard", "frontend/bindings"):
         raise ValueError("generated bindings include untracked files")

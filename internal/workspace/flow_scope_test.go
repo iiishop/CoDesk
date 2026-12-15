@@ -120,7 +120,7 @@ func TestScopeGap(t *testing.T) {
 	_, e = NewAgent(service, t.TempDir(), nil)
 	must(t, e)
 	must(t, service.transaction(func(tx *sql.Tx) error {
-		denied, err := previousRestrictions(tx, q.FlowTask)
+		denied, err := previousRestrictions(tx, q.FlowTask, "selected")
 		if err != nil {
 			return err
 		}

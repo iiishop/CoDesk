@@ -81,8 +81,8 @@ func initScopes(tx *sql.Tx) error {
 	return err
 }
 
-func previousRestrictions(tx *sql.Tx, goal string) ([]flowFragmentKey, error) {
-	rows, e := tx.Query("SELECT evidence FROM chat_scope WHERE goal=?", goal)
+func previousRestrictions(tx *sql.Tx, goal, purpose string) ([]flowFragmentKey, error) {
+	rows, e := tx.Query("SELECT evidence FROM chat_scope WHERE goal=? AND purpose=?", goal, purpose)
 	if e != nil {
 		return nil, e
 	}
@@ -117,7 +117,7 @@ func scopeInputs(tx *sql.Tx, q ChatRequest, parts []string) (scopeInput, []flowF
  AND (SELECT count(*) FROM chat_coverage WHERE goal=?1)=?2`, q.FlowTask, q.FlowRevision).Scan(&in.Task.Note); e != nil {
 		return in, nil, e
 	}
-	denied, e := previousRestrictions(tx, q.FlowTask)
+	denied, e := previousRestrictions(tx, q.FlowTask, in.Purpose)
 	if e != nil {
 		return in, nil, e
 	}

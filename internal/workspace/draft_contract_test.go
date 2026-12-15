@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"database/sql"
 	"strings"
 	"testing"
 )
@@ -45,4 +46,71 @@ func TestDraftCitedIntent(t *testing.T) {
 	in.ManualOnly = false
 	in.AfterLookup = true
 	check(query, []factQuote{follow}, false)
+}
+
+func TestDraftLookupOutcomes(t *testing.T) {
+	for _, test := range []struct {
+		hits, verified int
+		partial        bool
+		state          string
+	}{
+		{0, 0, false, "empty"}, {1, 0, false, "unverified"}, {2, 1, true, "partial"}, {2, 1, false, "complete"},
+	} {
+		var p draftPlan
+		if state := p.lookupResult(test.hits, test.verified, test.partial); state != test.state || (p.gap == "") != (state == "complete") {
+			t.Fatal(test, state, p.gap)
+		}
+	}
+}
+
+func TestDraftPrivateRevision(t *testing.T) {
+	d := identityTestDesk(t, false)
+	q := d.plan("before", "私人纪要").Request
+	q.Token = ""
+	q.ManualOnly = true
+	q.IncludeHistory = false
+	task := FlowTask{Audience: "private", Question: q.Question, State: "ready", draft: true}
+	edit := func(id, text string) ChatPlan {
+		t.Helper()
+		f, e := d.SubmitChatInput(d.session, id, task.Revision+1, text)
+		must(t, e)
+		must(t, d.s.transaction(func(tx *sql.Tx) error {
+			if _, err := tx.Exec("UPDATE chat_flow SET channel=? WHERE session=?", q.Channel, d.session); err != nil {
+				return err
+			}
+			return applyDecision(tx, d.session, f.Seq, []FlowTask{task})
+		}))
+		f, e = d.ChatFlow(d.session)
+		must(t, e)
+		task = f.Tasks[0]
+		q.Task = id + "run"
+		q.FlowTask = task.ID
+		q.FlowRevision = task.Revision
+		q.FlowEpoch = f.Epoch
+		plan, e := d.PlanChat(q)
+		must(t, e)
+		plan.Request.Confirmed = true
+		return plan
+	}
+	stale := edit("first", "起草私人纪要，周三复测")
+	fresh := edit("second", "改到周四复测")
+	if _, e := d.Chat(stale.Request); e == nil || len(d.wire) > 0 {
+		t.Fatal("obsolete revision dispatched")
+	}
+	d.reply <- "已整理部分内容。"
+	d.reply <- "仅列参考[周四复测]"
+	answer, e := d.Chat(fresh.Request)
+	must(t, e)
+	if !answer.Truncated || !strings.Contains(answer.Text, "已整理部分内容。") || !strings.Contains(answer.ReviewNote, "周四复测") || len(d.wire) != 2 {
+		t.Fatal(answer, len(d.wire))
+	}
+	for range 2 {
+		raw := <-d.wire
+		if strings.Contains(raw, "周三复测") || !strings.Contains(raw, "周四复测") {
+			t.Fatal(raw)
+		}
+	}
+	if tools := *d.lastTools.Load(); strings.Contains(tools, "codesk_lookup") || strings.Contains(tools, "codesk_stage") {
+		t.Fatal(tools)
+	}
 }

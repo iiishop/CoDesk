@@ -479,6 +479,12 @@ func identityDeskFor(t *testing.T, s *Service, person string, stage bool) *ident
 				Required []factQuote `json:"required"`
 			}{scopeAnswer: scopeAnswer{Facts: []factQuote{}, Audience: scope.Purpose, Allow: []string{}, Deny: []string{}}, Required: []factQuote{}}
 
+			latestRetest := "周三复测"
+			for _, part := range scope.Fragments {
+				if part.Kind == "input" && strings.Contains(part.Text, "周四复测") {
+					latestRetest = "周四复测"
+				}
+			}
 			for _, part := range scope.Fragments {
 				if strings.Contains(part.Text, "HIDDEN_") {
 					t.Error("denied source reached classifier")
@@ -489,8 +495,8 @@ func identityDeskFor(t *testing.T, s *Service, person string, stage bool) *ident
 					fact := factQuote{part.ID, "周五回访"}
 					result.Facts = append(result.Facts, fact)
 					result.Required = append(result.Required, fact)
-				} else if part.Kind == "input" && strings.Contains(part.Text, "周三复测") {
-					fact := factQuote{part.ID, "周三复测"}
+				} else if part.Kind == "input" && strings.Contains(part.Text, latestRetest) {
+					fact := factQuote{part.ID, latestRetest}
 					result.Facts = append(result.Facts, fact)
 					result.Required = append(result.Required, fact)
 				} else if part.Kind == "input" && strings.Contains(part.Text, "南仓") {

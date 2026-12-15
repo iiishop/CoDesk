@@ -270,8 +270,8 @@ func (a *Agent) PlanChat(q ChatRequest) (ChatPlan, error) {
 		if q.LookupOf != "" {
 			added := all[manual:]
 			count := 0
-			for _, key := range draft.keys {
-				if slices.Contains(added, key.Source) {
+			for _, ref := range added {
+				if slices.ContainsFunc(draft.keys, func(key flowFragmentKey) bool { return key.Source == ref }) {
 					count++
 				}
 			}
