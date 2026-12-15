@@ -147,10 +147,10 @@ func (a *Agent) Chat(q ChatRequest) (out ChatAnswer, err error) {
 		handler := c.privateTool(parts)
 		original := handler
 		handler = func(ctx context.Context, name string, raw json.RawMessage) (any, error) {
-			// Once accepted, a lookup owns the turn, including any remaining
+			// An accepted lookup or clarification owns the turn, including any remaining
 			// calls in the same model response. Never reset it on a later action.
 			stop := map[string]bool{"endTurn": true}
-			if action.Lookup != nil {
+			if action.Lookup != nil || action.Clarify {
 				return stop, nil
 			}
 			if name != "codesk_stage" && name != "codesk_lookup" && !refining {
@@ -193,7 +193,7 @@ func (a *Agent) Chat(q ChatRequest) (out ChatAnswer, err error) {
 			default:
 				action = req.Item.turnAction
 				n := 0
-				for _, v := range []bool{action.Roster, action.Lookup != nil, action.Identity != nil, action.Canvas != nil, action.Assignment, action.Temporary == "draft"} {
+				for _, v := range []bool{action.Clarify, action.Roster, action.Lookup != nil, action.Identity != nil, action.Canvas != nil, action.Assignment, action.Temporary == "draft"} {
 					if v {
 						n++
 					}
@@ -203,6 +203,10 @@ func (a *Agent) Chat(q ChatRequest) (out ChatAnswer, err error) {
 					e = errProposal
 				case n != 1 || !planned || len(q.Audience) > 0 && action.Lookup == nil || action.Temporary != "" && action.Temporary != "draft" && (action.Temporary != "canvas" || action.Canvas == nil || action.Canvas.Target != "new"):
 					e = errProposal
+				case action.Clarify:
+					if !p.RosterEvidence {
+						e = errProposal
+					}
 				case action.Lookup != nil:
 					if !action.Lookup.valid() || (action.Lookup.Purpose == "selected") != (len(q.Audience) > 0) || q.ReviewOf != "" || q.ManualOnly || !q.IncludeHistory && (action.Lookup.Scope != "workspace" && action.Lookup.Scope != "project" || action.Lookup.History != "") {
 						e = errProposal
@@ -246,12 +250,15 @@ func (a *Agent) Chat(q ChatRequest) (out ChatAnswer, err error) {
 				}
 				return false, nil
 			}
-			if action.Lookup != nil || saved.Checked {
+			if action.Lookup != nil || action.Clarify || saved.Checked {
 				return stop, nil
 			}
 			return result, nil
 		}
 		text, err := bridge.ChatTools(ctx, q.Task, model, p, check, handler)
+		if err == nil && action.Clarify {
+			return c.s.evidenceAnswer(`{"answer":"clarify"}`, used, *preview.page, q.Sources, rawParts)
+		}
 		if err == nil && saved.Checked && typedAnswer && c.result.ReviewNote == "" {
 			if line := (answerPage{q.Sources, rawParts}).roleUpdate(saved); line != "" {
 				citedUpdate = true
@@ -549,7 +556,8 @@ const personRolePolicy = `
 用户要求更新已有图的现职时，用 codesk_stage 提议单项修改。item 只填 organizationSource（组织正名的来源序号）和 canvas。更新上一张图时 canvas.target 填 last，canvas.changes 内只放一个对象，action 填 role，label 填人员正名，parent 填组织正名。由系统取现职，不填 value。不能确定对象时请澄清。`
 
 const organizationProposalPolicy = `
-仅用户明确要求画图时调用 codesk_stage。按 question 的最终意愿确定目标。查询词、唯一命中和任职多寡不代表选择。未明确或要求先问时请澄清，查错则用 codesk_lookup 补查。
+仅用户明确要求画图时调用 codesk_stage。按 question 的最终意愿确定目标。查询词、唯一命中和任职多寡不代表选择。查错则用 codesk_lookup 补查。
+- 目标未明确或用户要求先征询选择时，用 codesk_stage，item 只填 clarify=true。系统将展示获权候选供选择，不生成提案。
 - 绘制人员图或组织架构图：item 中只填 roster=true 和 organizationSource。organizationSource 是组织正名旁的[来源N]数字，不能填别名、人员或职务序号。
 - 修改已有图中的职务：item 同层填 organizationSource 和 canvas。canvas.target 是板名或 last，changes 只含一项，action 为 role，label 填现任姓名，parent 填组织正名，不填 value。其他人员分组绘图也须在 canvas 外同层指定 organizationSource。所有成员必须有该组织现任来源。
 只生成待确认建议，不声称用户已确认。`

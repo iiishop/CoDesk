@@ -259,3 +259,61 @@ func TestPrivateToolBoundary(t *testing.T) {
 		}
 	}
 }
+
+// Inspect the serialized Pi request, including the nested edit schema.
+// A personal employment endpoint must not advertise an entire roster.
+func TestPrivateRosterToolSchemaPi(t *testing.T) {
+	node, e := exec.LookPath("node")
+	if e != nil {
+		t.Fatal(e)
+	}
+	script, e := filepath.Abs("../../sidecar/host.mjs")
+	if e != nil {
+		t.Fatal(e)
+	}
+	b, e := Start(t.Context(), node, script, t.TempDir())
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer b.Close()
+	for _, roster := range []bool{false, true} {
+		t.Run(fmt.Sprint(roster), func(t *testing.T) {
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req struct {
+					Tools []struct {
+						Function struct {
+							Name       string
+							Parameters json.RawMessage
+						}
+					}
+				}
+				if json.NewDecoder(r.Body).Decode(&req) != nil {
+					t.Error("missing tool schema")
+				}
+				var stage string
+				for _, tool := range req.Tools {
+					if tool.Function.Name == "codesk_stage" {
+						stage = string(tool.Function.Parameters)
+					}
+				}
+				for _, field := range []string{"organizationSource", "canvas", "target", "changes", "action", "label", "parent"} {
+					if !strings.Contains(stage, `"`+field+`":`) {
+						t.Error("missing", field)
+					}
+				}
+				for _, field := range []string{"roster", "clarify"} {
+					if strings.Contains(stage, `"`+field+`":`) != roster {
+						t.Error("unexpected scope", field)
+					}
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				fmt.Fprint(w, "data: "+`{"id":"a","choices":[{"index":0,"delta":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`+"\n\ndata: [DONE]\n\n")
+			}))
+			defer api.Close()
+			_, err := b.ChatTools(t.Context(), "roles", ModelConfig{BaseURL: api.URL, Model: "fixture", APIKey: "synthetic"}, Prompt{System: "system", Input: "question", RoleEvidence: true, RosterEvidence: roster}, func() bool { return true }, func(context.Context, string, json.RawMessage) (any, error) { return nil, errDenied })
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}

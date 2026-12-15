@@ -121,3 +121,28 @@ func TestPrivateOrganizationSourceRoleUpdate(t *testing.T) {
 		t.Errorf("retired employment quoted: %s", got)
 	}
 }
+
+func TestPrivateOrganizationSourceClarify(t *testing.T) {
+	t.Parallel()
+	d, west, east, person, grant := rosterTestDesk(t)
+	grant(west, east, person.Ref)
+	for i, body := range []string{`{"clarify":true}`, `{"clarify":true,"organizationSource":1}`, `{"clarify":true,"roster":true,"organizationSource":1}`} {
+		p := d.lookupTerm(t, fmt.Sprint("clarify", i), "先核对目标", `{"scope":"workspace","query":"别称"}`)
+		ans := d.model(body, p)
+		if ans.Batch != nil || ans.Canvas || ans.Assignment || ans.Lookup {
+			t.Fatal(ans)
+		}
+		if i == 0 {
+			for _, part := range []string{"西园[来源", "东园[来源", "全名"} {
+				if !strings.Contains(ans.Text, part) {
+					t.Errorf("missing clarification %q in %q", part, ans.Text)
+				}
+			}
+			if strings.Contains(ans.Text, "小林") {
+				t.Error("unrequested role", ans.Text)
+			}
+		} else if ans.ReviewNote == "" {
+			t.Error("mixed action accepted", body)
+		}
+	}
+}

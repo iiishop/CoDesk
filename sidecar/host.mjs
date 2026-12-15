@@ -201,6 +201,7 @@ async function controlled({ session: id, revision, epoch, task, prompt, privateC
     const argument = privateChat && name === "codesk_stage" && prompt.roleEvidence ? {
       type: "object", properties: {
         ...(prompt.rosterEvidence ? {
+          clarify: { type: "boolean", description: "需用户先选择或目标不明时只填此项，不生成图" },
           roster: { type: "boolean", description: "仅新建人员图，需明确选择组织并同时给出 organizationSource" },
         } : {}),
         canvas: {
