@@ -66,12 +66,21 @@ export interface AgentTriggerRequest {
   nonce: number;
 }
 
-export interface CanvasDockOutcome {
+interface CanvasFailure {
+  error?: string;
+  askUnavailable?: boolean;
+}
+
+function canvasFailure({ error, askUnavailable }: CanvasFailure) {
+  if (askUnavailable && error) return { message: error, showSettings: false, canRetry: false };
+  return { ...classifyAgentError(error ?? "画布提问失败"), canRetry: true };
+}
+
+export interface CanvasDockOutcome extends CanvasFailure {
   nonce: number;
   status: "ok" | "error" | "cancelled";
   scopeLabel?: string;
   summary?: string;
-  error?: string;
   retryQuestion?: string;
 }
 
@@ -97,10 +106,9 @@ export interface CanvasDockBridge {
   onSubmitPrompt: (
     question: string,
     intent?: "annotate" | "widget",
-  ) => Promise<{
+  ) => Promise<CanvasFailure & {
     status: "ok" | "pending_confirm" | "cancelled" | "error";
     summary?: string;
-    error?: string;
   }>;
 }
 
@@ -486,6 +494,7 @@ export function PersonalAgentDock({
 }: PersonalAgentDockProps) {
   const [mode, setMode] = useState<"agent" | "search">("agent");
   const [draft, setDraft] = useState("");
+  const unavailableQuestion = useRef<string | undefined>(undefined);
   const [canvasText, setCanvasText] = useState("");
   const [wholeCanvas, setWholeCanvas] = useState("");
   const hasCanvasSelection = Boolean(canvasBridge?.selectionItems.length);
@@ -796,6 +805,7 @@ export function PersonalAgentDock({
   }, [clearingChat, retryingHistorySync, readHistory, workspace, reconcileHistory, drainPersistQueue, onToast]);
 
   useEffect(() => {
+    unavailableQuestion.current = undefined;
     setWholeCanvas("");
     setCanvasText("");
   }, [canvasBridge?.canvasId, canvasBridge?.selectionNonce]);
@@ -840,14 +850,15 @@ export function PersonalAgentDock({
         scopeLabel: nextMsg.scopeLabel,
       });
     } else if (outcome.status === "error" && outcome.error) {
-      const classified = classifyAgentError(outcome.error);
+      if (outcome.askUnavailable) unavailableQuestion.current = outcome.retryQuestion;
+      const classified = canvasFailure(outcome);
       const nextMsg: ChatMessage = {
         id: msgId,
         sender: "assistant",
         text: "",
         scopeLabel: outcome.scopeLabel ?? "参考：画布选区",
         statusNote: classified.message,
-        canRetry: Boolean(outcome.retryQuestion),
+        canRetry: classified.canRetry && Boolean(outcome.retryQuestion),
         retryQuestion: outcome.retryQuestion,
         retryMode: "canvas",
         retryCanvasId: canvasBridge?.canvasId,
@@ -1445,6 +1456,7 @@ export function PersonalAgentDock({
       if (!canvasBridge) return;
       const trimmed = question.trim();
       if (!trimmed) return;
+      unavailableQuestion.current = undefined;
       setCanvasConsent(undefined);
       const owner = sessionRef.current;
       const targetCanvasId = canvasBridge.canvasId;
@@ -1495,7 +1507,8 @@ export function PersonalAgentDock({
           scopeLabel,
         });
       } else if (res.status === "error") {
-        const classified = classifyAgentError(res.error ?? "画布提问失败");
+        if (res.askUnavailable) unavailableQuestion.current = trimmed;
+        const classified = canvasFailure(res);
         setChatMessages((prev) => [
           ...prev,
           {
@@ -1504,7 +1517,7 @@ export function PersonalAgentDock({
             text: "",
             scopeLabel,
             statusNote: classified.message,
-            canRetry: true,
+            canRetry: classified.canRetry,
             retryQuestion: trimmed,
             retryMode: "canvas",
             retryCanvasId: targetCanvasId,
@@ -3061,6 +3074,10 @@ export function PersonalAgentDock({
                 <button type="button" className="cd-dock-context-detach"
                   aria-label={hasCanvasSelection ? "取消画布选区" : "取消整张画布操作"}
                   onClick={() => {
+                    if (!draft && unavailableQuestion.current === canvasText.trim()) {
+                      setDraft(canvasText);
+                    }
+                    unavailableQuestion.current = undefined;
                     setWholeCanvas("");
                     if (hasCanvasSelection) canvasBridge?.onClearSelection();
                   }}>

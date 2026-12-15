@@ -42,6 +42,7 @@ export const required = {
     ...matrix(["320x720-439", "1440x960-1687"], ["dock", "inbox"], [0, 1]),
   ],
   "canvas-dock": [
+    "ask-whole", "ask-selection", "ask-crop", "ask-supplement", "ask-stale", "ask-prepare",
     ...matrix(["744x660", "768x656-warning", "1000x680", "1440x900"], sidebar),
     ...matrix(["768x656-retry"], sidebar),
     ...matrix(["640x660"], ["draft", "long"], [...sidebar, "reopened"]),
