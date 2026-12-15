@@ -63,6 +63,11 @@ func TestLookupContractPi(t *testing.T) {
 				if _, ok := spec.Properties["history"]; ok != history || slices.Contains(spec.Properties["scope"].Enum, "lastStatement") != history {
 					t.Error("history scope leaked or missing")
 				}
+				// A shared list of all possible kinds caused the model to send
+				// project filters to the workspace. The allowed values depend on scope.
+				if len(spec.Properties["kinds"].Items.Enum) > 0 {
+					t.Error("cross-scope filter list")
+				}
 				legal := map[string][]string{}
 				for branch := &spec; branch != nil; branch = branch.Else {
 					legal[branch.If.Properties["scope"].Const] = branch.Then.Properties["kinds"].Items.Enum

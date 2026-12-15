@@ -197,7 +197,7 @@ function lookupParameters({ purpose, history, workspaceKinds, projectKinds }) {
       purpose: { type: "string", enum: [purpose] },
       scope: { type: "string", enum: scopes, description: history ? "lastStatement: implicit follow-up; workspace: proper name; employment/currentName: self only" : "workspace: name or alias" },
       query: { ...term, description: "workspace 只填名称或别名，不含类别和要求" },
-      kinds: { type: "array", description: "workspace 默认省略，已含现任 affiliation。project 必填项目关联类型。", items: { type: "string", enum: [...workspaceKinds, ...projectKinds] } },
+      kinds: { type: "array", description: "workspace 默认省略，已含组织和现任。仅需筛选时填该 scope 的类型。project 必填项目关联类型。", items: { type: "string" } },
       offset: { type: "integer", minimum: 0, maximum: 100000, description: "仅翻页填给出的下一页位置" },
       latest: { type: "boolean", description: "仅 project 可用" },
       ...(history ? { history: { ...term, description: "workspace 或 project 附加的历史检索词" } } : {}),
