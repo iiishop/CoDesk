@@ -63,6 +63,12 @@ func initFlow(tx *sql.Tx) error {
  session TEXT REFERENCES agent_sessions(id) ON DELETE CASCADE,ticket TEXT PRIMARY KEY,
  epoch INTEGER NOT NULL,target TEXT NOT NULL,revision INTEGER NOT NULL,title TEXT NOT NULL,
  policy TEXT NOT NULL,state TEXT NOT NULL,expires INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS chat_hold(
+ goal TEXT REFERENCES chat_task(id) ON DELETE CASCADE,revision INTEGER NOT NULL,
+ first_seq INTEGER NOT NULL,last_seq INTEGER NOT NULL,question TEXT NOT NULL,PRIMARY KEY(goal,revision,first_seq));
+ CREATE TABLE IF NOT EXISTS chat_work_stop(
+ session TEXT PRIMARY KEY REFERENCES chat_flow(session) ON DELETE CASCADE,
+ ticket TEXT UNIQUE REFERENCES chat_work(ticket) ON DELETE CASCADE, seq INTEGER NOT NULL);
  CREATE INDEX IF NOT EXISTS chat_work_session ON chat_work(session,state);`)
 	if err != nil {
 		return err
@@ -86,7 +92,7 @@ func flowHead(tx *sql.Tx, id string) (f FlowState, err error) {
 	return
 }
 
-func readFlow(tx *sql.Tx, id string) (FlowState, error) {
+func readFlow(tx *sql.Tx, id string, display bool) (FlowState, error) {
 	f, err := flowHead(tx, id)
 	if err != nil {
 		return FlowState{}, err
@@ -99,7 +105,15 @@ func readFlow(tx *sql.Tx, id string) (FlowState, error) {
 	if err != nil {
 		return FlowState{}, err
 	}
-	rows, err = tx.Query("SELECT id,revision,state,question,audience,note FROM chat_task WHERE session=? ORDER BY rowid", id)
+	query := `SELECT id,revision,state,question,audience,note FROM chat_task WHERE session=? ORDER BY rowid`
+	if display {
+		query = `SELECT t.id,t.revision,CASE WHEN h.goal IS NULL THEN t.state ELSE 'clarify' END,
+ coalesce(h.question,t.question),t.audience,t.note FROM chat_task t
+ LEFT JOIN chat_hold h ON h.goal=t.id AND h.revision=t.revision
+ AND h.first_seq=(SELECT max(first_seq) FROM chat_hold WHERE goal=t.id AND revision=t.revision)
+ WHERE t.session=? ORDER BY t.rowid`
+	}
+	rows, err = tx.Query(query, id)
 	if err != nil {
 		return FlowState{}, err
 	}
@@ -118,7 +132,11 @@ func readFlow(tx *sql.Tx, id string) (FlowState, error) {
 	return f, err
 }
 func (a *Agent) ChatFlow(sessionID string) (out FlowState, err error) {
-	err = a.s.readRecall(func(r *recallRead) error { var e error; out, e = readFlow(r.tx, sessionID); return e })
+	err = a.s.readRecall(func(r *recallRead) error {
+		var e error
+		out, e = readFlow(r.tx, sessionID, true)
+		return e
+	})
 	return
 }
 
@@ -127,6 +145,12 @@ func (a *Agent) ChatFlow(sessionID string) (out FlowState, err error) {
 func fenceFlow(tx *sql.Tx, id string) error {
 	if _, e := tx.Exec(`INSERT INTO chat_flow(session,epoch,paused) VALUES(?,1,1)
  ON CONFLICT(session) DO UPDATE SET epoch=epoch+1,paused=1`, id); e != nil {
+		return e
+	}
+	if _, e := tx.Exec(`INSERT INTO chat_work_stop(session,ticket,seq)
+ SELECT w.session,w.ticket,f.decided+1 FROM chat_work w JOIN chat_flow f USING(session)
+ WHERE w.session=? AND state='pending' AND expires>unixepoch()
+ GROUP BY w.session HAVING count(*)=1 ON CONFLICT(session) DO NOTHING`, id); e != nil {
 		return e
 	}
 	_, e := tx.Exec("UPDATE chat_work SET state='stopped',stamp=unixepoch() WHERE session=? AND state='pending'", id)
@@ -220,6 +244,22 @@ func (a *Agent) PreviewChatWork(sessionID string, epoch int64, target Ref) (out 
 		if e != nil {
 			return e
 		}
+		// A lost preview response is reconciled by ticket, never by title.
+		existing, err := scanWork(tx.QueryRow("SELECT "+receiptFields+" FROM chat_work WHERE session=? AND state='pending' AND expires>unixepoch()", sessionID))
+		if err == nil {
+			if existing.Target != target {
+				return ErrConflict
+			}
+			var same bool
+			if e = tx.QueryRow("SELECT epoch=? AND policy=? FROM chat_work WHERE ticket=?", epoch, policy, existing.Ticket).Scan(&same); e != nil || !same {
+				return ErrConflict
+			}
+			out = existing
+			return nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
 		out, e = scanWork(tx.QueryRow(`INSERT INTO chat_work SELECT ?,?,?,id,revision,title,?,'pending',unixepoch()+300,status,unixepoch() FROM work_item WHERE id=? AND revision=? AND deleted=0 AND status NOT IN ('done','cancelled') RETURNING `+receiptFields, sessionID, rand.Text(), epoch, policy, target.ID, target.Revision))
 		if errors.Is(e, sql.ErrNoRows) {
 			return ErrConflict
@@ -274,6 +314,11 @@ func (a *Agent) ResumeChat(sessionID string, epoch int64) (FlowState, error) {
 		}
 		if f.Epoch != epoch {
 			return ErrConflict
+		}
+		if f.Paused {
+			if _, e = tx.Exec("DELETE FROM chat_work_stop WHERE session=? AND seq>?", sessionID, f.Seq); e != nil {
+				return e
+			}
 		}
 		_, e = tx.Exec("UPDATE chat_flow SET paused=0,epoch=epoch+1 WHERE session=? AND paused=1 AND decided=?", sessionID, f.Seq)
 		return e

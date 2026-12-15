@@ -133,3 +133,56 @@ func TestChatClearDraft(t *testing.T) {
 		t.Fatal(r)
 	}
 }
+
+func TestChatSingleWorkInterruption(t *testing.T) {
+	root := t.TempDir()
+	check := func(e error) {
+		t.Helper()
+		if e != nil {
+			t.Fatal(e)
+		}
+	}
+	open := func() (*store.DB, *workspace.Agent) {
+		db, e := store.Open(t.Context(), filepath.Join(root, "work.db"))
+		check(e)
+		a, e := workspace.NewAgentWithWork(workspace.New(t.Context(), db), root, nil, Complete)
+		check(e)
+		return db, a
+	}
+	db, a := open()
+	h, e := a.GetChatHistory()
+	check(e)
+	item, e := New(t.Context(), db).Save(Draft{Title: "北岸样机归还", Goal: "仓库B区", Priority: "medium", Status: "todo"})
+	check(e)
+	p, e := a.PreviewChatWork(h.SessionID, 0, item.Ref)
+	check(e)
+	again, e := a.PreviewChatWork(h.SessionID, 0, item.Ref)
+	check(e)
+	if again.Ticket != p.Ticket {
+		t.Error("issued two live completion tickets")
+	}
+	_, e = a.PauseChat(h.SessionID, "input")
+	check(e)
+	_, e = a.SubmitChatInput(h.SessionID, "stop", 1, "先别改了，取消把北岸样机归还标为完成，保持待开始。")
+	check(e)
+	check(db.Close())
+	db, a = open()
+	defer db.Close()
+	for range 2 {
+		got, e := a.ConfirmChatWork(h.SessionID, p.Ticket, true)
+		check(e)
+		if got.State != "stopped" {
+			t.Fatal(got)
+		}
+	}
+	f, e := a.ChatFlow(h.SessionID)
+	check(e)
+	if len(f.Receipts) != 1 || f.Receipts[0].Ticket != p.Ticket {
+		t.Fatal(f.Receipts)
+	}
+	got, e := New(t.Context(), db).Get(item.Ref.ID)
+	check(e)
+	if got.Status != "todo" || got.Ref != item.Ref {
+		t.Fatal(got)
+	}
+}

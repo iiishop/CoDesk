@@ -225,6 +225,7 @@ func (s *Service) historyVisibility(tx *sql.Tx, can func(access.Ref) bool, omit 
                 JOIN chat_task t ON t.id=u.goal
                 JOIN chat_flow f ON f.session=t.session
                 WHERE u.task=? AND (t.revision<>u.revision OR t.state<>'ready' OR
+                EXISTS(SELECT 1 FROM chat_hold WHERE goal=t.id AND revision=t.revision) OR
                 (t.audience='selected' AND NOT EXISTS(SELECT 1 FROM chat_scope s WHERE s.goal=u.goal
                 AND s.run=u.task AND s.digest<>'' AND s.id=(SELECT max(id) FROM chat_scope WHERE goal=u.goal)))) )`, task).Scan(&superseded); e != nil {
 						return false, e

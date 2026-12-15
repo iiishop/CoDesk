@@ -58,14 +58,18 @@ func (a *Agent) DecideChatInput(sessionID string, seq, epoch int64, channel, ver
 		if n == seq {
 			return nil
 		}
-		f, e := readFlow(tx, sessionID)
+		f, e := readFlow(tx, sessionID, false)
 		if e != nil {
 			return e
 		}
 		if n < 0 || int64(len(f.Inputs)) != seq || n > seq {
 			return ErrConflict
 		}
-		input = decisionInput{f.Inputs[n:], f.Tasks}
+		first, e := heldFirst(tx, sessionID, n+1)
+		if e != nil {
+			return e
+		}
+		input = decisionInput{f.Inputs[first-1:], f.Tasks}
 		for i, x := range input.Inputs {
 			input.Inputs[i], e = x.effective()
 			if e != nil {
@@ -109,7 +113,8 @@ func (a *Agent) DecideChatInput(sessionID string, seq, epoch int64, channel, ver
 		return FlowState{}, e
 	}
 	var result struct {
-		Changes []struct {
+		WorkOnly bool `json:"workOnly,omitempty"`
+		Changes  []struct {
 			FlowTask
 			Draft bool `json:"draft"`
 		} `json:"changes"`
@@ -120,6 +125,12 @@ func (a *Agent) DecideChatInput(sessionID string, seq, epoch int64, channel, ver
 	e = a.s.transactionContext(ctx, func(tx *sql.Tx) error {
 		if err := valid(tx); err != nil {
 			return err
+		}
+		if result.WorkOnly {
+			if result.Changes == nil || len(result.Changes) != 0 || seq-decided != 1 {
+				return ErrConflict
+			}
+			return acknowledgeWorkStop(tx, sessionID, seq)
 		}
 		changes := make([]FlowTask, len(result.Changes))
 		for i, x := range result.Changes {
@@ -141,6 +152,16 @@ func applyDecision(tx *sql.Tx, id string, seq int64, changes []FlowTask) error {
 	var first int64
 	if err := tx.QueryRow("SELECT decided+1 FROM chat_flow WHERE session=?", id).Scan(&first); err != nil {
 		return err
+	}
+	if first > seq {
+		return ErrConflict
+	}
+	held, err := holdDecision(tx, id, first, seq, changes)
+	if err != nil {
+		return err
+	}
+	if held {
+		return finishDecision(tx, id, seq)
 	}
 	seen := map[string]bool{}
 	for _, x := range changes {
@@ -184,8 +205,7 @@ func applyDecision(tx *sql.Tx, id string, seq int64, changes []FlowTask) error {
 			return e
 		}
 	}
-	_, e := tx.Exec("UPDATE chat_flow SET paused=0,decided=? WHERE session=?", seq, id)
-	return e
+	return finishDecision(tx, id, seq)
 }
 
 func checkFlowTurn(tx *sql.Tx, q ChatRequest) error {
@@ -208,7 +228,7 @@ func checkFlowTurn(tx *sql.Tx, q ChatRequest) error {
 	var ok bool
 	e := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM chat_flow f JOIN chat_task t USING(session)
  WHERE session=? AND epoch=? AND paused=0 AND channel=? AND id=? AND revision=? AND state='ready'
- AND question=? AND (audience='selected')=? AND NOT EXISTS(
+ AND question=? AND (audience='selected')=? AND NOT EXISTS(SELECT 1 FROM chat_hold WHERE goal=t.id AND revision=t.revision) AND NOT EXISTS(
  SELECT 1 FROM chat_input i JOIN agent_memory m ON m.message=i.message WHERE i.session=f.session AND m.channel<>f.channel))`, q.SessionID, q.FlowEpoch, q.Channel, q.FlowTask, q.FlowRevision, q.Question, len(q.Audience) > 0).Scan(&ok)
 	if e != nil || !ok {
 		return ErrConflict

@@ -126,8 +126,11 @@ func scopeInputs(tx *sql.Tx, q ChatRequest, parts []string) (scopeInput, []flowF
 	if e != nil {
 		return in, nil, e
 	}
-	rows, e := tx.Query(`SELECT `+flowInputFields+` FROM chat_coverage c JOIN chat_input i ON i.seq BETWEEN c.first_seq AND c.last_seq
- `+flowInputJoin+`WHERE c.goal=? AND i.session=? ORDER BY i.seq`, q.FlowTask, q.SessionID)
+	rows, e := tx.Query(`SELECT `+flowInputFields+` FROM (
+ SELECT first_seq,last_seq FROM chat_coverage WHERE goal=?1 AND revision<=?2
+ UNION ALL SELECT first_seq,last_seq FROM chat_hold WHERE goal=?1 AND revision<?2
+ ) c JOIN chat_input i ON i.seq BETWEEN c.first_seq AND c.last_seq
+ `+flowInputJoin+`WHERE i.session=?3 ORDER BY i.seq`, q.FlowTask, q.FlowRevision, q.SessionID)
 	if e != nil {
 		return in, nil, e
 	}
