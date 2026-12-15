@@ -19,17 +19,18 @@ type ChatExcerpt struct {
 }
 
 type chatSelection struct {
-	Page      *lookupPage  `json:"page,omitempty"`
-	Remember  bool         `json:"remember,omitempty"`
-	Audience  []string     `json:"audience,omitempty"`
-	Lookup    *modelLookup `json:"lookup,omitempty"`
-	Used      modelLookup  `json:"used,omitempty"`
-	Excluded  []access.Ref `json:"excluded,omitempty"`
-	Topic     string       `json:"topic,omitempty"`
-	NameHash  string       `json:"nameHash,omitempty"`
-	Quotation bool         `json:"quotation,omitempty"`
-	Memory    []string     `json:"memory,omitempty"`
-	Inputs    []string     `json:"inputs,omitempty"`
+	AudienceTarget *ChatAudienceTarget `json:"audienceTarget,omitempty"`
+	Page           *lookupPage         `json:"page,omitempty"`
+	Remember       bool                `json:"remember,omitempty"`
+	Audience       []string            `json:"audience,omitempty"`
+	Lookup         *modelLookup        `json:"lookup,omitempty"`
+	Used           modelLookup         `json:"used,omitempty"`
+	Excluded       []access.Ref        `json:"excluded,omitempty"`
+	Topic          string              `json:"topic,omitempty"`
+	NameHash       string              `json:"nameHash,omitempty"`
+	Quotation      bool                `json:"quotation,omitempty"`
+	Memory         []string            `json:"memory,omitempty"`
+	Inputs         []string            `json:"inputs,omitempty"`
 }
 
 // A displayed bubble is not evidence. Only the user's exact statement in a
@@ -150,7 +151,7 @@ func (s *Service) memoryTx(tx *sql.Tx, q ChatRequest, o *access.Owner, auto bool
 		if e = tx.QueryRow("SELECT body FROM agent_chat_message WHERE id=?", v.ID).Scan(&v.Text); e != nil {
 			return nil, e
 		}
-		if hash != sum([]byte(v.Text)) {
+		if !safeChatURLs(v.Text) || hash != sum([]byte(v.Text)) {
 			continue
 		}
 		seen[hash] = true
@@ -324,7 +325,7 @@ func (s *Service) recentQuotation(tx *sql.Tx, q ChatRequest, o *access.Owner, au
 		if e = tx.QueryRow("SELECT body FROM agent_chat_message WHERE id=?", v.ID).Scan(&v.Text); e != nil {
 			return nil, e
 		}
-		if hash != sum([]byte(v.Text)) {
+		if !safeChatURLs(v.Text) || hash != sum([]byte(v.Text)) {
 			break
 		}
 		if pinned == "" {

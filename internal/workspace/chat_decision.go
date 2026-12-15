@@ -66,9 +66,10 @@ func (a *Agent) DecideChatInput(sessionID string, seq, epoch int64, channel, ver
 			return ErrConflict
 		}
 		input = decisionInput{f.Inputs[n:], f.Tasks}
-		for _, x := range input.Inputs {
-			if !safeChatURLs(x.Text) {
-				return access.ErrRestricted
+		for i, x := range input.Inputs {
+			input.Inputs[i], e = x.effective()
+			if e != nil {
+				return e
 			}
 		}
 		return nil

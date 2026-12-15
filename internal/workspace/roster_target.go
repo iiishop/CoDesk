@@ -113,7 +113,7 @@ func (s *Service) rosterTarget(tx *sql.Tx, q ChatRequest, used modelLookup, page
  WHERE v.task=? AND v.question_hash=? AND r.session=? AND r.channel=? AND r.version=?
  AND r.state='completed' AND r.batch IS NULL AND v.outcome IN ('lookup','retry')`,
 			task, sum([]byte(q.Question)), q.SessionID, q.Channel, q.Version).Scan(&task, &raw)
-		if err != nil || json.Unmarshal([]byte(raw), &saved) != nil || !slices.Equal(saved.Audience, q.Audience) {
+		if err != nil || json.Unmarshal([]byte(raw), &saved) != nil || !sameChatTarget(saved.AudienceTarget, q.AudienceTarget) || !slices.Equal(saved.Audience, q.Audience) {
 			return access.Ref{}, errClarify
 		}
 		used, page = saved.Used, saved.Page

@@ -18,30 +18,31 @@ import (
 )
 
 type ChatRequest struct {
-	FlowEpoch      int64        `json:"flowEpoch,omitempty"`
-	FlowTask       string       `json:"flowTask,omitempty"`
-	FlowRevision   int64        `json:"flowRevision,omitempty"`
-	Audience       []string     `json:"audience,omitempty"`
-	LookupOf       string       `json:"lookupOf,omitempty"`
-	IncludeHistory bool         `json:"includeHistory,omitempty"`
-	Memory         []string     `json:"memory,omitempty"`
-	Inputs         []string     `json:"inputIds,omitempty"`
-	ManualOnly     bool         `json:"manualOnly,omitempty"`
-	Excluded       []access.Ref `json:"excluded,omitempty"`
-	ReviewOf       string       `json:"reviewOf,omitempty"`
-	SessionID      string       `json:"sessionId,omitempty"`
-	Version        string       `json:"version,omitempty"`
-	Channel        string       `json:"channel,omitempty"`
-	Sources        []access.Ref `json:"sources,omitempty"`
-	Token          string       `json:"token,omitempty"`
-	Task           string       `json:"task"`
-	Question       string       `json:"question"`
-	References     []Ref        `json:"references,omitempty"`
-	Chunks         []string     `json:"chunks,omitempty"`
-	Confirmed      bool         `json:"confirmed"`
-	Scope          string       `json:"scope"`
-	BaseURL        string       `json:"baseUrl"`
-	Model          string       `json:"model"`
+	AudienceTarget *ChatAudienceTarget `json:"audienceTarget,omitempty"`
+	FlowEpoch      int64               `json:"flowEpoch,omitempty"`
+	FlowTask       string              `json:"flowTask,omitempty"`
+	FlowRevision   int64               `json:"flowRevision,omitempty"`
+	Audience       []string            `json:"audience,omitempty"`
+	LookupOf       string              `json:"lookupOf,omitempty"`
+	IncludeHistory bool                `json:"includeHistory,omitempty"`
+	Memory         []string            `json:"memory,omitempty"`
+	Inputs         []string            `json:"inputIds,omitempty"`
+	ManualOnly     bool                `json:"manualOnly,omitempty"`
+	Excluded       []access.Ref        `json:"excluded,omitempty"`
+	ReviewOf       string              `json:"reviewOf,omitempty"`
+	SessionID      string              `json:"sessionId,omitempty"`
+	Version        string              `json:"version,omitempty"`
+	Channel        string              `json:"channel,omitempty"`
+	Sources        []access.Ref        `json:"sources,omitempty"`
+	Token          string              `json:"token,omitempty"`
+	Task           string              `json:"task"`
+	Question       string              `json:"question"`
+	References     []Ref               `json:"references,omitempty"`
+	Chunks         []string            `json:"chunks,omitempty"`
+	Confirmed      bool                `json:"confirmed"`
+	Scope          string              `json:"scope"`
+	BaseURL        string              `json:"baseUrl"`
+	Model          string              `json:"model"`
 }
 type ChatAnswer struct {
 	Temporary   string        `json:"temporary,omitempty"`

@@ -13,13 +13,14 @@ import (
 // Blocked contains zero-based positions, never labels or data for rejected refs.
 // A plan with blocked sources has neither a token nor any model payload.
 type ChatPlan struct {
-	page       lookupPage
-	Context    []ChatExcerpt `json:"context,omitempty"`
-	Request    ChatRequest   `json:"request"`
-	Parts      []string      `json:"parts"`
-	Reasons    []string      `json:"reasons"`
-	Blocked    []int         `json:"blocked"`
-	Incomplete bool          `json:"incomplete"`
+	Clarification string `json:"clarification,omitempty"`
+	page          lookupPage
+	Context       []ChatExcerpt `json:"context,omitempty"`
+	Request       ChatRequest   `json:"request"`
+	Parts         []string      `json:"parts"`
+	Reasons       []string      `json:"reasons"`
+	Blocked       []int         `json:"blocked"`
+	Incomplete    bool          `json:"incomplete"`
 }
 
 func chatInput(question string, parts []string, excerpts []ChatExcerpt) (string, error) {
@@ -70,7 +71,7 @@ func (a *Agent) PlanChat(q ChatRequest) (ChatPlan, error) {
 		return plan, access.ErrRestricted
 	}
 	cat, err := a.AccessCatalog()
-	if err != nil || cat.Draft.Version != q.Version {
+	if err != nil || cat.Draft.Version != q.Version || q.sharedFlow() && !cat.matchesTarget(q) {
 		return plan, access.ErrRestricted
 	}
 	var decisions []access.Decision
@@ -264,6 +265,9 @@ func (a *Agent) PlanChat(q ChatRequest) (ChatPlan, error) {
 		a.mu.Unlock()
 		sharedQuestion, q.Sources, plan.Parts, err = a.classifyScope(q, original, o, &draft)
 		a.mu.Lock()
+		if draft.clarification != "" && err == nil {
+			return ChatPlan{Clarification: draft.clarification}, nil
+		}
 		if err != nil {
 			return ChatPlan{}, err
 		}

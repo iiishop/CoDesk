@@ -205,6 +205,14 @@ export function RecordAssignment(sessionID: string, messageID: string, at: strin
 }
 
 /**
+ * ResolveChatInput never deletes the surrounding instruction or changes the
+ * sequence. An uncertain response can be reconciled by reading ChatFlow.
+ */
+export function ResolveChatInput(sessionID: string, id: string, seq: number, epoch: number, action: string, correction: string): $CancellablePromise<$models.FlowState> {
+    return $Call.ByID(4200333784, sessionID, id, seq, epoch, action, correction);
+}
+
+/**
  * Discarding an edit allows a fresh preview only after all submitted
  * utterances are resolved. Neither old tickets nor old runs are renewed.
  */

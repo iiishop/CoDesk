@@ -39,6 +39,7 @@ func TestLookupScopeGap(t *testing.T) {
 	q.FlowRevision = 1
 	q.FlowEpoch = f.Epoch
 	q.IncludeHistory = false
+	q.AudienceTarget = personTarget(t, d)
 	q.Audience = members
 	q.Sources = nil
 	p, e := d.PlanChat(q)

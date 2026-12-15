@@ -13,11 +13,12 @@ import (
 // Only the one-use preview holds plaintext. The revision ledger binds each
 // required excerpt to its original input position or authorized source.
 type draftPlan struct {
-	lookup   *modelLookup
-	quotes   []string
-	keys     []flowFragmentKey
-	queryKey *flowFragmentKey
-	gap      string
+	clarification string
+	lookup        *modelLookup
+	quotes        []string
+	keys          []flowFragmentKey
+	queryKey      *flowFragmentKey
+	gap           string
 }
 
 func isDraft(tx *sql.Tx, q ChatRequest) (bool, error) {

@@ -9,9 +9,11 @@ import (
 )
 
 type FlowInput struct {
-	ID   string `json:"id"`
-	Seq  int64  `json:"seq"`
-	Text string `json:"text"`
+	Resolution string `json:"resolution,omitempty"`
+	Correction string `json:"correction,omitempty"`
+	ID         string `json:"id"`
+	Seq        int64  `json:"seq"`
+	Text       string `json:"text"`
 }
 type FlowTask struct {
 	draft    bool
@@ -51,6 +53,9 @@ func initFlow(tx *sql.Tx) error {
  CREATE TABLE IF NOT EXISTS chat_input(
  session TEXT REFERENCES agent_sessions(id) ON DELETE CASCADE,seq INTEGER NOT NULL,
  message TEXT UNIQUE REFERENCES agent_chat_message(id) ON DELETE CASCADE,PRIMARY KEY(session,seq));
+ CREATE TABLE IF NOT EXISTS chat_resolution(
+ message TEXT PRIMARY KEY REFERENCES chat_input(message) ON DELETE CASCADE,
+ state TEXT NOT NULL CHECK(state IN ('excluded','corrected')), correction TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS chat_task(
  session TEXT REFERENCES agent_sessions(id) ON DELETE CASCADE,id TEXT PRIMARY KEY,revision INTEGER NOT NULL,
  state TEXT NOT NULL,question TEXT NOT NULL,audience TEXT NOT NULL,note TEXT NOT NULL);
@@ -86,11 +91,11 @@ func readFlow(tx *sql.Tx, id string) (FlowState, error) {
 	if err != nil {
 		return FlowState{}, err
 	}
-	rows, err := tx.Query(`SELECT m.id,i.seq,m.body FROM chat_input i JOIN agent_chat_message m ON i.message=m.id WHERE i.session=? ORDER BY i.seq`, id)
+	rows, err := tx.Query(`SELECT `+flowInputFields+` FROM chat_input i`+flowInputJoin+`WHERE i.session=? ORDER BY i.seq`, id)
 	if err != nil {
 		return FlowState{}, err
 	}
-	f.Inputs, err = collect(rows, func(r *sql.Rows) (x FlowInput, e error) { e = r.Scan(&x.ID, &x.Seq, &x.Text); return })
+	f.Inputs, err = collect(rows, scanFlowInput)
 	if err != nil {
 		return FlowState{}, err
 	}
@@ -151,7 +156,10 @@ func (a *Agent) PauseChat(sessionID, id string) (FlowState, error) {
 	return a.ChatFlow(sessionID)
 }
 func (a *Agent) SubmitChatInput(sessionID, id string, seq int64, text string) (FlowState, error) {
-	if !logical(id) || seq < 1 || !required(text, 4096) {
+	if !required(text, 4096) {
+		return FlowState{}, errInvalidInput
+	}
+	if !logical(id) || seq < 1 {
 		return FlowState{}, ErrConflict
 	}
 	err := a.s.transaction(func(tx *sql.Tx) error {

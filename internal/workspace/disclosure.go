@@ -85,39 +85,9 @@ func (a *Agent) accessCatalog(original map[access.Selector]string) (DisclosureCa
 			}
 			c.Draft.Bindings = append(c.Draft.Bindings, x)
 		}
-		rows, e := tx.Query("SELECT kind,id,name FROM entity WHERE deleted=0 AND redirect_to IS NULL AND kind!='topic' ORDER BY id")
-		if e != nil {
-			return e
+		if err := c.loadIdentities(tx, m, original); err != nil {
+			return err
 		}
-		defer func() { err = errors.Join(err, rows.Close()) }()
-		for rows.Next() {
-			var sel access.Selector
-			var label string
-			if e = rows.Scan(&sel.Kind, &sel.ID, &label); e != nil {
-				return e
-			}
-			c.Identities = append(c.Identities, AccessIdentity{m[sel], sel, label})
-			if sel.Kind == "organization" {
-				for k, ids := range m {
-					if k.Kind == "role" && k.ID == sel.ID {
-						if len(ids) != 1 {
-							ids = nil
-						}
-						c.Identities = append(c.Identities, AccessIdentity{ids, k, label + " · " + k.Title})
-					}
-				}
-			}
-		}
-		if e = rows.Err(); e != nil {
-			return e
-		}
-		if original != nil {
-			for _, identity := range c.Identities {
-				original[identity.Selector] = identity.Label
-			}
-		}
-		distinguishIdentities(c.Identities)
-		slices.SortFunc(c.Identities, func(x, y AccessIdentity) int { return strings.Compare(x.Label, y.Label) })
 		return catalogItems(a.s.ctx, tx, &c)
 	})
 	if err != nil {
@@ -190,4 +160,41 @@ func distinguishIdentities(ids []AccessIdentity) {
 
 func channelID(opts modelconfig.Options, key [32]byte) string {
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%q/%q/%q/%x", opts.Provider, opts.BaseURL, opts.Model, key))))
+}
+
+func (c *DisclosureCatalog) loadIdentities(tx *sql.Tx, m map[access.Selector][]string, original map[access.Selector]string) (err error) {
+	rows, e := tx.Query("SELECT kind,id,name FROM entity WHERE deleted=0 AND redirect_to IS NULL AND kind!='topic' ORDER BY id")
+	if e != nil {
+		return e
+	}
+	defer func() { err = errors.Join(err, rows.Close()) }()
+	for rows.Next() {
+		var sel access.Selector
+		var label string
+		if e = rows.Scan(&sel.Kind, &sel.ID, &label); e != nil {
+			return e
+		}
+		c.Identities = append(c.Identities, AccessIdentity{m[sel], sel, label})
+		if sel.Kind == "organization" {
+			for k, ids := range m {
+				if k.Kind == "role" && k.ID == sel.ID {
+					if len(ids) != 1 {
+						ids = nil
+					}
+					c.Identities = append(c.Identities, AccessIdentity{ids, k, label + " · " + k.Title})
+				}
+			}
+		}
+	}
+	if e = rows.Err(); e != nil {
+		return e
+	}
+	if original != nil {
+		for _, identity := range c.Identities {
+			original[identity.Selector] = identity.Label
+		}
+	}
+	distinguishIdentities(c.Identities)
+	slices.SortFunc(c.Identities, func(x, y AccessIdentity) int { return strings.Compare(x.Label, y.Label) })
+	return nil
 }

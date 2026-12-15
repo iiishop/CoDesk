@@ -34,6 +34,7 @@ export type {
     BatchItem,
     BatchSummary,
     ChatAnswer,
+    ChatAudienceTarget,
     ChatExcerpt,
     ChatHistory,
     ChatHit,

@@ -102,7 +102,7 @@ func lookupRequest(tx *sql.Tx, q *ChatRequest, preparing bool) (modelLookup, err
  AND r.state='completed' AND v.outcome='lookup' AND r.batch IS NULL
  AND NOT EXISTS(SELECT 1 FROM agent_chat_review child WHERE child.previous=v.task AND child.task<>?)`,
 		q.LookupOf, q.SessionID, q.Channel, q.Version, sum([]byte(q.Question)), q.Task).Scan(&raw)
-	if err != nil || json.Unmarshal([]byte(raw), &saved) != nil || saved.Lookup == nil || !saved.Lookup.valid() || q.ReviewOf != "" || q.LookupOf == q.Task || !slices.Equal(q.Audience, saved.Audience) || (saved.Lookup.Purpose == "selected") != (len(q.Audience) > 0) {
+	if err != nil || json.Unmarshal([]byte(raw), &saved) != nil || saved.Lookup == nil || !saved.Lookup.valid() || q.ReviewOf != "" || q.LookupOf == q.Task || !sameChatTarget(q.AudienceTarget, saved.AudienceTarget) || !slices.Equal(q.Audience, saved.Audience) || (saved.Lookup.Purpose == "selected") != (len(q.Audience) > 0) {
 		return modelLookup{}, access.ErrRestricted
 	}
 	for _, r := range saved.Excluded {

@@ -25,10 +25,15 @@ type scopeFragment struct {
 	Text   string `json:"text"`
 	Denied bool   `json:"denied"`
 }
+type utterance struct {
+	Seq  int64  `json:"seq"`
+	Text string `json:"text"`
+}
 type scopeInput struct {
-	Purpose     string `json:"purpose"`
-	ManualOnly  bool   `json:"manualOnly"`
-	AfterLookup bool   `json:"afterLookup"`
+	Utterances  []utterance `json:"utterances"`
+	Purpose     string      `json:"purpose"`
+	ManualOnly  bool        `json:"manualOnly"`
+	AfterLookup bool        `json:"afterLookup"`
 	Task        struct {
 		Question string `json:"question"`
 		Note     string `json:"note"`
@@ -121,12 +126,12 @@ func scopeInputs(tx *sql.Tx, q ChatRequest, parts []string) (scopeInput, []flowF
 	if e != nil {
 		return in, nil, e
 	}
-	rows, e := tx.Query(`SELECT i.seq,m.body FROM chat_coverage c JOIN chat_input i ON i.seq BETWEEN c.first_seq AND c.last_seq
- JOIN agent_chat_message m ON i.message=m.id WHERE c.goal=? AND i.session=? ORDER BY i.seq`, q.FlowTask, q.SessionID)
+	rows, e := tx.Query(`SELECT `+flowInputFields+` FROM chat_coverage c JOIN chat_input i ON i.seq BETWEEN c.first_seq AND c.last_seq
+ `+flowInputJoin+`WHERE c.goal=? AND i.session=? ORDER BY i.seq`, q.FlowTask, q.SessionID)
 	if e != nil {
 		return in, nil, e
 	}
-	inputs, e := collect(rows, func(r *sql.Rows) (v FlowInput, e error) { e = r.Scan(&v.Seq, &v.Text); return })
+	inputs, e := collect(rows, scanFlowInput)
 	if e != nil || len(inputs) == 0 || len(parts) != len(q.Sources) {
 		return in, nil, access.ErrRestricted
 	}
@@ -141,7 +146,12 @@ func scopeInputs(tx *sql.Tx, q ChatRequest, parts []string) (scopeInput, []flowF
 		keys = append(keys, key)
 		in.Fragments = append(in.Fragments, scopeFragment{strconv.Itoa(len(keys)), kind, key.Seq, text, blocked})
 	}
-	for _, v := range inputs {
+	for _, item := range inputs {
+		v, err := item.effective()
+		if err != nil {
+			return in, nil, err
+		}
+		in.Utterances = append(in.Utterances, utterance{v.Seq, v.Text})
 		// Segment by punctuation only. Scope and intent are model decisions.
 		for i, t := range strings.FieldsFunc(v.Text, func(r rune) bool { return strings.ContainsRune("，,。；;！？\n", r) }) {
 			if text := strings.TrimSpace(t); text != "" {
@@ -299,10 +309,22 @@ func (a *Agent) classifyScope(q ChatRequest, parts []string, o *access.Owner, pl
 	}
 	var result struct {
 		scopeAnswer
+		Reason   string          `json:"reason,omitempty"`
 		Lookup   json.RawMessage `json:"lookup"`
 		Required []factQuote     `json:"required"`
 	}
 	if decodeArgs([]byte(response), &result) != nil {
+		return fail(access.ErrRestricted)
+	}
+	if result.Audience == "clarify" {
+		question := in.clarification(result.scopeAnswer, result.Reason, result.Lookup, result.Required)
+		if question == "" || a.s.readRecall(func(r *recallRead) error { return valid(r.tx) }) != nil {
+			return fail(access.ErrRestricted)
+		}
+		plan.clarification = question
+		return "", nil, nil, nil
+	}
+	if result.Reason != "" {
 		return fail(access.ErrRestricted)
 	}
 	text, refs, approved, evidence, e := in.project(keys, result.scopeAnswer)
@@ -348,4 +370,21 @@ func (a *Agent) classifyScope(q ChatRequest, parts []string, o *access.Owner, pl
 		return fail(e)
 	}
 	return text, refs, approved, nil
+}
+
+func (in scopeInput) clarification(answer scopeAnswer, reason string, lookup json.RawMessage, required []factQuote) string {
+	if answer.Audience != "clarify" || answer.Allow == nil || answer.Facts == nil || required == nil || len(answer.Allow)+len(answer.Facts)+len(required) != 0 || string(lookup) != "null" || len(answer.Deny) != len(in.Fragments) {
+		return ""
+	}
+	for _, part := range in.Fragments {
+		if !slices.Contains(answer.Deny, part.ID) {
+			return ""
+		}
+	}
+	return map[string]string{
+		"":            "请说明这份稿件给谁看，哪些内容需要保留或排除？",
+		"audience":    "这份稿件只给自己看，还是继续为所选受众起草？",
+		"lookup":      "需要补查哪一项资料？请写明查询对象。",
+		"restriction": "哪些内容只给自己看，哪些可以写入受众稿？",
+		"fact":        "请补充这次要写入的事实，例如日期和对应的安排。"}[reason]
 }

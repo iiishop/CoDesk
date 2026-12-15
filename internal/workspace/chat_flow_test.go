@@ -70,6 +70,7 @@ func TestFlowDecisionPi(t *testing.T) {
 	if _, e = d.PlanChat(q); e == nil {
 		t.Fatal("audience downgrade")
 	}
+	q.AudienceTarget = personTarget(t, d)
 	q.Audience = []string{d.person}
 	q.IncludeHistory = false
 	p, e := d.PlanChat(q)

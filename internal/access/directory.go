@@ -100,3 +100,12 @@ func CurrentTerm(now time.Time, from, until string) bool {
 	end, e2 := time.Parse(time.RFC3339Nano, until)
 	return (from == "" || e1 == nil) && (until == "" || e2 == nil) && active(now, start, end)
 }
+
+// MembersTx reads effective selectors under the exact policy being approved.
+func (o *Owner) MembersTx(ctx context.Context, tx *sql.Tx, version string) (map[Selector][]string, error) {
+	s, err := o.snapshotAt(ctx, tx)
+	if err != nil || s.version != version {
+		return nil, ErrRestricted
+	}
+	return s.dir.members, nil
+}

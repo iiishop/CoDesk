@@ -49,6 +49,9 @@ func (q ChatRequest) processing() access.Request {
 	return req
 }
 func (a *Agent) validChat(q ChatRequest) bool {
+	if q.sharedFlow() != (q.AudienceTarget != nil) {
+		return false
+	}
 	if q.LookupOf != "" && (!logical(q.LookupOf) || len(q.LookupOf) > 128) || len(q.Audience) > 128 || len(q.Audience) > 0 && len(q.Inputs) > 0 {
 		return false
 	}
@@ -143,6 +146,13 @@ func (a *Agent) checkTurn(tx *sql.Tx, q ChatRequest, o *access.Owner) error {
 	if err != nil || !has || opts.BaseURL != q.BaseURL || opts.Model != q.Model || channelID(opts, key) != q.Channel {
 		return access.ErrRestricted
 	}
+	if q.sharedFlow() {
+		m, e := o.MembersTx(a.s.ctx, tx, q.Version)
+		var catalog DisclosureCatalog
+		if e != nil || catalog.loadIdentities(tx, m, nil) != nil || !catalog.matchesTarget(q) {
+			return access.ErrRestricted
+		}
+	}
 	for j, id := range q.Audience {
 		var one int
 		if slices.Contains(q.Audience[:j], id) || tx.QueryRow("SELECT 1 FROM entity WHERE id=? AND deleted=0 AND kind='person' AND redirect_to IS NULL", id).Scan(&one) != nil {
@@ -208,4 +218,35 @@ func (s *Service) checkChatApproval(tx *sql.Tx, batch string) error {
 		return access.ErrRestricted
 	}
 	return s.checkMemoryTx(tx, task, o)
+}
+
+// An expanded roster is not a selector. Bind the displayed identity as well
+// as the exact recipients to the preview digest and follow-up receipts.
+type ChatAudienceTarget struct {
+	Selector access.Selector `json:"selector"`
+	Label    string          `json:"label"`
+}
+
+func sameChatTarget(a, b *ChatAudienceTarget) bool {
+	return a == b || a != nil && b != nil && *a == *b
+}
+func (c DisclosureCatalog) matchesTarget(q ChatRequest) bool {
+	t := q.AudienceTarget
+	if t == nil || len(q.Audience) == 0 {
+		return false
+	}
+	for _, item := range c.Identities {
+		if item.Selector == t.Selector && item.Label == t.Label {
+			if len(item.MemberIDs) != len(q.Audience) {
+				return false
+			}
+			for _, member := range item.MemberIDs {
+				if !slices.Contains(q.Audience, member) {
+					return false
+				}
+			}
+			return true
+		}
+	}
+	return false
 }
