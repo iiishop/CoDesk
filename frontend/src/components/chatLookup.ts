@@ -47,6 +47,13 @@ export function nextLookup(
     scope: "private",
     confirmed: false,
     lookupOf: previous.task,
+    ...(previous.flowTask
+      ? {
+          flowTask: previous.flowTask,
+          flowEpoch: previous.flowEpoch,
+          flowRevision: previous.flowRevision,
+        }
+      : {}),
     ...(previous.includeHistory ? { includeHistory: true } : {}),
     sources: manual ?? [],
     excluded: excluded ?? [],
@@ -119,6 +126,9 @@ export function verifyPlan(
     q.confirmed ||
     q.question !== question ||
     q.task !== task ||
+    q.flowTask !== req.flowTask ||
+    q.flowRevision !== req.flowRevision ||
+    q.flowEpoch !== req.flowEpoch ||
     q.sessionId !== sessionId ||
     q.version !== req.version ||
     q.channel !== req.channel ||

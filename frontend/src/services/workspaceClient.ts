@@ -1,3 +1,4 @@
+import type { ChatFlowClient } from "./chatFlow";
 import * as CoDesk from "../../bindings/github.com/iiishop/CoDesk/internal/desktop/service";
 import type {
   Config as ConnectorConfig,
@@ -64,6 +65,7 @@ import type {
 } from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
 
 export interface WorkspaceClient {
+  flow?: ChatFlowClient;
   insights: {
     [K in "GetInsightRule" | "SaveInsightRule" | "InsightBoard" | "OpenInsightSource"]:
       (...args: Parameters<(typeof AgentApi)[K]>) => Promise<Awaited<ReturnType<(typeof AgentApi)[K]>>>;
@@ -614,6 +616,7 @@ export function createOperationId(prefix = "op"): string {
 }
 
 export const wailsWorkspaceClient: WorkspaceClient = {
+  flow: AgentApi,
   insights: AgentApi,
   disclosure: AgentApi,
   recordAssignment: AgentApi.RecordAssignment,

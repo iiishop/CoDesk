@@ -1,5 +1,5 @@
 import { canOpen, readSource } from "../components/searchSource";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, vi, it } from "vitest";
 import { createMockWorkspaceClient } from "./mockWorkspaceClient";
@@ -1658,4 +1658,49 @@ it("blocks mixed revisions of one @ hit and allows retry with a single current h
   await click("重试搜索");
   await screen.findByRole("option", { name: /定位文档/ });
   expect(client.chat).not.toHaveBeenCalled();
+});
+
+it.each(["compositionstart", "beforeinput"])(
+  "withdraws stale consent at %s before any text is committed",
+  async (type) => {
+    const { user, input, client } = setup();
+    await user.type(input, "整理纪要{Enter}");
+    await screen.findByRole("button", { name: "确认授权并发送" });
+    fireEvent(
+      input,
+      type === "compositionstart"
+        ? new CompositionEvent(type, { bubbles: true })
+        : new InputEvent(type, { bubbles: true, inputType: "insertText" }),
+    );
+    expect(screen.queryByText("确认授权并发送")).toBeNull();
+    expect(input).toHaveValue("整理纪要");
+    expect(client.chat).not.toHaveBeenCalled();
+  },
+);
+
+it("accepts composition during a slow answer without submitting candidates or losing the new draft", async () => {
+  const { user, input, client, click } = setup();
+  let release!: () => void;
+  vi.mocked(client.chat).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        release = () => resolve(answer);
+      }),
+  );
+  await user.type(input, "整理纪要{Enter}");
+  await click("确认授权并发送");
+  await waitFor(() => expect(release).toBeDefined());
+  expect(input).not.toHaveAttribute("readonly");
+  expect(input).toHaveValue("");
+  expect(input).toHaveFocus();
+  fireEvent.compositionStart(input);
+  fireEvent.change(input, { target: { value: "bao" } });
+  fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+  expect(client.chat).toHaveBeenCalledTimes(1);
+  expect(screen.queryByText("确认授权并发送")).toBeNull();
+  fireEvent.compositionEnd(input);
+  fireEvent.change(input, { target: { value: "报价先只留给我" } });
+  await act(async () => release());
+  expect(input).toHaveValue("报价先只留给我");
+  expect(input).toHaveFocus();
 });
