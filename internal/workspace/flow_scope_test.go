@@ -62,7 +62,44 @@ func TestScopeGap(t *testing.T) {
 		t.Fatal(p)
 	}
 	p.Request.Confirmed = true
-	_, e = d.PauseChat(d.session, "edit")
+	changed, e := d.AccessCatalog()
+	must(t, e)
+	changed.Draft.Bindings = nil
+	revoke, e := d.PreviewAccess(changed.Draft)
+	must(t, e)
+	must(t, d.ConfirmAccess(revoke.Token))
+	if _, e = d.Chat(p.Request); e == nil || len(d.wire) != 0 {
+		t.Fatal("revoked preview dispatched")
+	}
+	restored, e := d.AccessCatalog()
+	must(t, e)
+	restored.Draft.Bindings = c.Draft.Bindings
+	grant, e := d.PreviewAccess(restored.Draft)
+	must(t, e)
+	must(t, d.ConfirmAccess(grant.Token))
+	restored, e = d.AccessCatalog()
+	must(t, e)
+	q.Version = restored.Draft.Version
+	q.Task = "late"
+	paused := make(chan error, 1)
+	d.beforeScopeReply <- func() {
+		_, err := d.PauseChat(d.session, "edit")
+		paused <- err
+	}
+	if _, e = d.PlanChat(q); e == nil {
+		t.Fatal("late decision authorized a new preview")
+	}
+	select {
+	case err := <-paused:
+		must(t, err)
+	default:
+		t.Fatal("did not pause inside private classification")
+	}
+	var digest string
+	e = d.s.db.QueryRow("SELECT digest FROM chat_scope WHERE run='late'").Scan(&digest)
+	if digest != "" {
+		t.Fatal("late classification persisted authority")
+	}
 	must(t, e)
 	if _, e = d.Chat(p.Request); e == nil || len(d.wire) != 0 {
 		t.Fatal("stale audience request")

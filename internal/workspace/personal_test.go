@@ -414,7 +414,8 @@ func verifyThreeQuestions(t *testing.T, a *Agent, s *Service, makeReq func(strin
 type fixtureTool struct{ name, args string }
 
 type identityDesk struct {
-	directLookup bool
+	beforeScopeReply chan func()
+	directLookup     bool
 	*Agent
 	person, session string
 	plan            func(string, string) ChatPlan
@@ -443,6 +444,7 @@ func identityDeskFor(t *testing.T, s *Service, person string, stage bool) *ident
 	t.Cleanup(func() { bridge.Close() })
 	var policy atomic.Pointer[string]
 	wire := make(chan string, 16)
+	beforeScopeReply := make(chan func(), 1)
 	reply := make(chan string, 1)
 	respond := make(chan fixtureTool, 1)
 	refine := make(chan string, 1)
@@ -461,7 +463,12 @@ func identityDeskFor(t *testing.T, s *Service, person string, stage bool) *ident
 		var plain string
 		var scope scopeInput
 		if json.Unmarshal(req.Messages[1].Content, &plain) == nil && decodeArgs([]byte(plain), &scope) == nil && len(scope.Fragments) > 0 {
-			// Synthetic private classifier. Return positions only. Never alter
+			select {
+			case before := <-beforeScopeReply:
+				before()
+			default:
+			}
+			// Synthetic private classifier. Return citations and IDs. Never alter
 			// the actual requests captured on the audience wire.
 			result := scopeAnswer{Facts: []factQuote{}, Audience: "selected", Allow: []string{}, Deny: []string{}}
 			for _, part := range scope.Fragments {
@@ -536,7 +543,7 @@ func identityDeskFor(t *testing.T, s *Service, person string, stage bool) *ident
 	must(t, e)
 	h, e := a.GetChatHistory()
 	must(t, e)
-	d := &identityDesk{Agent: a, session: h.SessionID, person: person, wire: wire, respond: respond, refine: refine, reply: reply}
+	d := &identityDesk{beforeScopeReply: beforeScopeReply, Agent: a, session: h.SessionID, person: person, wire: wire, respond: respond, refine: refine, reply: reply}
 
 	d.plan = func(task, text string) ChatPlan {
 		t.Helper()
