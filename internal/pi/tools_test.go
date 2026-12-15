@@ -259,3 +259,48 @@ func TestPrivateToolBoundary(t *testing.T) {
 		}
 	}
 }
+
+func TestChatCapabilities(t *testing.T) {
+	for _, tc := range []struct {
+		caps ChatCapabilities
+		want string
+	}{
+		{ChatCapabilities{"selected", false, false}, ""},
+		{ChatCapabilities{"selected", true, false}, "codesk_lookup"},
+		{ChatCapabilities{"private", false, true}, "codesk_search,codesk_stage"},
+		{ChatCapabilities{"private", true, true}, "codesk_search,codesk_stage,codesk_lookup"},
+	} {
+		w := toolRun{privateChat: true, caps: &tc.caps}
+		payload := map[string]json.RawMessage{"tools": json.RawMessage(`[{"function":{"name":"codesk_read"}},{"function":{"name":"codesk_search"}},{"function":{"name":"codesk_stage"}},{"function":{"name":"codesk_lookup","parameters":{"properties":{"purpose":{"enum":["private","selected"]}}}}}]`)}
+		if err := w.limitTools(payload); err != nil {
+			t.Fatal(err)
+		}
+		var tools []struct {
+			Function struct {
+				Name       string
+				Parameters struct {
+					Properties struct{ Purpose struct{ Enum []string } }
+				}
+			}
+		}
+		if raw := payload["tools"]; raw != nil {
+			if err := json.Unmarshal(raw, &tools); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var names []string
+		for _, tool := range tools {
+			f := tool.Function
+			if !w.allowedTool(f.Name) {
+				t.Fatal("worker and gateway disagree")
+			}
+			if f.Name == "codesk_lookup" && strings.Join(f.Parameters.Properties.Purpose.Enum, ",") != tc.caps.Purpose {
+				t.Fatal("purpose widened")
+			}
+			names = append(names, f.Name)
+		}
+		if strings.Join(names, ",") != tc.want {
+			t.Fatalf("%v: %v", tc.caps, names)
+		}
+	}
+}

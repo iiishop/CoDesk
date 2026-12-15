@@ -463,12 +463,16 @@ func identityDeskFor(t *testing.T, s *Service, person string, stage bool) *ident
 		if json.Unmarshal(req.Messages[1].Content, &plain) == nil && decodeArgs([]byte(plain), &scope) == nil && len(scope.Fragments) > 0 {
 			// Synthetic private classifier. Return positions only. Never alter
 			// the actual requests captured on the audience wire.
-			result := scopeAnswer{Audience: "selected", Allow: []string{}, Deny: []string{}}
+			result := scopeAnswer{Facts: []factQuote{}, Audience: "selected", Allow: []string{}, Deny: []string{}}
 			for _, part := range scope.Fragments {
 				if strings.Contains(part.Text, "HIDDEN_") {
 					t.Error("denied source reached classifier")
 				}
 				if part.Denied || strings.Contains(part.Text, "报价") || strings.Contains(part.Text, "单价") {
+					result.Deny = append(result.Deny, part.ID)
+				} else if part.Kind == "input" && strings.Contains(part.Text, "周五回访") {
+					result.Facts = append(result.Facts, factQuote{part.ID, "周五回访"})
+				} else if part.Kind == "input" {
 					result.Deny = append(result.Deny, part.ID)
 				} else {
 					result.Allow = append(result.Allow, part.ID)

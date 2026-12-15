@@ -7,7 +7,7 @@ import (
 )
 
 func (d *identityDesk) model(item string, p ChatPlan) ChatAnswer {
-	if query, ok := strings.CutPrefix(item, `{"lookup":`); d.directLookup && ok {
+	if query, ok := strings.CutPrefix(item, `{"lookup":`); (d.directLookup || len(p.Request.Audience) > 0) && ok {
 		d.respond <- fixtureTool{"codesk_lookup", strings.TrimSuffix(query, "}")}
 	} else if item != "" {
 		d.respond <- fixtureTool{"codesk_stage", `{"item":` + item + `}`}

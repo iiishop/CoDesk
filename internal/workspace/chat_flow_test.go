@@ -1,6 +1,8 @@
 package workspace
 
 import (
+	"database/sql"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -91,5 +93,42 @@ func TestFlowPreexistingPreview(t *testing.T) {
 	q.Confirmed = true
 	if _, e = d.Chat(q); e == nil || len(d.wire) > 0 {
 		t.Fatal("pre-interruption preview dispatched")
+	}
+}
+
+func TestFlowWithdrawalSurvivesEdit(t *testing.T) {
+	for _, tc := range []struct{ state, audience string }{{"stopped", "selected"}, {"ready", "private"}} {
+		t.Run(tc.state, func(t *testing.T) {
+			a, e := NewAgent(testWorkspace(t), t.TempDir(), nil)
+			must(t, e)
+			h, e := a.GetChatHistory()
+			must(t, e)
+			id := h.SessionID
+			decide := func(seq int64, task FlowTask) error {
+				_, e := a.SubmitChatInput(id, fmt.Sprint(seq), seq, task.Question)
+				must(t, e)
+				return a.s.transaction(func(tx *sql.Tx) error { return applyDecision(tx, id, seq, []FlowTask{task}) })
+			}
+			must(t, decide(1, FlowTask{Question: "小组简报", State: "ready", Audience: "selected"}))
+			f, e := a.ChatFlow(id)
+			must(t, e)
+			x := f.Tasks[0]
+			x.Question = "整份撤回"
+			x.State = tc.state
+			x.Audience = tc.audience
+			must(t, decide(2, x))
+			x.Revision++
+			x.State = "ready"
+			x.Audience = "selected"
+			x.Question = "再加上周五回访"
+			if e := decide(3, x); e == nil {
+				t.Fatal("ordinary follow-up reopened withdrawn audience")
+			}
+			f, e = a.ChatFlow(id)
+			must(t, e)
+			if !f.Paused || f.Seq != 3 || f.Tasks[0].Revision != 2 {
+				t.Fatal(f)
+			}
+		})
 	}
 }

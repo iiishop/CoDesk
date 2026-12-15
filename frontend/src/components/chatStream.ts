@@ -441,8 +441,9 @@ export class ChatStream {
       flowRevision: task.revision,
       question: task.question,
       excluded: sources.excluded,
-      sources: [],
-      ...(audience.length ? { audience } : { includeHistory: true }),
+      sources: sources.checked,
+      manualOnly: sources.manualOnly,
+      ...(audience.length ? { audience } : sources.manualOnly ? {} : { includeHistory: true }),
     };
     const trace: Trace[] = [];
     while (live()) {
@@ -459,8 +460,8 @@ export class ChatStream {
       const answer = await this.workspace.chat({ ...plan.request, confirmed: true });
       if (!live()) return;
       if (answer.lookup) {
-        if (answer.batch || answer.assignment || answer.canvas || answer.temporary) throw Error();
-        request = nextLookup(plan.request, []);
+        if (request.manualOnly || answer.batch || answer.assignment || answer.canvas || answer.temporary) throw Error();
+        request = nextLookup(plan.request, sources.checked);
         continue;
       }
       await currentPermission(this.workspace, request);

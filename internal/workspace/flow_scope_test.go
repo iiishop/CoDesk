@@ -1,7 +1,9 @@
 package workspace
 
 import (
+	"database/sql"
 	"github.com/iiishop/CoDesk/internal/access"
+	"github.com/iiishop/CoDesk/internal/store"
 	"strings"
 	"testing"
 )
@@ -41,6 +43,7 @@ func TestScopeGap(t *testing.T) {
 	q.IncludeHistory = false
 	q.Audience = members
 	q.Sources = refs
+	q.ManualOnly = true
 	p, e := d.PlanChat(q)
 	must(t, e)
 	p.Request.Confirmed = true
@@ -64,21 +67,73 @@ func TestScopeGap(t *testing.T) {
 	if _, e = d.Chat(p.Request); e == nil || len(d.wire) != 0 {
 		t.Fatal("stale audience request")
 	}
+	// Reload the exact model-derived deny set from a cold SQLite connection.
+	var path, name string
+	var seq int
+	must(t, d.s.db.QueryRow("PRAGMA database_list").Scan(&seq, &name, &path))
+	must(t, d.s.db.Close())
+	db, e := store.Open(t.Context(), path)
+	must(t, e)
+	defer db.Close()
+	service := New(t.Context(), db)
+	_, e = NewAgent(service, t.TempDir(), nil)
+	must(t, e)
+	must(t, service.transaction(func(tx *sql.Tx) error {
+		denied, err := previousRestrictions(tx, q.FlowTask)
+		if err != nil {
+			return err
+		}
+		var privateInput, privateSource bool
+		for _, key := range denied {
+			privateInput = privateInput || key.Seq == 1 && key.Hash == sum([]byte("单价只给我看"))
+			privateSource = privateSource || key.Source.ID == doc.Ref.ID && key.Source.Part == "2"
+		}
+		if !privateSource || !privateInput {
+			t.Errorf("lost scope on restart: %+v", denied)
+		}
+		return nil
+	}))
 
 }
 
 func TestFlowScopeIncomplete(t *testing.T) {
 	in := scopeInput{Fragments: []scopeFragment{{ID: "1", Kind: "input", Text: "周五回访"}, {ID: "2", Kind: "input", Text: "仅本人", Denied: true}}}
+	facts := []factQuote{{"1", "周五回访"}}
 	for _, bad := range []scopeAnswer{
-		{"private", []string{"1"}, []string{"2"}},
-		{"clarify", []string{"1"}, []string{"2"}},
-		{"selected", []string{"1"}, []string{}},
-		{"selected", []string{"1"}, []string{"1"}},
-		{"selected", []string{"1", "2"}, []string{}},
-		{"selected", []string{"1"}, []string{"3"}},
+		{facts, "private", []string{}, []string{"2"}},
+		{facts, "clarify", []string{}, []string{"2"}},
+		{facts, "selected", []string{}, []string{}},
+		{facts, "selected", []string{}, []string{"1"}},
+		{facts, "selected", []string{}, []string{"3"}},
+		{[]factQuote{{"1", "周五已确认"}}, "selected", []string{}, []string{"2"}},
+		{[]factQuote{{"1", "周五回访"}, {"2", "仅本人"}}, "selected", []string{}, []string{}},
 	} {
 		if _, _, _, _, err := in.project(make([]flowFragmentKey, 2), bad); err == nil {
 			t.Fatal(bad)
 		}
+	}
+}
+
+func TestFlowNoInstructionRelease(t *testing.T) {
+	in := scopeInput{Fragments: []scopeFragment{
+		{ID: "1", Kind: "input", Text: "请查一下南仓的试用记录给产品组写简讯"},
+		{ID: "2", Kind: "input", Text: "报给他们的内容里不放单价和由此推得的数字"},
+		{ID: "3", Kind: "input", Text: "周五要回访这件事也放进去"},
+	}}
+	var response scopeAnswer
+	if e := decodeArgs([]byte(`{"audience":"selected","allow":["1","2","3"],"deny":[]}`), &response); e != nil {
+		t.Fatal(e)
+	}
+	if _, _, _, _, e := in.project(make([]flowFragmentKey, 3), response); e == nil {
+		t.Fatal("v2 selected entire confidentiality instruction")
+	}
+	response.Facts = []factQuote{}
+	if _, _, _, _, e := in.project(make([]flowFragmentKey, 3), response); e == nil {
+		t.Fatal("input treated as a source")
+	}
+	response.Allow = []string{}
+	response.Facts = []factQuote{{"1", "南仓"}, {"2", in.Fragments[1].Text}, {"3", "周五要回访"}}
+	if _, _, _, _, e := in.project(make([]flowFragmentKey, 3), response); e == nil {
+		t.Fatal("full instruction treated as fact")
 	}
 }

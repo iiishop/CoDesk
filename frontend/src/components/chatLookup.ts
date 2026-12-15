@@ -93,6 +93,11 @@ export function verifyPlan(
   const q = next.request;
   if (next.blocked?.length || !sameAudience(q.audience, req.audience))
     throw Error("restricted");
+  // An audience decision can remove a pinned fragment. It cannot add
+  // another pin, reorder pins or change their revisions.
+  const approved = req.flowTask && req.audience?.length
+    ? manual.filter((pin) => q.sources?.some((r) => refKey(r) === refKey(pin)))
+    : manual;
   const context = next.context ?? [];
   const supplied = q.inputIds ?? [],
     memory = q.memory ?? [];
@@ -155,7 +160,7 @@ export function verifyPlan(
           q.excluded?.some((r) => r.kind === "chat" && r.id === id),
         ) ||
         !validateSources(
-          manual,
+          approved,
           q.sources ?? [],
           q.excluded ?? [],
           !lookupOf || manualOnly,

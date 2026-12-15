@@ -965,8 +965,10 @@ export function PersonalAgentDock({
   const {stream, view: flow} = useChatStream(workspace, flowSession, currentConsentKey, onMutated);
   const flowLabel = flow && summary(flow);
   const hasConversation = !!flowLabel || chatMessages.length > 0;
-  const plain = !!workspace.flow && !canvasAction && !hasFiles && !chosen.length &&
-    !sourceDraft.checked.length && !sourceDraft.manualOnly && !audience.length;
+  const flowSources = {...sourceDraft, checked: manualSources(chosen, sourceDraft.checked)};
+  const plain = !!workspace.flow && !canvasAction && !hasFiles && !audience.length &&
+    ((!chosen.length && !sourceDraft.checked.length && !sourceDraft.manualOnly) ||
+      (!!flow?.snapshot?.seq && chosen.every(c => c.ref.kind !== "document")));
   const priorModel = useRef(currentConsentKey);
   useLayoutEffect(()=>{
     if(priorModel.current===currentConsentKey)return;
@@ -1647,7 +1649,7 @@ export function PersonalAgentDock({
       if (!hasModelKey) { setOfflineGuideOpen(true); return; }
       submittedEdit.current = editVersion.current;
       references.close();
-      stream.submit(draft.trim(), isAgentReady ? modelStatus ?? undefined : undefined, sourceDraft);
+      stream.submit(draft.trim(), isAgentReady ? modelStatus ?? undefined : undefined, flowSources);
       setDraft("");
       inputRef.current?.focus({preventScroll:true});
       return;
@@ -2688,7 +2690,7 @@ export function PersonalAgentDock({
               </div>
             )}
             {stream && flow && flowLabel && <ChatFlowPanel key={flowSession} stream={stream} view={flow}
-              workspace={workspace} model={isAgentReady ? modelStatus ?? undefined : undefined} sources={sourceDraft}
+              workspace={workspace} model={isAgentReady ? modelStatus ?? undefined : undefined} sources={flowSources}
               batch={batch => {setChatSheetOpen(false);onNavigate("workspace",{params:{tab:"batches",batch}});}}
               open={item => {setChatSheetOpen(false);onNavigate("workitems",{params:{item}});}}
               exclude={ref=>setSourceDraft(d=>removeSource(d,ref))} />}

@@ -16,7 +16,13 @@ import (
 )
 
 type ToolHandler func(context.Context, string, json.RawMessage) (any, error)
+type ChatCapabilities struct {
+	Purpose string `json:"purpose"`
+	Lookup  bool   `json:"lookup"`
+	Stage   bool   `json:"stage"`
+}
 type toolRun struct {
+	caps                    *ChatCapabilities
 	privateChat             bool
 	ctx                     context.Context
 	stop                    context.CancelCauseFunc
@@ -32,18 +38,21 @@ var errDenied = errors.New("capability_denied")
 var errBudget = errors.New("budget_exceeded")
 
 func (b *Bridge) Tools(parent context.Context, task string, model ModelConfig, p Prompt, check func() bool, call ToolHandler) (answer string, err error) {
-	return b.tools(parent, task, model, p, check, call, false)
+	return b.tools(parent, task, model, p, check, call, nil)
 }
 
 // ChatTools exposes a request for a future authorized lookup instead of
 // the document reader. Neither tool can reach the other surface.
-func (b *Bridge) ChatTools(parent context.Context, task string, model ModelConfig, p Prompt, check func() bool, call ToolHandler) (answer string, err error) {
-	return b.tools(parent, task, model, p, check, call, true)
+func (b *Bridge) ChatTools(parent context.Context, task string, model ModelConfig, p Prompt, caps ChatCapabilities, check func() bool, call ToolHandler) (answer string, err error) {
+	if caps.Purpose != "private" && caps.Purpose != "selected" || caps.Stage && caps.Purpose == "selected" {
+		return "", errDenied
+	}
+	return b.tools(parent, task, model, p, check, call, &caps)
 }
 
 // Each run owns a disposable host and a serial callback reader. Only Go knows
 // the configured endpoint and credential. Cancellation also closes HTTP calls.
-func (b *Bridge) tools(parent context.Context, task string, model ModelConfig, p Prompt, check func() bool, call ToolHandler, privateChat bool) (answer string, err error) {
+func (b *Bridge) tools(parent context.Context, task string, model ModelConfig, p Prompt, check func() bool, call ToolHandler, caps *ChatCapabilities) (answer string, err error) {
 	if task == "" || !b.Alive() || !check() {
 		return "", ErrStaleRevision
 	}
@@ -64,14 +73,15 @@ func (b *Bridge) tools(parent context.Context, task string, model ModelConfig, p
 		return "", e
 	}
 	defer func() { err = errors.Join(err, os.RemoveAll(dir)) }()
-	w := &toolRun{privateChat: privateChat, ctx: ctx, stop: stop, task: task, session: rand.Text(), model: model, check: check, call: call, seen: map[string]bool{}}
+	w := &toolRun{caps: caps, privateChat: caps != nil, ctx: ctx, stop: stop, task: task, session: rand.Text(), model: model, check: check, call: call, seen: map[string]bool{}}
 	host, e := start(ctx, b.cmd.Path, b.cmd.Args[1], dir, w)
 	if e != nil {
 		return "", e
 	}
 	defer host.Close()
 	ref := host.reference(w.session, 1)
-	ref.PrivateChat = privateChat
+	ref.PrivateChat = caps != nil
+	ref.Capabilities = caps
 	ref.Task = task
 	ref.Prompt = &p
 	err = host.call(ctx, "tools.run.v1", &ref, &answer, nil)
@@ -179,6 +189,9 @@ func (w *toolRun) request(raw []byte) (string, error) {
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return "", errors.New("invalid_model_request")
 	}
+	if err := w.limitTools(payload); err != nil {
+		return "", err
+	}
 	payload["model"], _ = json.Marshal(w.model.Model)
 	payload["stream_options"] = json.RawMessage(`{"include_usage":true}`)
 	body, err := json.Marshal(payload)
@@ -228,6 +241,18 @@ var (
 )
 
 func (w *toolRun) allowedTool(name string) bool {
+	if c := w.caps; c != nil {
+		switch name {
+		case "codesk_search":
+			return c.Purpose == "private"
+		case "codesk_stage":
+			return c.Stage
+		case "codesk_lookup":
+			return c.Lookup
+		default:
+			return false
+		}
+	}
 	if name == "codesk_search" || name == "codesk_stage" {
 		return true
 	}
@@ -335,4 +360,44 @@ func (w *toolRun) parseStream(data string, input, maxOutput int) (string, error)
 	}
 	w.spent += total
 	return stream.String(), nil
+}
+
+// Enforce the same least-privilege contract at the HTTP boundary even if
+// a worker advertises additional schemas. A callback is checked separately.
+func (w *toolRun) limitTools(payload map[string]json.RawMessage) error {
+	if w.caps == nil {
+		return nil
+	}
+	var tools []map[string]any
+	if raw, ok := payload["tools"]; ok && json.Unmarshal(raw, &tools) != nil {
+		return errDenied
+	}
+	kept := tools[:0]
+	for _, tool := range tools {
+		fn, _ := tool["function"].(map[string]any)
+		name, _ := fn["name"].(string)
+		if !w.allowedTool(name) {
+			continue
+		}
+		if name == "codesk_lookup" {
+			params, _ := fn["parameters"].(map[string]any)
+			props, _ := params["properties"].(map[string]any)
+			if props == nil {
+				return errDenied
+			}
+			props["purpose"] = map[string]any{"type": "string", "enum": []string{w.caps.Purpose}}
+		}
+		kept = append(kept, tool)
+	}
+	if len(kept) == 0 {
+		delete(payload, "tools")
+		delete(payload, "tool_choice")
+		return nil
+	}
+	data, e := json.Marshal(kept)
+	if e != nil {
+		return e
+	}
+	payload["tools"] = data
+	return nil
 }

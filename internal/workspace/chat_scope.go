@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/iiishop/CoDesk/internal/access"
 	"github.com/iiishop/CoDesk/internal/modelconfig"
@@ -31,16 +32,22 @@ type scopeInput struct {
 	} `json:"task"`
 	Fragments []scopeFragment `json:"fragments"`
 }
+type factQuote struct {
+	ID    string `json:"id"`
+	Quote string `json:"quote"`
+}
 type scopeAnswer struct {
-	Audience string   `json:"audience"`
-	Allow    []string `json:"allow"`
-	Deny     []string `json:"deny"`
+	Facts    []factQuote `json:"facts"`
+	Audience string      `json:"audience"`
+	Allow    []string    `json:"allow"`
+	Deny     []string    `json:"deny"`
 }
 type flowFragmentKey struct {
-	Seq    int64      `json:"seq,omitempty"`
-	Index  int        `json:"index,omitempty"`
-	Source access.Ref `json:"source"`
-	Hash   string     `json:"hash"`
+	Seq       int64      `json:"seq,omitempty"`
+	Index     int        `json:"index,omitempty"`
+	Source    access.Ref `json:"source"`
+	Hash      string     `json:"hash"`
+	QuoteHash string     `json:"quoteHash,omitempty"`
 }
 type scopeEvidence struct {
 	Allow []flowFragmentKey `json:"allow"`
@@ -130,37 +137,60 @@ func scopeInputs(tx *sql.Tx, q ChatRequest, parts []string) (scopeInput, []flowF
 	return in, keys, nil
 }
 
-// Never accept model prose as the question for an audience. Reconstruct it
-// from original fragments in their original order, ignoring model ordering.
+// Only source IDs can be selected wholesale. A user statement can supply
+// a fact by exact citation, never an instruction by its position.
 func (in scopeInput) project(keys []flowFragmentKey, answer scopeAnswer) (string, []access.Ref, []string, scopeEvidence, error) {
 	var evidence scopeEvidence
-	var question, parts []string
+	var facts, parts []string
 	var refs []access.Ref
 	fail := func() (string, []access.Ref, []string, scopeEvidence, error) {
 		return "", nil, nil, scopeEvidence{}, access.ErrRestricted
 	}
-	if answer.Audience != "selected" || len(answer.Allow)+len(answer.Deny) != len(keys) || answer.Deny == nil {
+	if answer.Audience != "selected" || len(answer.Allow)+len(answer.Deny)+len(answer.Facts) != len(keys) || answer.Deny == nil || answer.Allow == nil || answer.Facts == nil {
 		return fail()
 	}
-	for i, f := range in.Fragments {
-		allow := slices.Contains(answer.Allow, f.ID)
-		if allow == slices.Contains(answer.Deny, f.ID) || allow && f.Denied {
+	quotes := map[string]string{}
+	for _, fact := range answer.Facts {
+		if !required(fact.Quote, 256) || strings.TrimSpace(fact.Quote) != fact.Quote || quotes[fact.ID] != "" {
 			return fail()
 		}
-		if !allow {
+		quotes[fact.ID] = fact.Quote
+	}
+	for i, f := range in.Fragments {
+		denied := slices.Contains(answer.Deny, f.ID)
+		selected := slices.Contains(answer.Allow, f.ID)
+		quote, cited := quotes[f.ID]
+		if denied {
+			if selected || cited {
+				return fail()
+			}
 			evidence.Deny = append(evidence.Deny, keys[i])
 			continue
 		}
-		evidence.Allow = append(evidence.Allow, keys[i])
-		if f.Kind == "input" {
-			question = append(question, f.Text)
+		if f.Denied || selected == cited {
+			return fail()
+		}
+		if cited {
+			if f.Kind != "input" || !strings.Contains(f.Text, quote) || strings.ContainsAny(quote, "\r\n") || quote == f.Text && utf8.RuneCountInString(quote) > 12 || strings.Contains(in.Task.Note, quote) {
+				return fail()
+			}
+			keys[i].QuoteHash = sum([]byte(quote))
+			facts = append(facts, quote)
 		} else {
+			if f.Kind != "source" {
+				return fail()
+			}
 			refs = append(refs, keys[i].Source)
 			parts = append(parts, f.Text)
 		}
+		evidence.Allow = append(evidence.Allow, keys[i])
 	}
-	text := strings.Join(question, "，")
-	if !required(text, 4096) || !safeChatURLs(text) {
+	if len(facts)+len(parts) == 0 {
+		return fail()
+	}
+	data, e := json.Marshal(facts)
+	text := "仅根据所附事实与资料整理简短纪要。不得添加未提供的安排、承诺、确认或执行结果。事实摘录 " + string(data)
+	if e != nil || !required(text, 4096) || !safeChatURLs(text) {
 		return fail()
 	}
 	return text, refs, parts, evidence, nil
@@ -239,7 +269,7 @@ func (a *Agent) classifyScope(q ChatRequest, parts []string, o *access.Owner) (s
 	if b == nil || !b.Alive() {
 		return fail(ErrConflict)
 	}
-	response, e := b.Generate(ctx, rand.Text(), q.FlowRevision, model, pi.Prompt{System: "codesk.scope.v2", Input: string(raw)}, func() bool {
+	response, e := b.Generate(ctx, rand.Text(), q.FlowRevision, model, pi.Prompt{System: "codesk.scope.v3", Input: string(raw)}, func() bool {
 		return ctx.Err() == nil && a.bridge() == b && a.s.readRecall(func(r *recallRead) error { return valid(r.tx) }) == nil
 	})
 	if e != nil {

@@ -411,3 +411,21 @@ it("resumes a paused but already decided snapshot on explicit recovery after res
   expect(api.ResumeChat).toHaveBeenCalledTimes(1);
   expect(api.ConfirmChatWork).not.toHaveBeenCalled();
 });
+
+it("keeps manual flow pins ordered while allowing Go to remove private evidence", async () => {
+  const { verifyPlan } = await import("../components/chatLookup");
+  const pin = { ...target, id: "public" };
+  const q = {
+    task: "run", sessionId: "s", model: model.model, baseUrl: model.baseUrl,
+    scope: "private", question: "简讯", confirmed: false, channel: "c", version: "1",
+    flowTask: "goal", flowRevision: 1, flowEpoch: 2, audience: ["recipient"],
+    sources: [target, pin], manualOnly: true,
+  };
+  const check = (sources: typeof target[]) => verifyPlan(q, {
+    request: { ...q, token: "token", sources },
+    parts: sources.map(() => "evidence"), blocked: null, reasons: null, incomplete: false,
+  });
+  expect(() => check([pin])).not.toThrow();
+  expect(() => check([pin, target])).toThrow();
+  expect(() => check([{ ...pin, id: "injected" }])).toThrow();
+});

@@ -152,7 +152,8 @@ func applyDecision(tx *sql.Tx, id string, seq int64, changes []FlowTask) error {
 			seen[x.ID] = true
 			var rev int64
 			e := tx.QueryRow(`UPDATE chat_task SET revision=revision+1,state=?,question=?,audience=?,note=?
- WHERE session=? AND id=? AND revision=? RETURNING revision`, x.State, x.Question, x.Audience, x.Note, id, x.ID, x.Revision).Scan(&rev)
+ WHERE session=? AND id=? AND revision=? AND substr(?,1,length(note))=note
+ AND (?<>'selected' OR (audience='selected' AND state<>'stopped')) RETURNING revision`, x.State, x.Question, x.Audience, x.Note, id, x.ID, x.Revision, x.Note, x.Audience).Scan(&rev)
 			if e != nil {
 				return ErrConflict
 			}
@@ -177,7 +178,7 @@ func checkFlowTurn(tx *sql.Tx, q ChatRequest) error {
 	}
 	if q.FlowTask == "" {
 		head, e := flowHead(tx, q.SessionID)
-		if e != nil || q.FlowRevision != 0 || q.FlowEpoch != head.Epoch {
+		if e != nil || q.FlowRevision != 0 || q.FlowEpoch != head.Epoch || (head.Seq > 0 && len(q.Audience) > 0) {
 			return ErrConflict
 		}
 		return nil

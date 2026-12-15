@@ -45,7 +45,7 @@ func TestLookupScopeGap(t *testing.T) {
 	must(t, e)
 	p.Request.Confirmed = true
 
-	d.respond <- `{"item":{"lookup":{"purpose":"selected","scope":"workspace","query":"南仓","kinds":["paragraph"]}}}`
+	d.respond <- fixtureTool{"codesk_lookup", `{"purpose":"selected","scope":"workspace","query":"南仓","kinds":["paragraph"]}`}
 	ans, e := d.Chat(p.Request)
 	must(t, e)
 	t.Log("initial wire", <-d.wire)
