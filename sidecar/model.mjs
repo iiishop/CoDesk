@@ -118,6 +118,25 @@ const flowPolicy = `根据新发言选一个操作及目标。只输出 JSON，�
 例：用户说那个先停。回答 {"target":"","op":"不明"}。
 例：停下查询，并把活动推迟一周。回答 {"target":"","op":"其他"}。`;
 
+const interruptionPolicy = `只给用户的发言分类。判断实际请求而非引语。只回一个词。
+取消：只撤销待办事项的修改，所有问答或文稿任务保持不变。
+正常：所有其他情况，包括同时改变稿件、停止查找、要求执行任务、转述。
+例：
+先别把这件事改成办结了 → 取消
+不再查地址了 → 正常
+刚才要勾选完成的动作撤掉 → 取消
+这份报告只留给我 → 正常
+不用做那个了 → 正常
+不要改状态，顺便问个问题 → 正常
+只看 inputs，tasks 是之前的工作。正常由下一步处理 changes。`;
+const interruptedActionPolicy = `逐字摘录用户想取消的那项具体的状态操作（如“标为办结”）。只要体现状态修改的动词短语。若仅要求撤销别的事情、转述、没有具体操作或同时还要求其他工作变化，返回无。只返回原文短语或无。`;
+
+const stopReferencePolicy = `归类任务指代：不明确的代词、没有说明哪项、引语 → 不明；说出任务种类、动作、名称 → 明确。
+停下那件 → 不明
+不要再问价格了 → 明确
+刚才的事情不做了 → 不明
+行程表不查了 → 明确
+只输出标签。`;
 const writeTargetPolicy = `选出正在修改状态的任务。排除查询与写稿。任务必须和要求取消的修改相同。如果只有查询或写稿则返回0。只输出编号数字。`;
 const readTargetPolicy = `选出正在查询的任务。排除修改与写稿。任务必须和要求取消的查询相同。如果只是在引用、并未叫停查询则返回0。只输出编号数字。`;
 const operationPolicy = `判断已经在做什么工作。询问事实、查资料或地点选查询。改变业务状态或内容选修改。写稿选稿件。只回标签的两个汉字，不加标点。`;
@@ -192,7 +211,6 @@ function applyEdit({ target, action, question }, refs, inputs, single) {
     }
     case "personal": return { ...task, question: "只写本人草稿，原受众作废。照录给出的事实，不做计算或推断，不保存、不发送。\n" + question, state: "ready", audience: "private" };
     case "stop": return { ...task, state: "stopped" };
-    case "keep": return task;
     default: throw new Error("model response was empty or invalid");
   }
 }
@@ -224,17 +242,39 @@ export function flowPlan(raw) {
   const single = tasks.length === 1 && tasks[0].state === "ready" && inputs.length === 1;
   const full = JSON.stringify({ tasks: snapshot, inputs });
   const utterance = inputs.map(i => i.text).join("\n");
-  const prompt = {
+  const taskPrompt = {
     system: !tasks.length ? newFlowPolicy : single ? singleEditPolicy : flowPolicy,
     input: !tasks.length || single ? full :
       JSON.stringify({ 任务: Object.fromEntries(snapshot.map(t => [t.id, t.question])), 新发言: utterance }),
   };
 
+  // A pending work preview is not a conversation task. A lone utterance
+  // can cancel that preview even with an empty snapshot. Only Go knows
+  // whether this input actually interrupted a live ticket.
+  const screenWork = inputs.length === 1 && tasks.length <= 1;
+  const prompt = screenWork ? { system: interruptionPolicy, input: full } : taskPrompt;
+
+  async function cancelsWorkOnly(generate) {
+    if (inputs.length !== 1) return false;
+    const input = JSON.stringify({ 用户要求: utterance });
+    const action = await generate({ system: interruptedActionPolicy, input });
+    if (action === "无") return false;
+    checkFlow(action.trim() && utterance.includes(action));
+    return true;
+  }
+
   async function resolveOperation({ op, target }, generate) {
     const general = async () => parseDecision(await generate({ system: generalEditPolicy, input: full }));
     if (op === "其他") {
       checkFlow(target === "");
-      return general();
+      const other = await general();
+      if (tasks.length > 1 && other.changes?.some(change => change.action === "stop" || change.state === "stopped")) {
+        // Merely copying a vague stop verbatim does not identify a task.
+        const kind = await generate({ system: stopReferencePolicy, input: JSON.stringify({ 发言: utterance }) });
+        checkFlow(kind === "明确" || kind === "不明");
+        if (kind === "不明") return { changes: [{ action: "ask", target: "", question: "请具体说明要停下哪些任务。" }] };
+      }
+      return other;
     }
     let action = new Map([
       ["独立查询", "newPrivate"], ["改为本人", "personal"], ["补充", "append"],
@@ -246,20 +286,25 @@ export function flowPlan(raw) {
       // number. A write and a read can refer to the very same work item.
       const write = op !== "停止查询";
       const system = write ? writeTargetPolicy : readTargetPolicy;
-      const match = await generate({ system, input: prompt.input });
-      if (match === "0" && !write) {
+      const match = await generate({ system, input: taskPrompt.input });
+      let kind;
+      if (match !== "0") {
+        target = match;
+        const old = refs.get(target);
+        checkFlow(old && old.state !== "stopped");
+        kind = await generate({ system: operationPolicy, input: old.question });
+        checkFlow(["查询", "修改", "稿件"].includes(kind));
+      }
+      if (match === "0" || write && kind !== "修改") {
+        if (write && await cancelsWorkOnly(generate)) return { changes: [], workOnly: true };
+        // A mixed instruction needs its own changes. A failed match
+        // cannot authorize cancelling an unrelated conversation task.
         const other = await general();
         checkFlow(Array.isArray(other.changes) &&
           other.changes.every(change => change.action !== "stop" && change.state !== "stopped"));
         return other;
       }
-      if (match !== "0") target = match;
-      const old = refs.get(target);
-      checkFlow(old && old.state !== "stopped");
-      const kind = await generate({ system: operationPolicy, input: old.question });
-      if (write && kind === "查询") action = "keep";
-      else if (action === "stop" && match !== "0" && kind === (write ? "修改" : "查询")) action = "stop";
-      else action = "ask";
+      if (action !== "stop" || kind !== (write ? "修改" : "查询")) action = "ask";
     }
     const question = action === "ask" ? "请说明要调整哪项工作，是停止查询还是取消修改？"
       : action === "append" ? refs.get(target)?.question + "\n" + utterance : utterance;
@@ -267,9 +312,18 @@ export function flowPlan(raw) {
   }
 
   async function validate(text, generate) {
+    if (screenWork && (text === "正常" || text === "取消")) {
+      if (text === "取消" && await cancelsWorkOnly(generate)) return JSON.stringify({ changes: [], workOnly: true });
+      text = await generate(taskPrompt);
+    }
     let result = parseDecision(text);
     if (tasks.length && !single && fields(result, ["op", "target"])) {
       result = await resolveOperation(result, generate);
+    }
+    if (fields(result, ["changes", "workOnly"])) {
+      checkFlow(inputs.length === 1 && result.workOnly === true &&
+        Array.isArray(result.changes) && result.changes.length === 0);
+      return JSON.stringify(result);
     }
     checkFlow(fields(result, ["changes"]) && Array.isArray(result.changes) &&
       result.changes.length > 0 && result.changes.length <= 32);
@@ -382,7 +436,11 @@ async function screenSources(result, fragments, limits, generate) {
   if (!limits.length || !result.allow.length) return;
   const sources = Object.fromEntries(result.allow.map(id => [id, fragments.get(id).text]));
   const input = JSON.stringify({ limits, sources });
-  const screen = parseDecision(await generate({ system: sourcePolicy, input }));
+  // A previously denied source stays out of the new request. Keep a
+  // single remaining candidate comparable without reinserting that text.
+  const system = result.allow.length === 1 ? sourcePolicy + `
+例：{"limits":["运费和折扣保密"],"sources":{"1":"试穿三套衣服","2":"运费50元","3":"因此省了两成"}} → {"1":"无关","2":"相关","3":"相关"}` : sourcePolicy;
+  const screen = parseDecision(await generate({ system, input }));
   checkFlow(fields(screen, result.allow));
   const allowed = [];
   for (const id of result.allow) {

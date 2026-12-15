@@ -211,7 +211,7 @@ async function controlled({ session: id, revision, epoch, task, prompt, privateC
     if (capabilities.lookup) {
       const description = capabilities.purpose === "selected"
         ? "缺少 sources 且有主题专名时先查询相关资料，scope 用 workspace，purpose 用 selected，query 仅填该专名，kinds 用 [\"paragraph\"]。资料已足够时直接撰稿。"
-        : "缺少资料时申请授权查询。追问无专名用 lastStatement（无 query），有专名用 workspace，只填名称和必填字段。";
+        : "仅用于检索缺少的事实。查证后的回答阶段，检索结束，直接依据 sources 用文字回答。首次查询用 workspace 和专名；无专名的追问用 lastStatement。如有下一页，可按授权继续翻页。";
       schemas.codesk_lookup = [description, "query", "string"];
     }
     if (capabilities.purpose === "selected" || (!capabilities.lookup && !capabilities.stage)) delete schemas.codesk_search;
@@ -244,9 +244,16 @@ async function controlled({ session: id, revision, epoch, task, prompt, privateC
         const result = await authority({ ...ref, name, toolCallId, args }, "tool.call");
         // A rejected proposal does not invalidate the conversation reply.
         // Keep Go's negative receipt explicit in the tool result.
-        const receipt = privateChat && name === "codesk_stage" && result === false
+        let receipt = privateChat && name === "codesk_stage" && result === false
           ? { staged: false, reason: "建议未保存，未执行写入或权限变更。只回答用户原问题，不得声称已完成。" }
           : result;
+        // A local filter miss does not invalidate the supplied evidence.
+        // Never suggest the follow-up tool when Go disabled retrieval.
+        if (privateChat && name === "codesk_search" && !capabilities.lookup &&
+            result?.workspaceSearched === false && result.retrieve === "codesk_lookup") {
+          const { retrieve, ...filtered } = result;
+          receipt = { ...filtered, hint: "原始资料仍然有效。请直接引用 sources 回答用户问题。" };
+        }
         const terminate = privateChat && result?.endTurn === true;
         if (terminate) ended = true;
         return { content: [{ type: "text", text: JSON.stringify(receipt) }], details: {}, terminate };
