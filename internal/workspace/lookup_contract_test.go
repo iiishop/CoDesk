@@ -139,3 +139,20 @@ func TestLookupContractScope(t *testing.T) {
 		t.Fatal("empty page offered unsupported facts")
 	}
 }
+
+func TestEmptySubjectPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		q          ChatRequest
+		canResolve bool
+	}{
+		{ChatRequest{IncludeHistory: true}, true},
+		{ChatRequest{}, false},
+		{ChatRequest{IncludeHistory: true, Audience: []string{"recipient"}}, false},
+		{ChatRequest{IncludeHistory: true, ManualOnly: true}, false},
+	} {
+		p, _ := withLookupPolicy(pi.Prompt{System: "previous policy"}, modelLookup{Scope: "workspace", Query: "untrusted query"}, tc.q, chatPreview{page: &lookupPage{}})
+		if strings.Contains(p.System, "lastStatement") != tc.canResolve || strings.Contains(p.System, "untrusted query") || tc.canResolve && strings.Contains(p.System, "previous policy") {
+			t.Errorf("empty page reference resolution: %+v", p)
+		}
+	}
+}
