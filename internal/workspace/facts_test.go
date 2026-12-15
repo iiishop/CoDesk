@@ -448,8 +448,8 @@ func TestReferenceSearchAcrossPages(t *testing.T) {
 	}
 }
 
-func TestRosterEvidenceChoice(t *testing.T) {
-	t.Parallel()
+func rosterTestDesk(t *testing.T) (*identityDesk, Ref, Ref, Entity, func(...Ref)) {
+	t.Helper()
 	d := identityTestDesk(t, false)
 	org := func(name string) Ref {
 		v, err := d.s.SaveEntity(EntityDraft{Kind: "organization", Name: name, Aliases: []Alias{{Text: "别称"}}})
@@ -470,6 +470,11 @@ func TestRosterEvidenceChoice(t *testing.T) {
 		must(t, e)
 		must(t, d.ConfirmAccess(v.Token))
 	}
+	return d, west, east, person, grant
+}
+func TestRosterEvidenceChoice(t *testing.T) {
+	t.Parallel()
+	d, west, east, person, grant := rosterTestDesk(t)
 	const filtered = `{"scope":"workspace","query":"别称","kinds":["organization","person","team","project"]}`
 	const all = `{"scope":"workspace","query":"别称"}`
 	const draw = `{"roster":true}`
@@ -524,4 +529,126 @@ func TestRosterEvidenceChoice(t *testing.T) {
 	if !d.model(draw, p).Canvas {
 		t.Fatal("explicit identity rejected")
 	}
+}
+
+// TestQANarrow replays a direct codesk_lookup followed by a narrower lookup.
+// Only the page count changes. The user has not selected the employed match.
+func TestQANarrow(t *testing.T) {
+	t.Parallel()
+	d, west, east, person, grant := rosterTestDesk(t)
+	d.directLookup = true
+	const question = "只画其中一家别称的人员图。若有重名，请先问我要哪家。"
+	const all = `{"scope":"workspace","query":"别称"}`
+	const roles = `{"purpose":"private","scope":"workspace","query":"别称","kinds":["affiliation"]}`
+	const full = `{"purpose":"private","scope":"workspace","query":"西园"}`
+	const draw = `{"roster":true}`
+	const manual = `{"canvas":{"target":"new","title":"组织图","changes":[{"action":"heading","label":"组织图"},{"action":"group","label":"西园"},{"action":"node","label":"小林","parent":"西园"}]}}`
+	check := func(t *testing.T, p ChatPlan, item string) {
+		t.Helper()
+		a := d.model(item, p)
+		var n int
+		must(t, d.s.db.QueryRow("SELECT count(*) FROM agent_chat_review WHERE task=? AND drawing IS NOT NULL", p.Request.Task).Scan(&n))
+		if a.Canvas || a.Lookup || a.Batch != nil || a.RetryReview || a.Text != chooseRoster || n != 0 {
+			t.Errorf("unresolved target: %+v pending=%d", a, n)
+		}
+	}
+	grant(west, east, person.Ref)
+	for _, tc := range []struct{ name, query, item string }{
+		{"sameTermNarrow", roles, draw}, {"manual", roles, manual}, {"modelFullName", full, draw}, {"retry", full, manual},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := d.lookupTerm(t, "show"+tc.name, question, all)
+			if p.page.Organizations != 2 {
+				t.Fatal(p.Parts)
+			}
+			q := d.nextLookup(t, p, "narrow"+tc.name, tc.query)
+			if q.page.Organizations != 1 {
+				t.Fatal(q.Parts)
+			}
+			if tc.name == "retry" {
+				if a := d.model(`{"identity":{"action":"introduce","name":"无依据"}}`, q); !a.RetryReview {
+					t.Fatal(a)
+				}
+				request := d.plan("retryDrawing", question).Request
+				request.Token, request.ReviewOf = "", q.Request.Task
+				var err error
+				q, err = d.PlanChat(request)
+				must(t, err)
+			}
+			check(t, q, tc.item)
+		})
+	}
+	t.Run("roleFilterFirst", func(t *testing.T) {
+		p := d.nextLookup(t, d.plan("roleFirst", question), "oneRole", roles)
+		if p.page.Organizations != 1 {
+			t.Fatal(p.Parts)
+		}
+		check(t, p, draw)
+	})
+	t.Run("otherAuthorizedGroup", func(t *testing.T) {
+		// A manually included name can be valid evidence without being
+		// the target selected by this question.
+		q := d.lookupTerm(t, "westOnly", "画西园的人员图", `{"scope":"workspace","query":"西园"}`).Request
+		q.Sources, q.Token = []access.Ref{nameRef(east)}, ""
+		p, e := d.PlanChat(q)
+		must(t, e)
+		if p.page.Organizations != 1 || !slices.Contains(p.Request.Sources, nameRef(east)) {
+			t.Fatal(p.Parts)
+		}
+		a := d.model(`{"canvas":{"target":"new","title":"组织图","changes":[{"action":"heading","label":"组织图"},{"action":"group","label":"西园"},{"action":"group","label":"东园"}]}}`, p)
+		if a.Canvas || a.ReviewNote == "" || a.RetryReview || a.Batch != nil {
+			t.Fatal(a)
+		}
+	})
+	t.Run("permissions", func(t *testing.T) {
+		p := d.lookupTerm(t, "authorized", question, all)
+		q := d.nextLookup(t, p, "onlyWest", full).Request
+		q.Token, q.Sources = "", nil
+		q.Audience = []string{person.Ref.ID}
+		if _, e := d.PlanChat(q); e == nil || len(d.wire) != 0 {
+			t.Fatal("changed audience accepted")
+		}
+		q.Audience = nil
+		q.Excluded = []access.Ref{nameRef(east)}
+		limited, e := d.PlanChat(q)
+		must(t, e)
+		a := d.model(draw, limited)
+		if a.Canvas || a.Text == chooseRoster || a.ReviewNote == "" || strings.Contains(a.Text+a.ReviewNote+strings.Join(limited.Parts, " "), "东园") {
+			t.Fatal(a)
+		}
+		p = d.lookupTerm(t, "beforeRevoke", question, all)
+		next := d.nextLookup(t, p, "afterRevoke", full)
+		grant(west, person.Ref)
+		next.Request.Confirmed = true
+		if _, e := d.Chat(next.Request); e == nil || len(d.wire) > 0 {
+			t.Fatal("revoked lookup dispatched")
+		}
+	})
+	t.Run("oneAuthorized", func(t *testing.T) {
+		grant(west, person.Ref)
+		p := d.lookupTerm(t, "showLimited", question, all)
+		q := d.nextLookup(t, p, "narrowLimited", roles)
+		a := d.model(draw, q)
+		if !a.Canvas || p.page.Organizations != 1 || q.page.Organizations != 1 || strings.Contains(strings.Join(p.Parts, " ")+strings.Join(q.Parts, " ")+a.Text, "东园") {
+			t.Fatal(a)
+		}
+	})
+	t.Run("pagination", func(t *testing.T) {
+		refs := []Ref{west, east, person.Ref}
+		for _, name := range []string{"南园", "北园", "中园"} {
+			org, e := d.s.SaveEntity(EntityDraft{Kind: "organization", Name: name, Aliases: []Alias{{Text: "别称"}}})
+			must(t, e)
+			refs = append(refs, org.Ref)
+		}
+		grant(refs...)
+		p := d.lookupTerm(t, "firstPage", question, `{"scope":"workspace","query":"别称","kinds":["organization"]}`)
+		if p.page.Next != 8 || p.page.Organizations != 4 {
+			t.Fatal(p.page)
+		}
+		last := d.nextLookup(t, p, "lastPage", `{"purpose":"private","scope":"workspace","query":"别称","kinds":["organization"],"offset":8}`)
+		if last.page.Organizations != 1 || last.page.Next != 0 {
+			t.Fatal(last.page)
+		}
+		check(t, d.nextLookup(t, last, "afterPage", full), draw)
+	})
 }

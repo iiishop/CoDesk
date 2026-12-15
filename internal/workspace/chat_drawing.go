@@ -17,11 +17,12 @@ import (
 // Model suggestions are declarative. The host binds factual endpoints.
 // The canvas service verifies the live elements before committing a patch.
 type Drawing struct {
-	Choices []access.Ref    `json:"-"`
-	BoardID string          `json:"-"`
-	Target  string          `json:"target"`
-	Title   string          `json:"title"`
-	Changes []DrawingChange `json:"changes"`
+	rosterTarget access.Ref      // host-only constraint during fact validation
+	Choices      []access.Ref    `json:"-"`
+	BoardID      string          `json:"-"`
+	Target       string          `json:"target"`
+	Title        string          `json:"title"`
+	Changes      []DrawingChange `json:"changes"`
 }
 type DrawingChange struct {
 	Binding drawingBinding `json:"-"`
@@ -40,6 +41,10 @@ func (l modelLookup) excludesRoles() bool {
 	return l.Scope == "workspace" && len(l.Kinds) > 0 && !slices.Contains(l.Kinds, "affiliation")
 }
 
+func (d Drawing) groupsMembers() bool {
+	return slices.ContainsFunc(d.Changes, func(v DrawingChange) bool { return v.Parent != "" || v.Action == "group" })
+}
+
 // A roster selects an organization, not just whichever matching identity
 // happens to have visible employment records. Explicit relationship diagrams
 // without membership groups can still contain several organizations.
@@ -53,9 +58,13 @@ func (s *Service) proposeDrawing(q ChatRequest, used modelLookup, page *lookupPa
 				return e
 			}
 		}
-		grouping := roster || slices.ContainsFunc(d.Changes, func(v DrawingChange) bool { return v.Parent != "" || v.Action == "group" })
-		if grouping && page != nil && page.Organizations > 1 {
-			return errRosterChoice
+		grouping := roster || d.groupsMembers()
+		var target access.Ref
+		if grouping {
+			target, e = s.rosterTarget(r.tx, q, used, page)
+			if e != nil {
+				return e
+			}
 		}
 		if roster {
 			if used.Scope != "workspace" || used.Offset != 0 || page == nil || page.incomplete() {
@@ -71,6 +80,7 @@ func (s *Service) proposeDrawing(q ChatRequest, used modelLookup, page *lookupPa
 				return e
 			}
 		}
+		d.rosterTarget = target
 		saved, e = s.stageDrawing(r.tx, *d, q, parts, used)
 		return e
 	})
@@ -280,6 +290,10 @@ func drawingOrigins(tx *sql.Tx, session, target string) ([]drawingOrigin, error)
 
 func (d storedDrawing) proof(task, version string, refs []access.Ref, prior []drawingOrigin) (string, error) {
 	fields := []any{"drawing-v3", task, version, refs, prior, d.Fact, d.Drawing, d.Bindings}
+	if d.groupsMembers() {
+		// Pending proposals checked under page-local selection must be rebuilt.
+		fields = append(fields, "roster-scope-v1")
+	}
 	if d.Targets != nil {
 		fields = append(fields, d.Targets)
 	}
@@ -402,6 +416,7 @@ func (s *Service) validateFactDrawing(tx *sql.Tx, d *storedDrawing, prior []draw
 	names := map[string]access.Ref{}
 	quotes := map[string]bool{}
 	membership := map[drawingPair]bool{}
+	teams := map[access.Ref]bool{}
 	relations := map[drawingPair]bool{}
 	field := adapters()["field"]
 	for i, r := range refs {
@@ -431,6 +446,9 @@ func (s *Service) validateFactDrawing(tx *sql.Tx, d *storedDrawing, prior []draw
 			membership[drawingPair{person, org}] = true
 			if len(n.Sources) == 3 {
 				team := n.Sources[2]
+				if org == d.rosterTarget {
+					teams[team] = true
+				}
 				membership[drawingPair{person, team}] = true
 				membership[drawingPair{team, org}] = true
 			}
@@ -447,6 +465,17 @@ func (s *Service) validateFactDrawing(tx *sql.Tx, d *storedDrawing, prior []draw
 		return errClarify
 	}
 	for _, v := range d.Changes {
+		if d.rosterTarget.ID != "" {
+			// Resolve every group and parent to the selected organization
+			// or one of its evidenced teams, using the exact field revision.
+			group := v.Parent
+			if v.Action == "group" {
+				group = v.Label
+			}
+			if group != "" && names[group] != d.rosterTarget && !teams[names[group]] {
+				return errClarify
+			}
+		}
 		if v.Parent != "" && !membership[drawingPair{names[v.Label], names[v.Parent]}] {
 			return errClarify
 		}
