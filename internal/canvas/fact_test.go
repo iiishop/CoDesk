@@ -872,10 +872,26 @@ func testRosterSelection(t *testing.T, s *Service, w *workspace.Service, a *work
 		t.Fatal("ticket with revoked source")
 	}
 	grant(refs[2], "")
-	if !turn("current", "", full).Lookup {
+	const employee = `{"lookup":{"purpose":"private","scope":"workspace","query":"林甲"}}`
+	for _, tc := range []struct{ id, action string }{
+		{"auto", `{"organizationSource":3,"roster":true}`},
+		{"manual", `{"organizationSource":3,"canvas":{"target":"new","title":"组织图","changes":[{"action":"heading","label":"组织图"},{"action":"group","label":"合成农场"},{"action":"node","label":"林甲","parent":"合成农场"}]}}`},
+	} {
+		if !turn("employee"+tc.id, "", employee).Lookup {
+			t.Fatal("employee lookup")
+		}
+		task := "partialRoster" + tc.id
+		if ans := turn(task, "employee"+tc.id, tc.action); ans.Canvas || ans.ReviewNote == "" {
+			t.Errorf("employee endpoint used as complete roster: %s %+v", tc.id, ans)
+		}
+		if pv, err := s.PreviewChatCanvas(task, ""); err == nil || pv.Approval.Token != "" {
+			t.Errorf("employee roster got a ticket: %s", tc.id)
+		}
+	}
+	if !turn("current", "", employee).Lookup {
 		t.Fatal("lookup")
 	}
-	if ans := turn("refresh", "current", refresh); !ans.Canvas {
+	if ans := turn("refresh", "current", strings.Replace(refresh, `"organizationSource":1`, `"organizationSource":3`, 1)); !ans.Canvas {
 		t.Fatal(ans)
 	}
 	view, e = s.PreviewChatCanvas("refresh", "")

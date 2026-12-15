@@ -68,6 +68,11 @@ func (s *Service) proposeDrawing(q ChatRequest, used modelLookup, page *lookupPa
 			if e != nil {
 				return e
 			}
+			// An employer returned only as an endpoint of one person's
+			// appointment supports that edit, not a new organization roster.
+			if used.Scope == "workspace" && page.Roster.Via[0].ID == "" && (roster || d.Target == "new") {
+				return errClarify
+			}
 		}
 		if roster {
 			if target.ID == "" {
