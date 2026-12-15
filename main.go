@@ -24,6 +24,9 @@ import (
 //go:embed all:frontend/dist
 var assets embed.FS
 
+//go:embed brand/codesk.png
+var appIcon []byte
+
 //go:embed VERSION
 var versionFile string
 
@@ -131,6 +134,7 @@ func run() error {
 	defer host.Close()
 	options := application.Options{
 		Name: "CoDesk",
+		Icon: appIcon,
 		// Wails debug logging includes binding arguments such as API keys.
 		Logger:   slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn})),
 		Services: []application.Service{application.NewService(service), application.NewService(local), application.NewService(agent), application.NewService(boards)},
