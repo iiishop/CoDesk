@@ -240,7 +240,32 @@ func (a *Agent) workspaceFacts(q ChatRequest, l modelLookup, candidates []access
 	if len(q.Sources) == 0 && len(refs) == 1 {
 		page.Single = types[refs[0]]
 	}
+	// Count only identities whose name and matching field are both
+	// present in this authorized page. Full text and other endpoints are
+	// evidence, never additional matches.
+	if err == nil {
+		visible := append(slices.Clone(q.Sources), refs...)
+		counts := map[string]int{}
+		for name, kind := range types {
+			via := groups[name]
+			if slices.Contains(visible, name) && (len(via) == 0 || slices.Contains(visible, via[0])) {
+				counts[kind]++
+			}
+		}
+		for _, kind := range []string{"organization", "person", "team", "project", "topic"} {
+			if n := counts[kind]; n > 0 {
+				page.Matches += fmt.Sprintf(" %s%d", entityLabel(kind), n)
+			}
+		}
+		if page.Matches != "" {
+			page.Matches = " 本页按正名或别名匹配的对象数（已去重）" + page.Matches + "。"
+		}
+	}
 	return refs, page, err
+}
+
+func entityLabel(kind string) string {
+	return map[string]string{"organization": "组织", "person": "人员", "team": "部门", "topic": "主题", "project": "项目"}[kind]
 }
 
 // Annotate only positions in this page. No raw IDs, label lookups for
@@ -273,10 +298,10 @@ func (s *Service) factParts(scope string, refs []access.Ref, raw []string) ([]st
 				if e := read.tx.QueryRow("SELECT kind FROM entity WHERE id=? AND revision=? AND deleted=0 AND redirect_to IS NULL", r.ID, r.Revision).Scan(&kind); e != nil {
 					return e
 				}
-				label := map[string]string{"organization": "组织", "person": "人员", "team": "部门", "topic": "主题", "project": "项目"}[kind]
+				label := entityLabel(kind)
 				for j, other := range refs {
 					if other.ID == r.ID && other.Kind == "field" && strings.HasPrefix(other.Part, "alias/") {
-						label += fmt.Sprintf("，别名见来源 %d", j+1)
+						label += fmt.Sprintf("，别名见来源 %d：%s", j+1, raw[j])
 					}
 				}
 				out[i] += "（" + label + "）"
@@ -285,9 +310,12 @@ func (s *Service) factParts(scope string, refs []access.Ref, raw []string) ([]st
 				if e != nil || n.Load == nil {
 					return access.ErrRestricted
 				}
+				if scope == "workspace" {
+					out[i] = fmt.Sprintf("[来源%d] %s", i+1, out[i])
+				}
 				for j, endpoint := range n.Sources {
 					if pos := slices.Index(refs, endpoint); pos >= 0 {
-						out[i] += fmt.Sprintf("（%s见来源 %d）", []string{"人员", "组织", "部门"}[j], pos+1)
+						out[i] += fmt.Sprintf("（%s见来源 %d：%s）", []string{"人员", "组织", "部门"}[j], pos+1, raw[pos])
 					}
 				}
 			}

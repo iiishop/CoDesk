@@ -8,9 +8,10 @@ import (
 // The offset is a tool page number in units of four or eight, not a count
 // of records already delivered. Gap never discloses denied hits.
 type lookupPage struct {
-	Single string `json:"single,omitempty"`
-	Next   int    `json:"next,omitempty"`
-	Gap    bool   `json:"gap,omitempty"`
+	Matches string `json:"matches,omitempty"`
+	Single  string `json:"single,omitempty"`
+	Next    int    `json:"next,omitempty"`
+	Gap     bool   `json:"gap,omitempty"`
 }
 
 func (p lookupPage) incomplete() bool { return p.Next != 0 || p.Gap }
@@ -23,7 +24,7 @@ func (p lookupPage) instruction() string {
 	if p.Single != "" {
 		label = " Source 1: " + p.Single + "."
 	}
-	return label + fmt.Sprintf(" Next offset=%s. Gap=%t (if true, disclose partial coverage and refine instead of repeating).", next, p.Gap)
+	return label + p.Matches + fmt.Sprintf(" Next offset=%s. Gap=%t (if true, disclose partial coverage and refine instead of repeating).", next, p.Gap)
 }
 
 func paged(scope string) bool {

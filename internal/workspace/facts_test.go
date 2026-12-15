@@ -51,6 +51,11 @@ func TestFactLookupPi(t *testing.T) {
 	if !strings.Contains(body, "合成农场") || !strings.Contains(body, "林甲岗") || !strings.Contains(body, "吴乙岗") || strings.Contains(body, "NEVER") || p.Incomplete {
 		t.Fatal("missing or unsafe roster", body)
 	}
+	for i, r := range p.Request.Sources {
+		if strings.HasPrefix(r.Part, "affiliation/") && !strings.Contains(p.Parts[i], fmt.Sprintf("[来源%d]", i+1)) {
+			t.Fatal(p.Parts)
+		}
+	}
 	ans := d.model(`{"canvas":{"target":"new","title":"组织图","changes":[{"action":"heading","label":"组织图"},{"action":"group","label":"合成农场"},{"action":"node","label":"林甲","parent":"合成农场"},{"action":"node","label":"吴乙","parent":"合成农场"}]}}`, p)
 	if len(p.Request.Sources) != 6 || !slices.Contains(p.Request.Sources, nameRef(org.Ref)) {
 		t.Fatal(p.Request.Sources)
@@ -125,7 +130,7 @@ func TestFactIdentityChanges(t *testing.T) {
 		return p
 	}
 	kinds := []string{"organization"}
-	if p := query("青禾", kinds); len(p.Parts) != 0 {
+	if p := query("青禾", kinds); len(p.Parts) != 0 || p.page.Matches != "" {
 		t.Fatal(p.Parts)
 	}
 	grant()
@@ -137,6 +142,9 @@ func TestFactIdentityChanges(t *testing.T) {
 		local, e := d.SearchChat(ChatQuery{Query: "青禾", Kinds: []string{"entity"}, States: kinds})
 		must(t, e)
 		p := query("青禾", kinds)
+		if !strings.Contains(p.page.Matches, "组织2") {
+			t.Fatal(p.page)
+		}
 		if len(list) != 2 || len(global) != wantFullText || len(local.Hits) != 2 || len(p.Parts) != 3 {
 			t.Fatal(list, global, local, p.Parts)
 		}
@@ -165,7 +173,7 @@ func TestFactIdentityChanges(t *testing.T) {
 		t.Fatal(p.Parts)
 	}
 	p := query("北岸", []string{"organization", "relation"})
-	if len(p.Parts) != 3 || !strings.Contains(strings.Join(p.Parts, " "), "合作社") {
+	if !strings.Contains(p.page.Matches, "组织1") || len(p.Parts) != 3 || !strings.Contains(strings.Join(p.Parts, " "), "合作社") {
 		t.Error("missing authorized edge", p.Parts)
 	}
 	// Only the directed relation on this page is a source for a line.
@@ -265,9 +273,26 @@ func TestIdentityAndFullText(t *testing.T) {
 func TestLookupFailureIsNotEmpty(t *testing.T) {
 	t.Parallel()
 	d := identityTestDesk(t, false)
+	const missing = `{"scope":"workspace","query":"未核实"}`
+	empty := d.lookupTerm(t, "empty", "有几家？", missing)
+	if a := d.model(`{"lookup":{"purpose":"private","scope":"workspace","query":"未核实"}}`, empty); a.Lookup || a.Text != emptyLookup || a.RetryReview {
+		t.Fatal(a)
+	}
 	ans := d.model(`{"lookup":{"purpose":"private","scope":"workspace","query":"合成","kinds":["invalid"]}}`, d.plan("bad", "查一下"))
 	if ans.Lookup || !strings.Contains(ans.ReviewNote, "查询") || ans.Batch != nil {
 		t.Fatal(ans)
+	}
+	for i, item := range []string{
+		`{"lookup":{"purpose":"private","scope":"workspace","query":"合成"},"roster":true}`,
+		`{"lookup":{"purpose":"private","scope":"workspace","query":"合成"},"canvas":{"target":"new"}}`,
+		`{"lookup":{"purpose":"private","scope":"workspace","query":"合成"},"items":[]}`,
+		`{"canvas":{"target":"new","unknown":true}}`,
+		`{"roster":true}`,
+	} {
+		bad := d.model(item, d.plan(fmt.Sprint("mixed", i), "绘制组织图"))
+		if bad.Lookup || bad.Canvas || bad.Batch != nil || bad.ReviewNote == "" || bad.Text != "画布尚未更改。" && bad.Text != invalidLookup {
+			t.Fatal(i, bad)
+		}
 	}
 	ans = d.model(`{"identity":{"action":"introduce","name":"无依据"}}`, d.plan("invalid", "无关"))
 	if !ans.RetryReview || !strings.Contains(ans.ReviewNote, "整理") {

@@ -21,16 +21,17 @@ import (
 var ErrStaleRevision = errors.New("stale_revision")
 
 type reference struct {
-	Task     string          `json:"task,omitempty"`
-	Name     string          `json:"name,omitempty"`
-	CallID   string          `json:"toolCallId,omitempty"`
-	Args     json.RawMessage `json:"args,omitempty"`
-	Image    string          `json:"image,omitempty"`
-	Session  string          `json:"session"`
-	Revision int64           `json:"revision"`
-	Epoch    string          `json:"epoch"`
-	Model    *ModelConfig    `json:"model,omitempty"`
-	Prompt   *Prompt         `json:"prompt,omitempty"`
+	PrivateChat bool            `json:"privateChat,omitempty"`
+	Task        string          `json:"task,omitempty"`
+	Name        string          `json:"name,omitempty"`
+	CallID      string          `json:"toolCallId,omitempty"`
+	Args        json.RawMessage `json:"args,omitempty"`
+	Image       string          `json:"image,omitempty"`
+	Session     string          `json:"session"`
+	Revision    int64           `json:"revision"`
+	Epoch       string          `json:"epoch"`
+	Model       *ModelConfig    `json:"model,omitempty"`
+	Prompt      *Prompt         `json:"prompt,omitempty"`
 }
 
 type fault struct {

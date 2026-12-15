@@ -46,7 +46,9 @@ func lookupInput(q ChatRequest, scope string, parts []string, context []ChatExce
 	if err != nil || len(q.Inputs) > 0 || !paged(scope) {
 		return input, err
 	}
-	prompt := privatePrompt(q, scope, "2006-01-02T15:04:05+00:00", input)
+	// Reserve the full policy for a possible review retry of the
+	// frozen evidence, even on turns with a shorter answer policy.
+	prompt := privatePrompt(q, scope, "2006-01-02T15:04:05+00:00", input, true)
 	prompt.System += lookupPage{Next: 100000, Single: "organization"}.instruction()
 	if !pi.FitsLookup(prompt) {
 		return "", errors.New(evidenceBudgetPrefix + "tool request exceeds limit")

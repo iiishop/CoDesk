@@ -31,7 +31,67 @@ type DrawingChange struct {
 	Parent  string         `json:"parent"`
 }
 
-const drawingPolicy = `For an explicit canvas request, use codesk_stage once with {"item":{"canvas":{"target":"new","title":"...","changes":[{"action":"heading","label":"Overview"},{"action":"node","label":"..."},{"action":"line","label":"from label","value":"to label"}]}}}. Target is new, last (only explicit follow-up), or a named board title. Use exact names from authorized sources. For factual diagrams, use a neutral title and heading (组织图, 关系图 or 概览) or an exact source name. Use current affiliations only for grouping, never to infer lines. Use only directed, sourced relations for lines. Quote notes exactly or omit them. Actions node, group, note, text add a label with optional parent group name. left/right move a named element. rename changes label to value. remove deletes a named element. removeLine deletes the last added line. The title field names a NEW board only. Always create exactly one heading as separate native text for a new board. To change the title inside a drawing, use {"action":"heading","label":"exact new wording"} on an existing target, never title or rename. Board renaming is a separate management action. Ask for clarification if ambiguous. Never invent records or imply a commit. Do not stage unrelated records.`
+const drawingPolicy = `Canvas only on explicit request. For facts retrieve evidence before proposing. Never claim success. codesk_stage takes item.canvas with target (new, last for explicit follow-up, or exact board title), title (NEW board only), changes array. New board needs one heading. Each change has action and label. For an organization chart set title and heading label to 组织图. Add group with exact organization name, then one node per current employee, label=exact person name, parent=exact organization name. Strip source annotations. No lines for membership. Only directed sourced relations allow factual line (label=from, value=to). note/text quote sources exactly. Free sketches can use user-provided labels. Existing board: heading changes native title, left/right move, rename uses value, remove or removeLine deletes. Never invent endpoints.`
+
+func (s *Service) proposeDrawing(q ChatRequest, used modelLookup, page *lookupPage, roster bool, raw []byte, parts []string) (saved storedDrawing, err error) {
+	err = s.readRecall(func(r *recallRead) error {
+		var d *Drawing
+		var e error
+		if roster {
+			if used.Scope != "workspace" || used.Offset != 0 || page == nil || page.incomplete() {
+				return errClarify
+			}
+			d, e = s.rosterDrawing(r.tx, q.Sources, parts)
+		} else {
+			d, e = parseDrawingWithSources(raw, q.Question, parts, q.Sources)
+		}
+		if e != nil {
+			return e
+		}
+		saved, e = s.stageDrawing(r.tx, *d, q, parts, used)
+		return e
+	})
+	return
+}
+
+// Expand only an explicit roster proposal. Use the exact name versions
+// attached to each employment record, then apply normal drawing validation.
+func (s *Service) rosterDrawing(tx *sql.Tx, refs []access.Ref, parts []string) (*Drawing, error) {
+	d := &Drawing{Target: "new", Title: "组织图", Changes: []DrawingChange{{Action: "heading", Label: "组织图"}}}
+	field := adapters()["field"]
+	groups := map[access.Ref]bool{}
+	members := map[drawingPair]bool{}
+	for _, ref := range refs {
+		if ref.Kind != "field" || !strings.HasPrefix(ref.Part, "affiliation/") {
+			continue
+		}
+		n, e := field(s.ctx, tx, ref)
+		if e != nil {
+			return nil, e
+		}
+		if n.Load == nil || len(n.Sources) < 2 {
+			return nil, errClarify
+		}
+		person, org := n.Sources[0], n.Sources[1]
+		i, j := slices.Index(refs, person), slices.Index(refs, org)
+		if i < 0 || j < 0 {
+			return nil, errClarify
+		}
+		if !groups[org] {
+			d.Changes = append(d.Changes, DrawingChange{Action: "group", Label: parts[j]})
+			groups[org] = true
+		}
+		pair := drawingPair{person, org}
+		if !members[pair] {
+			d.Changes = append(d.Changes, DrawingChange{Action: "node", Label: parts[i], Parent: parts[j]})
+			members[pair] = true
+		}
+	}
+	if len(members) == 0 {
+		return nil, errClarify
+	}
+	return validateDrawing(*d, "", parts, refs)
+}
 
 func parseDrawing(raw []byte, question string, parts []string) (*Drawing, error) {
 	return parseDrawingWithSources(raw, question, parts, nil)
@@ -47,7 +107,10 @@ func parseDrawingWithSources(raw []byte, question string, parts []string, refs [
 	if decodeArgs(raw, &req) != nil {
 		return nil, errProposal
 	}
-	d := req.Item.Canvas
+	return validateDrawing(req.Item.Canvas, question, parts, refs)
+}
+
+func validateDrawing(d Drawing, question string, parts []string, refs []access.Ref) (*Drawing, error) {
 	if !required(d.Target, 512) || len(d.Title) > 512 || len(d.Changes) == 0 || len(d.Changes) > 64 {
 		return nil, errProposal
 	}
@@ -278,10 +341,17 @@ func (s *Service) stageBoard(tx *sql.Tx, d Drawing, q ChatRequest, parts []strin
 		if e = s.validateFactDrawing(tx, &saved, prior, q.Sources, parts); e != nil {
 			return saved, e
 		}
-	} else if len(parts) > 0 || d.Target != "new" {
+	} else {
 		// Preserve explicit ordinary edits. This path cannot opt a fact board out.
 		for _, v := range d.Changes {
+			if d.Target == "new" && v.Parent != "" && !strings.Contains(q.Question, v.Parent) {
+				return saved, errClarify
+			}
 			switch v.Action {
+			case "group":
+				if d.Target == "new" && len(parts) == 0 && !strings.Contains(q.Question, v.Label) {
+					return saved, errClarify
+				}
 			case "line":
 				if v.Value == "" || !strings.Contains(q.Question, v.Label) || !strings.Contains(q.Question, v.Value) {
 					return saved, errClarify

@@ -24,6 +24,9 @@ import (
 func TestRosterLookupCanvas(t *testing.T) {
 	testRosterCanvas(t, false, "")
 }
+func TestRosterTemplate(t *testing.T) {
+	runRosterCanvas(t, false, "", true)
+}
 func TestDocumentMemoryCanvas(t *testing.T) {
 	testRosterCanvas(t, true, "")
 }
@@ -45,6 +48,10 @@ func TestRosterFieldSubstitution(t *testing.T) {
 }
 
 func testRosterCanvas(t *testing.T, withMemory bool, unsupported string) {
+	runRosterCanvas(t, withMemory, unsupported, false)
+}
+
+func runRosterCanvas(t *testing.T, withMemory bool, unsupported string, template bool) {
 	root := t.TempDir()
 	s := open(t, root)
 	w := workspace.New(t.Context(), s.db)
@@ -77,9 +84,13 @@ func testRosterCanvas(t *testing.T, withMemory bool, unsupported string) {
 	follow := make(chan string, 1)
 	var calls atomic.Int32
 	var seed atomic.Bool
+	var probe atomic.Bool
+	regression := !withMemory && unsupported == ""
+	const invented = `{"item":{"canvas":{"target":"new","title":"青禾的组织架构","changes":[{"action":"heading","label":"Overview"},{"action":"node","label":"青禾"},{"action":"line","label":"from label","value":"to label"}]}}}`
+	const falseSuccess = "青禾的组织架构已成功绘制。"
 	api := httptest.NewServer(http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
 		var req struct{ Messages []json.RawMessage }
-		if json.NewDecoder(r.Body).Decode(&req) != nil || len(req.Messages) != 2 && len(req.Messages) != 4 {
+		if json.NewDecoder(r.Body).Decode(&req) != nil || len(req.Messages) != 2 && len(req.Messages) != 4 && len(req.Messages) != 6 {
 			t.Error("unexpected Pi envelope")
 			out.WriteHeader(400)
 			return
@@ -90,7 +101,18 @@ func testRosterCanvas(t *testing.T, withMemory bool, unsupported string) {
 		}
 		delta := map[string]any{"role": "assistant", "content": "请核对"}
 		finish := "stop"
-		if len(req.Messages) == 2 && !seed.Load() {
+		if regression {
+			delta["content"] = falseSuccess
+			if len(req.Messages) > 2 && calls.Load() <= 2 {
+				t.Error("unexpected continuation after terminal action")
+			}
+		}
+		if regression && (probe.Load() && len(req.Messages) == 2 || !probe.Load() && calls.Load() == 1 && len(req.Messages) == 4) {
+			// Replay an unsourced drawing, then the same action after
+			// a legal lookup if the runtime asks for a continuation.
+			finish = "tool_calls"
+			delta["tool_calls"] = []any{map[string]any{"index": 0, "id": "premature", "type": "function", "function": map[string]string{"name": "codesk_stage", "arguments": invented}}}
+		} else if len(req.Messages) == 2 && !seed.Load() {
 			item := `{"item":{"lookup":{"purpose":"private","scope":"workspace","query":"青禾","kinds":["organization","affiliation"]}}}`
 			switch calls.Add(1) {
 			case 1:
@@ -136,9 +158,28 @@ func testRosterCanvas(t *testing.T, withMemory bool, unsupported string) {
 					t.Error("duplicate dispatch")
 				}
 			}
-			delete(delta, "content")
+			if !regression {
+				delete(delta, "content")
+			}
 			finish = "tool_calls"
-			delta["tool_calls"] = []any{map[string]any{"index": 0, "id": "roster", "type": "function", "function": map[string]string{"name": "codesk_stage", "arguments": item}}}
+			tool := "codesk_stage"
+			if template {
+				if calls.Load() == 1 {
+					tool = "codesk_lookup"
+					item = `{"purpose":"private","scope":"workspace","query":"青禾","kinds":["organization","affiliation"]}`
+				} else {
+					item = `{"item":{"roster":true}}`
+				}
+			}
+			batch := []any{map[string]any{"index": 0, "id": "roster", "type": "function", "function": map[string]string{"name": tool, "arguments": item}}}
+			if template && calls.Load() == 1 {
+				batch = []any{
+					map[string]any{"index": 0, "id": "filter", "type": "function", "function": map[string]string{"name": "codesk_search", "arguments": `{"query":"青禾"}`}},
+					map[string]any{"index": 1, "id": "lookup", "type": "function", "function": map[string]string{"name": tool, "arguments": item}},
+				}
+				batch = append(batch, map[string]any{"index": 2, "id": "later", "type": "function", "function": map[string]string{"name": "codesk_stage", "arguments": invented}})
+			}
+			delta["tool_calls"] = batch
 		}
 		data, e := json.Marshal(delta)
 		if e != nil {
@@ -182,17 +223,40 @@ func testRosterCanvas(t *testing.T, withMemory bool, unsupported string) {
 		must(t, e)
 		seed.Store(false)
 	}
+	if regression {
+		probe.Store(true)
+		bad := q
+		bad.Task = "invented"
+		p, e := a.PlanChat(bad)
+		must(t, e)
+		p.Request.Confirmed = true
+		ans, e := a.Chat(p.Request)
+		must(t, e)
+		if ans.Canvas || ans.Lookup || ans.Text == falseSuccess || ans.ReviewNote == "" {
+			t.Errorf("premature drawing: %+v", ans)
+		}
+		if v, err := s.PreviewChatCanvas(bad.Task, ""); err == nil || v.Approval.Token != "" {
+			t.Fatal("invented endpoints got ticket")
+		}
+		probe.Store(false)
+	}
 	send := func() workspace.ChatPlan {
 		p, e := a.PlanChat(q)
 		must(t, e)
 		p.Request.Confirmed = true
 		ans, e := a.Chat(p.Request)
 		must(t, e)
+		if regression && ans.Text == falseSuccess {
+			t.Error("model supplied a completion receipt")
+		}
 		if unsupported != "" && q.LookupOf != "" {
 			if ans.Canvas || ans.RetryReview || ans.Batch != nil || ans.ReviewNote == "" {
 				t.Errorf("unsupported drawing not clarified: %+v", ans)
 			}
 			return p
+		}
+		if regression && ans.Canvas {
+			must(t, a.AppendChatMessage(q.SessionID, workspace.ChatMessage{ID: "preview", Sender: "assistant", Task: q.Task, Text: ans.Text, StatusNote: ans.ReviewNote}))
 		}
 		if ans.Lookup != (q.LookupOf == "") || ans.Canvas != (q.LookupOf != "") || ans.Batch != nil {
 			t.Fatal(ans)
@@ -219,6 +283,16 @@ func testRosterCanvas(t *testing.T, withMemory bool, unsupported string) {
 		t.Fatal(view)
 	}
 	s.DiscardChatCanvas(view.Approval.Token)
+	if regression {
+		history, err := a.GetChatHistory()
+		must(t, err)
+		if len(history.Messages) != 1 || history.Messages[0].Text == falseSuccess || !strings.Contains(history.Messages[0].StatusNote, "尚未生效") {
+			t.Fatal(history)
+		}
+		if _, err = s.ConfirmChatCanvas(view.Approval); err == nil {
+			t.Fatal("cancelled ticket committed")
+		}
+	}
 	// Simulate an existing pending proposal written before source validation.
 	var original string
 	must(t, s.db.QueryRow("SELECT drawing FROM agent_chat_review WHERE task=?", q.Task).Scan(&original))
@@ -271,7 +345,7 @@ func testRosterCanvas(t *testing.T, withMemory bool, unsupported string) {
 		t.Fatal(board)
 	}
 
-	if !withMemory {
+	if !withMemory && !template {
 		q.LookupOf = ""
 		board = testRosterContinuation(t, s, w, a, q, org.Ref, board, group, follow)
 		testRosterEdits(t, s, a, q, board, follow)
