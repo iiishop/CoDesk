@@ -171,3 +171,27 @@ func (s *Service) evidenceAnswer(text string, used modelLookup, page lookupPage,
 	}
 	return strings.Join(lines, "\n"), nil
 }
+
+// Use only the live employment bound to the proposed replacement. Neither
+// other people in the lookup nor the retired field belong in the answer.
+func (p answerPage) roleUpdate(d storedDrawing) string {
+	if !d.Checked || len(d.Changes) != 1 || d.Changes[0].Action != "role" || len(p.refs) != len(p.parts) {
+		return ""
+	}
+	bindings := d.Bindings
+	for _, target := range d.Targets {
+		if len(target.Bindings) > 0 {
+			bindings = target.Bindings
+			break
+		}
+	}
+	if len(bindings) != 1 || bindings[0].Replaces == nil || bindings[0].Role == nil {
+		return ""
+	}
+	r := bindings[0].Role
+	person, org, i := slices.Index(p.refs, r.person()), slices.Index(p.refs, r.Organization), slices.Index(p.refs, r.Employment)
+	if person < 0 || org < 0 || i < 0 || !roleSource(r.Employment) || r.Organization != d.Organization || r.Title == "" {
+		return ""
+	}
+	return fmt.Sprintf("%s在%s现任%s[来源%d]。", p.parts[person], p.parts[org], r.Title, i+1)
+}

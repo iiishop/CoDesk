@@ -248,8 +248,9 @@ export function renderCanvasScene(opts: RenderOptions): void {
       ctx.stroke();
       ctx.setLineDash([]);
 
-      // 36px swimlane header bar + crisp 1px bottom divider
-      const headerH = Math.min(36, b.h);
+      const compact = opts.receipt && el.stencilId === "group";
+      const fontSize = compact ? Math.max(13, 12.4 / camera.zoom) : 13;
+      const headerH = Math.min(Math.max(36, fontSize * 1.5), b.h);
       ctx.save();
       ctx.beginPath();
       ctx.roundRect(b.x, b.y, b.w, headerH, [16, 16, 0, 0]);
@@ -265,10 +266,10 @@ export function renderCanvasScene(opts: RenderOptions): void {
 
       ctx.fillStyle = "#283354";
       ctx.font =
-        '600 13px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
+        `600 ${fontSize}px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif`;
       ctx.textAlign = "left";
       ctx.textBaseline = "middle";
-      ctx.fillText(el.label || "业务泳道", b.x + 14, b.y + 18, b.w - 28);
+      ctx.fillText(el.label || "业务泳道", b.x + 14, b.y + headerH / 2, b.w - 28);
       ctx.restore();
       continue;
     }
@@ -490,9 +491,11 @@ export function renderCanvasScene(opts: RenderOptions): void {
         `540 ${compact ? 12.4 / camera.zoom : 13.5}px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif`;
       const labelWidth = compact ? b.w - 4 / camera.zoom : Math.max(24, b.w - 28);
       const below = compact && ctx.measureText(el.label || "").width > labelWidth;
+      const roleBelow = compact && !below && !!el.role && b.h * camera.zoom < 32;
+      const label = el.role && !roleBelow ? [el.label, el.role].join("\n") : el.label || "";
       drawWrappedText(
         ctx,
-        el.label || "",
+        label,
         b.x + b.w / 2,
         below ? b.y + b.h + 4 / camera.zoom : b.y + b.h / 2,
         Math.max(1, below ? b.w + 6 / camera.zoom : labelWidth),
@@ -501,6 +504,10 @@ export function renderCanvasScene(opts: RenderOptions): void {
         "center",
         below ? "top" : "middle",
       );
+      if (roleBelow && el.role) {
+        drawWrappedText(ctx, el.role, b.x + b.w / 2, b.y + b.h + 4 / camera.zoom,
+          Math.max(1, labelWidth), 16 / camera.zoom, 3, "center", "top");
+      }
       ctx.restore();
     }
   }

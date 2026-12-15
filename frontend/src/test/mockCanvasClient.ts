@@ -468,6 +468,7 @@ function canonicalElement(e: CanvasElement): Record<string, unknown> {
   out.z = e.z;
   if (e.parentId) out.parentId = e.parentId;
   if (e.label) out.label = e.label;
+  if (e.role) out.role = e.role;
   if (e.token) out.token = e.token;
   if (e.stencilId) out.stencilId = e.stencilId;
   if (e.version) out.version = e.version;
@@ -1778,6 +1779,7 @@ export function createMockCanvasClient(
   }
 
   const client: CanvasClient = {
+    chatCanvasReceipt: vi.fn(async () => null),
     chatCanvasFocus: vi.fn(async () => null),
     previewChatCanvas: vi.fn(async () => { throw Error("unavailable"); }),
     confirmChatCanvas: vi.fn(async () => { throw Error("unavailable"); }),

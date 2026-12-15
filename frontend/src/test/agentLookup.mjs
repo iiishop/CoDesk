@@ -97,6 +97,7 @@ await withDockPage(
       .locator(".cd-plan-question")
       .filter({ hasText: "林晨" })
       .waitFor();
+    await page.locator(".cd-plan-question").filter({hasText:"林晨"}).getByText(/来源 1/).waitFor();
     await page.getByText("合成原话乙", { exact: true }).waitFor();
     await page.getByText("仅使用了部分资料").waitFor();
     completed.push("partial");

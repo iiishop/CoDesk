@@ -71,6 +71,7 @@ type Stroke struct {
 }
 
 type Element struct {
+	Role      string  `json:"role,omitempty"`
 	Anchor    *Anchor `json:"anchor,omitempty"`
 	WidgetRev int64   `json:"widgetRev,omitempty"`
 	ID        string  `json:"id"`

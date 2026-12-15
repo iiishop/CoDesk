@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"slices"
-	"strings"
 
 	"github.com/iiishop/CoDesk/internal/access"
 )
@@ -13,8 +12,9 @@ import (
 // their matching field references, never labels or an unpaged result count.
 // The zero value distinguishes receipts written before this check existed.
 type rosterScope struct {
-	Checked bool          `json:"checked"`
-	Via     [2]access.Ref `json:"via"`
+	Checked   bool          `json:"checkedSelection"`
+	Positions uint64        `json:"positions,omitempty"`
+	Via       [2]access.Ref `json:"via"`
 }
 
 func (scope *rosterScope) add(via access.Ref) {
@@ -29,56 +29,17 @@ func (scope *rosterScope) add(via access.Ref) {
 	}
 }
 
-// A full name can also match longer organization names. Keep search results
-// and counts intact. For drawing only, require a unique canonical name in
-// the authorized set, requested by the model and independently present in
-// the user's own question. Never resolve an alias collision by preference.
-func rosterCandidates(question, query string, matches []identityMatch) rosterScope {
-	scope := rosterScope{Checked: true}
-	term := normalized(query)
-	var exact access.Ref
-	var longer []string
-	aliasMatch := false
-	for _, m := range matches {
-		if m.entity.Kind != "organization" {
-			continue
-		}
-		scope.add(m.via)
-		if m.via.Part != "name" {
-			aliasMatch = true
-			continue
-		}
-		name := normalized(m.entity.Name)
-		if name == term {
-			if exact.ID != "" {
-				return scope
-			}
-			exact = m.via
-		} else {
-			longer = append(longer, name)
-		}
-	}
-	if aliasMatch || scope.Via[1].ID == "" || exact.ID == "" || term == "" {
-		return scope
-	}
-	// A name embedded in a branch name is not a separate mention. Require
-	// an independent statement for the short name when both are discussed.
-	for _, statement := range strings.FieldsFunc(question, func(r rune) bool { return strings.ContainsRune("。！？!?;；\n", r) }) {
-		text := normalized(statement)
-		if strings.Contains(text, term) && !slices.ContainsFunc(longer, func(name string) bool { return strings.Contains(text, name) }) {
-			scope.Via = [2]access.Ref{exact}
-			break
-		}
-	}
-	return scope
-}
-
+// Source numbers are scoped to the signed input of one turn. Earlier
+// lookups supply permission witnesses only, never a default target.
 // Only the server's predecessor links continue the same user question.
 // Neither a refined search term nor a retry constitutes a user selection.
-func (s *Service) rosterTarget(tx *sql.Tx, q ChatRequest, used modelLookup, page *lookupPage) (access.Ref, error) {
+func (s *Service) rosterTarget(tx *sql.Tx, q ChatRequest, used modelLookup, page *lookupPage, source int) (access.Ref, error) {
 	var refs []access.Ref
-	var target access.Ref
-	ambiguous := false
+	current := page
+	workspace := used.Scope == "workspace"
+	if len(q.Audience) != 0 {
+		return access.Ref{}, errClarify
+	}
 	task := q.LookupOf + q.ReviewOf
 	seen := map[string]bool{}
 	for {
@@ -93,10 +54,6 @@ func (s *Service) rosterTarget(tx *sql.Tx, q ChatRequest, used modelLookup, page
 				name := via
 				name.Part = "name"
 				refs = append(refs, name, via)
-				if target.ID != "" && target != name {
-					ambiguous = true
-				}
-				target = name
 			}
 		}
 		if task == "" {
@@ -125,8 +82,51 @@ func (s *Service) rosterTarget(tx *sql.Tx, q ChatRequest, used modelLookup, page
 			return access.Ref{}, errClarify
 		}
 	}
-	if ambiguous {
-		return access.Ref{}, errRosterChoice
+	if !workspace && source == 0 && len(q.Sources) == 0 {
+		return access.Ref{}, nil
+	}
+	if source < 1 || source > len(q.Sources) {
+		if len(refs) > 0 && slices.ContainsFunc(refs, func(r access.Ref) bool { return r.ID != refs[0].ID }) {
+			return access.Ref{}, errRosterChoice
+		}
+		return access.Ref{}, errClarify
+	}
+	target := q.Sources[source-1]
+	if target.Kind != "field" || target.Part != "name" || workspace && (current == nil || current.Roster.Positions&(uint64(1)<<(source-1)) == 0) {
+		return access.Ref{}, errClarify
+	}
+	var organization bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM entity WHERE id=? AND revision=? AND kind='organization' AND deleted=0 AND redirect_to IS NULL)`, target.ID, target.Revision).Scan(&organization); err != nil {
+		return access.Ref{}, err
+	}
+	if !organization {
+		return access.Ref{}, errClarify
 	}
 	return target, nil
+}
+
+// A later question supersedes an unconfirmed suggestion. Follow server
+// links back to the original user turn, including late lookup responses.
+// A committed receipt is independent of later chat activity.
+func currentDrawing(tx *sql.Tx, task string) error {
+	var valid bool
+	err := tx.QueryRow(`WITH RECURSIVE chain(task,previous) AS (
+ SELECT task,previous FROM agent_chat_review WHERE task=?1
+ UNION SELECT v.task,v.previous FROM agent_chat_review v JOIN chain c ON c.previous=v.task
+ )
+ SELECT EXISTS(SELECT 1 FROM chain c JOIN agent_chat_receipt root ON root.task=c.task
+ WHERE c.previous IS NULL AND NOT EXISTS(
+ SELECT 1 FROM agent_chat_receipt later WHERE later.session=root.session AND later.rowid>root.rowid
+ AND later.task NOT IN (SELECT task FROM chain))
+ AND NOT EXISTS(SELECT 1 FROM agent_chat_message next
+ WHERE next.session=root.session AND next.sender='user'
+ AND next.seq>(SELECT min(seq) FROM agent_chat_message m WHERE m.session=root.session AND m.task=root.task AND m.sender='user')
+ AND next.task NOT IN (SELECT task FROM chain)))`, task).Scan(&valid)
+	if err != nil {
+		return err
+	}
+	if !valid {
+		return access.ErrRestricted
+	}
+	return nil
 }

@@ -137,7 +137,7 @@ func runRosterCanvas(t *testing.T, withMemory bool, unsupported string, template
 						t.Error("missing", want)
 					}
 				}
-				item = `{"item":{"canvas":{"target":"new","title":"组织图","changes":[{"action":"heading","label":"组织图"},{"action":"group","label":"合成农场"},{"action":"node","label":"林甲","parent":"合成农场"},{"action":"node","label":"吴乙","parent":"合成农场"}]}}}`
+				item = `{"item":{"organizationSource":1,"canvas":{"target":"new","title":"组织图","changes":[{"action":"heading","label":"组织图"},{"action":"group","label":"合成农场"},{"action":"node","label":"林甲","parent":"合成农场"},{"action":"node","label":"吴乙","parent":"合成农场"}]}}}`
 				switch unsupported {
 				case "title":
 					item = strings.Replace(item, `"title":"组织图"`, `"title":"全员向总经理汇报"`, 1)
@@ -174,7 +174,7 @@ func runRosterCanvas(t *testing.T, withMemory bool, unsupported string, template
 					tool = "codesk_lookup"
 					item = `{"purpose":"private","scope":"workspace","query":"青禾","kinds":["organization","affiliation"]}`
 				} else {
-					item = `{"item":{"roster":true}}`
+					item = `{"item":{"organizationSource":1,"roster":true}}`
 				}
 			}
 			batch := []any{map[string]any{"index": 0, "id": "roster", "type": "function", "function": map[string]string{"name": tool, "arguments": item}}}
@@ -344,6 +344,9 @@ func runRosterCanvas(t *testing.T, withMemory bool, unsupported string, template
 			t.Fatal("invented reporting line")
 		}
 		if x.ParentID == group && x.Kind == "shape" && (x.Label == "林甲" || x.Label == "吴乙") {
+			if x.Role != "园艺" {
+				t.Fatalf("missing sourced role: %+v", x)
+			}
 			members++
 		}
 	}
@@ -352,7 +355,7 @@ func runRosterCanvas(t *testing.T, withMemory bool, unsupported string, template
 	}
 
 	if template {
-		testRosterSelection(t, s, w, a, q, other.Ref, follow)
+		testRosterSelection(t, s, w, a, q, other.Ref, refs, follow)
 	}
 	if !withMemory && !template {
 		q.LookupOf = ""
@@ -554,7 +557,11 @@ func testRosterContinuation(t *testing.T, s *Service, w *workspace.Service, a *w
 		if !slices.Contains(p.Request.Sources, want) || kind == "affiliation" && !strings.Contains(strings.Join(p.Parts, " "), "邱丙") {
 			t.Fatal(task, p.Request.Sources, p.Parts)
 		}
-		follow <- fmt.Sprintf(`{"item":{"canvas":{"target":%q,"changes":[%s]}}}`, target, changes)
+		item := fmt.Sprintf(`{"item":{"canvas":{"target":%q,"changes":[%s]}}}`, target, changes)
+		if kind == "affiliation" && strings.Contains(changes, `"parent":`) {
+			item = strings.Replace(item, `"item":{`, fmt.Sprintf(`"item":{"organizationSource":%d,`, slices.Index(p.Request.Sources, want)+1), 1)
+		}
+		follow <- item
 		p.Request.Confirmed = true
 		ans, e = a.Chat(p.Request)
 		must(t, e)
@@ -756,7 +763,7 @@ func testBoardChooser(t *testing.T, s *Service, a *workspace.Agent, q workspace.
 	}
 }
 
-func testRosterSelection(t *testing.T, s *Service, w *workspace.Service, a *workspace.Agent, q workspace.ChatRequest, other workspace.Ref, follow chan string) {
+func testRosterSelection(t *testing.T, s *Service, w *workspace.Service, a *workspace.Agent, q workspace.ChatRequest, other workspace.Ref, refs []workspace.Ref, follow chan string) {
 	t.Helper()
 	// Both organizations have staff. The selected group must not inherit
 	// the other organization's appointments just because they share a page.
@@ -808,7 +815,7 @@ func testRosterSelection(t *testing.T, s *Service, w *workspace.Service, a *work
 		t.Fatal(boards)
 	}
 	q.Question = "选合成农场，画它的人员图"
-	if !turn("selected", "", full).Lookup || !turn("resolved", "selected", draw).Canvas {
+	if !turn("selected", "", full).Lookup || !turn("resolved", "selected", `{"roster":true,"organizationSource":1}`).Canvas {
 		t.Fatal("user selection failed")
 	}
 	view, e := s.PreviewChatCanvas("resolved", "")
@@ -825,5 +832,110 @@ func testRosterSelection(t *testing.T, s *Service, w *workspace.Service, a *work
 		if group == "" || !slices.ContainsFunc(board.Elements, func(x Element) bool { return x.Kind == "shape" && x.Label == label && x.ParentID == group }) {
 			t.Fatal(board)
 		}
+	}
+
+	note := Element{ID: "manual", Kind: "note", Label: "手写说明", Bounds: Box{10, 20, 240, 100}}
+	_, e = s.Apply(Command{CanvasID: board.Canvas.ID, BaseRevision: board.Canvas.Revision, OpID: "annotate", Action: "edit", Put: []Element{note}})
+	must(t, e)
+	before, e := s.Get(board.Canvas.ID)
+	must(t, e)
+	p, e := w.ResolveEntity(refs[1].ID)
+	must(t, e)
+	p.Affiliations[0].Title = "主管"
+	p, e = w.SaveEntity(p.EntityDraft)
+	must(t, e)
+	if result, err := s.ChatCanvasReceipt("resolved"); err == nil || result != nil {
+		t.Fatal("stale role receipt")
+	}
+	// The previous board also depended on 吴乙. Regranting 林甲 alone
+	// must not authorize a refresh, even though it supplies the new job.
+	grant := func(r workspace.Ref, remove string) {
+		t.Helper()
+		c, err := a.AccessCatalog()
+		must(t, err)
+		c.Draft.Bindings = slices.DeleteFunc(c.Draft.Bindings, func(b workspace.AccessBinding) bool { return b.Ref.ID == r.ID || b.Ref.ID == remove })
+		c.Draft.Bindings = append(c.Draft.Bindings, workspace.AccessBinding{Ref: access.Ref{Kind: r.Kind, ID: r.ID, Revision: r.Revision}, AI: "models", Models: []string{c.Channel}})
+		v, err := a.PreviewAccess(c.Draft)
+		must(t, err)
+		must(t, a.ConfirmAccess(v.Token))
+		c, err = a.AccessCatalog()
+		must(t, err)
+		q.Version = c.Draft.Version
+	}
+	q.Question = "在上一张合成农场的图更新林甲的职务"
+	const refresh = `{"organizationSource":1,"canvas":{"target":"last","changes":[{"action":"role","label":"林甲","parent":"合成农场"}]}}`
+	grant(p.Ref, refs[2].ID)
+	if !turn("partial", "", full).Lookup || turn("denied", "partial", refresh).Canvas {
+		t.Fatal("bypassed original source permissions")
+	}
+	if v, err := s.PreviewChatCanvas("denied", ""); err == nil || v.Approval.Token != "" {
+		t.Fatal("ticket with revoked source")
+	}
+	grant(refs[2], "")
+	const employee = `{"lookup":{"purpose":"private","scope":"workspace","query":"林甲"}}`
+	for _, tc := range []struct{ id, action string }{
+		{"auto", `{"organizationSource":3,"roster":true}`},
+		{"manual", `{"organizationSource":3,"canvas":{"target":"new","title":"组织图","changes":[{"action":"heading","label":"组织图"},{"action":"group","label":"合成农场"},{"action":"node","label":"林甲","parent":"合成农场"}]}}`},
+	} {
+		if !turn("employee"+tc.id, "", employee).Lookup {
+			t.Fatal("employee lookup")
+		}
+		task := "partialRoster" + tc.id
+		if ans := turn(task, "employee"+tc.id, tc.action); ans.Canvas || ans.ReviewNote == "" {
+			t.Errorf("employee endpoint used as complete roster: %s %+v", tc.id, ans)
+		}
+		if pv, err := s.PreviewChatCanvas(task, ""); err == nil || pv.Approval.Token != "" {
+			t.Errorf("employee roster got a ticket: %s", tc.id)
+		}
+	}
+	if !turn("current", "", employee).Lookup {
+		t.Fatal("lookup")
+	}
+	if ans := turn("refresh", "current", strings.Replace(refresh, `"organizationSource":1`, `"organizationSource":3`, 1)); !ans.Canvas {
+		t.Fatal(ans)
+	}
+	view, e = s.PreviewChatCanvas("refresh", "")
+	must(t, e)
+	if len(view.Before) != 1 || len(view.Command.Put) != 1 || view.Before[0].Role != "园艺" || view.Command.Put[0].Role != "主管" || view.Command.Put[0].ID != view.Before[0].ID || view.Command.Put[0].Label != "林甲" || len(view.Command.Remove) != 0 {
+		t.Fatal(view)
+	}
+	s.DiscardChatCanvas(view.Approval.Token)
+	if _, err := s.ConfirmChatCanvas(view.Approval); err == nil {
+		t.Fatal("discarded role ticket")
+	}
+	unchanged, e := s.Get(board.Canvas.ID)
+	must(t, e)
+	if !reflect.DeepEqual(before, unchanged) {
+		t.Fatal("preview changed board")
+	}
+	view, e = s.PreviewChatCanvas("refresh", "")
+	must(t, e)
+	receipt, e = s.ConfirmChatCanvas(view.Approval)
+	must(t, e)
+	after, e := s.Get(receipt.CanvasID)
+	must(t, e)
+	for i, x := range before.Elements {
+		if x.Label == "林甲" {
+			before.Elements[i].Role = "主管"
+		}
+	}
+	if after.Canvas.ID != before.Canvas.ID || after.Canvas.Revision != before.Canvas.Revision+1 || !reflect.DeepEqual(before.Elements, after.Elements) {
+		t.Fatal(after)
+	}
+	restored, e := s.ChatCanvasReceipt("refresh")
+	must(t, e)
+	if restored == nil || restored.CanvasID != board.Canvas.ID {
+		t.Fatal(restored)
+	}
+
+	repeated, err := s.ConfirmChatCanvas(view.Approval)
+	must(t, err)
+	if repeated != receipt {
+		t.Fatal(repeated)
+	}
+	_, err = a.ClearChatHistory(q.SessionID)
+	must(t, err)
+	if data, err := s.ChatCanvasReceipt("refresh"); err == nil || data != nil {
+		t.Fatal("forgotten context reused")
 	}
 }

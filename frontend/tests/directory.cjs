@@ -392,6 +392,82 @@ withDockPage(async (page, completed) => {
   assert.equal(params.get("revision"), String(updated.revision));
   assert.deepEqual(await page.evaluate(() => window.chatRequests), []);
   completed.push("identity-pages");
+  await page.goto("http://localhost/documents?exchanges#/workspace");
+  await page.locator(".cd-workbench").waitFor();
+  const ids = await page.evaluate(async () => {
+    const ws = window.workspace;
+    const [p] = await ws.listEntities("person");
+    const org = (name) =>
+      ws.saveEntity({
+        ...p,
+        kind: "organization",
+        name,
+        ref: { id: "", kind: "", revision: 0 },
+      });
+    const list = ws.listExchanges;
+    window.reads = [];
+    ws.listExchanges = (id) => {
+      window.reads.push(id);
+      return list(id);
+    };
+    return [(await org("东圃")).ref.id, (await org("西圃")).ref.id, p.ref.id];
+  });
+  async function exchanges(index) {
+    await page.evaluate(
+      (id) =>
+        (location.hash = "#/organization?entity=" + id + "&tab=exchanges"),
+      ids[index],
+    );
+    await page
+      .getByRole("heading", {
+        name: ["东圃", "西圃", "林晨"][index],
+        exact: true,
+      })
+      .waitFor();
+    await button("记录交流").waitFor();
+  }
+  await exchanges(0);
+  if (!(await page.getByLabel("交流主题").count()))
+    await button("记录交流").click();
+  await page.getByLabel("交流主题").fill("育苗复盘");
+  await page.getByLabel("原始记录 / 摘要").fill("核对计划");
+  await button("保存交流").click();
+  await page.getByText("请选择至少一位参与人员。").waitFor();
+  await page.locator(".cd-alias-bar").getByText("林晨").click();
+  await button("保存交流").click();
+  await page.getByText("已保存工作交流记录").waitFor();
+  const saved = await page.evaluate(
+    async (id) => (await window.workspace.listExchanges(id))[0],
+    ids[2],
+  );
+  assert.deepEqual(saved.participants, [ids[2]]);
+  for (const index of [1, 0]) {
+    await exchanges(index);
+    await page.getByText(/仅显示直接关联/).waitFor();
+    assert.equal(await page.getByText("育苗复盘", { exact: true }).count(), 0);
+  }
+  await exchanges(2);
+  await page.getByText("育苗复盘", { exact: true }).waitFor();
+  await page.evaluate(
+    async ([id, ref]) => {
+      const ws = window.workspace;
+      await ws.linkObjects({
+        source: ref,
+        target: (await ws.resolveEntity(id)).ref,
+        role: "related",
+      });
+    },
+    [ids[0], saved.ref],
+  );
+  await exchanges(0);
+  await page.getByText("育苗复盘", { exact: true }).waitFor();
+  await exchanges(1);
+  await page.getByText(/仅显示直接关联/).waitFor();
+  assert.equal(await page.getByText("育苗复盘", { exact: true }).count(), 0);
+  assert.ok(
+    await page.evaluate(() => window.reads.every((id) => id === "demo")),
+  );
+  completed.push("exchange-scope");
 }).catch((err) => {
   console.error(err);
   process.exitCode = 1;

@@ -33,11 +33,18 @@ export function Ask(r: $models.AskRequest): $CancellablePromise<$models.Answer> 
 }
 
 /**
- * ChatCanvasFocus resolves a receipt at open time. The original single focus
- * remains a compatibility hint only. Never project a cached historical scene.
+ * ChatCanvasFocus never projects a cached historical scene.
  */
 export function ChatCanvasFocus(task: string, canvasID: string, revision: number): $CancellablePromise<string[] | null> {
     return $Call.ByID(317491743, task, canvasID, revision);
+}
+
+/**
+ * ChatCanvasReceipt returns nil when no commit is recorded. It neither
+ * creates nor consumes an approval. Inaccessible receipts return no metadata.
+ */
+export function ChatCanvasReceipt(task: string): $CancellablePromise<$models.ChatRecovery | null> {
+    return $Call.ByID(779781359, task);
 }
 
 export function ConfirmAction(ticket: string, confirmed: boolean): $CancellablePromise<void> {

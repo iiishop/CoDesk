@@ -19,6 +19,7 @@ export type {
     ChatApproval,
     ChatPreview,
     ChatReceipt,
+    ChatRecovery,
     Command,
     Difference,
     DrawingPart,

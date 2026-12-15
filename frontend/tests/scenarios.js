@@ -98,7 +98,7 @@ export const required = {
     "390x844-preview", "390x844-apply", "390x844-undo",
   ],
   directory: [
-    "identity-pages",
+    "identity-pages", "exchange-scope",
     ...matrix(["person", "organization", "project", "topic"],
       ["1080-按标签筛选", "1080-focus", "1081-wide", "640-drawer", "639-create"]),
     "person-1080-按组织筛选", "person-1080-按部门筛选",
@@ -113,6 +113,7 @@ export const required = {
   ],
   reminders: matrix(both, ["today", "waiting", "blocked", "brief", "audience", "weekly", "rules", "unavailable", "system"]),
   "chat-routes": [
+    "roster-390", "roster-640",
     "workspace",
     "workitems",
     "organization?category=person",

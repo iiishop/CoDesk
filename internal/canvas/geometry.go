@@ -26,7 +26,7 @@ func validate(tx *sql.Tx, action string, old, e Element) error {
 	if !key.MatchString(e.ID) || e.Hidden || e.Missing || e.Stale || old.ID != "" && old.Kind != e.Kind || e.Z < -1000000 || e.Z > 1000000 {
 		return invalid
 	}
-	if e.Label != "" && !text(e.Label, 65536) || e.Token != "" && !text(e.Token, 64) || len(e.Ports) > 64 {
+	if e.Role != "" && (e.Kind != "shape" || !text(e.Role, 4096)) || e.Label != "" && !text(e.Label, 65536) || e.Token != "" && !text(e.Token, 64) || len(e.Ports) > 64 {
 		return invalid
 	}
 	if (e.Kind == "edge") != (e.Edge != nil) || (e.Kind == "frame") != (e.Frame != nil) || (e.Kind == "pen" || e.Kind == "highlighter") != (e.Stroke != nil) {
