@@ -73,6 +73,18 @@ func TestFactLookupPi(t *testing.T) {
 		t.Fatal(p.Parts)
 	}
 	d.send(p)
+	// A name-only lookup can be refined on the next authorized turn.
+	// The first page does not itself support a personnel drawing.
+	const namesOnly = `{"scope":"workspace","query":"青禾","kinds":["organization"]}`
+	const all = `{"purpose":"private","scope":"workspace","query":"青禾"}`
+	p = d.lookupTerm(t, "limited", "核对任职并绘图", namesOnly)
+	if len(p.Parts) != 2 {
+		t.Fatal(p.Parts)
+	}
+	p = d.nextLookup(t, p, "refined", all)
+	if len(p.Parts) != 6 || !d.model(`{"roster":true}`, p).Canvas {
+		t.Fatal(p.Parts)
+	}
 	p = d.lookupTerm(t, "stale", "请再次查青禾", lookup)
 	grant(refs[:2])
 	p.Request.Confirmed = true
@@ -84,6 +96,11 @@ func TestFactLookupPi(t *testing.T) {
 		t.Fatal(p.Parts)
 	}
 	d.send(p)
+	p = d.lookupTerm(t, "limitedAgain", "核对任职并绘图", namesOnly)
+	p = d.nextLookup(t, p, "noMembers", all)
+	if a := d.model(`{"roster":true}`, p); len(p.Parts) != 2 || a.Canvas || a.Batch != nil || a.ReviewNote == "" {
+		t.Fatal(p.Parts, a)
+	}
 	p = d.lookupTerm(t, "other", "育苗的进度", `{"scope":"project","query":"育苗","kinds":["work"]}`)
 	if !strings.Contains(strings.Join(p.Parts, " "), "种植试点") {
 		t.Fatal(p.Parts)

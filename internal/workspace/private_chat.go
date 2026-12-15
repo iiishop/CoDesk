@@ -148,6 +148,8 @@ func (a *Agent) Chat(q ChatRequest) (out ChatAnswer, err error) {
 				if q.IncludeHistory && !q.ManualOnly && len(q.Audience) == 0 && len(preview.context) == 0 {
 					p.System += ` 如果用户在追问且未给出具体名称，需要读上一条用户问题以明确指代。此时可用 codesk_lookup {"scope":"lastStatement","purpose":"private"}，不填 query。若已有具体名称，请直接说明未核实。`
 				}
+			} else if preview.page != nil && !preview.page.incomplete() && len(used.Kinds) > 0 && !slices.Contains(used.Kinds, "affiliation") {
+				p.System += ` 这只是按 kinds 筛选后的结果，未查询任职。数量或名称问题直接引用已有资料。若用户需要成员、职务或人员分组，请申请补查，用 codesk_lookup，省略 kinds，用相同的专名作为 query。参数 {"scope":"workspace","purpose":"` + used.Purpose + `","query":"专名"}。不要切换受众。`
 			} else if preview.page != nil && !preview.page.incomplete() {
 				if !slices.ContainsFunc(q.Sources, func(r access.Ref) bool {
 					return r.Kind != "field" || r.Part != "name" && !strings.HasPrefix(r.Part, "alias/")
