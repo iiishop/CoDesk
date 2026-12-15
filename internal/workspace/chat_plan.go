@@ -197,6 +197,9 @@ func (a *Agent) PlanChat(q ChatRequest) (ChatPlan, error) {
 				search.Question = requested.Query
 			}
 			more, plan.page, e = a.workspaceFacts(search, requested, candidates, o, ch)
+			if errors.Is(e, errWorkChoice) && !drafting {
+				return ChatPlan{Clarification: "找到多条同名事项，请手选要查询的事项资料。"}, nil
+			}
 			if drafting {
 				state := "retrieved"
 				if e != nil {

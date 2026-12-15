@@ -136,10 +136,44 @@ func (a *Agent) allowedFacts(tx *sql.Tx, q ChatRequest, candidates []access.Ref,
 	return allowed, nil
 }
 
+var errWorkChoice = errors.New("multiple authorized work items have this title")
+
+// An exact work title can anchor its own independently authorized goal.
+// Match only eligible titles, before paging. Never join a fuzzy text hit,
+// an acceptance field or a different revision to a named work item.
+func (a *Agent) namedWork(q ChatRequest, lookup modelLookup, allowed []access.Ref, o *access.Owner) (access.Ref, error) {
+	if len(q.Audience) > 0 || len(lookup.Kinds) > 0 && !slices.Contains(lookup.Kinds, "work_field") {
+		return access.Ref{}, nil
+	}
+	var titles []access.Ref
+	for _, r := range allowed {
+		if r.Kind == "work_field" && r.Part == "title" {
+			titles = append(titles, r)
+		}
+	}
+	if len(titles) == 0 {
+		return access.Ref{}, nil
+	}
+	exact := identityMatcher(lookup.Query, true)
+	matches, e := o.MatchChat(a.s.ctx, q.Version, q.processing(), titles, func(r access.Ref) bool { return excluded(q.Excluded, r) }, func(text string) int {
+		if exact(text) {
+			return 1
+		}
+		return 0
+	})
+	if e != nil || len(matches) == 0 {
+		return access.Ref{}, e
+	}
+	if len(matches) > 1 {
+		return access.Ref{}, errWorkChoice
+	}
+	return matches[0], nil
+}
+
 func (a *Agent) workspaceFacts(q ChatRequest, l modelLookup, candidates []access.Ref, o *access.Owner, ch access.Channel) ([]access.Ref, lookupPage, error) {
 	groups := map[access.Ref][]access.Ref{}
 	var hits []access.Ref
-	var fragments []access.Ref
+	var fragments, allowedWork []access.Ref
 	types := map[access.Ref]string{}
 	var roster rosterScope
 	field := adapters()["field"]
@@ -187,6 +221,9 @@ func (a *Agent) workspaceFacts(q ChatRequest, l modelLookup, candidates []access
 			}
 		}
 		for _, r := range allowed {
+			if r.Kind == "work_field" {
+				allowedWork = append(allowedWork, r)
+			}
 			if slices.Contains(q.Sources, r) {
 				continue
 			}
@@ -229,6 +266,21 @@ func (a *Agent) workspaceFacts(q ChatRequest, l modelLookup, candidates []access
 	})
 	if err != nil {
 		return nil, lookupPage{}, err
+	}
+	title, e := a.namedWork(q, l, allowedWork, o)
+	if e != nil {
+		return nil, lookupPage{}, e
+	}
+	if title.ID != "" {
+		fragments = slices.DeleteFunc(fragments, func(r access.Ref) bool { return r.Kind == "work_field" })
+		goal := title
+		goal.Part = "goal"
+		if slices.Contains(allowedWork, goal) && !slices.Contains(q.Sources, goal) {
+			groups[title] = []access.Ref{goal}
+		}
+		if !slices.Contains(q.Sources, title) || len(groups[title]) > 0 {
+			hits = append(hits, title)
+		}
 	}
 	if len(fragments) > 0 {
 		more, e := a.recallChat(q, l.Query, fragments, o)
