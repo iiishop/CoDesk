@@ -151,6 +151,9 @@ func TestPrivateCanvasRoundTrip(t *testing.T) {
 		}
 	}
 	assertEmpty()
+	if pending, err := s.ChatCanvasReceipt("new"); err != nil || pending != nil {
+		t.Fatal("pending task has receipt", pending, err)
+	}
 	for _, table := range []string{"canvas_element", "canvas_op"} {
 		_, e = s.db.Exec("CREATE TEMP TRIGGER fail_chat BEFORE INSERT ON " + table + " BEGIN SELECT RAISE(ABORT,'chat interruption'); END")
 		must(t, e)
@@ -166,7 +169,38 @@ func TestPrivateCanvasRoundTrip(t *testing.T) {
 	if receipt.Focus == "" || len(first.Sources) != 1 {
 		t.Fatal("missing provenance")
 	}
-	replayed, e := s.ConfirmChatCanvas(first.Approval)
+	// The first response was lost. A new service instance must reconcile
+	// the task before minting another ID or an approval.
+	reopened, e := New(t.Context(), s.db, root)
+	must(t, e)
+	recovered, e := reopened.PreviewChatCanvas("new", "")
+	must(t, e)
+	if recovered.Approval.Token != "" || recovered.Command.CanvasID != "" {
+		t.Fatal("committed task reissued as new board", recovered.Command.CanvasID)
+	}
+	checkRecovery := func(task, state string, commit, head int64, ids int) {
+		t.Helper()
+		r, e := s.ChatCanvasReceipt(task)
+		must(t, e)
+		if r == nil || r.CanvasID != receipt.CanvasID || r.State != state || r.CommittedRevision != commit || r.Revision != head || len(r.FocusIDs) != ids {
+			t.Fatal("receipt mismatch", r)
+		}
+		v, e := s.PreviewChatCanvas(task, "")
+		must(t, e)
+		if !reflect.DeepEqual(r, v.Receipt) || v.Approval.Token != "" || v.Command.CanvasID != "" {
+			t.Fatal(v)
+		}
+	}
+	if recovered.Receipt == nil || recovered.Receipt.CanvasID != receipt.CanvasID || !slices.Contains(recovered.Receipt.FocusIDs, receipt.Focus) {
+		t.Fatal("lost receipt", recovered)
+	}
+	checkRecovery("new", "committed", 1, 1, 4)
+	wrong := first.Approval
+	wrong.Token += "other"
+	if _, err := s.ConfirmChatCanvas(wrong); err == nil {
+		t.Fatal("substituted token accepted")
+	}
+	replayed, e := reopened.ConfirmChatCanvas(first.Approval)
 	must(t, e)
 	if replayed != receipt {
 		t.Fatal("duplicate approval")
@@ -208,6 +242,7 @@ func TestPrivateCanvasRoundTrip(t *testing.T) {
 	_, e = s.ConfirmChatCanvas(edit.Approval)
 	must(t, e)
 	after := read()
+	checkRecovery("new", "changed", 1, 2, 0)
 	expected := append([]Element(nil), before.Elements...)
 	expected[0].Label = "研发进展"
 	left, moved, right := before.Elements[1].Bounds, after.Elements[2].Bounds, before.Elements[3].Bounds
@@ -241,9 +276,11 @@ func TestPrivateCanvasRoundTrip(t *testing.T) {
 	}
 	focus("remove", 3, expected[2], expected[3])
 	apply(t, s, Command{OpID: "undoLine", CanvasID: last.CanvasID, BaseRevision: 3, Action: "undo"})
+	checkRecovery("remove", "undone", 3, 4, 3)
 	focus("remove", 4, after.Elements[2], after.Elements[3], after.Elements[4])
 	blockedFocus("remove", 3)
 	apply(t, s, Command{OpID: "redoLine", CanvasID: last.CanvasID, BaseRevision: 4, Action: "redo"})
+	checkRecovery("remove", "committed", 3, 5, 2)
 	focus("remove", 5, expected[2], expected[3])
 	if again, err := s.ConfirmChatCanvas(remove.Approval); err != nil || again != last {
 		t.Fatal("replayed stale write", again, err)
@@ -259,6 +296,16 @@ func TestPrivateCanvasRoundTrip(t *testing.T) {
 	must(t, e)
 	must(t, a.ConfirmAccess(v.Token))
 	blockedFocus("remove", 5)
+	denyReceipt := func() {
+		t.Helper()
+		if r, err := s.ChatCanvasReceipt("remove"); err == nil || r != nil {
+			t.Fatal("revoked metadata", r, err)
+		}
+		if v, err := s.PreviewChatCanvas("remove", ""); err == nil || v.Receipt != nil || v.Approval.Token != "" {
+			t.Fatal("revoked preview", v, err)
+		}
+	}
+	denyReceipt()
 	if again, err := s.ConfirmChatCanvas(remove.Approval); err != nil || again != last {
 		t.Fatal(again, err)
 	}
@@ -290,6 +337,7 @@ func TestPrivateCanvasRoundTrip(t *testing.T) {
 	}
 	must(t, s.db.Close())
 	s = open(t, root)
+	denyReceipt()
 	blockedFocus("remove", 6)
 	again, e := s.ConfirmChatCanvas(remove.Approval)
 	must(t, e)

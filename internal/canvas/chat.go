@@ -14,12 +14,13 @@ import (
 var errClarifyDrawing = errors.New("clarification_required")
 
 type ChatPreview struct {
-	Approval      ChatApproval `json:"approval"`
-	Command       Command      `json:"command"`
-	Before        []Element    `json:"before"`
-	PreviousTitle string       `json:"previousTitle"`
-	Sources       []access.Ref `json:"sources"`
-	Choices       []Summary    `json:"choices"`
+	Receipt       *ChatRecovery `json:"receipt,omitempty"`
+	Approval      ChatApproval  `json:"approval"`
+	Command       Command       `json:"command"`
+	Before        []Element     `json:"before"`
+	PreviousTitle string        `json:"previousTitle"`
+	Sources       []access.Ref  `json:"sources"`
+	Choices       []Summary     `json:"choices"`
 }
 
 type ChatApproval struct {
@@ -46,10 +47,21 @@ type chatTicket struct {
 func (s *Service) PreviewChatCanvas(task, targetID string) (ChatPreview, error) {
 	s.gate.Lock()
 	defer s.gate.Unlock()
-	s.chat = nil
 	var v ChatPreview
 	var line, heading string
 	err := s.transaction(func(tx *sql.Tx) error {
+		receipt, e := s.chatReceipt(tx, task)
+		if e != nil {
+			return e
+		}
+		if receipt != nil {
+			if targetID != "" && targetID != receipt.CanvasID {
+				return workspace.ErrConflict
+			}
+			v.Receipt = receipt
+			return nil
+		}
+		s.chat = nil
 		d, session, refs, e := workspace.ChatDrawingTx(s.ctx, s.db, tx, task, targetID)
 		if e != nil {
 			return e
