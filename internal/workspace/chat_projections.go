@@ -21,10 +21,10 @@ var chatProjections = func() []chatProjection {
 		{"work_progress", "work_item", `SELECT w.id,w.revision,cast(a.revision AS TEXT),w.title,coalesce(a.delta->>'$.kind','')||' '||m.body,unixepoch(a.at),CASE WHEN a.reverted THEN 'reverted' ELSE 'applied' END,'conversation_message',m.id,1 FROM assignment_event a JOIN work_item w ON w.id=a.work JOIN assignment_source s ON s.batch=a.batch JOIN conversation_message m ON m.id=s.source WHERE w.deleted=0`},
 		{"reminder", "work_item", `SELECT f.work,f.revision,f.condition||'/'||f.part,w.title,'提醒 '||f.condition||' '||f.deadline,unixepoch(f.deadline),f.condition FROM reminder_facts f JOIN work_item w ON w.id=f.work`},
 		{"dependency", "work_item", `SELECT a.id,a.revision,b.id,a.title,b.title,unixepoch(a.updated_at),a.status,'work_item',b.id,b.revision FROM blocked_by l JOIN work_item a ON l.item=a.id JOIN work_item b ON l.blocker=b.id WHERE a.deleted=0 AND b.deleted=0`},
-		{"project_link", "work_item", `WITH links(project,pr,work,wr,role) AS (
- SELECT source_id,source_revision,target_id,target_revision,role FROM object_link WHERE source_kind='entity' AND target_kind='work_item'
- UNION SELECT target_id,target_revision,source_id,source_revision,role FROM object_link WHERE target_kind='entity' AND source_kind='work_item')
- SELECT w.id,w.revision,p.id,p.name,w.title,unixepoch(w.updated_at),l.role,'entity',p.id,p.revision FROM links l JOIN entity p ON p.id=l.project AND p.revision=l.pr JOIN work_item w ON w.id=l.work AND w.revision=l.wr WHERE p.kind='project' AND p.deleted=0 AND p.redirect_to IS NULL AND w.deleted=0`},
+		{"project_link", "work_item", identityIndex + ", " + projectLinks + `
+ SELECT w.id,w.revision,p.id,p.name,w.title,unixepoch(w.updated_at),l.role,'entity',p.id,p.revision,
+ (SELECT json_group_array(value) FROM identities WHERE id=p.id AND part<>'name'),l.stale
+ FROM links l JOIN entity p ON p.id=l.project JOIN work_item w ON w.id=l.id WHERE l.kind='work_item'`},
 		{"canvas_element", "canvas_element", `SELECT c.id,c.revision,e.id,c.title,e.body->>'$.label',0,e.body->>'$.kind' FROM canvas c JOIN canvas_element e ON c.id=e.canvas_id WHERE coalesce(e.body->>'$.hidden',0)=0 AND coalesce(e.body->>'$.stale',0)=0`},
 		{"knowledge_record", "knowledge_record", `SELECT id,rev,'',title,body_md,0,state FROM knowledge_record WHERE state='active'`},
 		{"knowledge_field", "knowledge_field", `SELECT r.id,r.rev,f.key,r.title||' · '||f.key,f.value,0,f.layer FROM field_value f JOIN knowledge_record r ON r.id=f.record_id AND r.rev=f.rev WHERE r.state='active'`},

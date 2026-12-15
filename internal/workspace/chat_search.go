@@ -25,6 +25,7 @@ type ChatQuery struct {
 	Cursor    string       `json:"cursor,omitempty"`
 }
 type ChatHit struct {
+	staleLink     bool        // A visible gap, never an openable result.
 	identityMatch bool        // Query-local only. Never part of a locator or the desktop contract.
 	Anchor        *access.Ref `json:"anchor,omitempty"`
 	Locator       string      `json:"locator"`
@@ -64,6 +65,10 @@ func (a *Agent) SearchChat(q ChatQuery) (ChatPage, error) {
 			page.Mode = "hybrid"
 		}
 		if !exact && !(q.Semantic && (vector || relatedTerms(text, terms))) {
+			return
+		}
+		if h.staleLink {
+			page.Incomplete = true
 			return
 		}
 		h.Snippet = match.snippet(body)
@@ -167,6 +172,12 @@ func (a *Agent) visitChat(q ChatQuery, partial *bool, visit chatVisitor) error {
 		if !eligible(h) {
 			return
 		}
+		if h.staleLink {
+			// Let the query filter decide whether the gap is relevant.
+			// No locator can be issued for a superseded endpoint.
+			visit(h, body, false)
+			return
+		}
 		key, err := json.Marshal([]any{epoch, policy, h, sum([]byte(body))})
 		if err != nil {
 			encodeErr = err
@@ -263,7 +274,7 @@ func (a *Agent) visitChat(q ChatQuery, partial *bool, visit chatVisitor) error {
 func (p chatProjection) scan(tx *sql.Tx, can func(access.Ref) bool, query string, visit chatVisitor) (err error) {
 	var args []any
 	var matches func(string) bool
-	if p.kind == "entity" {
+	if p.kind == "entity" || p.kind == "project_link" {
 		matches = identityMatcher(query, false)
 		args = []any{now()}
 	}
@@ -290,9 +301,12 @@ func (p chatProjection) scan(tx *sql.Tx, can func(access.Ref) bool, query string
 			} else {
 				cols = append(cols, &h.SessionID)
 			}
-		case 10:
+		case 10, 12:
 			h.Anchor = &access.Ref{}
 			cols = append(cols, &h.Anchor.Kind, &h.Anchor.ID, &h.Anchor.Revision)
+			if p.kind == "project_link" {
+				cols = append(cols, &aliases, &h.staleLink)
+			}
 		}
 		if err := rows.Scan(cols...); err != nil {
 			return err
@@ -310,13 +324,18 @@ func (p chatProjection) scan(tx *sql.Tx, can func(access.Ref) bool, query string
 				continue
 			}
 		}
-		if p.kind == "entity" {
+		if p.kind == "project_link" && !can(access.Ref{Kind: "work_field", ID: h.Ref.ID, Revision: h.Ref.Revision, Part: "title"}) {
+			continue
+		}
+		if matches != nil {
 			var names []string
 			if err := json.Unmarshal([]byte(aliases), &names); err != nil {
 				return err
 			}
 			h.identityMatch = matches(h.Title) || slices.ContainsFunc(names, matches)
-			body.String += "\n" + strings.Join(names, "\n")
+			if p.kind == "entity" {
+				body.String += "\n" + strings.Join(names, "\n")
+			}
 		}
 		h.At, h.State = at.Int64, state.String
 		visit(h, body.String, false)

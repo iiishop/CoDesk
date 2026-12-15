@@ -9,6 +9,25 @@ import (
 	"github.com/iiishop/CoDesk/internal/access"
 )
 
+// Normalize both directions. Live versions are only for checking visibility
+// and freshness. A single stored edge must pin BOTH current endpoints, even
+// if the same role was also linked in reverse at a different time.
+const projectLinks = `edges(project,pr,kind,id,rev,role) AS (
+ SELECT source_id,source_revision,target_kind,target_id,target_revision,role FROM object_link WHERE source_kind='entity'
+ UNION ALL SELECT target_id,target_revision,source_kind,source_id,source_revision,role FROM object_link WHERE target_kind='entity'
+), heads(kind,id,revision) AS (
+ SELECT 'work_item',id,revision FROM work_item WHERE deleted=0
+ UNION ALL SELECT 'commitment',id,revision FROM commitment WHERE deleted=0
+ UNION ALL SELECT 'exchange',id,revision FROM exchange WHERE deleted=0
+ UNION ALL SELECT 'document',id,revision FROM document WHERE deleted=0
+), links AS (
+ SELECT p.id project,p.revision pr,h.kind,h.id,h.revision,l.role,
+        max(p.revision=l.pr AND h.revision=l.rev)=0 stale
+ FROM edges l JOIN entity p ON p.id=l.project JOIN heads h ON h.kind=l.kind AND h.id=l.id
+ WHERE p.kind='project' AND p.deleted=0 AND p.redirect_to IS NULL
+ GROUP BY p.id,h.kind,h.id,l.role
+)`
+
 // A project relation narrows relevance. It grants no permission to process
 // either endpoint. Only already authorized fragment IDs can enter the plan.
 func (a *Agent) projectRecall(q ChatRequest, lookup modelLookup, candidates []access.Ref, bindings []AccessBinding, o *access.Owner, ch access.Channel) (out []access.Ref, state lookupPage, err error) {
@@ -50,18 +69,20 @@ func (a *Agent) projectRecall(q ChatRequest, lookup modelLookup, candidates []ac
 				names[r.ID] = r
 			}
 		}
-		rows, e := tx.Query(`SELECT target_kind,target_id,target_revision,role FROM object_link
- WHERE source_kind='entity' AND source_id=?1 AND source_revision=?2
- UNION SELECT source_kind,source_id,source_revision,role FROM object_link
- WHERE target_kind='entity' AND target_id=?1 AND target_revision=?2 ORDER BY 1,2,3,4`, project.ID, project.Revision)
+		rows, e := tx.Query("WITH "+projectLinks+` SELECT kind,id,revision,role,stale FROM links
+ WHERE project=? AND pr=? ORDER BY 1,2,3,4`, project.ID, project.Revision)
 		if e != nil {
 			return e
 		}
 		type edge struct {
 			Ref
-			role string
+			role  string
+			stale bool
 		}
-		edges, e := collect(rows, func(row *sql.Rows) (v edge, err error) { err = row.Scan(&v.Kind, &v.ID, &v.Revision, &v.role); return })
+		edges, e := collect(rows, func(row *sql.Rows) (v edge, err error) {
+			err = row.Scan(&v.Kind, &v.ID, &v.Revision, &v.role, &v.stale)
+			return
+		})
 		if e != nil {
 			return e
 		}
@@ -71,10 +92,14 @@ func (a *Agent) projectRecall(q ChatRequest, lookup modelLookup, candidates []ac
 		meetings := has("meetings")
 		work := has("work") || has("waits")
 		latest := ""
-		if lookup.Latest {
+		if lookup.Latest && (meetings || promises) {
 			var last string
 			for _, link := range edges {
 				if link.Kind != "exchange" || !slices.Contains(allowed, access.Ref{Kind: "exchange", ID: link.ID, Revision: link.Revision}) {
+					continue
+				}
+				if link.stale {
+					state.Gap = true
 					continue
 				}
 				var when string
@@ -103,7 +128,7 @@ func (a *Agent) projectRecall(q ChatRequest, lookup modelLookup, candidates []ac
 					if status != "agreed" && status != "fulfilled" || latest != "" && meeting != latest {
 						continue
 					}
-					if has("people") {
+					if has("people") && !link.stale {
 						var from, to string
 						if e := tx.QueryRow("SELECT promisor_id,promisee_id FROM commitment WHERE id=? AND revision=? AND deleted=0", r.ID, r.Revision).Scan(&from, &to); e != nil {
 							return e
@@ -134,6 +159,12 @@ func (a *Agent) projectRecall(q ChatRequest, lookup modelLookup, candidates []ac
 				default:
 					continue
 				}
+				// Only a permitted fragment in the requested scope can
+				// reveal that a matching link needs explicit renewal.
+				if link.stale {
+					state.Gap = true
+					continue
+				}
 				if !slices.Contains(q.Sources, r) && !slices.Contains(out, r) {
 					out = append(out, r)
 				}
@@ -144,7 +175,9 @@ func (a *Agent) projectRecall(q ChatRequest, lookup modelLookup, candidates []ac
 	if err != nil || len(out) == 0 {
 		return
 	}
-	return a.recallPage(q, lookup, o, ch, out, groups)
+	refs, page, e := a.recallPage(q, lookup, o, ch, out, groups)
+	page.Gap = page.Gap || state.Gap
+	return refs, page, e
 }
 
 // Replay the same greedy packing for skipped pages. Each offset step of eight
