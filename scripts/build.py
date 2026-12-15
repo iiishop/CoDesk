@@ -60,6 +60,7 @@ def prepare(check):
         content = binding.read_bytes().replace(b"\r\n", b"\n")
         binding.write_bytes(content.rstrip() + b"\n")
     if check:
+        run("node", "--test", "sidecar/continuity.test.mjs")
         for script in ("lint", "typecheck"):
             run(npm, "run", script, cwd=ROOT / "frontend")
         with tempfile.TemporaryDirectory() as tmp:

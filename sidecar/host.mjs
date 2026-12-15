@@ -1,7 +1,7 @@
 import { Console } from "node:console";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { ModelHTTPError, runModel } from "./model.mjs";
+import { flowPlan, ModelHTTPError, runModel } from "./model.mjs";
 
 globalThis.console = new Console(process.stderr);
 const { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } =
@@ -63,9 +63,10 @@ async function handle(method, params) {
       }
     } else if (image !== undefined) throw new Error("invalid attachment");
     // Recheck after provider setup, immediately at the HTTP boundary.
-    const text = await runModel(ModelRuntime, model, prompt, false, image, () => authority(ref, "model.check"), method === "insight.run.v1");
+    const flow = method === "model.run" && prompt.system === "codesk.flow.v1" ? flowPlan(prompt.input) : null;
+    const text = await runModel(ModelRuntime, model, flow?.prompt ?? prompt, false, image, () => authority(ref, "model.check"), method === "insight.run.v1");
     if (!await authority(ref, "model.check")) throw Object.assign(new Error("stale revision"), { code: -32001 });
-    return text;
+    return flow ? flow.validate(text) : text;
   }
   if (!["session.open", "session.abort"].includes(method)) {
     throw Object.assign(new Error("unknown method"), { code: -32601 });
