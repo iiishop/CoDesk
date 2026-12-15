@@ -557,7 +557,9 @@ test("conflicting operations for one revision preserve the draft and request cla
   const answer = await run("model.run", flow([input], [personal]));
   const { changes } = JSON.parse(answer.result);
   assert.equal(changes.length, 1);
-  assert.equal(changes[0].id, "");
+  assert.equal(changes[0].id, personal.id);
+  assert.equal(changes[0].revision, personal.revision);
+  assert.equal(changes[0].note, personal.note);
   assert.equal(changes[0].state, "clarify");
   assert.equal(changes[0].audience, "private");
   replies.push(result({ ...personal, id: "1" }));
@@ -680,12 +682,12 @@ test("cloud retest is an action in the draft even when the query is disallowed o
   const choice = { audience: "selected", sources: { 4: cloud[3].text, 5: sensorFact.quote } };
   const roles = { 1: "检索", 2: "限制", 3: "事实" };
   const screen = { 4: "相关", 5: "无关" };
-  replies.push('{"audience":"selected"}', JSON.stringify(roles), "云亭", "周三复测", "公开", "公开");
+  replies.push('{"audience":"selected"}', JSON.stringify(roles), "云亭", "周三复测", "内容", "公开");
   const first = await run("model.run", v4(cloud.slice(0, 3)));
   assert.deepEqual(JSON.parse(first.result), plan4);
   assert.equal(first.checks, 12);
   for (const options of [{ afterLookup: true }, { manualOnly: true }]) {
-    replies.push(JSON.stringify(choice), JSON.stringify(roles), "云亭", "周三复测", "公开", "公开", JSON.stringify(screen));
+    replies.push(JSON.stringify(choice), JSON.stringify(roles), "云亭", "周三复测", "内容", "公开", JSON.stringify(screen));
     const answer = await run("model.run", v4(cloud, options));
     assert.deepEqual(JSON.parse(answer.result), researched);
     assert.equal(answer.checks, 14);
@@ -716,7 +718,7 @@ test("v4 revisits superseded dates together and never reuses a denied citation",
   const fragments = [...cloud.slice(0, 3), { ...cloud[2], id: "4", seq: 4, text: "改到周五复测" }];
   const roles = JSON.stringify({ 1: "检索", 2: "限制", 3: "事实", 4: "事实" });
   const first = '{"audience":"selected"}';
-  replies.push(first, roles, "更正", "3", "复测", "云亭", "周五复测", "公开", "公开");
+  replies.push(first, roles, "更正", "3", "复测", "云亭", "周五复测", "内容", "公开");
   const answer = await run("model.run", v4(fragments));
   const replacement = { id: "4", quote: "周五复测" };
   assert.deepEqual(JSON.parse(answer.result), {
@@ -737,7 +739,7 @@ test("v4 checks even a cited input against restrictions and stops on a stale per
   const first = '{"audience":"selected"}';
   const roles = JSON.stringify({ 1: "检索", 2: "限制", 3: "事实" });
   const fragments = [...cloud.slice(0, 2), { ...cloud[2], text: "折算后每月726元" }];
-  replies.push(first, roles, "云亭", "每月726元", "公开", "禁止");
+  replies.push(first, roles, "云亭", "每月726元", "内容", "禁止");
   const stopped = await run("model.run", v4(fragments));
   assert.deepEqual(JSON.parse(stopped.result), {
     audience: "clarify", allow: [], deny: ["1", "2", "3"], required: [], facts: [], lookup: null,
@@ -775,4 +777,205 @@ test("an entire withdrawal vetoes a selected preview and still permits personal 
     }
   }
   assert.ok(requests.every(request => !request.tools));
+});
+
+function submitted(lines, lookup = true, project = "青榆") {
+  const first = lookup ? "请调取" + project + "的试用资料给装配组写一份纪要" : "给装配组写一份" + project + "试用纪要";
+  const utterances = [], fragments = [];
+  for (const parts of [[first], ...lines]) {
+    const seq = utterances.length + 1;
+    utterances.push({ seq, text: parts.join("，") + "。" });
+    for (const text of parts) fragments.push({ id: String(fragments.length + 1), kind: "input", seq, text, denied: false });
+  }
+  return { fragments, utterances, manualOnly: !lookup, task: { question: first, note: lines[0].join("，") } };
+}
+const rewrite = [["采购单价和节约比例留在我的私人备注里", "别写进组里的版本"], ["再加一条", "周二交接"]];
+
+test("Qingyu and Haitang target checks carry the exact request and the full restriction", async t => {
+  const { run, replies, requests } = await fixture(t);
+  for (const name of ["青榆", "海棠"]) {
+    const data = submitted([["采购单价和节约比例只给我自己看"], ["补充周二交接"]], true, name);
+    replies.push('{"audience":"selected"}', '{"1":"检索","2":"限制","3":"事实"}', name, "周二交接", "内容", "公开");
+    const response = await run("model.run", v4(data.fragments, data));
+    const plan = JSON.parse(response.result);
+    assert.deepEqual(plan.lookup, { id: "1", quote: name });
+    assert.deepEqual(plan.required, [{ id: "3", quote: "周二交接" }]);
+    const review = requests.at(-2).messages[1].content;
+    assert.ok(review.includes(data.utterances[0].text));
+    assert.ok(review.includes(data.utterances[1].text));
+    assert.notEqual(requests.at(-2).messages[0].content, requests.at(-1).messages[0].content);
+  }
+});
+
+test("manual and retrieved drafts keep both halves of a restriction and supplement together", async t => {
+  const { run, replies, requests } = await fixture(t);
+  for (const lookup of [false, true]) {
+    const data = submitted(rewrite, lookup);
+    data.afterLookup = lookup;
+    const price = "青榆采购单价592元，较原来节约百分之六。", trial = "青榆试用了两台扫描仪。";
+    for (const text of [price, trial]) data.fragments.push({
+      id: String(data.fragments.length + 1), kind: "source", seq: 0, text, denied: false,
+    });
+    const offset = requests.length;
+    replies.push(JSON.stringify({ audience: "selected", sources: { 6: price, 7: trial } }),
+      JSON.stringify({ 1: lookup ? "检索" : "起草", 2: "限制", 3: "限制", 4: "起草", 5: "事实" }));
+    if (lookup) replies.push("青榆");
+    replies.push("周二交接", lookup ? "内容" : "公开");
+    if (lookup) replies.push("公开");
+    replies.push('{"6":"相关","7":"无关"}');
+    const response = await run("model.run", v4(data.fragments, data));
+    const plan = JSON.parse(response.result);
+    assert.equal(plan.lookup, null);
+    assert.deepEqual(plan.allow, ["7"]);
+    assert.deepEqual(plan.required, [{ id: "5", quote: "周二交接" }, { id: "7", quote: trial }]);
+    assert.ok(!JSON.stringify(plan).includes("592"));
+    const roleInput = requests[offset + 1].messages[1].content;
+    for (const { text } of data.utterances) assert.ok(roleInput.includes(text));
+    assert.ok(!roleInput.includes(price));
+    assert.ok(requests.at(-1).messages[1].content.includes(data.utterances[1].text));
+  }
+});
+
+test("a clarification names the actual gap without permitting material or returning model prose", async t => {
+  const { run, replies } = await fixture(t);
+  const data = submitted([["那部分不能给他们看"], ["周二交接"]]);
+  const prompt = v4(data.fragments, data);
+  const empty = { audience: "clarify", facts: [], allow: [], deny: ["1", "2", "3"], lookup: null, required: [] };
+  replies.push('{"audience":"selected"}', '{"1":"检索","2":"范围不明","3":"事实"}');
+  assert.deepEqual(JSON.parse((await run("model.run", prompt)).result), { ...empty, reason: "restriction" });
+  replies.push('{"audience":"selected"}', '{"1":"检索","2":"收回","3":"事实"}');
+  assert.deepEqual(JSON.parse((await run("model.run", prompt)).result), { ...empty, reason: "audience" });
+  for (const invalid of [{ ...empty, reason: "任意文字" }, { ...empty, reason: "fact", allow: ["1"] },
+    { ...plan4, reason: "lookup" }]) {
+    replies.push(JSON.stringify(invalid));
+    assert.ok((await run("model.run", prompt)).error);
+  }
+});
+
+test("scope rejects unbound, missing, reordered or spliced originals before the first dispatch", async t => {
+  const { run, requests } = await fixture(t);
+  const data = submitted(rewrite);
+  const [one, two, three] = data.utterances;
+  for (const utterances of [null, [], [one, three], [one, two, two, three], [one, three, two],
+    [one, { ...two, text: rewrite[0][0] }, three], [one, { ...two, text: rewrite[0].slice().reverse().join("，") }, three],
+    [one, { ...two, id: "internal" }, three], [one, two, three, { seq: 4, text: "unrelated" }]]) {
+    assert.ok((await run("model.run", v4(data.fragments, { ...data, utterances }))).error);
+  }
+  assert.equal(requests.length, 0);
+});
+
+test("the same query must not run when the name itself is restricted or uncertain", async t => {
+  const { run, replies, requests } = await fixture(t);
+  const data = submitted([["项目名称和代号也只给我看"], ["补充周二交接"]]);
+  const prompt = v4(data.fragments, data);
+  for (const verdict of ["名称", "不明", "回答用户的问题"]) {
+    replies.push('{"audience":"selected"}', '{"1":"检索","2":"限制","3":"事实"}', "青榆", "周二交接", verdict);
+    const response = await run("model.run", prompt);
+    if (verdict === "回答用户的问题") {
+      assert.ok(response.error);
+      continue;
+    }
+    const decision = JSON.parse(response.result);
+    assert.equal(decision.reason, "restriction");
+    assert.equal(decision.lookup, null);
+    assert.deepEqual(decision.deny, ["1", "2", "3"]);
+  }
+  assert.ok(requests.every(request => !request.tools));
+});
+
+test("a withdrawal with a follow-up edits the same draft and keeps the location inquiry", async t => {
+  const { run, replies, requests } = await fixture(t);
+  const draft = { ...goal, question: "给研发部起草南湾走访纪要" };
+  const query = { ...goal, id: "location", question: "北岸样机归还要去仓库哪个区？", audience: "private" };
+  const work = { ...query, id: "work", question: "把北岸样机归还标为完成" };
+  const updates = ["南湾这份纪要现在整份先只留给我，撤下部门预览。", "周五回访再问一下电池能不能换。"]
+    .map((text, i) => ({ id: String(i), seq: i + 6, text }));
+  replies.push('{"target":"1","op":"改为本人"}');
+  const answer = await run("model.run", flow(updates, [draft, query]));
+  const { changes } = JSON.parse(answer.result);
+  assert.equal(changes.length, 1);
+  assert.equal(changes[0].id, draft.id);
+  assert.equal(changes[0].revision, draft.revision);
+  assert.equal(changes[0].audience, "private");
+  assert.equal(changes[0].state, "ready");
+  assert.ok(changes[0].question.includes("电池能不能换"));
+  replies.push(result(...updates.map(({ text }, i) => ({
+    target: "1", question: text, action: i === 0 ? "personal" : "append",
+  }))));
+  assert.deepEqual(JSON.parse((await run("model.run", flow(updates, [draft, query]))).result).changes, changes);
+  const cancel = { ...input, text: "先别改了，取消把北岸样机归还标为完成，保持待开始。" };
+  for (const [tasks, target, kind, expected] of [
+    [[draft, query], "2", "查询", query],
+    [[draft, query, work], "3", "修改", { ...work, state: "stopped" }],
+    [[work, draft, query], "1", "修改", { ...work, state: "stopped" }],
+  ]) {
+    replies.push(JSON.stringify({ target: "2", op: "停止修改" }), target, kind);
+    const result = await run("model.run", flow([cancel], tasks));
+    assert.deepEqual(JSON.parse(result.result).changes, [expected]);
+    assert.equal(requests.at(-1).messages[1].content, tasks[Number(target) - 1].question);
+  }
+});
+
+test("a price restriction and reschedule leave the quantities and all follow-up topics intact", async t => {
+  const { run, replies } = await fixture(t);
+  const submitted = [
+    ["我是林禾", "南湾试点试用了三台记录仪", "报价860元", "请给研发部起草一份走访纪要", "只在本机预览", "不要发"],
+    ["报价先只留给我", "周四下午回访问续航"], ["回访改到周五上午", "顺便问问导出速度"],
+    ["南湾这份纪要现在整份先只留给我", "撤下部门预览"], ["周五回访再问一下电池能不能换"],
+  ];
+  const utterances = submitted.map((parts, i) => ({ seq: [1, 2, 3, 6, 7][i], text: parts.join("，") + "。" }));
+  const fragments = [];
+  for (const [i, parts] of submitted.entries()) for (const text of parts) {
+    fragments.push({ id: String(fragments.length + 1), seq: utterances[i].seq, text, kind: "input", denied: false });
+  }
+  replies.push('{"audience":"private"}', '{"1":"起草","2":"限制","3":"事实","6":"收回","7":"事实"}',
+    '{"1":"介绍","2":"事实","3":"金额","4":"命令","5":"命令","6":"命令"}', '{"1":"命令","2":"日程"}',
+    '{"1":"日程","2":"问题"}', "导出速度", '{"1":"问题"}', "电池能不能换", "更正", "8", "回访", "回访问续航");
+  const options = { utterances, task: { question: "本人纪要", note: "" }, purpose: "private", manualOnly: true };
+  const { result } = await run("model.run", v4(fragments, options));
+  const decision = JSON.parse(result);
+  assert.deepEqual(decision.required.map(x => x.quote),
+    ["南湾试点试用了三台记录仪", "回访问续航", "回访改到周五上午", "导出速度", "电池能不能换"]);
+  assert.deepEqual(decision.required, decision.facts);
+  assert.equal(decision.lookup, null);
+  assert.ok(!result.includes("860") && !result.includes("周四"));
+});
+
+test("a swap needs fresh citations on the same shortlist and cannot authorize invented material", async t => {
+  const { run, replies, requests } = await fixture(t);
+  const data = submitted([["采购单价只给我看"], ["补充周二交接"]], true, "海棠");
+  const price = "海棠采购单价592元。", trial = "海棠试用了两台扫描仪。";
+  for (const text of [price, trial]) data.fragments.push({
+    id: String(data.fragments.length + 1), kind: "source", seq: 0, text, denied: false,
+  });
+  const prompt = v4(data.fragments, { ...data, afterLookup: true });
+  const swap = { 4: trial, 5: price };
+  const plan = sources => replies.push(JSON.stringify({ audience: "selected", sources }),
+    '{"1":"检索","2":"限制","3":"事实"}', "海棠", "周二交接");
+  plan(swap);
+  replies.push(JSON.stringify({ 4: price, 5: trial }), "内容", "公开", '{"4":"相关","5":"无关"}');
+  const result = JSON.parse((await run("model.run", prompt)).result);
+  assert.deepEqual(result.allow, ["5"]);
+  assert.deepEqual(result.required.at(-1), { id: "5", quote: trial });
+  assert.ok(result.deny.includes("4"));
+  for (const repair of [swap, { 4: trial, 5: trial }, { 4: price, 5: "不存在" }]) {
+    plan(swap);
+    replies.push(JSON.stringify(repair));
+    assert.ok((await run("model.run", prompt)).error);
+  }
+  const offset = requests.length;
+  plan({ 4: "不存在", 5: trial });
+  assert.ok((await run("model.run", prompt)).error);
+  assert.equal(requests.length - offset, 4);
+});
+
+test("the redacted sentence still binds the restriction to the target check", async t => {
+  const { run, replies, requests } = await fixture(t);
+  const data = submitted([["略过 [略]", "采购单价和节约比例只给我自己看"], ["再加一条", "周二交接"]]);
+  replies.push('{"audience":"selected"}', '{"1":"检索","2":"限制","3":"事实"}',
+    '{"1":"检索","2":"起草","3":"限制","4":"起草","5":"事实"}', "青榆", "周二交接", "内容", "公开");
+  const plan = JSON.parse((await run("model.run", v4(data.fragments, data))).result);
+  assert.equal(JSON.parse(requests.at(-2).messages[1].content).限制, data.utterances[1].text);
+  assert.deepEqual(plan.lookup, { id: "1", quote: "青榆" });
+  assert.deepEqual(plan.deny, ["2", "3", "4"]);
 });
