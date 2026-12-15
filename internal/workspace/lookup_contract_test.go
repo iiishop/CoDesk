@@ -123,7 +123,7 @@ func TestLookupContractScope(t *testing.T) {
 			t.Fatal("unexpected quotation")
 		}
 	}
-	used := modelLookup{Scope: "workspace", Query: "青禾", Purpose: "selected", Kinds: []string{"person"}}
+	used := modelLookup{Scope: "workspace", Query: "青禾", Purpose: "selected", Kinds: []string{"person", "affiliation"}}
 	p, _ := withLookupPolicy(pi.Prompt{}, used, audience, chatPreview{page: &lookupPage{}})
 	if len(p.AnswerViews) > 0 || p.Lookup == nil || p.Lookup.Purpose != "selected" || p.Lookup.History {
 		t.Fatal("filtered empty page did not allow scoped refinement")

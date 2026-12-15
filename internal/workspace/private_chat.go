@@ -530,8 +530,8 @@ func withLookupPolicy(p pi.Prompt, used modelLookup, q ChatRequest, preview chat
 	if used.Scope == "workspace" && q.ReviewOf == "" {
 		if preview.page != nil && preview.page.Organizations > 1 {
 			p.System += " 匹配多个组织。核对数量按本页去重作答。区分用户明确指定的组织、仅作对照和已排除的组织。用户未选定或要求先问时输出 {\"answer\":\"clarify\"}，不得绘图。"
-		} else if len(q.Sources) == 0 && len(preview.context) == 0 && used.excludesRoles() && p.Lookup != nil {
-			p.System += " 本次结果为空。筛选排除了任职，人员姓名筛选也可能排除组织别名。若问题涉及任职、人员分布或绘图，请用 codesk_lookup 按专名补查，purpose 保持 " + p.Lookup.Purpose + "，scope 选 workspace，省略 kinds。不能依据空结果推断不存在或披露原因。"
+		} else if len(q.Sources) == 0 && len(preview.context) == 0 && used.filtersRoster() && p.Lookup != nil {
+			p.System += ` 本次限定类型的查询没有结果。筛选可能排除了匹配的名称、别名或任职。若需核实组织、人员或岗位，请自行补查：调用 codesk_lookup，只填 {"purpose":"` + p.Lookup.Purpose + `","scope":"workspace","query":"原专名或简称"}，不要填写 kinds。不可依据空结果推断不存在或披露原因。`
 		} else if len(q.Sources) == 0 {
 			if len(preview.context) == 0 {
 				p.AnswerViews = []string{"unverified"}

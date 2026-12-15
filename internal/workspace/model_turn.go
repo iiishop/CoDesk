@@ -27,6 +27,12 @@ func (l modelLookup) repeatsWorkspace(next modelLookup) bool {
 		l.Offset == next.Offset && l.History == next.History && l.Query == next.Query && slices.Equal(l.Kinds, next.Kinds)
 }
 
+// A query limited to people can miss an employer alias even when it
+// requests affiliations. Either endpoint can be the lookup anchor.
+func (l modelLookup) filtersRoster() bool {
+	return len(l.Kinds) > 0 && (l.excludesRoles() || !slices.Contains(l.Kinds, "organization") || !slices.Contains(l.Kinds, "person"))
+}
+
 func (l modelLookup) quotation() bool {
 	return l.Scope == "lastStatement" || l.Scope == "lastName" || l.Scope == "lastCorrection"
 }
@@ -118,9 +124,9 @@ func (q ChatRequest) turnPolicy() string {
 	if options := q.lookupOptions(); options != nil {
 		if options.History {
 			policy += `
-Use codesk_lookup for authorized retrieval. No other action in that turn. Always specify purpose: private for personal use only, selected only for matching selected audience. Unclear, missing or changed recipient: clarify before retrieval.
-Workspace searches all. Optional kinds array: organization, person, team, project, topic (count distinct identities by name/alias), affiliation (combine with identities for current roles, not reporting lines), relation, field, exchange, paragraph, claim, commitment, work_field, work_wait, conversation_message.
-Only for project links: scope project, exact name/alias query, kinds from work, waits, people, commitments, meetings, documents; optional latest boolean.
+Use codesk_lookup with purpose private only. No other action in that turn. Clarify unclear or changed recipients before retrieval.
+Workspace searches all by default. Omit kinds for names, counts, personnel and current roles. Restrict kinds only to narrow a large result. A person filter alone misses organization names and aliases. Affiliation proves roles, not reporting lines.
+For project links use scope project, exact name/alias query, kinds from work, waits, people, commitments, meetings, documents; optional latest boolean.
 Both accept history string for matching user statements. Scope history requires query. Follow next offset (steps 8, history 4). Refine if needed. Automatic evidence is replaced each lookup. codesk_search only filters supplied data. Cite source numbers in order.
 No query for currentName, employment, profile (both) or lastStatement (implicit follow-up), lastName, lastCorrection (latest matching user quotations, never verified facts; never substitute older facts).`
 		} else {
