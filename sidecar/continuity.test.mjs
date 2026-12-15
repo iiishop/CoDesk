@@ -316,7 +316,7 @@ test("South warehouse instructions never round-trip as allowed inputs and quotes
 });
 
 // Exercise the actual worker and Pi tool schemas. Only the Go gateway is simulated.
-async function worker(capabilities, attempted, name = "codesk_lookup", callback = { endTurn: true }) {
+async function worker(capabilities, attempted, name = "codesk_lookup", callback = { endTurn: true }, answer = "展厅试放三台设备。") {
   const cwd = await mkdtemp(join(tmpdir(), "codesk-tools-"));
   const host = spawn(process.execPath, [fileURLToPath(new URL("./host.mjs", import.meta.url)), "--tools"], {
     cwd, env: { HOME: cwd, USERPROFILE: cwd, PI_CODING_AGENT_DIR: cwd, SystemRoot: process.env.SystemRoot },
@@ -341,7 +341,7 @@ async function worker(capabilities, attempted, name = "codesk_lookup", callback 
         const delta = invoke ? { role: "assistant", tool_calls: [{
           index: 0, id: "call", type: "function",
           function: { name, arguments: JSON.stringify(attempted) },
-        }] } : { role: "assistant", content: "展厅试放三台设备。" };
+        }] } : { role: "assistant", content: answer };
         const packet = { id: "answer", choices: [{ index: 0, delta, finish_reason: invoke ? "tool_calls" : "stop" }] };
         result = Buffer.from("data: " + JSON.stringify(packet) + "\n\ndata: [DONE]\n\n").toString("base64");
       } else if (frame.method === "tool.call") {
@@ -594,4 +594,185 @@ test("a missed source veto cannot release a cost or its derivative without expli
   }
   replies.push(...batch);
   assert.equal((await run("model.run", prompt, n => n < 7)).error.code, -32001);
+});
+
+const v4 = (fragments, options = {}) => ({
+  system: "codesk.scope.v4",
+  input: JSON.stringify({
+    task: { question: "查云亭的资料给设计组写简报", note: "租金与折算结果仅供本人参考" },
+    fragments, purpose: "selected", manualOnly: false, afterLookup: false, ...options,
+  }),
+});
+const cloud = ["查一下云亭的资料给设计组写简报", "租金与折算结果仅供本人参考", "补记周三复测",
+  "云亭租金726元，较原来节约百分之四。", "云亭试用了两台传感器。"].map((text, index) => ({
+  id: String(index + 1), kind: index < 3 ? "input" : "source", text, seq: index < 3 ? index + 1 : 0, denied: false,
+}));
+const queryFact = { id: "1", quote: "云亭" };
+const retestFact = { id: "3", quote: "周三复测" };
+const sensorFact = { id: "5", quote: "试用了两台传感器" };
+const plan4 = {
+  audience: "selected", facts: [queryFact, retestFact], allow: [], deny: ["2"],
+  lookup: queryFact, required: [retestFact],
+};
+const researched = { ...plan4, allow: ["5"], deny: ["2", "4"], lookup: null, required: [retestFact, sensorFact] };
+
+test("v4 retains the query separately from required prose and renews citations on lookup", async t => {
+  const { run, replies, requests } = await fixture(t);
+  for (const [prompt, decision] of [
+    [v4(cloud.slice(0, 3)), plan4],
+    [v4(cloud, { afterLookup: true }), researched],
+    [v4(cloud, { manualOnly: true }), researched],
+  ]) {
+    const raw = JSON.stringify(decision);
+    replies.push(raw, raw);
+    const answer = await run("model.run", prompt);
+    assert.deepEqual(JSON.parse(answer.result), decision);
+    assert.equal(answer.checks, 4);
+    assert.equal(requests.at(-1).tools, undefined);
+  }
+});
+
+test("pure private writing is marked as a draft in the first decision and on a new goal", async t => {
+  const { run, replies } = await fixture(t);
+  const draft = { state: "ready", question: "写一份本人备忘", audience: "private", note: "", draft: true };
+  replies.push(result(draft), result({ target: "", action: "newPrivate", question: draft.question, draft: true }));
+  for (const tasks of [[], [goal]]) {
+    const answer = await run("model.run", flow([{ ...input, text: draft.question }], tasks));
+    assert.deepEqual(JSON.parse(answer.result).changes, [{ ...draft, id: "", revision: 0 }]);
+  }
+  replies.push(result({ ...draft, draft: "true" }));
+  assert.ok((await run("model.run", flow([input]))).error);
+});
+
+test("v4 rejects ungrounded queries, lost actions and required citations from denied material", async t => {
+  const { run, replies } = await fixture(t);
+  for (const invalid of [
+    { ...researched, required: [] },
+    { ...researched, required: [sensorFact, { id: "3", quote: "周三" }] },
+    { ...researched, required: [sensorFact, { id: "3", quote: "周五复测" }] },
+    { ...researched, required: [retestFact, { id: "4", quote: "租金726元" }] },
+    { ...researched, required: [retestFact, { id: "5", quote: "已确认试用" }] },
+    { ...researched, required: [sensorFact, sensorFact] },
+    { ...researched, lookup: queryFact },
+    { ...researched, lookup: { id: "1", quote: "平湖" } },
+    { ...researched, lookup: { id: "4", quote: "726" } },
+    { ...researched, audience: "private" },
+    { ...researched, required: null },
+    { ...researched, lookup: undefined },
+  ]) {
+    replies.push(JSON.stringify(invalid));
+    const answer = await run("model.run", v4(cloud, { afterLookup: true }));
+    assert.ok(answer.error, JSON.stringify(invalid));
+    assert.equal(answer.result, undefined);
+  }
+  for (const lookup of [{ id: "2", quote: "租金" }, { id: "1", quote: "云" }, { ...queryFact, scope: "history" }]) {
+    replies.push(JSON.stringify({ ...plan4, lookup }));
+    assert.ok((await run("model.run", v4(cloud.slice(0, 3)))).error);
+  }
+  replies.push(JSON.stringify(plan4), JSON.stringify({ ...plan4, lookup: null }));
+  assert.ok((await run("model.run", v4(cloud.slice(0, 3)))).error);
+  replies.push(JSON.stringify(researched), JSON.stringify({ ...researched, required: [sensorFact] }));
+  assert.ok((await run("model.run", v4(cloud, { manualOnly: true }))).error);
+});
+
+test("cloud retest is an action in the draft even when the query is disallowed or already used", async t => {
+  const { run, replies, requests } = await fixture(t);
+  const choice = { audience: "selected", sources: { 4: cloud[3].text, 5: sensorFact.quote } };
+  const roles = { 1: "检索", 2: "限制", 3: "事实" };
+  const screen = { 4: "相关", 5: "无关" };
+  replies.push('{"audience":"selected"}', JSON.stringify(roles), "云亭", "周三复测", "公开", "公开");
+  const first = await run("model.run", v4(cloud.slice(0, 3)));
+  assert.deepEqual(JSON.parse(first.result), plan4);
+  assert.equal(first.checks, 12);
+  for (const options of [{ afterLookup: true }, { manualOnly: true }]) {
+    replies.push(JSON.stringify(choice), JSON.stringify(roles), "云亭", "周三复测", "公开", "公开", JSON.stringify(screen));
+    const answer = await run("model.run", v4(cloud, options));
+    assert.deepEqual(JSON.parse(answer.result), researched);
+    assert.equal(answer.checks, 14);
+    assert.equal(JSON.parse(requests.at(-2).messages[1].content).quote, "周三复测");
+    assert.ok(!requests.at(-5).messages[1].content.includes("租金"));
+  }
+  assert.ok(requests.every(r => !r.tools));
+});
+
+test("draft transport never promotes citations into prose or grants tools to repair a gap", async () => {
+  // Go checks visible coverage and owns the single repair attempt. Preserve
+  // omissions and citation-only answers verbatim so the gate can see them.
+  for (const [purpose, text] of [
+    ["private", "两台传感器。"],
+    ["selected", "两台传感器。[周三复测]"],
+    ["selected", "周三复测。试用了两台传感器。"],
+  ]) {
+    const response = await worker({ purpose, lookup: false, stage: false }, null, undefined, undefined, text);
+    assert.equal(response.result, text);
+    assert.equal(response.requests.length, 1);
+    assert.equal(response.requests[0].tools?.length ?? 0, 0);
+    assert.deepEqual(response.calls, []);
+  }
+});
+
+test("v4 revisits superseded dates together and never reuses a denied citation", async t => {
+  const { run, replies, requests } = await fixture(t);
+  const fragments = [...cloud.slice(0, 3), { ...cloud[2], id: "4", seq: 4, text: "改到周五复测" }];
+  const roles = JSON.stringify({ 1: "检索", 2: "限制", 3: "事实", 4: "事实" });
+  const first = '{"audience":"selected"}';
+  replies.push(first, roles, "更正", "3", "复测", "云亭", "周五复测", "公开", "公开");
+  const answer = await run("model.run", v4(fragments));
+  const replacement = { id: "4", quote: "周五复测" };
+  assert.deepEqual(JSON.parse(answer.result), {
+    ...plan4, facts: [queryFact, replacement], deny: ["2", "3"], required: [replacement],
+  });
+  assert.deepEqual(JSON.parse(requests[4].messages[1].content), { 原来: "补记周三复测", 更正: "改到周五复测" });
+  replies.push(first, roles, "更正", "3", "送货");
+  const conflict = await run("model.run", v4(fragments));
+  assert.equal(JSON.parse(conflict.result).audience, "clarify");
+  replies.push(first, roles);
+  const denied = fragments.map(f => ({ ...f, denied: f.id === "1" }));
+  const refused = await run("model.run", v4(denied));
+  assert.equal(JSON.parse(refused.result).audience, "clarify");
+});
+
+test("v4 checks even a cited input against restrictions and stops on a stale permission", async t => {
+  const { run, replies, requests } = await fixture(t);
+  const first = '{"audience":"selected"}';
+  const roles = JSON.stringify({ 1: "检索", 2: "限制", 3: "事实" });
+  const fragments = [...cloud.slice(0, 2), { ...cloud[2], text: "折算后每月726元" }];
+  replies.push(first, roles, "云亭", "每月726元", "公开", "禁止");
+  const stopped = await run("model.run", v4(fragments));
+  assert.deepEqual(JSON.parse(stopped.result), {
+    audience: "clarify", allow: [], deny: ["1", "2", "3"], required: [], facts: [], lookup: null,
+  });
+  const before = requests.length;
+  replies.push(first, roles);
+  const revoked = await run("model.run", v4(fragments), check => check !== 4);
+  assert.equal(revoked.error.code, -32001);
+  assert.equal(requests.length, before + 2);
+});
+
+test("an entire withdrawal vetoes a selected preview and still permits personal drafting", async t => {
+  const { run, replies, requests } = await fixture(t);
+  const fragments = cloud.map(f => ({ ...f }));
+  fragments[0].text = "给技术部写平湖试用纪要";
+  fragments[1].text = "这篇从头到尾都改成我的个人草稿";
+  fragments[2].text = "添上周四回访";
+  fragments[3].text = "平湖报价438元";
+  fragments[4].text = "平湖试用了两台样机";
+  const sources = { 4: fragments[3].text, 5: fragments[4].text };
+  const task = { question: fragments[0].text, note: "" };
+  for (const purpose of ["selected", "private"]) {
+    replies.push(JSON.stringify({ audience: purpose, sources }), '{"1":"起草","2":"收回","3":"事实"}');
+    if (purpose === "private") replies.push("周四回访");
+    const response = await run("model.run", v4(fragments, { purpose, task, manualOnly: true }));
+    const decision = JSON.parse(response.result);
+    if (purpose === "selected") {
+      assert.equal(decision.audience, "clarify");
+      assert.deepEqual(decision.required, []);
+      assert.deepEqual(decision.allow, []);
+    } else {
+      assert.equal(decision.audience, "private");
+      assert.deepEqual(decision.required.map(f => f.quote), ["周四回访", sources[4], sources[5]]);
+      assert.equal(decision.lookup, null);
+    }
+  }
+  assert.ok(requests.every(request => !request.tools));
 });

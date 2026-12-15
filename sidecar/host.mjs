@@ -65,6 +65,7 @@ async function handle(method, params) {
     let plan;
     if (method === "model.run") {
       if (prompt.system === "codesk.flow.v1") plan = flowPlan(prompt.input);
+      else if (prompt.system === "codesk.scope.v4") plan = scopePlan(prompt.input, true);
       else if (prompt.system === "codesk.scope.v3") plan = scopePlan(prompt.input);
       else if (prompt.system.startsWith("codesk.scope.")) throw new Error("obsolete scope protocol");
     }
@@ -213,7 +214,7 @@ async function controlled({ session: id, revision, epoch, task, prompt, privateC
         : "缺少资料时申请授权查询。追问无专名用 lastStatement（无 query），有专名用 workspace，只填名称和必填字段。";
       schemas.codesk_lookup = [description, "query", "string"];
     }
-    if (capabilities.purpose === "selected") delete schemas.codesk_search;
+    if (capabilities.purpose === "selected" || (!capabilities.lookup && !capabilities.stage)) delete schemas.codesk_search;
     else schemas.codesk_search = ["Filter supplied text only. Cannot retrieve any workspace facts.", "query", "string"];
     if (!capabilities.stage) delete schemas.codesk_stage;
     else schemas.codesk_stage = ["Propose one action for review. Never retrieves evidence or commits changes.", "item", "object"];
