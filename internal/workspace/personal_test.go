@@ -293,7 +293,7 @@ func TestTodayEmploymentThenSelf(t *testing.T) {
 	const statement = todayEmployment
 	d.chatClock = func() time.Time { return time.Date(2026, 12, 13, 12, 0, 0, 0, time.FixedZone("CST", 28800)) }
 	hire := grounded(strings.ReplaceAll(secondStage, "2026-12-14", "2026-12-13"), hireFacts("2026-12-13", "入职"))
-	d.respond <- hire
+	d.respond <- fixtureTool{"codesk_stage", hire}
 	a := d.send(d.plan("employment", statement))
 	if a.Batch == nil {
 		t.Fatal(a)
@@ -411,13 +411,16 @@ func verifyThreeQuestions(t *testing.T, a *Agent, s *Service, makeReq func(strin
 	}
 }
 
+type fixtureTool struct{ name, args string }
+
 type identityDesk struct {
+	directLookup bool
 	*Agent
 	person, session string
 	plan            func(string, string) ChatPlan
 	send            func(ChatPlan) ChatAnswer
 	wire            chan string
-	respond         chan string
+	respond         chan fixtureTool
 	refine          chan string
 	reply           chan string
 }
@@ -441,7 +444,7 @@ func identityDeskFor(t *testing.T, s *Service, person string, stage bool) *ident
 	var policy atomic.Pointer[string]
 	wire := make(chan string, 16)
 	reply := make(chan string, 1)
-	respond := make(chan string, 1)
+	respond := make(chan fixtureTool, 1)
 	refine := make(chan string, 1)
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -499,19 +502,19 @@ func identityDeskFor(t *testing.T, s *Service, person string, stage bool) *ident
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		if (stage || len(respond) > 0) && len(req.Messages) == 2 || len(req.Messages) == 4 && len(refine) > 0 {
-			payload := `{"item":{"identity":{"action":"introduce","name":"无来源姓名"}}}`
+			call := fixtureTool{"codesk_stage", `{"item":{"identity":{"action":"introduce","name":"无来源姓名"}}}`}
 			if len(req.Messages) == 4 {
-				payload = <-refine
+				call.args = <-refine
 			} else if len(respond) > 0 {
-				payload = <-respond
+				call = <-respond
 			}
-			args, err := json.Marshal(payload)
+			args, err := json.Marshal(call.args)
 			if err != nil {
 				t.Error(err)
 				w.WriteHeader(500)
 				return
 			}
-			fmt.Fprintf(w, "data: "+`{"id":"a","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"spoof%d","type":"function","function":{"name":"codesk_stage","arguments":%s}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}`+"\n\ndata: [DONE]\n\n", len(req.Messages), args)
+			fmt.Fprintf(w, "data: "+`{"id":"a","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"spoof%d","type":"function","function":{"name":"%s","arguments":%s}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}`+"\n\ndata: [DONE]\n\n", len(req.Messages), call.name, args)
 			return
 		}
 		text := "收到。"

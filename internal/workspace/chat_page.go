@@ -8,11 +8,12 @@ import (
 // The offset is a tool page number in units of four or eight, not a count
 // of records already delivered. Gap never discloses denied hits.
 type lookupPage struct {
-	Organizations int    `json:"organizations,omitempty"`
-	Matches       string `json:"matches,omitempty"`
-	Single        string `json:"single,omitempty"`
-	Next          int    `json:"next,omitempty"`
-	Gap           bool   `json:"gap,omitempty"`
+	Roster        rosterScope `json:"roster,omitzero"`
+	Organizations int         `json:"organizations,omitempty"`
+	Matches       string      `json:"matches,omitempty"`
+	Single        string      `json:"single,omitempty"`
+	Next          int         `json:"next,omitempty"`
+	Gap           bool        `json:"gap,omitempty"`
 }
 
 func (p lookupPage) incomplete() bool { return p.Next != 0 || p.Gap }

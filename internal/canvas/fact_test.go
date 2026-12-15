@@ -57,6 +57,12 @@ func runRosterCanvas(t *testing.T, withMemory bool, unsupported string, template
 	w := workspace.New(t.Context(), s.db)
 	org, e := w.SaveEntity(workspace.EntityDraft{Kind: "organization", Name: "合成农场", Aliases: []workspace.Alias{{Text: "青禾"}}})
 	must(t, e)
+	var other workspace.Entity
+	if template {
+		// The first successful confirmation has exactly one authorized match.
+		other, e = w.SaveEntity(workspace.EntityDraft{Kind: "organization", Name: "另一农场", Aliases: []workspace.Alias{{Text: "青禾"}}})
+		must(t, e)
+	}
 	refs := []workspace.Ref{org.Ref}
 	for _, name := range []string{"林甲", "吴乙"} {
 		p, e := w.SaveEntity(workspace.EntityDraft{Kind: "person", Name: name, Affiliations: []workspace.Affiliation{{OrganizationID: org.Ref.ID, IsCurrent: true, Title: "园艺", Note: "NEVER_NOTE"}}})
@@ -163,7 +169,7 @@ func runRosterCanvas(t *testing.T, withMemory bool, unsupported string, template
 			}
 			finish = "tool_calls"
 			tool := "codesk_stage"
-			if template {
+			if template && calls.Load() <= 2 {
 				if calls.Load() == 1 {
 					tool = "codesk_lookup"
 					item = `{"purpose":"private","scope":"workspace","query":"青禾","kinds":["organization","affiliation"]}`
@@ -345,6 +351,9 @@ func runRosterCanvas(t *testing.T, withMemory bool, unsupported string, template
 		t.Fatal(board)
 	}
 
+	if template {
+		testRosterSelection(t, s, a, q, other.Ref, follow)
+	}
 	if !withMemory && !template {
 		q.LookupOf = ""
 		board = testRosterContinuation(t, s, w, a, q, org.Ref, board, group, follow)
@@ -744,5 +753,68 @@ func testBoardChooser(t *testing.T, s *Service, a *workspace.Agent, q workspace.
 	must(t, e)
 	if after.Canvas.Revision != receipt.Revision+2 {
 		t.Fatal("unexpected write", after)
+	}
+}
+
+func testRosterSelection(t *testing.T, s *Service, a *workspace.Agent, q workspace.ChatRequest, other workspace.Ref, follow chan string) {
+	t.Helper()
+	c, e := a.AccessCatalog()
+	must(t, e)
+	c.Draft.Bindings = append(c.Draft.Bindings, workspace.AccessBinding{Ref: access.Ref{Kind: other.Kind, ID: other.ID, Revision: other.Revision}, AI: "models", Models: []string{c.Channel}})
+	v, e := a.PreviewAccess(c.Draft)
+	must(t, e)
+	must(t, a.ConfirmAccess(v.Token))
+	c, e = a.AccessCatalog()
+	must(t, e)
+	q.Version = c.Draft.Version
+	turn := func(task, previous, item string) workspace.ChatAnswer {
+		t.Helper()
+		q.Task, q.LookupOf = task, previous
+		plan, err := a.PlanChat(q)
+		must(t, err)
+		follow <- `{"item":` + item + `}`
+		plan.Request.Confirmed = true
+		ans, err := a.Chat(plan.Request)
+		must(t, err)
+		if len(follow) != 0 || ans.Batch != nil {
+			t.Fatal(ans)
+		}
+		return ans
+	}
+	const alias = `{"lookup":{"purpose":"private","scope":"workspace","query":"青禾"}}`
+	const full = `{"lookup":{"purpose":"private","scope":"workspace","query":"合成农场"}}`
+	const draw = `{"roster":true}`
+	if !turn("both", "", alias).Lookup || !turn("narrow", "both", full).Lookup {
+		t.Fatal("lookup failed")
+	}
+	if ans := turn("ambiguous", "narrow", draw); ans.Canvas || !strings.Contains(ans.Text, "哪") {
+		t.Fatal(ans)
+	}
+	if view, err := s.PreviewChatCanvas("ambiguous", ""); err == nil || view.Approval.Token != "" {
+		t.Fatal("ticket without selection")
+	}
+	boards, e := s.List()
+	must(t, e)
+	if len(boards) != 1 || boards[0].Revision != 1 {
+		t.Fatal(boards)
+	}
+	q.Question = "选合成农场，画它的人员图"
+	if !turn("selected", "", full).Lookup || !turn("resolved", "selected", draw).Canvas {
+		t.Fatal("user selection failed")
+	}
+	view, e := s.PreviewChatCanvas("resolved", "")
+	must(t, e)
+	receipt, e := s.ConfirmChatCanvas(view.Approval)
+	must(t, e)
+	board, e := s.Get(receipt.CanvasID)
+	must(t, e)
+	if board.Canvas.ID == boards[0].ID || len(board.Elements) != 4 {
+		t.Fatal(board)
+	}
+	group := view.Command.Put[1].ID
+	for _, label := range []string{"林甲", "吴乙"} {
+		if group == "" || !slices.ContainsFunc(board.Elements, func(x Element) bool { return x.Kind == "shape" && x.Label == label && x.ParentID == group }) {
+			t.Fatal(board)
+		}
 	}
 }
