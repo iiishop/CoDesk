@@ -124,9 +124,12 @@ func (s *Service) evidenceAnswer(text string, used modelLookup, page lookupPage,
 		Sources json.RawMessage `json:"sources,omitempty"`
 	}
 	if json.Unmarshal([]byte(text), &choice) != nil {
-		if !slices.ContainsFunc(refs, roleSource) {
+		if !workPair(refs) && !slices.ContainsFunc(refs, roleSource) {
 			return unknownRoles, nil
 		}
+		return unknownEvidence, nil
+	}
+	if workPair(refs) && choice.Answer != "quotes" {
 		return unknownEvidence, nil
 	}
 	p := answerPage{refs, parts}

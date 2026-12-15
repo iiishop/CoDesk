@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/iiishop/CoDesk/internal/access"
@@ -45,7 +46,7 @@ func TestChatWorkTitleLookup(t *testing.T) {
 	goal := access.Ref{Kind: "work_field", ID: "north", Revision: 1, Part: "goal"}
 	check := func(p ChatPlan, want bool) {
 		t.Helper()
-		if slices.Contains(p.Request.Sources, goal) != want || slices.Contains(p.Parts, "仓库B区") != want {
+		if slices.Contains(p.Request.Sources, goal) != want || slices.Contains(p.Parts, "来源2：仓库B区") != want {
 			t.Errorf("goal wanted %v: %+v %q", want, p.Request.Sources, p.Parts)
 		}
 		for _, ref := range p.Request.Sources {
@@ -55,7 +56,18 @@ func TestChatWorkTitleLookup(t *testing.T) {
 		}
 	}
 	grant(true, false)
-	check(lookup("named"), true)
+	named := lookup("named")
+	check(named, true)
+	d.reply <- `{\"answer\":\"quotes\",\"sources\":[2]}`
+	ans := d.send(named)
+	wire := strings.Join(named.Parts, " ")
+	if ans.Text != "「仓库B区」[来源2]" || !strings.Contains(wire, "来源1：北岸样机归还") || !strings.Contains(wire, "来源2：仓库B区") || strings.Contains(*d.lastTools.Load(), "codesk_lookup") {
+		t.Errorf("unbound answer %q %s", ans.Text, wire)
+	}
+	d.reply <- "仓库B区[来源1]"
+	if wrong := d.send(lookup("wrong")); wrong.Text != unknownEvidence {
+		t.Errorf("unchecked citation %q", wrong.Text)
+	}
 	check(lookup("omit", goal), false)
 	p := lookup("old")
 	grant(false, false)

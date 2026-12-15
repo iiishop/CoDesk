@@ -337,6 +337,16 @@ func entityLabel(kind string) string {
 	return map[string]string{"organization": "组织", "person": "人员", "team": "部门", "topic": "主题", "project": "项目"}[kind]
 }
 
+// A title and goal can answer as a single item only within one revision.
+func workPair(refs []access.Ref) bool {
+	if len(refs) != 2 || refs[0].Kind != "work_field" || refs[0].Part != "title" {
+		return false
+	}
+	goal := refs[0]
+	goal.Part = "goal"
+	return refs[1] == goal
+}
+
 // Annotate only positions in this page. No raw IDs, label lookups for
 // hidden endpoints, or implicit references to previous pages.
 func (s *Service) factParts(scope string, refs []access.Ref, raw []string) ([]string, error) {
@@ -345,6 +355,12 @@ func (s *Service) factParts(scope string, refs []access.Ref, raw []string) ([]st
 		return parts, err
 	}
 	out := slices.Clone(parts)
+	if scope == "workspace" && workPair(refs) {
+		for i := range out {
+			out[i] = fmt.Sprintf("来源%d：%s", i+1, out[i])
+		}
+		return out, nil
+	}
 	field := adapters()["field"]
 	err = s.readRecall(func(read *recallRead) error {
 		for i, r := range refs {
