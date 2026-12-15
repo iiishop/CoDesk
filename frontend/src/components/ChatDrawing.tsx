@@ -5,6 +5,7 @@ import type {
   ChatApproval,
   ChatPreview,
   ChatReceipt,
+  ChatRecovery,
   Element as DrawingElement,
 } from "../../bindings/github.com/iiishop/CoDesk/internal/canvas/models";
 import type { CanvasClient } from "../services/canvasClient";
@@ -18,11 +19,13 @@ import { openLayer, dismissOnEscape } from "./overlay";
 
 export type DrawingState = {
   receipt?: ChatReceipt;
-  unknown?: ChatApproval;
+  unknown?: boolean;
+  changed?: boolean;
   undone?: boolean;
 };
 type Props = {
   temporary?: boolean;
+  restored?: boolean;
   client: CanvasClient;
   workspace: WorkspaceClient;
   task: string;
@@ -36,6 +39,10 @@ type Plan = {
   labels: string[];
   endpoints: Map<string, string>;
 };
+function elementLabel(e: DrawingElement) {
+  return [e.label || e.kind, e.role].filter(Boolean).join(" · ");
+}
+
 function describe(e: DrawingElement, names: Map<string, string>) {
   if (e.edge)
     return (
@@ -44,10 +51,11 @@ function describe(e: DrawingElement, names: Map<string, string>) {
         .map((end) => names.get(end.nodeId ?? "") || end.nodeId || "端点")
         .join(" → ")
     );
-  return (e.label || e.kind) + " (" + e.bounds.x + ", " + e.bounds.y + ")";
+  return elementLabel(e) + " (" + e.bounds.x + ", " + e.bounds.y + ")";
 }
 export function ChatDrawing({
   temporary,
+  restored,
   client,
   workspace,
   task,
@@ -59,10 +67,18 @@ export function ChatDrawing({
   const [expanded, setExpanded] = useState(!temporary);
   const [plan, setPlan] = useState<Plan>();
   const [note, setNote] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(!!restored && !state);
   const seq = useRef(0);
   const lock = useRef(false);
   const trigger = useRef<HTMLButtonElement>(null);
+  const locateButton = useRef<HTMLButtonElement>(null);
+  const focusAfterWrite = useRef(false);
+  useEffect(() => {
+    if (!busy && state?.receipt && focusAfterWrite.current) {
+      focusAfterWrite.current = false;
+      locateButton.current?.focus();
+    }
+  }, [busy, state?.receipt]);
   const previewLayer = useCallback((panel: HTMLDivElement | null) => {
     if (panel) return openLayer(panel, undefined, trigger.current);
   }, []);
@@ -103,6 +119,48 @@ export function ChatDrawing({
     }, 300000);
     return () => clearTimeout(timer);
   }, [plan]);
+  function restore(result: ChatRecovery) {
+    if (
+      !result.canvasId ||
+      result.committedRevision < 1 ||
+      result.revision < result.committedRevision ||
+      !["committed", "undone", "changed"].includes(result.state)
+    )
+      throw Error();
+    focusAfterWrite.current = result.state !== "changed";
+    update({
+      receipt: {
+        canvasId: result.canvasId,
+        revision: result.revision,
+        focus: result.focusIds?.[0] ?? "",
+      },
+      undone: result.state === "undone",
+      changed: result.state === "changed",
+    });
+  }
+
+  async function recover() {
+    const n = ++seq.current;
+    setBusy(true);
+    setNote("");
+    try {
+      const result = await client.chatCanvasReceipt(task);
+      if (seq.current !== n) return;
+      if (result) restore(result);
+      else if (state?.unknown) setNote("尚未查到写入回执，请稍后再核对。");
+    } catch {
+      if (seq.current !== n) return;
+      update({ unknown: true });
+      setNote("无法核对写入结果，请检查权限后再核对。");
+    } finally {
+      if (seq.current === n) setBusy(false);
+    }
+  }
+
+  useEffect(() => {
+    if (restored && !state) void recover();
+  }, [client, task, restored]);
+
   async function preview(id = "") {
     if (lock.current || busy || state?.unknown) return;
     discard();
@@ -115,6 +173,10 @@ export function ChatDrawing({
       if (seq.current !== n) {
         if (data.approval.token)
           await client.discardChatCanvas(data.approval.token);
+        return;
+      }
+      if (data.receipt) {
+        restore(data.receipt);
         return;
       }
       ticket.current = data.approval.token;
@@ -140,7 +202,9 @@ export function ChatDrawing({
       if (
         !data.choices?.length &&
         command.action !== "create" &&
-        [...(data.before ?? []), ...(command.put ?? [])].some((e) => e.edge)
+        [...(data.before ?? []), ...(command.put ?? [])].some(
+          (e) => e.edge || e.parentId,
+        )
       ) {
         // The diff can omit unchanged nodes at either end of a line.
         const board = await client.get(command.canvasId);
@@ -186,16 +250,20 @@ export function ChatDrawing({
     setBusy(true);
     setNote("");
     ticket.current = "";
-    update({ unknown: a });
+    const n = seq.current;
+    update({ unknown: true });
     try {
       const result = await client.confirmChatCanvas(a);
+      if (n !== seq.current) return;
       if (
         result.canvasId !== a.canvasId ||
         result.revision !== a.baseRevision + 1
       )
         throw Error();
+      focusAfterWrite.current = true;
       update({ receipt: result });
     } catch (e) {
+      if (n !== seq.current) return;
       if (
         /revision_conflict|stale_revision|restricted|invalid_canvas_input/.test(
           errorMessage(e),
@@ -203,7 +271,7 @@ export function ChatDrawing({
       ) {
         update({});
         setNote("权限、目标或版本已变更。请重新预览并确认。");
-      } else setNote("写入结果未知。请使用原票据核对，不要重新创建。");
+      } else setNote("写入结果未知。请核对原任务，不要重新创建。");
     } finally {
       lock.current = false;
       setBusy(false);
@@ -265,7 +333,11 @@ export function ChatDrawing({
               : proposalNote || "历史画布建议，写入状态待核对。"}
         </p>
       )}
-      {receipt ? (
+      {receipt && state?.changed ? (
+        <div role="status">
+          画布已有后续改动 · v{receipt.revision}，请在画布中查看最新内容。
+        </div>
+      ) : receipt ? (
         <>
           <div role="status">
             {state?.undone ? "已撤销元素改动" : "画布已更新"} · v
@@ -274,6 +346,7 @@ export function ChatDrawing({
           <button
             disabled={busy}
             className="cd-chat-action"
+            ref={locateButton}
             onClick={() => void locate()}
           >
             打开并定位
@@ -290,7 +363,7 @@ export function ChatDrawing({
         <button
           className="cd-chat-action"
           disabled={busy}
-          onClick={() => void confirm(state.unknown!)}
+          onClick={() => void recover()}
         >
           核对写入结果
         </button>
@@ -342,6 +415,17 @@ export function ChatDrawing({
                   {cmd.baseRevision}
                 </div>
                 {temporary && <TemporaryDiagram elements={cmd.put ?? []} />}
+                {[...new Set(cmd.put?.map((e) => e.parentId))].map((id) => {
+                  if (!id || !names.has(id)) return null;
+                  const members = cmd.put
+                    ?.filter((e) => e.parentId === id && e.kind === "shape")
+                    .map(elementLabel);
+                  return members?.length ? (
+                    <p key={id}>
+                      {names.get(id)}：{members.join("、")}
+                    </p>
+                  ) : null;
+                })}
                 <div>依据：{plan.labels.join("、") || "本次原话"}</div>
                 {!!cmd.remove?.length && (
                   <div>将删除 {cmd.remove.length} 个元素</div>

@@ -19,7 +19,7 @@ import type {
 } from "../../bindings/github.com/iiishop/CoDesk/internal/canvas/models";
 import {
   Accept,
-  ChatCanvasFocus, PreviewChatCanvas, ConfirmChatCanvas, DiscardChatCanvas,
+  ChatCanvasReceipt, ChatCanvasFocus, PreviewChatCanvas, ConfirmChatCanvas, DiscardChatCanvas,
   Activate,
   Apply,
   Ask,
@@ -81,6 +81,7 @@ export const CANVAS_MAX_IMAGE_DIM = 8192;
 export const CANVAS_STROKE_ALGORITHM = "perfect-freehand@1.2.2";
 
 export interface CanvasClient {
+  chatCanvasReceipt(task: string): Promise<Awaited<ReturnType<typeof ChatCanvasReceipt>>>;
   chatCanvasFocus(...args: Parameters<typeof ChatCanvasFocus>): Promise<Awaited<ReturnType<typeof ChatCanvasFocus>>>;
   previewChatCanvas(task: string, target: string): Promise<Awaited<ReturnType<typeof PreviewChatCanvas>>>;
   confirmChatCanvas(approval: Parameters<typeof ConfirmChatCanvas>[0]): Promise<Awaited<ReturnType<typeof ConfirmChatCanvas>>>;
@@ -212,6 +213,7 @@ export function sanitizeDiagnosticError(err: unknown): string {
 }
 
 export const wailsCanvasClient: CanvasClient = {
+  chatCanvasReceipt: ChatCanvasReceipt,
   chatCanvasFocus: ChatCanvasFocus,
   previewChatCanvas: PreviewChatCanvas,
   confirmChatCanvas: ConfirmChatCanvas,

@@ -90,6 +90,22 @@ interface OrganizationViewProps {
   }) => void;
 }
 
+async function linkedExchanges(workspace: WorkspaceClient, entity: Ref, links: ObjectLink[]) {
+  const targets = new Map<string, Set<number>>();
+  for (const {source, target} of links) {
+    const [owner, other] = source.kind === "entity" ? [source, target] : [target, source];
+    if (owner.kind !== "entity" || owner.id !== entity.id || owner.revision !== entity.revision ||
+        other.kind !== "exchange") continue;
+    if (!targets.has(other.id)) targets.set(other.id, new Set());
+    targets.get(other.id)!.add(other.revision);
+  }
+  const records = await Promise.all([...targets].map(async ([id, versions]) => {
+    const record = await workspace.getExchange(id);
+    return record.ref.id === id && versions.has(record.ref.revision) ? record : null;
+  }));
+  return records.filter((ex): ex is ExchangeDraft => !!ex);
+}
+
 export function OrganizationView({
   guard,
   onCategory,
@@ -155,6 +171,7 @@ export function OrganizationView({
     return "profile";
   });
 
+  const [exchangeError, setExchangeError] = useState(false);
   const [exchanges, setExchanges] = useState<ExchangeDraft[]>([]);
   const [links, setLinks] = useState<ObjectLink[]>([]);
   const [allWorkItems, setAllWorkItems] = useState<WorkItem[]>([]);
@@ -217,6 +234,7 @@ export function OrganizationView({
       setResolvedEntity((prev) => (prev?.ref.id === paramEntity ? prev : null));
       setSelectedId(paramEntity);
     }
+    if (paramEntity !== selectedId) setExchanges([]);
     const paramTab = parsed.get("tab");
     if (
       paramTab === "timeline" ||
@@ -327,17 +345,20 @@ export function OrganizationView({
         if (tab !== "exchanges" || !focusedExchangeRef.current) {
           onContextChange(resolved.ref);
         }
+        const links = workspace.listLinks("entity", resolved.ref.id);
+        const records = resolved.kind === "person"
+          ? workspace.listExchanges(resolved.ref.id)
+          : links.then(items => linkedExchanges(workspace, resolved.ref, items));
         return Promise.all([
-          workspace
-            .listExchanges(resolved.kind === "person" ? resolved.ref.id : "")
-            .catch(() => []),
-          workspace.listLinks("entity", resolved.ref.id).catch(() => []),
+          records.catch(() => null),
+          links.catch(() => []),
           workspace.listWorkItems().catch(() => []),
         ]);
       })
       .then((res) => {
         if (!active || !res) return;
-        setExchanges(res[0]);
+        setExchangeError(res[0] === null);
+        setExchanges(res[0] ?? []);
         setLinks(res[1]);
         setAllWorkItems(res[2]);
       })
@@ -895,7 +916,7 @@ export function OrganizationView({
                   className="cd-segmented-btn cd-tabular"
                   onClick={() => leave(() => setTab("exchanges"))}
                 >
-                  交流与证据 ({exchanges.length})
+                  交流与证据 ({exchangeError ? "未核实" : exchanges.length})
                 </button>
                 <button
                   type="button"
@@ -1087,6 +1108,8 @@ export function OrganizationView({
         {!creatingEntity && tab === "exchanges" && (
           <section className="cd-island">
             <ExchangesPanel
+              key={resolvedEntity?.ref.id}
+              readError={exchangeError}
               entity={resolvedEntity}
               entities={entities}
               exchanges={exchanges}

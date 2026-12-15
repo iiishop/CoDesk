@@ -2646,6 +2646,8 @@ export function PersonalAgentDock({
                 ? reviewFromAnswer(msg.task, msg.answer)
                 : !msg.id.startsWith("temporary_") && msg.task?.startsWith("chat_") && msg.text
                   ? { task: msg.task, pending: true } : undefined);
+              // This service placeholder describes the proposal, never the current commit.
+              const canvasPlaceholder = msg.text === "画布尚未更改。" && (review?.canvas || review?.pending);
               const patch = (next: Partial<ChatMessage>) => setChatMessages(rows =>
                 rows.map(row => row.id === msg.id ? {...row,...next} : row));
               const original = msg.retryQuestion ?? chatMessages.find(row =>
@@ -2659,7 +2661,7 @@ export function PersonalAgentDock({
                       {msg.hiddenTemporary?"恢复临时内容":"撤销临时内容"}</button>
                     <button className="cd-chat-action" onClick={()=>patch({hiddenTemporary:false,text:"已丢弃临时内容。",answer:undefined,review:{task:msg.task!},drawing:undefined,trace:undefined})}>丢弃临时内容</button>
                   </div>}
-                  {!msg.hiddenTemporary && msg.text && (
+                  {!msg.hiddenTemporary && !canvasPlaceholder && msg.text && (
                     <div className="cd-dock-chat-text">
                       {renderSafeChatText(msg.text, citations, (c) => {
                         void handleLocateCitation(c);
@@ -2734,7 +2736,7 @@ export function PersonalAgentDock({
                   {!msg.hiddenTemporary && review && !(review.canvas && canvasClient) && <ChatReview audience={audience} workspace={workspace} model={modelStatus} sessionId={sessionRef.current.id}
                     state={review} question={original} disabled={thinking || clearingChat || !!pendingConsentQuestion}
                     update={next=>patch({review:next})} onMutated={onMutated} />}
-                  {!msg.hiddenTemporary && review?.canvas && canvasClient && <ChatDrawing temporary={msg.answer?.temporary==="canvas"} client={canvasClient}
+                  {!msg.hiddenTemporary && review?.canvas && canvasClient && <ChatDrawing key={review.task} restored={!msg.answer} temporary={msg.answer?.temporary==="canvas"} client={canvasClient}
                     workspace={workspace} task={review.task} proposalNote={review.note} state={msg.drawing} update={drawing=>patch({drawing})}
                     open={(id, focus, revision) => {
                       setChatSheetOpen(false);
@@ -3104,6 +3106,7 @@ export function PersonalAgentDock({
                     unavailableQuestion.current = undefined;
                     setWholeCanvas("");
                     if (hasCanvasSelection) canvasBridge?.onClearSelection();
+                    inputRef.current?.focus();
                   }}>
                   <CloseIcon size={11} />
                 </button>

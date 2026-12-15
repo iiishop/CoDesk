@@ -25,6 +25,7 @@ interface ExchangesPanelProps {
   entity: Entity | null;
   entities: Entity[];
   exchanges: ExchangeDraft[];
+  readError?: boolean;
   workspace: WorkspaceClient;
   eventClient?: EventClient;
   eventsTick?: number;
@@ -48,6 +49,7 @@ export function ExchangesPanel({
   entity,
   entities,
   exchanges,
+  readError,
   workspace,
   eventClient,
   eventsTick = 0,
@@ -70,7 +72,7 @@ export function ExchangesPanel({
   const [contextText, setContextText] = useState("");
   const [body, setBody] = useState("");
   const [participants, setParticipants] = useState<string[]>(() =>
-    entity ? [entity.ref.id] : [],
+    entity?.kind === "person" ? [entity.ref.id] : [],
   );
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState("");
@@ -145,14 +147,6 @@ export function ExchangesPanel({
   }, [initialCompose]);
 
   useEffect(() => {
-    if (entity && !participants.includes(entity.ref.id)) {
-      setParticipants((prev) =>
-        prev.length === 0 ? [entity.ref.id] : prev,
-      );
-    }
-  }, [entity, participants]);
-
-  useEffect(() => {
     if (!highlightAnchor) return;
     setExpandedIds((prev) => ({ ...prev, [highlightAnchor.exchangeId]: true }));
     setFlashingId(highlightAnchor.exchangeId);
@@ -187,6 +181,10 @@ export function ExchangesPanel({
       setFormError("请填写交流主题和原始记录正文。");
       return;
     }
+    if (!participants.length || participants.some(id => entityMap.get(id)?.kind !== "person")) {
+      setFormError("请选择至少一位参与人员。");
+      return;
+    }
     setSaving(true);
     try {
       const saved = await workspace.saveExchange({
@@ -195,14 +193,15 @@ export function ExchangesPanel({
         body: body.trim(),
         context: contextText.trim(),
         occurredAt: toRfc3339Date(occurredDate),
-        participants: participants.length > 0 ? participants : entity ? [entity.ref.id] : [],
+        participants,
       });
       setTitle("");
       setContextText("");
       setBody("");
       setComposeOpen(false);
       onMutated();
-      onFocusExchange(saved);
+      if (entity && saved.participants?.includes(entity.ref.id)) onFocusExchange(saved);
+      setParticipants(entity?.kind === "person" ? [entity.ref.id] : []);
       onToast?.({ title: "已保存工作交流记录", tone: "ok" });
       if (andExtract) {
         onExtractProposals(saved);
@@ -240,7 +239,8 @@ export function ExchangesPanel({
     <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
       <div className="cd-island-header">
         <span className="cd-hint cd-tabular">
-          共 {exchanges.length} 条交流记录
+          {entity?.kind === "person" ? "仅显示该人员参与的交流" : "仅显示直接关联当前档案且版本一致的交流"}
+          {!readError && ` · 共 ${exchanges.length} 条交流记录`}
         </span>
         <button
           type="button"
@@ -294,6 +294,8 @@ export function ExchangesPanel({
                   />
                 </div>
 
+                <p className="cd-hint">保存后可在参与人员的档案中查看，不会自动关联单位。</p>
+                {people.length === 0 && <p>请先创建人物档案。</p>}
                 {people.length > 0 && (
                   <div className="cd-field">
                     <span className="cd-kv-label">参与者</span>
@@ -303,6 +305,7 @@ export function ExchangesPanel({
                         return (
                           <button
                             key={p.ref.id}
+                            aria-pressed={selected}
                             type="button"
                             className={`cd-kind-chip ${selected ? "is-active" : ""}`}
                             onClick={() => toggleParticipant(p.ref.id)}
@@ -369,7 +372,7 @@ export function ExchangesPanel({
         </div>
       </div>
 
-      {exchanges.length === 0 ? (
+      {readError ? <p role="alert">无法核对交流记录，请重新打开档案。</p> : exchanges.length === 0 ? (
         <div className="cd-empty-state">
           <h3 className="cd-empty-title">还没有工作交流记录</h3>
           <p className="cd-empty-desc">
