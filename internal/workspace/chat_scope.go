@@ -60,6 +60,8 @@ func initScopes(tx *sql.Tx) error {
 	_, err := tx.Exec(`CREATE TABLE IF NOT EXISTS chat_coverage(
  goal TEXT REFERENCES chat_task(id) ON DELETE CASCADE, revision INTEGER NOT NULL,
  first_seq INTEGER NOT NULL,last_seq INTEGER NOT NULL,PRIMARY KEY(goal,revision));
+ CREATE TABLE IF NOT EXISTS chat_withdrawal(
+ goal TEXT PRIMARY KEY REFERENCES chat_task(id) ON DELETE CASCADE,revision INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS chat_scope(
  id INTEGER PRIMARY KEY, goal TEXT REFERENCES chat_task(id) ON DELETE CASCADE,
  revision INTEGER NOT NULL,epoch INTEGER NOT NULL, run TEXT NOT NULL,

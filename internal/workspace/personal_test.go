@@ -414,6 +414,7 @@ func verifyThreeQuestions(t *testing.T, a *Agent, s *Service, makeReq func(strin
 type fixtureTool struct{ name, args string }
 
 type identityDesk struct {
+	lastTools        *atomic.Pointer[string]
 	beforeScopeReply chan func()
 	directLookup     bool
 	*Agent
@@ -445,11 +446,13 @@ func identityDeskFor(t *testing.T, s *Service, person string, stage bool) *ident
 	var policy atomic.Pointer[string]
 	wire := make(chan string, 16)
 	beforeScopeReply := make(chan func(), 1)
+	var lastTools atomic.Pointer[string]
 	reply := make(chan string, 1)
 	respond := make(chan fixtureTool, 1)
 	refine := make(chan string, 1)
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
+			Tools    json.RawMessage
 			Messages []struct{ Content json.RawMessage }
 		}
 		if json.NewDecoder(r.Body).Decode(&req) != nil || len(req.Messages) != 2 && (len(req.Messages) != 4) || r.URL.Path != "/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer synthetic" {
@@ -509,6 +512,8 @@ func identityDeskFor(t *testing.T, s *Service, person string, stage bool) *ident
 				t.Error("missing policy")
 			}
 			policy.Store(&sys)
+			tools := string(req.Tools)
+			lastTools.Store(&tools)
 			wire <- parts[0].Text
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -543,7 +548,7 @@ func identityDeskFor(t *testing.T, s *Service, person string, stage bool) *ident
 	must(t, e)
 	h, e := a.GetChatHistory()
 	must(t, e)
-	d := &identityDesk{beforeScopeReply: beforeScopeReply, Agent: a, session: h.SessionID, person: person, wire: wire, respond: respond, refine: refine, reply: reply}
+	d := &identityDesk{lastTools: &lastTools, beforeScopeReply: beforeScopeReply, Agent: a, session: h.SessionID, person: person, wire: wire, respond: respond, refine: refine, reply: reply}
 
 	d.plan = func(task, text string) ChatPlan {
 		t.Helper()

@@ -150,6 +150,14 @@ func applyDecision(tx *sql.Tx, id string, seq int64, changes []FlowTask) error {
 			}
 		} else {
 			seen[x.ID] = true
+			// Record withdrawal even when no audience preview was ever opened.
+			// The revision update below is in this same transaction.
+			if x.Audience == "private" {
+				if _, err := tx.Exec(`INSERT INTO chat_withdrawal(goal,revision)
+ SELECT id,revision+1 FROM chat_task WHERE session=? AND id=? AND revision=? AND audience='selected'`, id, x.ID, x.Revision); err != nil {
+					return err
+				}
+			}
 			var rev int64
 			e := tx.QueryRow(`UPDATE chat_task SET revision=revision+1,state=?,question=?,audience=?,note=?
  WHERE session=? AND id=? AND revision=? AND substr(?,1,length(note))=note

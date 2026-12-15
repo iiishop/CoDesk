@@ -132,3 +132,41 @@ func TestFlowWithdrawalSurvivesEdit(t *testing.T) {
 		})
 	}
 }
+
+func TestFlowWithdrawnDraftTools(t *testing.T) {
+	d := identityTestDesk(t, false)
+	q := d.plan("render", "周三复测").Request
+	for i, text := range []string{"给设计组整理测试简报", "整份改为我的私人草稿", "补上周三复测"} {
+		seq := int64(i + 1)
+		f, e := d.SubmitChatInput(d.session, fmt.Sprint(seq), seq, text)
+		must(t, e)
+		replies := []string{
+			`{"id":"","revision":0,"question":"简报","state":"ready","audience":"selected","note":""}`,
+			`{"id":"1","revision":1,"question":"本人草稿","state":"ready","audience":"private","note":""}`,
+			`{"id":"1","revision":2,"question":"周三复测","state":"ready","audience":"private","note":""}`,
+		}
+		d.reply <- strings.ReplaceAll(`{"changes":[`+replies[i]+`]}`, `"`, `\"`)
+		f, e = d.DecideChatInput(d.session, f.Seq, f.Epoch, q.Channel, q.Version)
+		must(t, e)
+		<-d.wire
+		q.FlowTask = f.Tasks[0].ID
+		q.FlowEpoch = f.Epoch
+		q.FlowRevision = f.Tasks[0].Revision
+	}
+	q.Token = ""
+	q.IncludeHistory = false
+	for i, manual := range []bool{true, false} {
+		q.Task = fmt.Sprint("render", i)
+		q.ManualOnly = manual
+		plan, e := d.PlanChat(q)
+		must(t, e)
+		plan.Request.Confirmed = true
+		d.reply <- "周三复测"
+		out, e := d.Chat(plan.Request)
+		must(t, e)
+		tools := *d.lastTools.Load()
+		if out.Text != "周三复测" || out.Batch != nil || strings.Contains(tools, "codesk_stage") || strings.Contains(tools, "codesk_lookup") == manual {
+			t.Fatalf("withdrawn draft tools, manual=%t stage=%t lookup=%t", manual, strings.Contains(tools, "codesk_stage"), strings.Contains(tools, "codesk_lookup"))
+		}
+	}
+}
