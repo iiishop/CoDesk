@@ -456,6 +456,31 @@ func identityDeskFor(t *testing.T, s *Service, person string, stage bool) *ident
 		// Tool-free Pi generation sends one text string. Require its exact
 		// decision envelope, keeping the tool request assertion unchanged.
 		var plain string
+		var scope scopeInput
+		if json.Unmarshal(req.Messages[1].Content, &plain) == nil && decodeArgs([]byte(plain), &scope) == nil && len(scope.Fragments) > 0 {
+			// Synthetic private classifier. Return positions only. Never alter
+			// the actual requests captured on the audience wire.
+			result := scopeAnswer{Audience: "selected", Allow: []string{}, Deny: []string{}}
+			for _, part := range scope.Fragments {
+				if strings.Contains(part.Text, "HIDDEN_") {
+					t.Error("denied source reached classifier")
+				}
+				if part.Denied || strings.Contains(part.Text, "报价") || strings.Contains(part.Text, "单价") {
+					result.Deny = append(result.Deny, part.ID)
+				} else {
+					result.Allow = append(result.Allow, part.ID)
+				}
+			}
+			body, err := json.Marshal(result)
+			if err != nil {
+				t.Error(err)
+				w.WriteHeader(500)
+				return
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprintf(w, "data: "+`{"id":"scope","choices":[{"index":0,"delta":{"role":"assistant","content":%q},"finish_reason":"stop"}]}`+"\n\ndata: [DONE]\n\n", body)
+			return
+		}
 		var flow decisionInput
 		if json.Unmarshal(req.Messages[1].Content, &plain) == nil && decodeArgs([]byte(plain), &flow) == nil && len(flow.Inputs) > 0 {
 			parts = append(parts, struct{ Type, Text string }{"text", plain})

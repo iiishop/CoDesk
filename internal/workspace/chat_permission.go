@@ -13,6 +13,7 @@ import (
 )
 
 type chatPreview struct {
+	sharedQuestion           string
 	epoch                    int64
 	page                     *lookupPage
 	task                     string
@@ -33,7 +34,7 @@ func (a *Agent) PreviewChat(q ChatRequest) (string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.disclosure.chat = chatPreview{}
-	if q.LookupOf != "" || q.IncludeHistory || len(q.Memory)+len(q.Inputs) > 0 || len(q.Excluded) > 0 || q.ReviewOf != "" {
+	if q.sharedFlow() || q.LookupOf != "" || q.IncludeHistory || len(q.Memory)+len(q.Inputs) > 0 || len(q.Excluded) > 0 || q.ReviewOf != "" {
 		return "", access.ErrRestricted
 	}
 	return a.previewChat(q)
@@ -83,6 +84,9 @@ func (a *Agent) previewChat(q ChatRequest) (string, error) {
 		}
 		if err := reviewRetry(r.tx, q); err != nil {
 			return err
+		}
+		if e := checkScope(r.tx, q); e != nil {
+			return e
 		}
 		err := a.checkTurn(r.tx, q, o)
 		if q.FlowTask == "" {

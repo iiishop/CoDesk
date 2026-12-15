@@ -216,6 +216,21 @@ func (s *Service) historyVisibility(tx *sql.Tx, can func(access.Ref) bool, omit 
 			visible, known := visibility[task]
 			if !known {
 				visible = channel.String != "" && channel.String == current.ID && readable(refs) && (!ids.Valid || s.checkMemoryExceptTx(tx, task, owner, omit) == nil)
+				if visible {
+					// A private decision is never a shared draft. A superseded
+					// generation must not return via stored display history.
+					var superseded bool
+					if e := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM chat_flow_run u
+                JOIN agent_chat_receipt r USING(task)
+                JOIN chat_task t ON t.id=u.goal
+                JOIN chat_flow f ON f.session=t.session
+                WHERE u.task=? AND (t.revision<>u.revision OR t.state<>'ready' OR
+                (t.audience='selected' AND NOT EXISTS(SELECT 1 FROM chat_scope s WHERE s.goal=u.goal
+                AND s.run=u.task AND s.digest<>'' AND s.id=(SELECT max(id) FROM chat_scope WHERE goal=u.goal)))) )`, task).Scan(&superseded); e != nil {
+						return false, e
+					}
+					visible = !superseded
+				}
 				visibility[task] = visible
 			}
 

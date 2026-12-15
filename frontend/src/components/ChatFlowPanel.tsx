@@ -179,7 +179,7 @@ export function ChatFlowPanel({ batch, open, stream, view, workspace, model, sou
                   <ChatSourcesUsed workspace={workspace} trace={result.trace} exclude={exclude} />
                 </>
               ) : (
-                <div>{task.question}</div>
+                <div>{shared ? "核对受众后生成共同可见的内容" : task.question}</div>
               )}
               {shared && !result && catalog && (
                 <div>

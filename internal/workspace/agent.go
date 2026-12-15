@@ -43,6 +43,9 @@ func NewAgentWithWork(s *Service, root string, bridge func() *pi.Bridge, complet
 		if err := initFlow(tx); err != nil {
 			return err
 		}
+		if err := initScopes(tx); err != nil {
+			return err
+		}
 		return a.invalidate(tx)
 	})
 }

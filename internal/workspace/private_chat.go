@@ -58,12 +58,18 @@ func (a *Agent) Chat(q ChatRequest) (out ChatAnswer, err error) {
 		return out, errors.New("Agent runtime unavailable")
 	}
 	planned := preview.inputHash != ""
+	check := func(tx *sql.Tx) error {
+		if e := checkScope(tx, q); e != nil {
+			return e
+		}
+		return a.checkTurn(tx, q, o)
+	}
 	refs, err := json.Marshal(q.Sources)
 	if err != nil {
 		return out, err
 	}
 	err = a.s.transactionContext(ctx, func(tx *sql.Tx) error {
-		if e := a.checkTurn(tx, q, o); e != nil {
+		if e := check(tx); e != nil {
 			return e
 		}
 		if e := reviewRetry(tx, q); e != nil {
@@ -103,7 +109,7 @@ func (a *Agent) Chat(q ChatRequest) (out ChatAnswer, err error) {
 	c := conversation{s: New(ctx, a.s.db), question: q.Question, stamp: a.chatClock().Format(time.RFC3339)}
 	c.result.Evidence.Mode = "keyword"
 	live := func() bool {
-		return ctx.Err() == nil && a.bridge() == bridge && bridge.Alive() && c.s.readRecall(func(r *recallRead) error { return a.checkTurn(r.tx, q, o) }) == nil
+		return ctx.Err() == nil && a.bridge() == bridge && bridge.Alive() && c.s.readRecall(func(r *recallRead) error { return check(r.tx) }) == nil
 	}
 	var canvasAttempt bool
 	var saved storedDrawing
@@ -126,14 +132,20 @@ func (a *Agent) Chat(q ChatRequest) (out ChatAnswer, err error) {
 	}
 	run := func(parts []string, valid func() bool) (string, error) {
 		rawParts := parts
-		if planned {
+		question := q.Question
+		if q.sharedFlow() {
+			if !planned || preview.sharedQuestion == "" {
+				return "", access.ErrRestricted
+			}
+			question = preview.sharedQuestion
+		} else if planned {
 			annotated, e := a.s.factParts(used.Scope, q.Sources, parts)
 			if e != nil {
 				return "", e
 			}
 			parts = annotated
 		}
-		input, e := chatInput(q.Question, parts, preview.context)
+		input, e := chatInput(question, parts, preview.context)
 		if e != nil {
 			return "", e
 		}
@@ -290,7 +302,7 @@ func (a *Agent) Chat(q ChatRequest) (out ChatAnswer, err error) {
 	}
 
 	err = c.s.transactionContext(ctx, func(tx *sql.Tx) error {
-		if e := a.checkTurn(tx, q, o); e != nil {
+		if e := check(tx); e != nil {
 			return e
 		}
 		var batch any

@@ -226,7 +226,23 @@ func (a *Agent) PlanChat(q ChatRequest) (ChatPlan, error) {
 	}
 	q.Excluded = originalExclusions
 	original := plan.Parts
-	plan.Parts, err = a.s.factParts(requested.Scope, q.Sources, original)
+	sharedQuestion := ""
+	if q.sharedFlow() {
+		if len(plan.Context) > 0 {
+			return ChatPlan{}, access.ErrRestricted
+		}
+		// Other edits, cancellation and model changes must not wait on the classifier.
+		a.mu.Unlock()
+		sharedQuestion, q.Sources, plan.Parts, err = a.classifyScope(q, original, o)
+		a.mu.Lock()
+		if err != nil {
+			return ChatPlan{}, err
+		}
+		// Counts and derived labels refer to the unfiltered page.
+		plan.page = lookupPage{Next: plan.page.Next, Gap: plan.page.Gap}
+	} else {
+		plan.Parts, err = a.s.factParts(requested.Scope, q.Sources, original)
+	}
 	if err != nil {
 		return ChatPlan{}, err
 	}
@@ -245,7 +261,14 @@ func (a *Agent) PlanChat(q ChatRequest) (ChatPlan, error) {
 		}
 	}
 	plan.Incomplete = plan.page.incomplete()
-	input, err := lookupInput(q, requested.Scope, plan.Parts, plan.Context)
+	payload := q
+	if q.sharedFlow() {
+		payload.Question = sharedQuestion
+	}
+	input, err := lookupInput(payload, requested.Scope, plan.Parts, plan.Context)
+	if err != nil && q.sharedFlow() {
+		return ChatPlan{}, err
+	}
 	for err != nil && !paged(requested.Scope) && !q.ManualOnly && len(plan.Context) > len(q.Inputs) {
 		plan.Context = plan.Context[:len(plan.Context)-1]
 		plan.Incomplete = true
@@ -280,6 +303,7 @@ func (a *Agent) PlanChat(q ChatRequest) (ChatPlan, error) {
 		page := plan.page
 		a.disclosure.chat.page = &page
 	}
+	a.disclosure.chat.sharedQuestion = sharedQuestion
 	a.disclosure.chat.context = slices.Clone(plan.Context)
 	a.disclosure.chat.inputHash = sum([]byte(input))
 	q.Token = token

@@ -129,6 +129,10 @@ func applyDecision(tx *sql.Tx, id string, seq int64, changes []FlowTask) error {
 	if len(changes) == 0 || len(changes) > 32 {
 		return ErrConflict
 	}
+	var first int64
+	if err := tx.QueryRow("SELECT decided+1 FROM chat_flow WHERE session=?", id).Scan(&first); err != nil {
+		return err
+	}
 	seen := map[string]bool{}
 	for _, x := range changes {
 		if seen[x.ID] || x.State != "ready" && x.State != "stopped" && x.State != "clarify" ||
@@ -140,17 +144,21 @@ func applyDecision(tx *sql.Tx, id string, seq int64, changes []FlowTask) error {
 			if x.Revision != 0 || x.State == "stopped" {
 				return ErrConflict
 			}
-			if _, e := tx.Exec("INSERT INTO chat_task VALUES(?,?,1,?,?,?,?)", id, rand.Text(), x.State, x.Question, x.Audience, x.Note); e != nil {
+			x.ID = rand.Text()
+			if _, e := tx.Exec("INSERT INTO chat_task VALUES(?,?,1,?,?,?,?)", id, x.ID, x.State, x.Question, x.Audience, x.Note); e != nil {
 				return e
 			}
-			continue
-		}
-		seen[x.ID] = true
-		var rev int64
-		e := tx.QueryRow(`UPDATE chat_task SET revision=revision+1,state=?,question=?,audience=?,note=?
+		} else {
+			seen[x.ID] = true
+			var rev int64
+			e := tx.QueryRow(`UPDATE chat_task SET revision=revision+1,state=?,question=?,audience=?,note=?
  WHERE session=? AND id=? AND revision=? RETURNING revision`, x.State, x.Question, x.Audience, x.Note, id, x.ID, x.Revision).Scan(&rev)
-		if e != nil {
-			return ErrConflict
+			if e != nil {
+				return ErrConflict
+			}
+		}
+		if _, e := tx.Exec("INSERT INTO chat_coverage VALUES(?,?,?,?)", x.ID, x.Revision+1, first, seq); e != nil {
+			return e
 		}
 	}
 	_, e := tx.Exec("UPDATE chat_flow SET paused=0,decided=? WHERE session=?", seq, id)

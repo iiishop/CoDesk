@@ -1,0 +1,278 @@
+package workspace
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/json"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/iiishop/CoDesk/internal/access"
+	"github.com/iiishop/CoDesk/internal/modelconfig"
+	"github.com/iiishop/CoDesk/internal/pi"
+)
+
+// Only temporary positions cross the private classifier boundary. Source
+// identity, audience membership and the policy version stay in Go.
+type scopeFragment struct {
+	ID     string `json:"id"`
+	Kind   string `json:"kind"`
+	Seq    int64  `json:"seq"`
+	Text   string `json:"text"`
+	Denied bool   `json:"denied"`
+}
+type scopeInput struct {
+	Task struct {
+		Question string `json:"question"`
+		Note     string `json:"note"`
+	} `json:"task"`
+	Fragments []scopeFragment `json:"fragments"`
+}
+type scopeAnswer struct {
+	Audience string   `json:"audience"`
+	Allow    []string `json:"allow"`
+	Deny     []string `json:"deny"`
+}
+type flowFragmentKey struct {
+	Seq    int64      `json:"seq,omitempty"`
+	Index  int        `json:"index,omitempty"`
+	Source access.Ref `json:"source"`
+	Hash   string     `json:"hash"`
+}
+type scopeEvidence struct {
+	Allow []flowFragmentKey `json:"allow"`
+	Deny  []flowFragmentKey `json:"deny"`
+}
+
+func (q ChatRequest) sharedFlow() bool { return q.FlowTask != "" && len(q.Audience) > 0 }
+
+func initScopes(tx *sql.Tx) error {
+	_, err := tx.Exec(`CREATE TABLE IF NOT EXISTS chat_coverage(
+ goal TEXT REFERENCES chat_task(id) ON DELETE CASCADE, revision INTEGER NOT NULL,
+ first_seq INTEGER NOT NULL,last_seq INTEGER NOT NULL,PRIMARY KEY(goal,revision));
+ CREATE TABLE IF NOT EXISTS chat_scope(
+ id INTEGER PRIMARY KEY, goal TEXT REFERENCES chat_task(id) ON DELETE CASCADE,
+ revision INTEGER NOT NULL,epoch INTEGER NOT NULL, run TEXT NOT NULL,
+ audience TEXT NOT NULL, purpose TEXT NOT NULL,channel TEXT NOT NULL,policy TEXT NOT NULL,
+ evidence TEXT NOT NULL DEFAULT '{}', digest TEXT NOT NULL DEFAULT '');
+ CREATE INDEX IF NOT EXISTS chat_scope_goal ON chat_scope(goal,id);`)
+	return err
+}
+
+func previousRestrictions(tx *sql.Tx, goal string) ([]flowFragmentKey, error) {
+	rows, e := tx.Query("SELECT evidence FROM chat_scope WHERE goal=?", goal)
+	if e != nil {
+		return nil, e
+	}
+	sets, e := collect(rows, func(r *sql.Rows) (s scopeEvidence, e error) {
+		var raw string
+		if e = r.Scan(&raw); e == nil {
+			e = json.Unmarshal([]byte(raw), &s)
+		}
+		return
+	})
+	if e != nil {
+		return nil, e
+	}
+	var denied []flowFragmentKey
+	for _, s := range sets {
+		denied = append(denied, s.Deny...)
+	}
+	return denied, nil
+}
+
+func scopeInputs(tx *sql.Tx, q ChatRequest, parts []string) (scopeInput, []flowFragmentKey, error) {
+	var in scopeInput
+	var keys []flowFragmentKey
+	in.Task.Question = q.Question
+	if e := tx.QueryRow(`SELECT note FROM chat_task WHERE id=?1 AND revision=?2
+ AND (SELECT count(*) FROM chat_coverage WHERE goal=?1)=?2`, q.FlowTask, q.FlowRevision).Scan(&in.Task.Note); e != nil {
+		return in, nil, e
+	}
+	denied, e := previousRestrictions(tx, q.FlowTask)
+	if e != nil {
+		return in, nil, e
+	}
+	rows, e := tx.Query(`SELECT i.seq,m.body FROM chat_coverage c JOIN chat_input i ON i.seq BETWEEN c.first_seq AND c.last_seq
+ JOIN agent_chat_message m ON i.message=m.id WHERE c.goal=? AND i.session=? ORDER BY i.seq`, q.FlowTask, q.SessionID)
+	if e != nil {
+		return in, nil, e
+	}
+	inputs, e := collect(rows, func(r *sql.Rows) (v FlowInput, e error) { e = r.Scan(&v.Seq, &v.Text); return })
+	if e != nil || len(inputs) == 0 || len(parts) != len(q.Sources) {
+		return in, nil, access.ErrRestricted
+	}
+	add := func(kind, text string, key flowFragmentKey) {
+		key.Hash = sum([]byte(text))
+		blocked := slices.ContainsFunc(denied, func(old flowFragmentKey) bool {
+			if old.Hash == key.Hash {
+				return true
+			}
+			return kind == "source" && old.Source.ID == key.Source.ID && (old.Source.Part == "" || old.Source.Kind == key.Source.Kind && old.Source.Part == key.Source.Part)
+		})
+		keys = append(keys, key)
+		in.Fragments = append(in.Fragments, scopeFragment{strconv.Itoa(len(keys)), kind, key.Seq, text, blocked})
+	}
+	for _, v := range inputs {
+		// Segment by punctuation only. Scope and intent are model decisions.
+		for i, t := range strings.FieldsFunc(v.Text, func(r rune) bool { return strings.ContainsRune("，,。；;！？\n", r) }) {
+			if text := strings.TrimSpace(t); text != "" {
+				add("input", text, flowFragmentKey{Seq: v.Seq, Index: i})
+			}
+		}
+	}
+	for i, text := range parts {
+		add("source", text, flowFragmentKey{Source: q.Sources[i]})
+	}
+	return in, keys, nil
+}
+
+// Never accept model prose as the question for an audience. Reconstruct it
+// from original fragments in their original order, ignoring model ordering.
+func (in scopeInput) project(keys []flowFragmentKey, answer scopeAnswer) (string, []access.Ref, []string, scopeEvidence, error) {
+	var evidence scopeEvidence
+	var question, parts []string
+	var refs []access.Ref
+	fail := func() (string, []access.Ref, []string, scopeEvidence, error) {
+		return "", nil, nil, scopeEvidence{}, access.ErrRestricted
+	}
+	if answer.Audience != "selected" || len(answer.Allow)+len(answer.Deny) != len(keys) || answer.Deny == nil {
+		return fail()
+	}
+	for i, f := range in.Fragments {
+		allow := slices.Contains(answer.Allow, f.ID)
+		if allow == slices.Contains(answer.Deny, f.ID) || allow && f.Denied {
+			return fail()
+		}
+		if !allow {
+			evidence.Deny = append(evidence.Deny, keys[i])
+			continue
+		}
+		evidence.Allow = append(evidence.Allow, keys[i])
+		if f.Kind == "input" {
+			question = append(question, f.Text)
+		} else {
+			refs = append(refs, keys[i].Source)
+			parts = append(parts, f.Text)
+		}
+	}
+	text := strings.Join(question, "，")
+	if !required(text, 4096) || !safeChatURLs(text) {
+		return fail()
+	}
+	return text, refs, parts, evidence, nil
+}
+
+// An unresolved or superseded classification cannot authorize generation,
+// including an older result that returns during a new audience selection.
+func checkScope(tx *sql.Tx, q ChatRequest) error {
+	if !q.sharedFlow() {
+		return nil
+	}
+	digest, e := chatDigest(q)
+	if e != nil {
+		return e
+	}
+	var current string
+	if e = tx.QueryRow("SELECT digest FROM chat_scope WHERE goal=? ORDER BY id DESC LIMIT 1", q.FlowTask).Scan(&current); e != nil || current != digest {
+		return access.ErrRestricted
+	}
+	return nil
+}
+
+func (a *Agent) classifyScope(q ChatRequest, parts []string, o *access.Owner) (string, []access.Ref, []string, error) {
+	fail := func(e error) (string, []access.Ref, []string, error) { return "", nil, nil, e }
+	if q.IncludeHistory || len(q.Inputs)+len(q.Memory) > 0 || a.bridge == nil {
+		return fail(access.ErrRestricted)
+	}
+	ctx, cancel := context.WithTimeout(a.s.ctx, 90*time.Second)
+	defer cancel()
+	var id int64
+	var in scopeInput
+	var keys []flowFragmentKey
+	audience, e := json.Marshal(q.Audience)
+	if e != nil {
+		return fail(e)
+	}
+	denied := scopeEvidence{}
+	for _, ref := range q.Excluded {
+		denied.Deny = append(denied.Deny, flowFragmentKey{Source: ref})
+	}
+	excluded, e := json.Marshal(denied)
+	if e != nil {
+		return fail(e)
+	}
+	e = a.s.transactionContext(ctx, func(tx *sql.Tx) error {
+		if err := a.checkTurn(tx, q, o); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(`INSERT INTO chat_scope(goal,revision,epoch,run,audience,purpose,channel,policy,evidence)
+ VALUES(?,?,?,?,?,'selected',?,?,?) RETURNING id`, q.FlowTask, q.FlowRevision, q.FlowEpoch, q.Task, string(audience), q.Channel, q.Version, string(excluded)).Scan(&id); err != nil {
+			return err
+		}
+		var err error
+		in, keys, err = scopeInputs(tx, q, parts)
+		return err
+	})
+	if e != nil {
+		return fail(e)
+	}
+	valid := func(tx *sql.Tx) error {
+		var last int64
+		if e := tx.QueryRow("SELECT max(id) FROM chat_scope WHERE goal=?", q.FlowTask).Scan(&last); e != nil || last != id {
+			return access.ErrRestricted
+		}
+		return a.checkTurn(tx, q, o)
+	}
+	raw, e := json.Marshal(in)
+	if e != nil || len(raw) > 60000 {
+		return fail(access.ErrRestricted)
+	}
+	model, e := a.config.Resolve(ctx, modelconfig.Options{}, "")
+	if e != nil {
+		return fail(e)
+	}
+	b := a.bridge()
+	if b == nil || !b.Alive() {
+		return fail(ErrConflict)
+	}
+	response, e := b.Generate(ctx, rand.Text(), q.FlowRevision, model, pi.Prompt{System: "codesk.scope.v2", Input: string(raw)}, func() bool {
+		return ctx.Err() == nil && a.bridge() == b && a.s.readRecall(func(r *recallRead) error { return valid(r.tx) }) == nil
+	})
+	if e != nil {
+		return fail(e)
+	}
+	var result scopeAnswer
+	if decodeArgs([]byte(response), &result) != nil {
+		return fail(access.ErrRestricted)
+	}
+	text, refs, approved, evidence, e := in.project(keys, result)
+	if e != nil {
+		return fail(e)
+	}
+	evidence.Deny = append(evidence.Deny, denied.Deny...)
+	record, e := json.Marshal(evidence)
+	if e != nil {
+		return fail(e)
+	}
+	granted := q
+	granted.Sources = refs
+	digest, e := chatDigest(granted)
+	if e != nil {
+		return fail(e)
+	}
+	e = a.s.transactionContext(ctx, func(tx *sql.Tx) error {
+		if err := valid(tx); err != nil {
+			return err
+		}
+		_, err := tx.Exec("UPDATE chat_scope SET evidence=?,digest=? WHERE id=?", string(record), digest, id)
+		return err
+	})
+	if e != nil {
+		return fail(e)
+	}
+	return text, refs, approved, nil
+}
