@@ -66,6 +66,7 @@ async function setup(shared = false) {
   };
   const snapshot = () => structuredClone(state);
   const api: ChatFlowClient = {
+    ResolveChatInput: vi.fn(),
     ChatFlow: vi.fn(async () => snapshot()),
     PauseChat: vi.fn(async () => {
       state.paused = true;
@@ -182,7 +183,7 @@ it("separates audience requests, original speech and private notes", async () =>
   await user.type(input, "报价仅本人{Enter}");
   await click(/已接收 1 句/);
   await click(/研发部成员/);
-  const article = await screen.findByRole("article", { name: "部门预览" });
+  const article = await screen.findByRole("article", { name: "个人预览" });
   expect(await within(article).findByText("周五回访")).toBeVisible();
   expect(article.textContent).not.toContain("报价");
   const request = vi.mocked(client.chat).mock.calls[0][0];
@@ -195,7 +196,7 @@ it("separates audience requests, original speech and private notes", async () =>
   expect(request.includeHistory).toBeFalsy();
   expect(JSON.stringify(request)).not.toContain("报价");
   await click("查看本人备注");
-  expect(screen.queryByRole("article", { name: "部门预览" })).toBeNull();
+  expect(screen.queryByRole("article", { name: "个人预览" })).toBeNull();
   await click("返回当前稿");
   act(() => {
     window.dispatchEvent(new Event("codesk:access-changed"));
@@ -327,7 +328,7 @@ it("withdraws the selected preview when a later decision makes the whole task pr
   });
   vi.mocked(client.chat).mockResolvedValueOnce({ ...answer, text: "报价和周五回访" });
   await user.type(input, "整份只留给我");
-  expect(screen.queryByRole("article", { name: "部门预览" })).toBeNull();
+  expect(screen.queryByRole("article", { name: "个人预览" })).toBeNull();
   await user.keyboard("{Enter}");
   const personal = await screen.findByRole("article", { name: "本人稿" });
   expect(await within(personal).findByText("报价和周五回访")).toBeVisible();
@@ -416,15 +417,31 @@ it("keeps manual flow pins ordered while allowing Go to remove private evidence"
   const { verifyPlan } = await import("../components/chatLookup");
   const pin = { ...target, id: "public" };
   const q = {
-    task: "run", sessionId: "s", model: model.model, baseUrl: model.baseUrl,
-    scope: "private", question: "简讯", confirmed: false, channel: "c", version: "1",
-    flowTask: "goal", flowRevision: 1, flowEpoch: 2, audience: ["recipient"],
-    sources: [target, pin], manualOnly: true,
+    task: "run",
+    sessionId: "s",
+    model: model.model,
+    baseUrl: model.baseUrl,
+    scope: "private",
+    question: "简讯",
+    confirmed: false,
+    channel: "c",
+    version: "1",
+    flowTask: "goal",
+    flowRevision: 1,
+    flowEpoch: 2,
+    audience: ["recipient"],
+    audienceTarget: { selector: { kind: "person", id: "recipient" }, label: "收件人" },
+    sources: [target, pin],
+    manualOnly: true,
   };
-  const check = (sources: typeof target[]) => verifyPlan(q, {
-    request: { ...q, token: "token", sources },
-    parts: sources.map(() => "evidence"), blocked: null, reasons: null, incomplete: false,
-  });
+  const check = (sources: (typeof target)[]) =>
+    verifyPlan(q, {
+      request: { ...q, token: "token", sources },
+      parts: sources.map(() => "evidence"),
+      blocked: null,
+      reasons: null,
+      incomplete: false,
+    });
   expect(() => check([pin])).not.toThrow();
   expect(() => check([pin, target])).toThrow();
   expect(() => check([{ ...pin, id: "injected" }])).toThrow();
@@ -440,7 +457,9 @@ it("uses the latest source restrictions when another input arrives during local 
   const save = vi.mocked(api.SubmitChatInput).getMockImplementation()!;
   let release!: () => void;
   vi.mocked(api.SubmitChatInput).mockImplementationOnce(async (...args) => {
-    await new Promise<void>((resolve) => { release = resolve; });
+    await new Promise<void>((resolve) => {
+      release = resolve;
+    });
     return save(...args);
   });
   stream.submit("整理", model, emptySources);
@@ -449,7 +468,213 @@ it("uses the latest source restrictions when another input arrives during local 
   release();
   await waitFor(() => expect(client.planChat).toHaveBeenCalled());
   expect(vi.mocked(client.planChat).mock.calls[0][0]).toMatchObject({
-    manualOnly: true, excluded: [target], flowRevision: 2,
+    manualOnly: true,
+    excluded: [target],
+    flowRevision: 2,
   });
   stream.close();
+});
+
+it("keeps a 4098-byte paste editable and saves a correction and its follow-up exactly once", async () => {
+  const { api, input, user, state } = await setup();
+  const oversized = "访".repeat(1366);
+  const save = vi.mocked(api.SubmitChatInput).getMockImplementation()!;
+  vi.mocked(api.SubmitChatInput).mockImplementation(async (...args) => {
+    if (new TextEncoder().encode(args[3]).length > 4096) throw Error("conflict");
+    return save(...args);
+  });
+  await user.click(input);
+  await user.paste(oversized);
+  await user.keyboard("{Enter}");
+  expect(input).toHaveValue(oversized);
+  expect(input).toHaveFocus();
+  expect(screen.getByRole("button", { name: "发送对话" })).toBeDisabled();
+  expect(screen.getByText(/4098.*4096/)).toBeVisible();
+  expect(api.SubmitChatInput).not.toHaveBeenCalled();
+  await user.keyboard("{Backspace}{Enter}周五回访{Enter}");
+  await waitFor(() => expect(state.seq).toBe(2));
+  expect(vi.mocked(api.SubmitChatInput).mock.calls.map((args) => args.slice(2))).toEqual([
+    [1, oversized.slice(1)],
+    [2, "周五回访"],
+  ]);
+});
+
+it("checks a missing save receipt before advancing the queue without replaying a committed input", async () => {
+  const { api, user, input, state, click } = await setup();
+  const save = vi.mocked(api.SubmitChatInput).getMockImplementation()!;
+  vi.mocked(api.SubmitChatInput).mockImplementationOnce(async (...args) => {
+    await save(...args);
+    throw Error("lost");
+  });
+  await user.type(input, "第一句{Enter}");
+  await click(/未确认保存/);
+  vi.mocked(api.ChatFlow).mockRejectedValueOnce(Error("offline"));
+  await click("重试同步");
+  expect(api.SubmitChatInput).toHaveBeenCalledTimes(1);
+  await click("重试同步");
+  await screen.findByText("周五回访");
+  await user.type(input, "第二句{Enter}");
+  await waitFor(() => expect(state.seq).toBe(2));
+  expect(api.SubmitChatInput).toHaveBeenCalledTimes(2);
+  expect(state.inputs?.map((row) => row.text)).toEqual(["第一句", "第二句"]);
+});
+
+it("does not overwrite another input at the disputed sequence", async () => {
+  const { api, user, input, state, click } = await setup();
+  vi.mocked(api.SubmitChatInput).mockRejectedValueOnce(Error("lost"));
+  await user.type(input, "原话{Enter}");
+  await click(/未确认保存/);
+  state.seq = 1;
+  state.inputs = [{ id: "another", seq: 1, text: "原话" }];
+  await click("重试同步");
+  expect(api.SubmitChatInput).toHaveBeenCalledTimes(1);
+  expect(api.DecideChatInput).not.toHaveBeenCalled();
+});
+
+it("corrects an explicitly rejected queue head before saving the next sentence", async () => {
+  const { api, state, user, input, click } = await setup();
+  vi.mocked(api.SubmitChatInput).mockRejectedValueOnce(Error("chat_input_invalid"));
+  await user.type(input, "首句{Enter}后句{Enter}");
+  await click(/未保存.*查看/);
+  const editor = await screen.findByLabelText("修正第 1 句");
+  expect(editor).toHaveValue("首句");
+  await user.clear(editor);
+  await user.type(editor, "修正首句");
+  await click("按原顺序保存");
+  await waitFor(() => expect(state.seq).toBe(2));
+  expect(state.inputs?.map((i) => [i.seq, i.text])).toEqual([
+    [1, "修正首句"],
+    [2, "后句"],
+  ]);
+  const calls = vi.mocked(api.SubmitChatInput).mock.calls;
+  expect(calls).toHaveLength(3);
+  expect(calls[0][1]).toBe(calls[1][1]);
+});
+
+it.each(["exclude", "correct"])(
+  "recovers a saved restriction on restart and reconciles lost %s",
+  async (action) => {
+    const { state, api, view, mount, click, user } = await setup();
+    view.unmount();
+    const text = "报价保密，读 https://news.test/path?key=123";
+    Object.assign(state, {
+      seq: 1,
+      epoch: 4,
+      paused: true,
+      inputs: [{ seq: 1, id: "saved", text, resolution: "restricted" }],
+    });
+    api.ResolveChatInput = vi.fn(async () => {
+      Object.assign(state.inputs![0], { resolution: action === "exclude" ? "excluded" : "corrected" });
+      state.epoch++;
+      throw Error("lost");
+    });
+    mount();
+    await click(/受限链接.*查看/);
+    expect(screen.queryByText(/news.test/)).toBeNull();
+    expect(api.DecideChatInput).not.toHaveBeenCalled();
+    if (action === "exclude") await click("仅排除链接");
+    else {
+      await user.type(screen.getByLabelText("补充纠正第 1 句"), "改查回访");
+      await click("保存纠正");
+    }
+    await screen.findByText("周五回访");
+    expect(api.ResolveChatInput).toHaveBeenCalledWith(
+      state.sessionId,
+      "saved",
+      1,
+      4,
+      action,
+      action === "exclude" ? "" : "改查回访",
+    );
+    expect(api.ResolveChatInput).toHaveBeenCalledTimes(1);
+    expect(api.SubmitChatInput).not.toHaveBeenCalled();
+    expect(vi.mocked(api.DecideChatInput).mock.calls[0][2]).toBe(5);
+    expect(state.inputs![0].text).toBe(text);
+  },
+);
+
+it("asks the plan clarification and returns focus to the composer without generating", async () => {
+  const { user, input, click, client } = await setup();
+  vi.mocked(client.planChat).mockImplementationOnce(async (request) => ({
+    request,
+    parts: null,
+    reasons: null,
+    blocked: null,
+    incomplete: false,
+    clarification: "报价只给谁看？",
+  }));
+  await user.type(input, "整理报价{Enter}");
+  await click(/需要核对.*查看/);
+  expect(await screen.findByText("报价只给谁看？")).toBeVisible();
+  await click("补充说明");
+  expect(input).toHaveFocus();
+  expect(client.chat).not.toHaveBeenCalled();
+});
+
+it("keeps exact audience identity through lookup and rejects a substituted one-person team", async () => {
+  const { client, user, input, click } = await setup(true);
+  const plan = vi.mocked(client.planChat).getMockImplementation()!;
+  vi.mocked(client.chat).mockResolvedValueOnce({ ...answer, lookup: true });
+  vi.mocked(client.planChat).mockImplementation(async (q) => {
+    const result = await plan(q);
+    if (q.lookupOf)
+      result.request = {
+        ...result.request,
+        audienceTarget: { selector: { kind: "team", id: "rd" }, label: "研发部" },
+      };
+    return result;
+  });
+  await user.type(input, "共享纪要{Enter}");
+  await click(/请核对受众/);
+  await click(/研发部成员/);
+  await screen.findByText(/部分整理未完成/);
+  expect(client.chat).toHaveBeenCalledTimes(1);
+  const calls = vi.mocked(client.planChat).mock.calls;
+  expect(calls).toHaveLength(2);
+  for (const [q] of calls)
+    expect(q.audienceTarget).toEqual({ selector: { kind: "person", id: "p" }, label: "研发部成员" });
+});
+
+it("restores an exact recipient and withdraws a saved preview after a label change", async () => {
+  const { client, user, input, view, mount, click } = await setup(true);
+  await user.type(input, "共享纪要{Enter}");
+  await click(/请核对受众/);
+  await click(/研发部成员/);
+  await screen.findByText("周五回访");
+  view.unmount();
+  const reopened = mount();
+  await click(/草稿就绪/);
+  expect(await screen.findByRole("article", { name: "个人预览" })).toHaveTextContent(
+    "研发部成员 · 1 人",
+  );
+  reopened.unmount();
+  const data = await client.disclosure.AccessCatalog();
+  vi.mocked(client.disclosure.AccessCatalog).mockResolvedValue({
+    ...data,
+    identities: [{ selector: { kind: "person", id: "p" }, label: "新名称" }],
+  });
+  mount();
+  await click(/请核对受众/);
+  await screen.findByText(/新名称/);
+  expect(screen.queryByText("周五回访")).toBeNull();
+  expect(client.chat).toHaveBeenCalledTimes(1);
+});
+
+it("keeps the correction editable after the service rejects a restricted link", async () => {
+  const { user, input, click, api, state } = await setup();
+  const save = vi.mocked(api.SubmitChatInput).getMockImplementation()!;
+  vi.mocked(api.SubmitChatInput).mockImplementationOnce(async (...args) => {
+    await save(...args);
+    state.inputs![0].resolution = "restricted";
+    return structuredClone(state);
+  });
+  vi.mocked(api.ResolveChatInput).mockRejectedValueOnce(Error("chat_input_invalid"));
+  await user.type(input, "读 https://news.test/path?key=123{Enter}");
+  await click(/受限链接.*查看/);
+  const editor = screen.getByLabelText("补充纠正第 1 句");
+  await user.type(editor, "仍有受限链接");
+  await click("保存纠正");
+  await screen.findByText(/纠正未保存/);
+  expect(editor).toHaveValue("仍有受限链接");
+  expect(api.DecideChatInput).not.toHaveBeenCalled();
 });

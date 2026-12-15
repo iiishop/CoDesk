@@ -233,7 +233,10 @@ await withDockPage(
       window.pauses = [];
       window.calls = [];
       ws.flow = {
-        ChatFlow: async () => snapshot(),
+        ChatFlow: async () => {
+          if (window.failRead) throw Error("offline");
+          return snapshot();
+        },
         PauseChat: async (...args) => {
           window.pauses.push(args);
           for (const row of state.receipts) {
@@ -303,7 +306,8 @@ await withDockPage(
       ws.chat = async (q) => {
         window.calls.push(q);
         return {
-          text: "周五回访，确认试用反馈。",
+          text:
+            "周五回访，确认试用反馈。" + "跟进样品进度，核对安排。".repeat(65),
           evidence: { citations: [], objects: [] },
         };
       };
@@ -356,9 +360,65 @@ await withDockPage(
         });
       completed.push("flow-" + width);
     }
-    await click("查看本人备注");
+    await page.setViewportSize({ width: 390, height: 720 });
+    const shot = async (name) => {
+      if (process.env.SHOTS)
+        await page.screenshot({
+          path: process.env.SHOTS + "/" + name + ".png",
+        });
+    };
+    const body = page.locator(".cd-dock-chat-body");
+    const scroll = () => body.evaluate((el) => el.scrollTop);
+    const note = page.getByRole("button", { name: "查看本人备注" });
+    await body.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+    });
+    await note.focus();
+    const position = await scroll();
+    assert.ok(position > 200);
+    await shot("22-note");
+    await note.press("Enter");
     assert.equal(await article.count(), 0);
     await click("返回当前稿");
+    await shot("23-return");
+    assert.ok(Math.abs((await scroll()) - position) < 2);
+    assert.ok(await note.evaluate((el) => el === document.activeElement));
+    await note.press("Enter");
+    await page.keyboard.press("Escape");
+    assert.ok(await note.evaluate((el) => el === document.activeElement));
+    completed.push("flow-note");
+    await page.getByText("更换受众", { exact: true }).click();
+    await click("林晨 · 1 人");
+    const person = page.getByRole("article", { name: "个人预览" });
+    await person.waitFor();
+    await body.evaluate((el) => {
+      el.scrollTop = 0;
+    });
+    assert.match(await person.innerText(), /林晨/);
+    await shot("20-person");
+    await page.getByText("更换受众", { exact: true }).click();
+    await click("研发部 · 1 人");
+    await article.waitFor();
+    await body.evaluate((el) => {
+      el.scrollTop = 0;
+    });
+    assert.match(await article.innerText(), /研发部 · 1 人/);
+    await shot("21-team");
+    assert.deepEqual(
+      await page.evaluate(() =>
+        window.calls.map((q) => [
+          q.audienceTarget.selector.kind,
+          q.audienceTarget.label,
+          q.audience,
+        ]),
+      ),
+      [
+        ["team", "研发部", ["p"]],
+        ["person", "林晨", ["p"]],
+        ["team", "研发部", ["p"]],
+      ],
+    );
+    completed.push("flow-identity");
     await page.keyboard.press("Escape");
     await page.getByRole("button", { name: /草稿就绪/ }).click();
     await article.waitFor();
@@ -383,12 +443,65 @@ await withDockPage(
       await page.screenshot({ path: process.env.SHOTS + "/stopped-390.png" });
     completed.push("flow-fence");
     await preview();
-    await click("确认标记完成");
+    await page.evaluate(() => {
+      window.failRead = true;
+    });
+    await shot("14-confirm");
+    await page.keyboard.press("Enter");
+    const check = page.getByRole("button", { name: "核对回执" });
+    await check.waitFor();
+    const visibleFocus = async (button) =>
+      assert.ok(
+        await button.evaluate((el) => {
+          const r = el.getBoundingClientRect(),
+            b = el.closest(".cd-dock-chat-body").getBoundingClientRect();
+          return (
+            el === document.activeElement &&
+            r.top >= b.top &&
+            r.bottom <= b.bottom
+          );
+        }),
+      );
+    await visibleFocus(check);
+    const card = page.getByRole("region", { name: "本次事项" });
+    assert.match(await card.innerText(), /跟进样品寄送/);
+    assert.doesNotMatch(await card.innerText(), /已拦截/);
+    assert.ok(!(await page.getByText(/已拦截，事项未修改/).isVisible()));
+    await shot("15-lost");
+    await check.press("Enter");
+    await visibleFocus(check);
+    await page.evaluate(() => {
+      window.failRead = false;
+    });
+    await check.press("Enter");
     await page.getByText(/已标记完成/).waitFor();
     assert.equal(await page.evaluate(() => window.confirmations), 1);
     if (process.env.SHOTS)
       await page.screenshot({ path: process.env.SHOTS + "/accepted-390.png" });
+    await visibleFocus(page.getByRole("button", { name: "打开事项" }));
     completed.push("flow-receipt");
+    await page.keyboard.press("Escape");
+    const long = "访".repeat(1366);
+    await input.fill(long);
+    await input.press("Enter");
+    assert.equal(await input.inputValue(), long);
+    await shot("28-oversize");
+    await input.fill(long.slice(1) + "a");
+    await input.press("Enter");
+    await input.fill("周五回访");
+    await input.press("Enter");
+    await page.getByRole("button", { name: /已接收 5 句.*查看/ }).waitFor();
+    const rows = await page.evaluate(async () =>
+      (await window.workspace.flow.ChatFlow()).inputs.slice(3),
+    );
+    assert.deepEqual(
+      rows.map((r) => [r.seq, r.text]),
+      [
+        [4, long.slice(1) + "a"],
+        [5, "周五回访"],
+      ],
+    );
+    completed.push("flow-limit");
   },
   { offline: true, external },
 );

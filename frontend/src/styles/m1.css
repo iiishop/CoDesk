@@ -2307,3 +2307,13 @@
     padding: 8px 12px;
   }
 }
+
+.cd-flow-correction {
+  display: block;
+  width: 100%;
+  min-height: 4.5em;
+  resize: vertical;
+  font: inherit;
+  color: inherit;
+  background: var(--cd-surface-solid);
+}

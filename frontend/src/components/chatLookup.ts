@@ -1,13 +1,39 @@
 import type {
   ChatRequest,
+  DisclosureCatalog,
   ChatPlan,
 } from "../../bindings/github.com/iiishop/CoDesk/internal/workspace/models";
-import { refKey } from "../access/catalog";
+import { refKey, selectorKey } from "../access/catalog";
 import { validateSources } from "./chatSources";
 import {
   createOperationId,
   type WorkspaceClient,
 } from "../services/workspaceClient";
+
+function sameTarget(
+  a: ChatRequest["audienceTarget"],
+  b: ChatRequest["audienceTarget"],
+) {
+  return a && b
+    ? a.label === b.label && selectorKey(a.selector) === selectorKey(b.selector)
+    : !a && !b;
+}
+
+export function matchesTarget(
+  q: Pick<ChatRequest, "audience" | "audienceTarget">,
+  entries: DisclosureCatalog["identities"],
+) {
+  return entries?.some(
+    (entry) =>
+      sameTarget(entry, q.audienceTarget) &&
+      sameAudience(
+        entry.selector.kind === "person"
+          ? [entry.selector.id]
+          : entry.memberIds,
+        q.audience,
+      ),
+  );
+}
 
 export function sameAudience(left?: string[] | null, right?: string[] | null) {
   const a = left ?? [],
@@ -47,6 +73,9 @@ export function nextLookup(
     scope: "private",
     confirmed: false,
     lookupOf: previous.task,
+    ...(previous.audienceTarget
+      ? { audienceTarget: previous.audienceTarget }
+      : {}),
     ...(previous.flowTask
       ? {
           flowTask: previous.flowTask,
@@ -65,6 +94,7 @@ export function nextLookup(
 export async function currentPermission(ws: WorkspaceClient, q: ChatRequest) {
   const c = await ws.disclosure.AccessCatalog();
   if (
+    (q.flowTask && q.audience?.length && !matchesTarget(q, c.identities)) ||
     !q.channel ||
     !q.version ||
     c.channel !== q.channel ||
@@ -91,13 +121,21 @@ export function verifyPlan(
     excluded = req.excluded ?? [],
     manualOnly = !!req.manualOnly;
   const q = next.request;
-  if (next.blocked?.length || !sameAudience(q.audience, req.audience))
+  if (
+    (req.flowTask && req.audience?.length && !req.audienceTarget) ||
+    !sameTarget(q.audienceTarget, req.audienceTarget) ||
+    next.blocked?.length ||
+    !sameAudience(q.audience, req.audience)
+  )
     throw Error("restricted");
   // An audience decision can remove a pinned fragment. It cannot add
   // another pin, reorder pins or change their revisions.
-  const approved = req.flowTask && req.audience?.length
-    ? manual.filter((pin) => q.sources?.some((r) => refKey(r) === refKey(pin)))
-    : manual;
+  const approved =
+    req.flowTask && req.audience?.length
+      ? manual.filter((pin) =>
+          q.sources?.some((r) => refKey(r) === refKey(pin)),
+        )
+      : manual;
   const context = next.context ?? [];
   const supplied = q.inputIds ?? [],
     memory = q.memory ?? [];
@@ -107,7 +145,8 @@ export function verifyPlan(
     context.length + (q.sources?.length ?? 0) > 32 ||
     (!reviewOf &&
       (JSON.stringify(supplied) !== JSON.stringify(inputIds) ||
-        ((!lookupOf || !req.includeHistory || manualOnly) && memory.length > 0) ||
+        ((!lookupOf || !req.includeHistory || manualOnly) &&
+          memory.length > 0) ||
         memory.some((id) =>
           excluded.some((r) => r.kind === "chat" && r.id === id),
         ))) ||

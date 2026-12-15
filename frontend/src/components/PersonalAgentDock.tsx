@@ -1641,11 +1641,13 @@ export function PersonalAgentDock({
     references.close();
   }
 
+  const draftBytes = plain ? new TextEncoder().encode(draft.trim()).byteLength : 0;
+  const oversized = draftBytes > 4096;
   const submittedEdit = useRef(-1);
   const handleSubmitAgent = () => {
     if (references.composing.current || clearingChat) return;
     if (plain) {
-      if (!draft.trim() || !stream || !flow?.snapshot || submittedEdit.current === editVersion.current) return;
+      if (oversized || !draft.trim() || !stream || !flow?.snapshot || submittedEdit.current === editVersion.current) return;
       if (!hasModelKey) { setOfflineGuideOpen(true); return; }
       submittedEdit.current = editVersion.current;
       references.close();
@@ -2689,7 +2691,7 @@ export function PersonalAgentDock({
                 </button>
               </div>
             )}
-            {stream && flow && flowLabel && <ChatFlowPanel key={flowSession} stream={stream} view={flow}
+            {stream && flow && flowLabel && <ChatFlowPanel explain={()=>inputRef.current?.focus()} key={flowSession} stream={stream} view={flow}
               workspace={workspace} model={isAgentReady ? modelStatus ?? undefined : undefined} sources={flowSources}
               batch={batch => {setChatSheetOpen(false);onNavigate("workspace",{params:{tab:"batches",batch}});}}
               open={item => {setChatSheetOpen(false);onNavigate("workitems",{params:{item}});}}
@@ -3172,6 +3174,11 @@ export function PersonalAgentDock({
       {mode === "agent" && !chatSheetOpen && flowLabel && <div className="cd-flow-summary" role="status">
         <button className="cd-chat-action" onClick={()=>setChatSheetOpen(true)}>{flowLabel} · 查看</button>
       </div>}
+      {mode === "agent" && oversized && (
+        <div id="cd-input-limit" className="cd-flow-line" role="status">
+          这句有 {draftBytes} 字节，最多 4096 字节。请缩短或分开发送。
+        </div>
+      )}
       {references.chips}
       <div ref={composer} className="cd-composer">
       {references.popup}
@@ -3207,6 +3214,8 @@ export function PersonalAgentDock({
               ref={inputRef}
               type="text"
               aria-label="Personal Agent 指令输入"
+              aria-invalid={oversized}
+              aria-describedby={oversized ? "cd-input-limit" : undefined}
               className="cd-dock-input"
               value={inputText}
               readOnly={clearingChat}
@@ -3275,7 +3284,7 @@ export function PersonalAgentDock({
                 className="cd-dock-send-btn"
                 aria-label="发送对话"
                 title="发送对话 (Enter)"
-                disabled={(!inputText.trim() && !hasFiles) || !!pendingConsentQuestion || clearingChat || (plain && !flow?.snapshot)}
+                disabled={oversized || (!inputText.trim() && !hasFiles) || !!pendingConsentQuestion || clearingChat || (plain && !flow?.snapshot)}
                 onClick={handleSubmitAgent}
               >
                 <SendIcon size={15} />
