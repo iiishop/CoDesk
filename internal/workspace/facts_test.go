@@ -633,6 +633,27 @@ func TestQANarrow(t *testing.T) {
 			t.Fatal(a)
 		}
 	})
+	t.Run("overlap", func(t *testing.T) {
+		long, e := d.s.SaveEntity(EntityDraft{Kind: "organization", Name: "西园分社", Aliases: []Alias{{Text: "别称"}}})
+		must(t, e)
+		grant(west, long.Ref, person.Ref)
+		p := d.lookupTerm(t, "showOverlap", question, all)
+		check(t, p, draw)
+		check(t, d.lookupTerm(t, "onlyModel", question, `{"scope":"workspace","query":"西园"}`), draw)
+		check(t, d.lookupTerm(t, "embedded", "画西园分社的人员图", `{"scope":"workspace","query":"西园"}`), manual)
+		broad := d.lookupTerm(t, "sharedFirst", "别称有西园等机构，先核对是否重名。", all)
+		check(t, d.nextLookup(t, broad, "narrowAgain", full), draw)
+		for _, tc := range []struct{ id, item string }{{"typed", draw}, {"manual", manual}} {
+			q := d.lookupTerm(t, "explicit"+tc.id, "我选全名为西园的组织，不是西园分社。画西园的人员图。", `{"scope":"workspace","query":"西园"}`)
+			if q.page.Organizations != 2 {
+				t.Fatal("page count narrowed", q.page)
+			}
+			a := d.model(tc.item, q)
+			if !a.Canvas {
+				t.Errorf("explicit full-name selection did not resolve (%s)", tc.id)
+			}
+		}
+	})
 	t.Run("pagination", func(t *testing.T) {
 		refs := []Ref{west, east, person.Ref}
 		for _, name := range []string{"南园", "北园", "中园"} {
@@ -641,14 +662,16 @@ func TestQANarrow(t *testing.T) {
 			refs = append(refs, org.Ref)
 		}
 		grant(refs...)
-		p := d.lookupTerm(t, "firstPage", question, `{"scope":"workspace","query":"别称","kinds":["organization"]}`)
-		if p.page.Next != 8 || p.page.Organizations != 4 {
-			t.Fatal(p.page)
+		for _, tc := range []struct{ suffix, item string }{{"Typed", draw}, {"Manual", manual}} {
+			p := d.lookupTerm(t, "firstPage"+tc.suffix, question, `{"scope":"workspace","query":"别称","kinds":["organization"]}`)
+			if p.page.Next != 8 || p.page.Organizations != 4 {
+				t.Fatal(p.page)
+			}
+			last := d.nextLookup(t, p, "lastPage"+tc.suffix, `{"purpose":"private","scope":"workspace","query":"别称","kinds":["organization"],"offset":8}`)
+			if last.page.Organizations != 1 || last.page.Next != 0 {
+				t.Fatal(last.page)
+			}
+			check(t, d.nextLookup(t, last, "afterPage"+tc.suffix, full), tc.item)
 		}
-		last := d.nextLookup(t, p, "lastPage", `{"purpose":"private","scope":"workspace","query":"别称","kinds":["organization"],"offset":8}`)
-		if last.page.Organizations != 1 || last.page.Next != 0 {
-			t.Fatal(last.page)
-		}
-		check(t, d.nextLookup(t, last, "afterPage", full), draw)
 	})
 }

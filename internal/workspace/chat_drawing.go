@@ -70,12 +70,12 @@ func (s *Service) proposeDrawing(q ChatRequest, used modelLookup, page *lookupPa
 			if used.Scope != "workspace" || used.Offset != 0 || page == nil || page.incomplete() {
 				return errClarify
 			}
-			if used.excludesRoles() && page.Organizations == 1 && !slices.ContainsFunc(q.Sources, func(ref access.Ref) bool {
+			if used.excludesRoles() && target.ID != "" && !slices.ContainsFunc(q.Sources, func(ref access.Ref) bool {
 				return ref.Kind == "field" && strings.HasPrefix(ref.Part, "affiliation/")
 			}) {
 				return errRosterFiltered
 			}
-			d, e = s.rosterDrawing(r.tx, q.Sources, parts)
+			d, e = s.rosterDrawing(r.tx, target, q.Sources, parts)
 			if e != nil {
 				return e
 			}
@@ -89,7 +89,7 @@ func (s *Service) proposeDrawing(q ChatRequest, used modelLookup, page *lookupPa
 
 // Expand only an explicit roster proposal. Use the exact name versions
 // attached to each employment record, then apply normal drawing validation.
-func (s *Service) rosterDrawing(tx *sql.Tx, refs []access.Ref, parts []string) (*Drawing, error) {
+func (s *Service) rosterDrawing(tx *sql.Tx, target access.Ref, refs []access.Ref, parts []string) (*Drawing, error) {
 	d := &Drawing{Target: "new", Title: "组织图", Changes: []DrawingChange{{Action: "heading", Label: "组织图"}}}
 	field := adapters()["field"]
 	groups := map[access.Ref]bool{}
@@ -106,6 +106,9 @@ func (s *Service) rosterDrawing(tx *sql.Tx, refs []access.Ref, parts []string) (
 			return nil, errClarify
 		}
 		person, org := n.Sources[0], n.Sources[1]
+		if target.ID != "" && org != target {
+			continue
+		}
 		i, j := slices.Index(refs, person), slices.Index(refs, org)
 		if i < 0 || j < 0 {
 			return nil, errClarify
