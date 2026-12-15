@@ -244,7 +244,15 @@ describe("CoDesk v0.1 Workspace First shell", () => {
     ).toBeGreaterThanOrEqual(1);
   });
 
-  it("walks the full in-app update state machine, inline confirm card (Escape & confirm), and preview toggle", async () => {
+  it("walks the full in-app update state machine, inline confirm card (Escape & confirm), and preview toggle", async ({ onTestFinished }) => {
+    // jsdom lacks scrolling. Exercise the delayed effect before pressing Escape.
+    const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
+    const scroll = vi.fn();
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: scroll });
+    onTestFinished(() => {
+      if (original) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", original);
+      else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+    });
     const user = userEvent.setup();
     window.location.hash = "#/system";
     const release = {
@@ -392,6 +400,7 @@ describe("CoDesk v0.1 Workspace First shell", () => {
       screen.getByRole("region", { name: "安全重启确认" }),
     ).toBeInTheDocument();
 
+    await waitFor(() => expect(scroll).toHaveBeenCalledWith({ behavior: "smooth", block: "nearest" }));
     // Escape closes inline confirm card cleanly
     await user.keyboard("{Escape}");
     expect(
