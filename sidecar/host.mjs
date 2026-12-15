@@ -198,9 +198,24 @@ async function controlled({ session: id, revision, epoch, task, prompt, privateC
   const tools = Object.keys(schemas).sort();
   const customTools = tools.map(name => {
     const [description, key, type] = schemas[name];
-    const argument = privateChat && name === "codesk_stage" && prompt.rosterEvidence ? {
+    const argument = privateChat && name === "codesk_stage" && prompt.roleEvidence ? {
       type: "object", properties: {
-        roster: { type: "boolean", description: "按现任绘制人员图，必须同时给出 organizationSource" },
+        ...(prompt.rosterEvidence ? {
+          roster: { type: "boolean", description: "仅新建人员图，需明确选择组织并同时给出 organizationSource" },
+        } : {}),
+        canvas: {
+          type: "object", description: "修改已有图中的职务，与 organizationSource 同层",
+          properties: {
+            target: { type: "string", description: "上一张图填 last，也可填指定的板名" },
+            changes: { type: "array", items: {
+              type: "object", properties: {
+                action: { type: "string", description: "更新现职填 role" },
+                label: { type: "string", description: "人员正名" },
+                parent: { type: "string", description: "组织正名" },
+              },
+            } },
+          },
+        },
         organizationSource: { type: "integer", minimum: 1, description: "仅人员图建议。与 roster 或 canvas 同层，填本页组织正名来源序号" },
       },
     } : { type };

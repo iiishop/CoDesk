@@ -85,3 +85,39 @@ func TestPrivateOrganizationSourceRequiresDrawing(t *testing.T) {
 		}
 	}
 }
+
+func TestPrivateRosterToolScopePerson(t *testing.T) {
+	q := ChatRequest{LookupOf: "initial", Sources: []access.Ref{
+		{Kind: "field", ID: "person", Part: "name"}, {Kind: "field", ID: "person", Part: "affiliation/1"}, {Kind: "field", ID: "org", Part: "name"},
+	}}
+	page := &lookupPage{Roster: rosterScope{Checked: true, Positions: 4}}
+	p, typed := withLookupPolicy(pi.Prompt{}, modelLookup{Scope: "workspace"}, q, chatPreview{page: page})
+	wire, err := json.Marshal(p)
+	must(t, err)
+	if !typed || p.RosterEvidence || !strings.Contains(string(wire), `"roleEvidence":true`) || strings.Contains(p.System, "roster=true") {
+		t.Error("a person's employment supports refresh only", p.RosterEvidence)
+	}
+}
+
+func TestPrivateOrganizationSourceRoleUpdate(t *testing.T) {
+	role := drawingRole{Employment: access.Ref{Kind: "field", ID: "p", Part: "affiliation/1", Revision: 2}, Organization: access.Ref{Kind: "field", ID: "org", Part: "name", Revision: 1}, Title: "主管"}
+	old := role
+	old.Employment.Revision--
+	old.Title = "园艺"
+	b := []drawingBinding{{Role: &role, Replaces: &old}}
+	d := storedDrawing{Checked: true, Organization: role.Organization, Bindings: b, Drawing: Drawing{Changes: []DrawingChange{{Action: "role"}}}}
+	p := answerPage{refs: []access.Ref{{Kind: "field", ID: "other", Part: "affiliation/1"}, role.person(), role.Employment, role.Organization}, parts: []string{"现任 · 秘书", "林甲", "现任 · 主管", "农场"}}
+	const want = "林甲在农场现任主管[来源3]。"
+	if got := p.roleUpdate(d); got != want {
+		t.Error(got)
+	}
+	d.Bindings = nil
+	d.Targets = map[string]drawingTarget{"board": {Bindings: b}}
+	if got := p.roleUpdate(d); got != want {
+		t.Error(got)
+	}
+	p.refs[2] = old.Employment
+	if got := p.roleUpdate(d); got != "" {
+		t.Errorf("retired employment quoted: %s", got)
+	}
+}

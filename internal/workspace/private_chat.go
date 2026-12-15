@@ -101,7 +101,7 @@ func (a *Agent) Chat(q ChatRequest) (out ChatAnswer, err error) {
 	live := func() bool {
 		return ctx.Err() == nil && a.bridge() == bridge && bridge.Alive() && c.s.readRecall(func(r *recallRead) error { return a.checkTurn(r.tx, q, o) }) == nil
 	}
-	var canvasAttempt bool
+	var canvasAttempt, citedUpdate bool
 	var saved storedDrawing
 	var action turnAction
 	var used modelLookup
@@ -252,6 +252,12 @@ func (a *Agent) Chat(q ChatRequest) (out ChatAnswer, err error) {
 			return result, nil
 		}
 		text, err := bridge.ChatTools(ctx, q.Task, model, p, check, handler)
+		if err == nil && saved.Checked && typedAnswer && c.result.ReviewNote == "" {
+			if line := (answerPage{q.Sources, rawParts}).roleUpdate(saved); line != "" {
+				citedUpdate = true
+				return line, nil
+			}
+		}
 		if refining && action.Lookup == nil && c.result.ReviewNote == "" {
 			c.reviewFailure(errClarify)
 		}
@@ -395,7 +401,7 @@ func (a *Agent) Chat(q ChatRequest) (out ChatAnswer, err error) {
 				c.result.ReviewNote = "画布尚未更改。"
 			} else if c.result.ReviewNote == invalidLookup || c.result.ReviewNote == emptyLookup {
 				c.result.Text = c.result.ReviewNote
-			} else if canvasAttempt && !c.result.Lookup {
+			} else if canvasAttempt && !c.result.Lookup && !citedUpdate {
 				c.result.Text = "画布尚未更改。"
 			}
 			if _, e := tx.Exec("UPDATE agent_chat_review SET outcome=?,drawing=? WHERE task=?", outcome, payload, q.Task); e != nil {
@@ -518,8 +524,13 @@ func withLookupPolicy(p pi.Prompt, used modelLookup, q ChatRequest, preview chat
 		(preview.page.Organizations > 0 || slices.ContainsFunc(q.Sources, roleSource))
 	if typedAnswer {
 		if len(q.Audience) == 0 && preview.page.Roster.Positions != 0 && slices.ContainsFunc(q.Sources, roleSource) {
-			p.RosterEvidence = true
-			p.System += organizationProposalPolicy
+			p.RoleEvidence = true
+			p.RosterEvidence = preview.page.Organizations > 0
+			if p.RosterEvidence {
+				p.System += organizationProposalPolicy
+			} else {
+				p.System += personRolePolicy
+			}
 		}
 		p.System += evidencePolicy
 		if slices.ContainsFunc(q.Sources, canQuoteFact) {
@@ -532,6 +543,10 @@ func withLookupPolicy(p pi.Prompt, used modelLookup, q ChatRequest, preview chat
 	}
 	return p, typedAnswer
 }
+
+const personRolePolicy = `
+本页证明个人现任，不能用来创建组织名册。若需新建人员图，先用 codesk_lookup 按组织查证。
+用户要求更新已有图的现职时，用 codesk_stage 提议单项修改。item 只填 organizationSource（组织正名的来源序号）和 canvas。更新上一张图时 canvas.target 填 last，canvas.changes 内只放一个对象，action 填 role，label 填人员正名，parent 填组织正名。由系统取现职，不填 value。不能确定对象时请澄清。`
 
 const organizationProposalPolicy = `
 仅用户明确要求画图时调用 codesk_stage。按 question 的最终意愿确定目标。查询词、唯一命中和任职多寡不代表选择。未明确或要求先问时请澄清，查错则用 codesk_lookup 补查。
