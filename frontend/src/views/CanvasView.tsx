@@ -171,6 +171,12 @@ export type CanvasTool =
   | "lasso"
   | "widget";
 
+class CanvasAskUnavailable extends Error {
+  constructor() {
+    super("画布专用提问不可用。点画布标签上的 × 退出，再用普通对话发送问题。不会附带画布内容。");
+  }
+}
+
 export interface CanvasViewProps {
   canvasClient: CanvasClient;
   workspaceClient: WorkspaceClient;
@@ -2776,6 +2782,13 @@ export function CanvasView({
           questionDigest: it.preview.questionDigest,
           cropDigest: it.preview.cropDigest,
           ...(trimmedSup ? { supplement: trimmedSup } : {}),
+        }).catch((err: unknown) => {
+          // Only Ask is disabled. Prepare can independently reject a stale permission.
+          if ((err instanceof Error ? err.message : err) === "restricted") {
+            for (const item of itemsToAsk) safeDiscardTicket(item.preview.ticket, "discard_restricted_ask");
+            throw new CanvasAskUnavailable();
+          }
+          throw err;
         });
         if (!op.isActive()) {
           safeDiscardTicket(it.preview.ticket, "discard_late_ask_result");
@@ -2959,6 +2972,15 @@ export function CanvasView({
         }
       } catch (err) {
         if (!op.isActive()) return;
+        if (err instanceof CanvasAskUnavailable) {
+          setCropConfirmOpen(null);
+          setSelectionState(prev => prev && { ...prev, submitting: false, error: err.message });
+          setLastCanvasOutcome({
+            nonce: Date.now(), status: "error", error: err.message,
+            askUnavailable: true, retryQuestion: selectionState.question,
+          });
+          return;
+        }
         reportCanvasDiagnostic("ask_crop_rejected", err);
         setCropConfirmOpen((prev) =>
           prev
@@ -2975,15 +2997,11 @@ export function CanvasView({
     [board, cropConfirmOpen, executeSelectionAsk, onCanvasDockBridgeChange, reportCanvasDiagnostic, selectionState],
   );
 
-  const handleSubmitUnifiedCanvasPrompt = useCallback(
+  const handleSubmitUnifiedCanvasPrompt = useCallback<CanvasDockBridge["onSubmitPrompt"]>(
     async (
       question: string,
       intent: "annotate" | "widget" = "annotate",
-    ): Promise<{
-      status: "ok" | "pending_confirm" | "cancelled" | "error";
-      summary?: string;
-      error?: string;
-    }> => {
+    ) => {
       if (!board) return { status: "error", error: "画布未就绪" };
       const trimmed = question.trim();
       if (!trimmed) return { status: "cancelled" };
@@ -3050,7 +3068,7 @@ export function CanvasView({
           setSelectionState((prev) =>
             prev ? { ...prev, submitting: false, error: msg } : null,
           );
-          return { status: "error", error: msg };
+          return { status: "error", error: msg, askUnavailable: err instanceof CanvasAskUnavailable };
         }
       }
 
@@ -3121,6 +3139,7 @@ export function CanvasView({
         if (!op.isActive()) return { status: "cancelled" };
         return {
           status: "error",
+          askUnavailable: err instanceof CanvasAskUnavailable,
           error: err instanceof Error ? err.message : String(err ?? "画布提问失败"),
         };
       } finally {

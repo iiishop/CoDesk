@@ -96,17 +96,7 @@ async function checkNarrowCanvas(page, failures, completed, size) {
       completed.push(`${size()}-${prefix}-${state}`);
     }
   }
-  await page.getByRole("button", { name: "圈选提问 (Q)" }).click();
-  await page.mouse.move(360, 205);
-  await page.mouse.down();
-  for (const [x, y] of [
-    [565, 205],
-    [565, 350],
-    [360, 350],
-    [360, 205],
-  ])
-    await page.mouse.move(x, y, { steps: 8 });
-  await page.mouse.up();
+  await selectRegion(page);
   const detach = page.locator(".cd-dock-context-detach");
   await page.locator('.cd-dock-context-detach[aria-label="取消画布选区"]').waitFor();
   // The explicit canvas action has its own input, independent of the global draft.
@@ -150,6 +140,99 @@ async function checkNarrowCanvas(page, failures, completed, size) {
   completed.push(`${size()}-send`);
 }
 
+async function selectRegion(page, x = 360, y = 205) {
+  await page.getByRole("button", { name: "圈选提问 (Q)" }).click();
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  for (const [dx, dy] of [[205, 0], [205, 145], [0, 145], [0, 0]])
+    await page.mouse.move(x + dx, y + dy, { steps: 8 });
+  await page.mouse.up();
+}
+
+async function checkRestrictedAsk(page, completed) {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  const button = name => page.getByRole("button", { name, exact: true });
+  const input = page.getByLabel("Personal Agent 指令输入");
+  const question = "请补上青禾人员";
+  for (const scenario of ["whole", "selection", "crop", "supplement", "stale", "prepare"]) {
+    await page.goto("http://localhost/documents?" + scenario + "#/canvas");
+    await button("询问画布").waitFor();
+    await page.evaluate(scenario => {
+      window.asks = 0;
+      if (scenario === "prepare")
+        window.canvasClient.prepare = async () => { throw Error("restricted"); };
+      window.canvasClient.ask = async req => {
+        window.asks++;
+        if (!req.confirmed) throw Error("missing consent");
+        throw Error(scenario === "stale" ? "stale_revision" : "restricted");
+      };
+    }, scenario);
+    const selected = scenario === "selection";
+    const crop = scenario === "crop" || scenario === "supplement";
+    if (crop) {
+      const png = await page.evaluate(() => {
+        const canvas = document.createElement("canvas");
+        canvas.width = 400;
+        canvas.height = 300;
+        canvas.getContext("2d").fillRect(0, 0, 400, 300);
+        return canvas.toDataURL().split(",")[1];
+      });
+      await page.getByLabel("导入本地图片").setInputFiles({
+        name: "private-crop.png", mimeType: "image/png", buffer: Buffer.from(png, "base64"),
+      });
+      await page.locator(".cd-canvas-image-bar").waitFor();
+      const stage = await page.locator(".cd-canvas-stage").boundingBox();
+      await selectRegion(page, stage.x + stage.width / 2 - 100, stage.y + stage.height / 2 - 70);
+      await button("取消画布选区").waitFor();
+    } else if (selected) {
+      await input.fill(draft);
+      await selectRegion(page);
+      await button("取消画布选区").waitFor();
+    } else await button("询问画布").click();
+    await input.fill(question);
+    await button("发送对话").click();
+    await button("确认画布授权").click();
+    if (scenario === "crop") await button("确认发送裁片").click();
+    if (scenario === "supplement") {
+      await page.getByLabel("补充文字说明").fill("仅供选区的补充");
+      await button("仅发送文字提问").click();
+    }
+    const unavailable = page.getByText(/画布专用提问不可用.*普通对话/).first();
+    if (scenario === "stale" || scenario === "prepare") {
+      await page.getByText(scenario === "stale" ? /来源或记录已发生变更/ : /授权不可用或已过期/).waitFor();
+      await button("重试").waitFor();
+      assert.equal(await unavailable.count(), 0);
+    } else {
+      await unavailable.waitFor();
+      assert.equal(await button("重试").count(), 0);
+      if (process.env.SHOTS)
+        await page.screenshot({ path: path.join(process.env.SHOTS, "ask-" + scenario + ".png") });
+    }
+    assert.equal(await input.inputValue(), question);
+    assert.deepEqual(await page.evaluate(() => [window.asks, window.chatRequests]), [scenario === "prepare" ? 0 : 1, []]);
+    if (scenario === "whole" || selected || crop) {
+      await button(scenario === "whole" ? "取消整张画布操作" : "取消画布选区").click();
+      await button("询问画布").waitFor();
+      assert.equal(await input.inputValue(), selected ? draft : question);
+      if (selected) await input.fill(question);
+      await button("发送对话").click();
+      await button("确认授权并发送").waitFor();
+      assert.deepEqual(await page.evaluate(() => window.chatRequests), []);
+      await button("确认授权并发送").click();
+      await page.waitForFunction(() => document.querySelector(".cd-dock-input").value === "");
+      const [asks, requests] = await page.evaluate(() => [window.asks, window.chatRequests]);
+      assert.equal(asks, 1);
+      assert.equal(requests.length, 1);
+      assert.equal(requests[0].question, question);
+      assert.deepEqual(requests[0].sources, []);
+      assert.deepEqual(requests[0].references ?? [], []);
+      assert.ok(!Object.hasOwn(requests[0], "page"));
+      assert.doesNotMatch(JSON.stringify(requests), /仅供选区的补充|private-crop|data:image|cropDigest|ticketId|canvasId/);
+    }
+    completed.push("ask-" + scenario);
+  }
+}
+
 async function withDockPage(check, { offline = false, external = [] } = {}) {
   const completed = [];
   const src = path.resolve(__dirname, "../src");
@@ -173,6 +256,7 @@ async function withDockPage(check, { offline = false, external = [] } = {}) {
 
       const modelStatus = { state: "ready", provider: "openai-compatible", model: "test",
         baseUrl: "https://example.invalid", supportsVision: true, hasKey: true };
+      if (location.search === "?supplement") modelStatus.supportsVision = false;
       if (location.search === "?unconfigured")
         Object.assign(modelStatus, {state:"needs_model", hasKey:false, model:""});
       import { sample, sampleImage } from "../tests/editorSample";
@@ -395,6 +479,7 @@ if (require.main === module) withDockPage(async (page, completed, size) => {
       }
     }
     await checkNarrowCanvas(page, failures, completed, size);
+    await checkRestrictedAsk(page, completed);
     assert.deepEqual(failures, []);
 }).catch((err) => {
   console.error(err);
