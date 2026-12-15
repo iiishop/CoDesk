@@ -190,7 +190,7 @@ async function controlled({ session: id, revision, epoch, task, prompt, privateC
   };
   if (privateChat) {
     delete schemas.codesk_read;
-    schemas.codesk_lookup = ["仅在缺少资料时申请下一轮授权查询。追问未给出专名用 lastStatement（无 query），有专名用 workspace。已提供 sources 时直接回答。", "query", "string"];
+    schemas.codesk_lookup = ["仅在缺少资料时申请下一轮授权查询。追问未给出专名用 lastStatement（无 query），有专名用 workspace。证据不足或目标不符时可补查。", "query", "string"];
     schemas.codesk_search = ["Filter text already supplied in sources. Cannot retrieve any workspace facts.", "query", "string"];
     schemas.codesk_stage = ["Propose one action for review. Never retrieves evidence or commits changes.", "item", "object"];
   }
@@ -209,7 +209,12 @@ async function controlled({ session: id, revision, epoch, task, prompt, privateC
           kinds: { type: "array", items: { type: "string" } },
           offset: { type: "integer" }, latest: { type: "boolean", description: "project only" }, history: { type: "string" },
         },
-      } : { type: "object", properties: { [key]: { type } }, required: [key], additionalProperties: false },
+      } : { type: "object", properties: { [key]: privateChat && name === "codesk_stage" ? {
+          type: "object", properties: {
+            roster: { type: "boolean", description: "按现任绘制人员图，必须同时给出 organizationSource" },
+            organizationSource: { type: "integer", minimum: 1, description: "仅人员图建议。与 roster 或 canvas 同层，填本页组织正名来源序号" },
+          },
+        } : { type } }, required: [key], additionalProperties: false },
       async execute(toolCallId, args, signal) {
         signal?.throwIfAborted();
         const result = await authority({ ...ref, name, toolCallId, args }, "tool.call");

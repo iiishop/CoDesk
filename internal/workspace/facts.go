@@ -322,6 +322,9 @@ func (s *Service) factParts(scope string, refs []access.Ref, raw []string) ([]st
 					}
 				}
 				out[i] += "（" + label + "）"
+				if kind == "organization" {
+					out[i] += fmt.Sprintf("[来源%d]", i+1)
+				}
 			case strings.HasPrefix(r.Part, "affiliation/"):
 				n, e := field(s.ctx, read.tx, r)
 				if e != nil || n.Load == nil {
