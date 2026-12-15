@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"slices"
+	"strings"
 
 	"github.com/iiishop/CoDesk/internal/access"
 )
@@ -26,6 +27,50 @@ func (scope *rosterScope) add(via access.Ref) {
 			return
 		}
 	}
+}
+
+// A full name can also match longer organization names. Keep search results
+// and counts intact. For drawing only, require a unique canonical name in
+// the authorized set, requested by the model and independently present in
+// the user's own question. Never resolve an alias collision by preference.
+func rosterCandidates(question, query string, matches []identityMatch) rosterScope {
+	scope := rosterScope{Checked: true}
+	term := normalized(query)
+	var exact access.Ref
+	var longer []string
+	aliasMatch := false
+	for _, m := range matches {
+		if m.entity.Kind != "organization" {
+			continue
+		}
+		scope.add(m.via)
+		if m.via.Part != "name" {
+			aliasMatch = true
+			continue
+		}
+		name := normalized(m.entity.Name)
+		if name == term {
+			if exact.ID != "" {
+				return scope
+			}
+			exact = m.via
+		} else {
+			longer = append(longer, name)
+		}
+	}
+	if aliasMatch || scope.Via[1].ID == "" || exact.ID == "" || term == "" {
+		return scope
+	}
+	// A name embedded in a branch name is not a separate mention. Require
+	// an independent statement for the short name when both are discussed.
+	for _, statement := range strings.FieldsFunc(question, func(r rune) bool { return strings.ContainsRune("。！？!?;；\n", r) }) {
+		text := normalized(statement)
+		if strings.Contains(text, term) && !slices.ContainsFunc(longer, func(name string) bool { return strings.Contains(text, name) }) {
+			scope.Via = [2]access.Ref{exact}
+			break
+		}
+	}
+	return scope
 }
 
 // Only the server's predecessor links continue the same user question.

@@ -60,7 +60,7 @@ func runRosterCanvas(t *testing.T, withMemory bool, unsupported string, template
 	var other workspace.Entity
 	if template {
 		// The first successful confirmation has exactly one authorized match.
-		other, e = w.SaveEntity(workspace.EntityDraft{Kind: "organization", Name: "另一农场", Aliases: []workspace.Alias{{Text: "青禾"}}})
+		other, e = w.SaveEntity(workspace.EntityDraft{Kind: "organization", Name: "合成农场分社", Aliases: []workspace.Alias{{Text: "青禾"}}})
 		must(t, e)
 	}
 	refs := []workspace.Ref{org.Ref}
@@ -352,7 +352,7 @@ func runRosterCanvas(t *testing.T, withMemory bool, unsupported string, template
 	}
 
 	if template {
-		testRosterSelection(t, s, a, q, other.Ref, follow)
+		testRosterSelection(t, s, w, a, q, other.Ref, follow)
 	}
 	if !withMemory && !template {
 		q.LookupOf = ""
@@ -756,11 +756,17 @@ func testBoardChooser(t *testing.T, s *Service, a *workspace.Agent, q workspace.
 	}
 }
 
-func testRosterSelection(t *testing.T, s *Service, a *workspace.Agent, q workspace.ChatRequest, other workspace.Ref, follow chan string) {
+func testRosterSelection(t *testing.T, s *Service, w *workspace.Service, a *workspace.Agent, q workspace.ChatRequest, other workspace.Ref, follow chan string) {
 	t.Helper()
+	// Both organizations have staff. The selected group must not inherit
+	// the other organization's appointments just because they share a page.
+	worker, e := w.SaveEntity(workspace.EntityDraft{Kind: "person", Name: "分社成员", Affiliations: []workspace.Affiliation{{OrganizationID: other.ID, Title: "助理", IsCurrent: true}}})
+	must(t, e)
 	c, e := a.AccessCatalog()
 	must(t, e)
-	c.Draft.Bindings = append(c.Draft.Bindings, workspace.AccessBinding{Ref: access.Ref{Kind: other.Kind, ID: other.ID, Revision: other.Revision}, AI: "models", Models: []string{c.Channel}})
+	for _, ref := range []workspace.Ref{other, worker.Ref} {
+		c.Draft.Bindings = append(c.Draft.Bindings, workspace.AccessBinding{Ref: access.Ref{Kind: ref.Kind, ID: ref.ID, Revision: ref.Revision}, AI: "models", Models: []string{c.Channel}})
+	}
 	v, e := a.PreviewAccess(c.Draft)
 	must(t, e)
 	must(t, a.ConfirmAccess(v.Token))
@@ -772,6 +778,9 @@ func testRosterSelection(t *testing.T, s *Service, a *workspace.Agent, q workspa
 		q.Task, q.LookupOf = task, previous
 		plan, err := a.PlanChat(q)
 		must(t, err)
+		if task == "resolved" && !strings.Contains(strings.Join(plan.Parts, " "), "分社成员") {
+			t.Fatal("missing competing appointment", plan.Parts)
+		}
 		follow <- `{"item":` + item + `}`
 		plan.Request.Confirmed = true
 		ans, err := a.Chat(plan.Request)
@@ -808,7 +817,7 @@ func testRosterSelection(t *testing.T, s *Service, a *workspace.Agent, q workspa
 	must(t, e)
 	board, e := s.Get(receipt.CanvasID)
 	must(t, e)
-	if board.Canvas.ID == boards[0].ID || len(board.Elements) != 4 {
+	if board.Canvas.ID == boards[0].ID || len(board.Elements) != 4 || view.Command.Put[1].Label != "合成农场" {
 		t.Fatal(board)
 	}
 	group := view.Command.Put[1].ID
