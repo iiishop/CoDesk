@@ -429,3 +429,27 @@ it("keeps manual flow pins ordered while allowing Go to remove private evidence"
   expect(() => check([pin, target])).toThrow();
   expect(() => check([{ ...pin, id: "injected" }])).toThrow();
 });
+
+it("uses the latest source restrictions when another input arrives during local save", async () => {
+  const { ChatStream } = await import("../components/chatStream");
+  const { emptySources } = await import("../components/chatSources");
+  const { client, api, state, view } = await setup();
+  view.unmount();
+  const stream = new ChatStream(client, api, state.sessionId, vi.fn(), vi.fn());
+  await stream.read();
+  const save = vi.mocked(api.SubmitChatInput).getMockImplementation()!;
+  let release!: () => void;
+  vi.mocked(api.SubmitChatInput).mockImplementationOnce(async (...args) => {
+    await new Promise<void>((resolve) => { release = resolve; });
+    return save(...args);
+  });
+  stream.submit("整理", model, emptySources);
+  await waitFor(() => expect(release).toBeDefined());
+  stream.submit("不要补查", model, { ...emptySources, excluded: [target], manualOnly: true });
+  release();
+  await waitFor(() => expect(client.planChat).toHaveBeenCalled());
+  expect(vi.mocked(client.planChat).mock.calls[0][0]).toMatchObject({
+    manualOnly: true, excluded: [target], flowRevision: 2,
+  });
+  stream.close();
+});

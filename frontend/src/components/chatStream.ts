@@ -52,6 +52,7 @@ export class ChatStream {
   private edits = 0;
   private sequence = 0;
   private draining = false;
+  private queuedSources?: SourceDraft;
   private closed = false;
   private pause?: Promise<boolean>;
   private run = "";
@@ -260,7 +261,11 @@ export class ChatStream {
   }
 
   async drain(model: ModelStatus | undefined, sources: SourceDraft) {
-    if (this.draining || this.closed) return;
+    if (this.closed) return;
+    // The last submission owns the restrictions for this batch, including
+    // submissions accepted while we were awaiting a local acknowledgement.
+    this.queuedSources = sources;
+    if (this.draining) return;
     this.draining = true;
     const access = this.access;
     try {
@@ -296,8 +301,11 @@ export class ChatStream {
       this.draining = false;
     }
     if (this.view.editing || this.closed) return;
+    const latest = this.queuedSources;
+    this.queuedSources = undefined;
+    const version = this.version;
     if (this.view.checking) await this.read();
-    void this.process(model, sources);
+    if (version === this.version) void this.process(model, latest);
   }
 
   stop() {
