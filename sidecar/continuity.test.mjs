@@ -161,3 +161,123 @@ test("only a fresh snapshot may omit references, never partially specify or inve
   assert.ok((await run("model.run", first)).error);
   assert.ok((await run("model.run", flow([input], [goal]))).error);
 });
+
+const scope = (fragments, task = { question: "整理走访，含单价673元", note: "仅本人" }) =>
+  ({ system: "codesk.scope.v2", input: JSON.stringify({ task, fragments }) });
+const parts = [
+  { id: "1", kind: "input", seq: 1, text: "给部门整理走访", denied: false },
+  { id: "2", kind: "input", seq: 2, text: "单价只留给我", denied: false },
+  { id: "3", kind: "input", seq: 3, text: "周五回访", denied: false },
+  { id: "4", kind: "source", seq: 0, text: "南仓试用两台", denied: false },
+  { id: "5", kind: "source", seq: 0, text: "含税单价673元", denied: false },
+  { id: "6", kind: "source", seq: 0, text: "按此推算可省百分之八", denied: true },
+];
+const selected = { audience: "selected", allow: ["1", "3", "4"], deny: ["2", "5", "6"] };
+
+test("manual and follow-up candidates require fresh private classification before each release", async t => {
+  const { run, replies, requests } = await fixture(t);
+  const first = { audience: "selected", allow: ["1", "3"], deny: ["2"] };
+  const reordered = parts.map((part, i) => i === 3 || i === 4 ? { ...parts[7 - i], id: part.id } : part);
+  const fresh = { audience: "selected", allow: ["1", "3", "5"], deny: ["2", "4", "6"] };
+  for (const [fragments, decision] of [[parts, selected], [parts.slice(0, 3), first], [reordered, fresh]]) {
+    replies.push(JSON.stringify(decision));
+    const prompt = scope(fragments);
+    const reply = await run("model.run", prompt);
+    assert.equal(reply.checks, 2);
+    assert.deepEqual(JSON.parse(reply.result), decision);
+    const { messages, tools } = requests.at(-1);
+    assert.equal(tools, undefined);
+    assert.equal(messages.length, 2);
+    assert.match(messages[0].content, /allow/);
+    assert.deepEqual(JSON.parse(messages[1].content), JSON.parse(prompt.input));
+  }
+  // A prior denial follows the fragment across revisions, even with a new local id.
+  replies.push(JSON.stringify(fresh));
+  const locked = reordered.map(f => f.id === "5" ? { ...f, denied: true } : f);
+  assert.ok((await run("model.run", scope(locked))).error);
+  assert.equal(requests.length, 4);
+});
+
+test("fragment decisions fail closed on omissions, overlap, unknown ids and attempted disclosure", async t => {
+  const { run, requests, replies } = await fixture(t);
+  const prompt = scope(parts);
+  for (const invalid of [
+    { ...selected, allow: ["1", "3"] }, { ...selected, deny: ["2", "5"] },
+    { ...selected, allow: ["1", "3", "4", "7"] }, { ...selected, allow: ["1", "3", "4", "5"] },
+    { ...selected, deny: ["2", "5", "5", "6"] }, { ...selected, deny: ["2", 5, "6"] },
+    { ...selected, allow: ["1", "3", "4", "6"], deny: ["2", "5"] },
+    { ...selected, audience: "private" }, { ...selected, audience: "clarify" },
+    { ...selected, audience: "unknown" }, { ...selected, question: "单价673元" },
+  ]) {
+    replies.push(JSON.stringify(invalid));
+    const reply = await run("model.run", prompt);
+    assert.ok(reply.error, JSON.stringify(invalid));
+    assert.equal(reply.result, undefined);
+    assert.ok(!JSON.stringify(reply).includes("673"));
+  }
+  for (const audience of ["private", "clarify"]) {
+    const closed = { audience, allow: [], deny: parts.map(f => f.id) };
+    replies.push(JSON.stringify(closed));
+    const reply = await run("model.run", prompt);
+    assert.deepEqual(JSON.parse(reply.result), closed);
+  }
+  const before = requests.length;
+  const revoked = await run("model.run", prompt, () => false);
+  assert.equal(revoked.error.code, -32001);
+  assert.equal(requests.length, before);
+  replies.push(JSON.stringify(selected));
+  const late = await run("model.run", prompt, n => n === 1);
+  assert.equal(late.error.code, -32001);
+  assert.equal(late.result, undefined);
+  assert.equal(requests.length, before + 1);
+});
+
+test("malformed private snapshots never reach the model", async t => {
+  const { run, requests } = await fixture(t);
+  for (const prompt of [
+    scope([]), scope(parts, { question: "Q", note: "", audienceIds: ["hidden"] }),
+    scope([{ ...parts[0], ref: "real-id" }]), scope([{ ...parts[0], kind: "history" }]),
+    scope([{ ...parts[0], seq: 0 }]), scope([{ ...parts[0], denied: "false" }]),
+    scope([parts[0], parts[0]]), scope([parts[0], parts[2]]),
+    scope([parts[0], { ...parts[1], kind: "source" }]),
+    scope([{ ...parts[0], seq: 5 }, parts[1]]),
+  ]) {
+    assert.ok((await run("model.run", prompt)).error);
+    assert.equal(requests.length, 0);
+  }
+});
+
+test("one input may have multiple clauses, but a scope result cannot redefine a field", async t => {
+  const { run, replies, requests } = await fixture(t);
+  const prompt = scope(parts.map(part => part.seq === 2 ? { ...part, seq: 1 } : part));
+  const valid = JSON.stringify(selected);
+  replies.push(valid, '{"audience":"private",' + valid.slice(1), '{"deny":["4"],' + valid.slice(1), "{");
+  assert.deepEqual(JSON.parse((await run("model.run", prompt)).result), selected);
+  for (let i = 0; i < 3; i++) assert.ok((await run("model.run", prompt)).error);
+  assert.equal(requests.length, 4);
+  for (const key of ["question", "note"]) {
+    assert.ok((await run("model.run", scope(parts, { question: "q", note: "", [key]: "x".repeat(4097) }))).error);
+    assert.equal(requests.length, 4);
+  }
+});
+
+test("a local edit binds to the original snapshot and cannot overwrite private notes", async t => {
+  const { run, replies } = await fixture(t);
+  const prompt = flow([input], [goal]);
+  const edit = { target: "1", state: "ready", audience: "selected", question: "补记回访", append: "折扣也保密" };
+  const expected = { ...goal, question: edit.question, note: goal.note + "\n" + edit.append };
+  replies.push(result(edit));
+  assert.deepEqual(JSON.parse((await run("model.run", prompt)).result), { changes: [expected] });
+  for (const bad of [
+    result({ ...edit, revision: 3 }), result({ ...edit, target: "2" }), result(edit, change),
+    result({ ...edit, append: null }), result({ ...edit, append: "x".repeat(4096) }),
+    result({ ...edit, target: "", state: "stopped" }),
+  ]) {
+    replies.push(bad);
+    assert.ok((await run("model.run", prompt)).error);
+  }
+  const clarify = { target: "", state: "clarify", audience: "private", question: "指哪一个？", append: "" };
+  replies.push(result(clarify));
+  assert.deepEqual(JSON.parse((await run("model.run", prompt)).result).changes,
+    [{ id: "", revision: 0, question: clarify.question, state: "clarify", audience: "private", note: "" }]);
+});

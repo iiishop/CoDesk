@@ -1,7 +1,7 @@
 import { Console } from "node:console";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { flowPlan, ModelHTTPError, runModel } from "./model.mjs";
+import { flowPlan, ModelHTTPError, runModel, scopePlan } from "./model.mjs";
 
 globalThis.console = new Console(process.stderr);
 const { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } =
@@ -63,10 +63,14 @@ async function handle(method, params) {
       }
     } else if (image !== undefined) throw new Error("invalid attachment");
     // Recheck after provider setup, immediately at the HTTP boundary.
-    const flow = method === "model.run" && prompt.system === "codesk.flow.v1" ? flowPlan(prompt.input) : null;
-    const text = await runModel(ModelRuntime, model, flow?.prompt ?? prompt, false, image, () => authority(ref, "model.check"), method === "insight.run.v1");
+    let plan;
+    if (method === "model.run") {
+      if (prompt.system === "codesk.flow.v1") plan = flowPlan(prompt.input);
+      if (prompt.system === "codesk.scope.v2") plan = scopePlan(prompt.input);
+    }
+    const text = await runModel(ModelRuntime, model, plan?.prompt ?? prompt, false, image, () => authority(ref, "model.check"), method === "insight.run.v1");
     if (!await authority(ref, "model.check")) throw Object.assign(new Error("stale revision"), { code: -32001 });
-    return flow ? flow.validate(text) : text;
+    return plan ? plan.validate(text) : text;
   }
   if (!["session.open", "session.abort"].includes(method)) {
     throw Object.assign(new Error("unknown method"), { code: -32601 });
@@ -191,7 +195,7 @@ async function controlled({ session: id, revision, epoch, task, prompt, privateC
   };
   if (privateChat) {
     delete schemas.codesk_read;
-    schemas.codesk_lookup = ["仅在缺少资料时申请下一轮授权查询。追问未给出专名用 lastStatement（无 query），有专名用 workspace。已提供 sources 时直接回答。", "query", "string"];
+    schemas.codesk_lookup = ["已有足够 sources 时直接按问题写稿。仅缺资料时申请授权查询。受众由系统指定，Audience selected 必须用 purpose selected。追问无专名用 lastStatement（无 query），有专名用 workspace，只填名称和必填字段。", "query", "string"];
     schemas.codesk_search = ["Filter text already supplied in sources. Cannot retrieve any workspace facts.", "query", "string"];
     schemas.codesk_stage = ["Propose one action for review. Never retrieves evidence or commits changes.", "item", "object"];
   }
@@ -207,7 +211,7 @@ async function controlled({ session: id, revision, epoch, task, prompt, privateC
         properties: {
           purpose: { type: "string", enum: ["private", "selected"] },
           scope: { type: "string", description: "lastStatement: resolve follow-up with no proper name; workspace: requires proper name; employment/currentName: self only", enum: ["lastStatement", "workspace", "project", "history", "currentName", "employment", "profile", "lastName", "lastCorrection"] }, query: { type: "string", description: "具体名称或别名，不能填类别词" },
-          kinds: { type: "array", items: { type: "string" } },
+          kinds: { type: "array", description: "Omit for general workspace search. For documents use paragraph in workspace, documents in project.", items: { type: "string" } },
           offset: { type: "integer" }, latest: { type: "boolean", description: "project only" }, history: { type: "string" },
         },
       } : { type: "object", properties: { [key]: { type } }, required: [key], additionalProperties: false },
